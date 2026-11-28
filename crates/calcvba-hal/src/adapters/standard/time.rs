@@ -190,7 +190,13 @@ impl TimeLocaleHal for StandardHostServices {
             return Err(self.unsupported(capability, "time_serial_now"));
         }
         if let Some(clock) = self.clock_components() {
-            return Ok(Variant::from_date_f64(clock.seconds_today / 86_400.0));
+            // A day serial can represent an exact second slightly below its
+            // boundary. Account for one ULP of the serial when truncating Time.
+            let resolution = clock.date_serial.next_up() - clock.date_serial;
+            let seconds = (clock.seconds_today + resolution * 86_400.0)
+                .floor()
+                .min(86_399.0);
+            return Ok(Variant::from_date_f64(seconds / 86_400.0));
         }
         Ok(deterministic_time_variant())
     }
@@ -237,6 +243,43 @@ mod tests {
             host.timer_ticks_variant().expect("timer"),
             deterministic_timer_variant()
         );
+    }
+
+    #[test]
+    fn vba_time_uses_whole_seconds_and_timer_keeps_the_fraction() {
+        use crate::{callbacks::HostCallbacks, model::HalRuntimeClass};
+        use std::sync::Arc;
+
+        struct Clock(f64);
+        impl HostCallbacks for Clock {
+            fn on_local_time_serial(&self) -> Option<f64> {
+                Some(DETERMINISTIC_DATE_SERIAL + self.0 / 86_400.0)
+            }
+            fn on_msg_box(&self, _prompt: &str, _style: i32) -> i32 {
+                1
+            }
+            fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+                default.into()
+            }
+            fn on_status_bar(&self, _text: &str) {}
+            fn on_debug_print(&self, _text: &str) {}
+        }
+        for sample in [59.0, 59.75] {
+            let host = StandardHostServices::new_with_runtime_class(
+                HalProfileId::Wasm,
+                HalRuntimeClass::WasmBrowserSandbox,
+                HostPolicy::native(),
+            )
+            .with_callbacks(Arc::new(Clock(sample)));
+            assert_eq!(
+                host.time_serial_now_variant().unwrap().as_date_f64(),
+                Some(59.0 / 86_400.0)
+            );
+            assert_eq!(
+                host.timer_ticks_variant().unwrap().as_f32(),
+                Some(sample as f32)
+            );
+        }
     }
 
     fn seconds_apart_mod_day(lhs: f64, rhs: f64) -> f64 {

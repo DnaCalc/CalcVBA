@@ -1,7 +1,7 @@
 //! Automation record owners, registration-free `IRecordInfo`, and nominal
 //! `SAFEARRAY(VT_RECORD)` marshalling on every platform (`oleaut32` on Windows,
 //! `crate::oleaut` elsewhere).
-use crate::abi::{PAYLOAD_OFFSET, VARIANT_SIZE, VT_ARRAY};
+use crate::abi::{PAYLOAD_OFFSET, RECINFO_OFFSET, VARIANT_SIZE, VT_ARRAY};
 use crate::com::{
     DISP_E_TYPEMISMATCH, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, Guid as GUID, HResult,
     IID_IRECORDINFO, IID_IUNKNOWN, S_OK,
@@ -1509,7 +1509,7 @@ unsafe fn is_automation_record_array_cell(cell: *const c_void) -> bool {
         }
         let tail = cell
             .cast::<u8>()
-            .add(PAYLOAD_OFFSET + std::mem::size_of::<*mut c_void>())
+            .add(RECINFO_OFFSET)
             .cast::<*mut c_void>()
             .read_unaligned();
         tail.is_null()

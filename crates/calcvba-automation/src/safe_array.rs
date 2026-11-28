@@ -194,7 +194,7 @@ impl SafeArrayElementKind {
             Self::I2 | Self::Ui2 | Self::Bool => 2,
             Self::I4 | Self::Ui4 | Self::Int | Self::UInt | Self::R4 => 4,
             Self::I8 | Self::Ui8 | Self::R8 | Self::Currency | Self::Date => 8,
-            Self::BStr | Self::Dispatch | Self::Unknown => core::mem::size_of::<*mut u8>(),
+            Self::BStr | Self::Dispatch | Self::Unknown => crate::abi::POINTER_SLOT_SIZE,
             Self::Decimal => core::mem::size_of::<RawDecimalArrayElement>(),
         }
     }

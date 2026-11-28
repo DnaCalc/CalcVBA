@@ -142,7 +142,7 @@ pub unsafe fn variant_clear(cell: *mut c_void) -> i32 {
             if vt == (crate::abi::VT_ARRAY | crate::safe_array::VT_RECORD_VALUE) {
                 let tail = cell
                     .cast::<u8>()
-                    .add(crate::abi::PAYLOAD_OFFSET + core::mem::size_of::<*mut c_void>())
+                    .add(crate::abi::RECINFO_OFFSET)
                     .cast::<*mut c_void>()
                     .read();
                 if tail.is_null() {
@@ -201,7 +201,7 @@ pub unsafe fn variant_copy_ind(dst: *mut c_void, source: *const c_void) -> i32 {
                 if vt == VT_ARRAY_RECORD {
                     let tail = cur
                         .cast::<u8>()
-                        .add(crate::abi::PAYLOAD_OFFSET + core::mem::size_of::<*mut c_void>())
+                        .add(crate::abi::RECINFO_OFFSET)
                         .cast::<*mut c_void>()
                         .read();
                     if tail.is_null() {

@@ -132,8 +132,27 @@ pub struct VariantData {
 #[derive(Clone, Copy)]
 struct Brecord {
     record: *mut core::ffi::c_void,
+    #[cfg(target_arch = "wasm32")]
+    record_hi: u32,
     record_info: *mut core::ffi::c_void,
+    #[cfg(target_arch = "wasm32")]
+    record_info_hi: u32,
 }
+
+impl Brecord {
+    const fn new(record: *mut core::ffi::c_void, record_info: *mut core::ffi::c_void) -> Self {
+        Self {
+            record,
+            #[cfg(target_arch = "wasm32")]
+            record_hi: 0,
+            record_info,
+            #[cfg(target_arch = "wasm32")]
+            record_info_hi: 0,
+        }
+    }
+}
+
+const _: () = assert!(core::mem::offset_of!(Brecord, record_info) == crate::abi::POINTER_SLOT_SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -234,10 +253,7 @@ impl VariantData {
         record_info: *mut core::ffi::c_void,
     ) -> Self {
         let mut data = Self::ZERO;
-        data.union.record = Brecord {
-            record,
-            record_info,
-        };
+        data.union.record = Brecord::new(record, record_info);
         data
     }
 
@@ -283,10 +299,7 @@ impl VariantData {
             union: Payload { bytes: all },
         };
         if two {
-            data.union.record = Brecord {
-                record: address(0),
-                record_info: address(POINTER_SIZE),
-            };
+            data.union.record = Brecord::new(address(0), address(crate::abi::POINTER_SLOT_SIZE));
         } else {
             data.union.pointer = address(0);
         }
@@ -294,8 +307,8 @@ impl VariantData {
     }
 }
 
-/// The platform's Automation `VARIANT`: 24 bytes on 64-bit targets, 16 where pointers are
-/// 32-bit (`crate::abi`).
+/// The Automation `VARIANT` layout for the VBA host. WASM uses 24-byte Win64 cells
+/// with zero-extended pointers (`crate::abi`).
 ///
 /// The fields are private so safe downstream code must use fully initialized
 /// constructors. This changes only Rust source access: `repr(C)`, size,
@@ -446,10 +459,9 @@ impl VariantCore {
             | VarType::Int
             | VarType::UnsignedInt => 4,
             VarType::String | VarType::Object | VarType::ArrayVariant | VarType::ByRef => {
-                core::mem::size_of::<*const ()>()
+                crate::abi::POINTER_SLOT_SIZE
             }
-            // `BRECORD`: `pvRecord` here and `pRecInfo` after it (in the tail on 64-bit targets,
-            // in these eight bytes where pointers are 32-bit).
+            // `BRECORD`: `pvRecord` here and `pRecInfo` after it. Each uses one VBA pointer slot.
             VarType::Record => 8,
             VarType::LongLong
             | VarType::UnsignedLongLong

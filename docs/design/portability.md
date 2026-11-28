@@ -240,7 +240,7 @@ These are wrong whatever the mode:
 - **Path map:** `C:` is a per-project root for the Windows dialect, with no other drives mapped. In the browser the root is the project's virtual file system.
 - **Case collisions:** an error.
 - **Code page and locale:** the reference machine's settings (code page 1252, en-ZA regional settings, until the locale work, dc-7ofm, says otherwise).
-- **Pointer width:** in wasm32, VBA keeps 64-bit LongPtr semantics as on Windows Excel x64, so code that does pointer arithmetic sees the sizes it was written for.
+- **Pointer layout on wasm32** follows Windows Excel x64 for LongPtr, 24-byte Variant cells, and 8-byte pointer slots in user-defined types and typed arrays. WebAssembly addresses occupy the low 32 bits of a pointer slot.
 
 The work items are beads under the epic dc-8svfs:
 - report: .1

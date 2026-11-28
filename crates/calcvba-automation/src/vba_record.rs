@@ -759,7 +759,7 @@ impl VbaRecordFieldKind {
     /// as `n` (Excel x64: `{Long; Variant; Integer}` is 30, `{Byte; Object; Byte}` 10,
     /// `{Byte; String * 3; Byte; Long}` 9).
     pub fn vba_len(&self) -> usize {
-        let pointer = core::mem::size_of::<*const ()>();
+        let pointer = crate::abi::POINTER_SLOT_SIZE;
         match self {
             Self::Variant => core::mem::size_of::<VariantCore>(),
             Self::String | Self::Object | Self::DynamicArray { .. } => pointer,
@@ -804,10 +804,8 @@ impl VbaRecordFieldKind {
     }
 
     pub fn storage_shape(&self) -> Result<(usize, usize), String> {
-        let pointer_shape = (
-            core::mem::size_of::<*mut core::ffi::c_void>(),
-            core::mem::align_of::<*mut core::ffi::c_void>(),
-        );
+        let pointer = crate::abi::POINTER_SLOT_SIZE;
+        let pointer_shape = (pointer, pointer);
         let shape = match self {
             Self::Variant => (
                 core::mem::size_of::<VariantCore>(),
@@ -2988,10 +2986,7 @@ mod tests {
         .expect("layout");
 
         assert_eq!(layout.fields()[0].offset, 0);
-        assert_eq!(
-            layout.fields()[1].offset,
-            core::mem::align_of::<*mut core::ffi::c_void>()
-        );
+        assert_eq!(layout.fields()[1].offset, crate::abi::POINTER_SLOT_SIZE);
         assert_eq!(
             layout.fields()[2].offset % core::mem::align_of::<crate::VariantCore>(),
             0

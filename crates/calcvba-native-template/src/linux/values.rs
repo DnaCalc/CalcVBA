@@ -1,6 +1,7 @@
 //! Portable Automation cells used at the Linux native boundary.
-use calcvba_automation::variant::VariantCore;
+use calcvba_automation::{oleaut, variant::VariantCore};
 use calcvba_runtime::{ObjectRef, Variant, bstr::BStr, object_ref::RawRuntimeIUnknown};
+use std::ffi::c_void;
 
 pub(super) fn boundary(work: impl FnOnce() -> Result<(), i32>) -> i32 {
     let saved = super::thread::last_error();
@@ -133,6 +134,136 @@ pub unsafe extern "C" fn cvb_value_clear(cell: *mut u8, kind: u32) -> i32 {
             }
         }
         Ok(())
+    })
+}
+
+/// # Safety
+/// The caller owns the initialized record described by the retained schema.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_record_clear(cell: *mut u8, schema: *const u32) -> i32 {
+    // SAFETY: forwards the compiler-generated record storage contract.
+    boundary(|| unsafe {
+        super::execution::automation_status(calcvba_runtime::automation_record::clear_record(
+            cell, schema,
+        ))
+    })
+}
+
+/// # Safety
+/// Both records are initialized and match the retained schema.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_record_copy(dst: *mut u8, src: *const u8, schema: *const u32) -> i32 {
+    // SAFETY: forwards the compiler-generated record storage contract.
+    boundary(|| unsafe {
+        super::execution::automation_status(calcvba_runtime::automation_record::copy_record(
+            dst, src, schema,
+        ))
+    })
+}
+
+unsafe fn indexed_array_element(
+    array: *const *mut c_void,
+    indices: *const i32,
+    rank: u32,
+    kind: u32,
+) -> Result<*mut u8, i32> {
+    use super::execution::automation_status;
+    // SAFETY: the compiler supplies a retained SAFEARRAY* cell and rank indices.
+    unsafe {
+        let array = array.read();
+        if array.is_null() || oleaut::safe_array_get_dim(array) != rank {
+            return Err(9);
+        }
+        let mut element_kind = 0;
+        automation_status(oleaut::safe_array_get_vartype(array, &mut element_kind))?;
+        if u32::from(element_kind) != kind {
+            return Err(13);
+        }
+        let mut element = std::ptr::null_mut();
+        automation_status(oleaut::safe_array_ptr_of_index(
+            array,
+            indices,
+            &mut element,
+        ))?;
+        Ok(element.cast())
+    }
+}
+
+/// # Safety
+/// Array and indices describe a retained element. The destination is an initialized cell.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_array_get(
+    array: *const *mut c_void,
+    indices: *const i32,
+    rank: u32,
+    kind: u32,
+    out: *mut u8,
+    to: u32,
+) -> i32 {
+    // SAFETY: the generated caller retains both the array and the destination.
+    boundary(|| unsafe {
+        let element = indexed_array_element(array, indices, rank, kind)?;
+        copy(out, element, to, kind)
+    })
+}
+
+/// # Safety
+/// Array and indices describe a retained, writable element. The source is an initialized cell.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_array_set(
+    array: *const *mut c_void,
+    indices: *const i32,
+    rank: u32,
+    kind: u32,
+    value: *const u8,
+    from: u32,
+) -> i32 {
+    // SAFETY: copy clones any owner before replacing the element.
+    boundary(|| unsafe {
+        let element = indexed_array_element(array, indices, rank, kind)?;
+        copy(element, value, kind, from)
+    })
+}
+
+/// # Safety
+/// The array and indices describe a retained element. The source is initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_paramarray_set(
+    _context: *mut calcvba_rt_abi::native_export::Context,
+    array: *const *mut c_void,
+    indices: *const i32,
+    rank: u32,
+    kind: u32,
+    value: *const u8,
+    from: u32,
+) -> i32 {
+    // The Linux template has no ParamArray alias constructor. Array stores use
+    // the ordinary element path with the same generated cells.
+    // SAFETY: forwards the retained cells and indices to the array helper.
+    unsafe { cvb_array_set(array, indices, rank, kind, value, from) }
+}
+
+/// # Safety
+/// Array is a live SAFEARRAY* cell and out is a writable Long cell.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_array_bound(
+    array: *const *mut c_void,
+    dimension: u32,
+    upper: u32,
+    out: *mut i32,
+) -> i32 {
+    // SAFETY: the generated caller retains the descriptor and result cells.
+    boundary(|| unsafe {
+        let array = array.read();
+        if array.is_null() {
+            return Err(9);
+        }
+        let status = if upper != 0 {
+            oleaut::safe_array_get_ubound(array, dimension, out)
+        } else {
+            oleaut::safe_array_get_lbound(array, dimension, out)
+        };
+        super::execution::automation_status(status)
     })
 }
 

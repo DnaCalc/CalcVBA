@@ -355,14 +355,18 @@ fn prepare(
         .chain(declared_slots)
         .collect();
     let (call, result) = if let Some(layout) = &descriptor.return_record_layout {
-        let bytes = layout
-            .declare_shape()
-            .map_err(|message| fault(host, message))?
-            .0;
-        (
-            PreparedNativeCall::aggregate_return_with_params(address, &slots, bytes),
-            ResultShape::Record(layout.clone()),
-        )
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let call = PreparedNativeCall::system_v_record_return(address, &slots, layout)
+            .map_err(|message| fault(host, message))?;
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let call = {
+            let bytes = layout
+                .declare_shape()
+                .map_err(|message| fault(host, message))?
+                .0;
+            PreparedNativeCall::aggregate_return_with_params(address, &slots, bytes)
+        };
+        (call, ResultShape::Record(layout.clone()))
     } else if descriptor.return_type.as_deref() == Some("Variant") {
         (
             PreparedNativeCall::aggregate_return_with_params(

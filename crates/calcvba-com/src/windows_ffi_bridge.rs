@@ -70,6 +70,43 @@ fn param_ffi_type(param: FfiParamType) -> LibffiType {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn declare_record_type(layout: &calcvba_runtime::VbaRecordLayout) -> Result<LibffiType, String> {
+    use calcvba_runtime::VbaRecordFieldKind as F;
+
+    fn field_type(kind: &F) -> Result<LibffiType, String> {
+        Ok(match kind {
+            F::Integer | F::Boolean => LibffiType::i16(),
+            F::Long => LibffiType::i32(),
+            F::LongLong | F::Currency => LibffiType::i64(),
+            F::Byte => LibffiType::u8(),
+            F::Single => LibffiType::f32(),
+            F::Double | F::Date => LibffiType::f64(),
+            F::String | F::Object | F::DynamicArray { .. } => LibffiType::pointer(),
+            F::Variant => param_ffi_type(FfiParamType::Variant),
+            F::FixedString { len } => LibffiType::structure((0..*len).map(|_| LibffiType::u8())),
+            F::Record(layout) => declare_record_type(layout)?,
+            F::FixedArray { .. } => {
+                let (element, count, _) = kind
+                    .fixed_array_layout()?
+                    .ok_or("missing fixed array extent")?;
+                let item = field_type(element)?;
+                LibffiType::structure((0..count).map(|_| item.clone()))
+            }
+        })
+    }
+    let mut fields = Vec::with_capacity(layout.fields().len());
+    for field in layout.fields() {
+        if field.kind().declare_storage_shape()?.0 != 0 {
+            fields.push(field_type(field.kind())?);
+        }
+    }
+    if fields.is_empty() {
+        return Err("native Declare cannot return an empty record".into());
+    }
+    Ok(LibffiType::structure(fields))
+}
+
 #[derive(Debug, Clone, Copy)]
 enum PreparedArg {
     Long(i32),
@@ -901,6 +938,21 @@ impl PreparedNativeCall {
             arguments: arguments.len(),
         }
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn system_v_record_return(
+        address: usize,
+        arguments: &[FfiParamType],
+        layout: &calcvba_runtime::VbaRecordLayout,
+    ) -> Result<Self, String> {
+        // The struct's actual field types drive the INTEGER/SSE classification.
+        let result = declare_record_type(layout)?;
+        Ok(Self {
+            cif: declare_cif(arguments.iter().copied().map(param_ffi_type), result),
+            address,
+            arguments: arguments.len(),
+        })
+    }
+
     pub fn aggregate_from_args(address: usize, arguments: &[FfiArg], bytes: usize) -> Self {
         Self {
             cif: declare_cif(

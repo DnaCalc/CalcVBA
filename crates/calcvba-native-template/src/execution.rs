@@ -467,3 +467,19 @@ pub(super) unsafe fn typed_fault(
         finish(context, calcvba_rt_abi::ST_FAULT)
     }
 }
+
+pub(super) fn automation_status(hr: i32) -> Result<(), i32> {
+    if hr >= 0 {
+        return Ok(());
+    }
+    Err(match hr as u32 {
+        0x80020005 => 13,
+        0x8002000a => 6,
+        0x8002000b => 9,
+        0x8002000d => 10,
+        0x80020012 => 11,
+        0x8007000e => 7,
+        0x80070057 => 5,
+        _ => hr,
+    })
+}

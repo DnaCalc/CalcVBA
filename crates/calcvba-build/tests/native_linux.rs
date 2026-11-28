@@ -326,3 +326,357 @@ fn linux_ansi_inputs_use_the_project_codepage() {
         }
     }
 }
+
+#[test]
+fn linux_native_executable_calls_system_v_declarations() {
+    let directory = Directory::new("declarations");
+    let options = directory.project(
+        "Exe",
+        "",
+        r#"Private Declare PtrSafe Function Fraction Lib "libm.so.6" Alias "modf" (ByVal n As Double, ByRef whole As Double) As Double
+Private Declare PtrSafe Function CloseDescriptor Lib "libc.so.6" Alias "close" (ByVal n As Long) As Long
+Private Declare PtrSafe Function MissingLibrary Lib "libcalcvba-vc2-absent.so" () As Long
+Private Declare PtrSafe Function MissingSymbol Lib "libc.so.6" Alias "calcvba_vc2_absent" () As Long
+Private Function Split(ByVal inputValue As Double, ByRef whole As Double) As Double
+    Split = Fraction(inputValue, whole)
+End Function
+Public Sub Main()
+    Dim whole As Double, part As Double, code As Long
+    part = Split(3.25, whole)
+    Debug.Print CStr(part) & "|" & CStr(whole)
+    part = Split(7.5, whole)
+    Debug.Print CStr(part) & "|" & CStr(whole)
+    code = CloseDescriptor(-1)
+    Debug.Print CStr(code) & "|" & CStr(Err.LastDllError)
+    On Error Resume Next
+    code = MissingLibrary()
+    Debug.Print Err.Number
+    code = MissingSymbol()
+    Debug.Print Err.Number
+End Sub
+"#,
+    );
+    let output = build_native_executable(&options).unwrap();
+    let result = Command::new(output.exe_path).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["0.25|3", "0.5|7", "-1|9", "53", "453"]
+    );
+}
+
+#[test]
+fn linux_system_v_variant_by_value_matches_c_abi() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[repr(C)]
+    struct CVariant {
+        kind: u16,
+        reserved: [u16; 3],
+        data: [u64; 2],
+    }
+    let directory = Directory::new("variant-by-value");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        "<NativeExport Include=\"AddValue\"><Module>Code</Module><Procedure>AddValue</Procedure></NativeExport>",
+        r#"Public Function AddValue(ByVal inputValue As Variant, ByVal scale As Double, ByVal offset As Long) As Variant
+    AddValue = CDbl(inputValue) * scale + CDbl(offset)
+End Function
+"#,
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let address = get_proc_address(library.handle(), "AddValue").unwrap();
+    // SAFETY: the export descriptor uses the platform C ABI for its exact declared types.
+    let call = unsafe {
+        std::mem::transmute::<usize, extern "C" fn(CVariant, f64, i32) -> CVariant>(address)
+    };
+    let input = CVariant {
+        kind: 5,
+        reserved: [0; 3],
+        data: [1.25f64.to_bits(), 0],
+    };
+    assert_eq!(
+        call(input, 8.0, 7),
+        CVariant {
+            kind: 5,
+            reserved: [0; 3],
+            data: [17.0f64.to_bits(), 0]
+        }
+    );
+    assert_eq!(
+        std::thread::spawn(move || call(input, 8.0, 7))
+            .join()
+            .unwrap(),
+        CVariant {
+            kind: 0,
+            reserved: [0; 3],
+            data: [0; 2]
+        }
+    );
+    declare_parity(
+        &output.dll_path,
+        r#"Private Declare PtrSafe Function NativeAdd Lib "__DLL__" Alias "AddValue" (ByVal inputValue As Variant, ByVal scale As Double, ByVal offset As Long) As Variant
+Public result As String
+Public Sub Main()
+    Dim v As Variant
+    v = NativeAdd(1.25, 8, 7)
+    result = TypeName(v) & "|" & CStr(v)
+End Sub
+"#,
+        "Double|17",
+    );
+}
+
+#[test]
+fn linux_hresult_record_export_copies_owned_fields() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+    use std::ptr;
+
+    #[repr(C)]
+    struct Row {
+        number: i32,
+        text: *mut u16,
+    }
+    let directory = Directory::new("record-out");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        r#"<NativeExport Include="Adjust"><Module>Code</Module><Procedure>Adjust</Procedure><ErrorPolicy>HResult</ErrorPolicy></NativeExport><NativeExport Include="Label"><Module>Code</Module><Procedure>Label</Procedure></NativeExport>"#,
+        r#"Public Type DataRow
+    number As Long
+    text As String
+End Type
+Public Function Adjust(ByRef row As DataRow) As DataRow
+    Dim copy As DataRow
+    copy = row
+    copy.number = copy.number + 7
+    copy.text = copy.text & "!"
+    Adjust = copy
+End Function
+Public Function Label() As String
+    Label = "alpha"
+End Function
+"#,
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let address = |name| get_proc_address(library.handle(), name).unwrap();
+    // SAFETY: the finalized exports use these C signatures, and the records
+    // have initialized scalar and BSTR fields at the expected ABI offsets.
+    unsafe {
+        let adjust = std::mem::transmute::<usize, extern "C" fn(&mut Row, &mut Row) -> i32>(
+            address("Adjust"),
+        );
+        let label = std::mem::transmute::<usize, extern "C" fn() -> *mut u16>(address("Label"));
+        let free =
+            std::mem::transmute::<usize, extern "C" fn(*mut u16)>(address("CalcVbaFreeBstr"));
+        let mut input = Row {
+            number: 10,
+            text: label(),
+        };
+        let mut result = Row {
+            number: 0,
+            text: ptr::null_mut(),
+        };
+        assert_eq!(adjust(&mut input, &mut result), 0);
+        assert_eq!((input.number, result.number), (10, 17));
+        assert!(!input.text.is_null() && !result.text.is_null());
+        assert_ne!(input.text, result.text);
+        assert_eq!(
+            String::from_utf16_lossy(std::slice::from_raw_parts(input.text, 5)),
+            "alpha"
+        );
+        assert_eq!(
+            String::from_utf16_lossy(std::slice::from_raw_parts(result.text, 6)),
+            "alpha!"
+        );
+        free(input.text);
+        free(result.text);
+    }
+}
+
+#[test]
+fn linux_record_results_follow_system_v_register_and_memory_classes() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+
+    #[repr(C)]
+    #[derive(Debug, PartialEq)]
+    struct Mixed {
+        count: i32,
+        amount: f64,
+    }
+    #[repr(C)]
+    #[derive(Debug, PartialEq)]
+    struct Pair {
+        first: i64,
+        second: i64,
+    }
+    #[repr(C)]
+    #[derive(Debug, PartialEq)]
+    struct Wide {
+        first: i64,
+        second: i64,
+        third: i64,
+    }
+    let directory = Directory::new("record-by-value");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        r#"<NativeExport Include="MakeMixed"><Module>Code</Module><Procedure>MakeMixed</Procedure></NativeExport><NativeExport Include="MakePair"><Module>Code</Module><Procedure>MakePair</Procedure></NativeExport><NativeExport Include="MakeWide"><Module>Code</Module><Procedure>MakeWide</Procedure></NativeExport>"#,
+        r#"Public Type MixedResult
+    count As Long
+    amount As Double
+End Type
+Public Type PairResult
+    first As LongLong
+    second As LongLong
+End Type
+Public Type WideResult
+    first As LongLong
+    second As LongLong
+    third As LongLong
+End Type
+Public Function MakeMixed(ByVal amount As Double) As MixedResult
+    Dim value As MixedResult
+    value.count = 7
+    value.amount = amount
+    MakeMixed = value
+End Function
+Public Function MakePair(ByVal second As LongLong) As PairResult
+    Dim value As PairResult
+    value.first = -9
+    value.second = second
+    MakePair = value
+End Function
+Public Function MakeWide(ByVal third As LongLong) As WideResult
+    Dim value As WideResult
+    value.first = 3
+    value.second = -4
+    value.third = third
+    MakeWide = value
+End Function
+"#,
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let address = |name| get_proc_address(library.handle(), name).unwrap();
+    // SAFETY: these C structs match the exported VBA layouts and calling convention.
+    let (mixed, pair, wide) = unsafe {
+        (
+            std::mem::transmute::<usize, extern "C" fn(f64) -> Mixed>(address("MakeMixed")),
+            std::mem::transmute::<usize, extern "C" fn(i64) -> Pair>(address("MakePair")),
+            std::mem::transmute::<usize, extern "C" fn(i64) -> Wide>(address("MakeWide")),
+        )
+    };
+    assert_eq!(
+        mixed(1.25),
+        Mixed {
+            count: 7,
+            amount: 1.25
+        }
+    );
+    assert_eq!(
+        pair(2147483648),
+        Pair {
+            first: -9,
+            second: 2147483648
+        }
+    );
+    assert_eq!(
+        wide(2147483648),
+        Wide {
+            first: 3,
+            second: -4,
+            third: 2147483648
+        }
+    );
+    assert_eq!(
+        std::thread::spawn(move || wide(2147483648)).join().unwrap(),
+        Wide {
+            first: 0,
+            second: 0,
+            third: 0
+        }
+    );
+    declare_parity(
+        &output.dll_path,
+        r#"Public Type MixedResult
+    count As Long
+    amount As Double
+End Type
+Private Declare PtrSafe Function MakeMixed Lib "__DLL__" (ByVal amount As Double) As MixedResult
+Public observation As String
+Public Sub Main()
+    Dim value As MixedResult
+    value = MakeMixed(1.25)
+    observation = CStr(value.count) & "|" & CStr(value.amount)
+End Sub
+"#,
+        "7|1.25",
+    );
+}
+
+#[test]
+fn linux_native_byref_safearray_retains_rank_and_element_storage() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+    use calcvba_runtime::{
+        Variant,
+        safe_array::{SafeArray, SafeArrayBound},
+    };
+    use std::ffi::c_void;
+
+    let directory = Directory::new("ranked-array");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        r#"<NativeExport Include="AddItem"><Module>Code</Module><Procedure>AddItem</Procedure></NativeExport>"#,
+        r#"Public Function AddItem(ByRef items() As Long) As Long
+    Dim first As Long, second As Long
+    first = LBound(items, 1)
+    second = LBound(items, 2)
+    items(first, second) = items(first, second) + 7
+    AddItem = UBound(items, 1) * 10 + UBound(items, 2)
+End Function
+"#,
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let address = get_proc_address(library.handle(), "AddItem").unwrap();
+    // SAFETY: the exported function takes an initialized SAFEARRAY* cell for Long().
+    let call =
+        unsafe { std::mem::transmute::<usize, extern "C" fn(&mut *mut c_void) -> i32>(address) };
+    let array = SafeArray::from_typed_variants_nd(
+        vec![
+            SafeArrayBound {
+                lower: -2,
+                count: 2,
+            },
+            SafeArrayBound { lower: 4, count: 3 },
+        ],
+        3,
+        (10..16).map(Variant::from_i32).collect(),
+    )
+    .unwrap();
+    let original = array.raw_safearray_ptr();
+    let mut argument = original;
+    assert_eq!(call(&mut argument), -4);
+    assert_eq!(argument, original);
+    assert_eq!(array.i32_element(0).unwrap(), Some(17));
+    assert_eq!(array.i32_element(1).unwrap(), Some(11));
+    declare_parity(
+        &output.dll_path,
+        r#"Private Declare PtrSafe Function AddItem Lib "__DLL__" (ByRef items() As Long) As Long
+Public observation As String
+Public Sub Main()
+    Dim items() As Long, bounds As Long
+    ReDim items(-2 To -1, 4 To 6)
+    items(-2, 4) = 10
+    bounds = AddItem(items)
+    observation = CStr(bounds) & "|" & CStr(items(-2, 4))
+End Sub
+"#,
+        "-4|17",
+    );
+}

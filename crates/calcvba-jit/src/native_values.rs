@@ -2286,6 +2286,7 @@ pub(super) fn validate_declare(
     layout: &ScalarLayout,
     id: u32,
     args: &[OxCallArg],
+    system_v: bool,
 ) -> Result<(), String> {
     use calcvba_bundle::DeclareParamType as D;
     let descriptor = program
@@ -2295,6 +2296,16 @@ pub(super) fn validate_declare(
         .ok_or("absent native Declare descriptor")?;
     if descriptor.ordinal_alias || args.len() != descriptor.param_count || args.len() > 32 {
         return Err("native Declare ordinal or argument shape is not yet admitted".into());
+    }
+    let system_v_scalar = |kind| matches!(kind, 2..=7 | 11 | 17 | 20);
+    if system_v
+        && (descriptor.return_record_fields.is_some()
+            || descriptor
+                .return_type
+                .as_ref()
+                .is_some_and(|kind| !declare_kind(kind).is_some_and(system_v_scalar)))
+    {
+        return Err("System V native Declare requires a scalar or pointer return".into());
     }
     if descriptor.return_type.as_ref().is_some_and(|k| {
         matches!(k, D::Array) || matches!(k, D::Any) && descriptor.return_record_fields.is_none()
@@ -2315,6 +2326,11 @@ pub(super) fn validate_declare(
             descriptor.param_by_ref[i]
         };
         let expected = declare_kind(&descriptor.param_types[i]);
+        if system_v
+            && !system_v_scalar(expected.unwrap_or_else(|| kind_of_operand(layout, &source)))
+        {
+            return Err("System V native Declare requires scalar or pointer arguments".into());
+        }
         if by_ref && !alias {
             return Err(
                 "native Declare private/forced ByRef argument requires explicit pointer typing"

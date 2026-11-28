@@ -8,21 +8,7 @@ use windows_sys::Win32::{
     System::{Com::SAFEARRAY, Ole::*, Variant::*},
 };
 
-pub(super) fn status(hr: i32) -> Result<(), i32> {
-    if hr >= 0 {
-        return Ok(());
-    }
-    Err(match hr as u32 {
-        0x80020005 => 13,
-        0x8002000a => 6,
-        0x8002000b => 9,
-        0x8002000d => 10,
-        0x80020012 => 11,
-        0x8007000e => 7,
-        0x80070057 => 5,
-        _ => hr,
-    })
-}
+pub(super) use super::execution::automation_status as status;
 
 pub(super) fn boundary(work: impl FnOnce() -> Result<(), i32>) -> i32 {
     // SAFETY: GetLastError reads only the calling thread's Win32 state.

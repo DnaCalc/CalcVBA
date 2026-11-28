@@ -490,8 +490,15 @@ pub fn compile_native_scalars(
                         args,
                         ..
                     } => {
-                        values::validate_declare(program, &layout, *descriptor_id, args)
-                            .map_err(|e| problem(func, e))?;
+                        values::validate_declare(
+                            program,
+                            &layout,
+                            *descriptor_id,
+                            args,
+                            module.target_config().default_call_conv
+                                == cranelift_codegen::isa::CallConv::SystemV,
+                        )
+                        .map_err(|e| problem(func, e))?;
                     }
                     OxInst::RecordGet { record, index, .. } => {
                         let OxOperand::Use(place) = record else {
@@ -1761,9 +1768,97 @@ fn zero(b: &mut FunctionBuilder<'_>, ty: ScalarType) -> Value {
     }
 }
 
+fn system_v_record_registers(
+    layout: &calcvba_runtime::vba_record::VbaRecordLayout,
+) -> Vec<(ir::Type, i32)> {
+    use calcvba_runtime::vba_record::VbaRecordFieldKind as F;
+
+    fn classify(kind: &F, offset: usize, classes: &mut [Option<ir::Type>; 2]) -> Option<()> {
+        let (size, align) = kind.storage_shape().ok()?;
+        if !offset.is_multiple_of(align) {
+            return None;
+        }
+        if let F::Record(layout) = kind {
+            return layout
+                .fields()
+                .iter()
+                .try_for_each(|field| classify(field.kind(), offset + field.offset(), classes));
+        }
+        if let Some((element, count, stride)) = kind.fixed_array_layout().ok()? {
+            return (0..count)
+                .try_for_each(|index| classify(element, offset + index * stride, classes));
+        }
+        if size != 0 {
+            let class = if matches!(kind, F::Single | F::Double | F::Date) {
+                types::F64
+            } else {
+                types::I64
+            };
+            // INTEGER takes precedence when scalar fields share an eightbyte.
+            for slot in classes.get_mut(offset / 8..=(offset + size - 1) / 8)? {
+                if *slot != Some(types::I64) {
+                    *slot = Some(class);
+                }
+            }
+        }
+        Some(())
+    }
+
+    let mut classes = [None; 2];
+    if layout.size() > 16
+        || layout
+            .fields()
+            .iter()
+            .try_for_each(|field| classify(field.kind(), field.offset(), &mut classes))
+            .is_none()
+    {
+        return Vec::new();
+    }
+    classes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, ty)| ty.map(|ty| (ty, (index * 8) as i32)))
+        .collect()
+}
+
+fn store_aggregate_result(
+    b: &mut FunctionBuilder<'_>,
+    out: Value,
+    size: usize,
+    result: Option<(ir::StackSlot, Value)>,
+) {
+    let mut offset = 0;
+    while offset < size {
+        let ty = match size - offset {
+            8.. => types::I64,
+            4..=7 => types::I32,
+            2..=3 => types::I16,
+            _ => types::I8,
+        };
+        let empty = b.ins().iconst(ty, 0);
+        let value = if let Some((result, status)) = result {
+            let value = b.ins().stack_load(ty, result, offset as i32);
+            b.ins().select(status, empty, value)
+        } else {
+            empty
+        };
+        b.ins()
+            .store(ir::MemFlagsData::new(), value, out, offset as i32);
+        offset += ty.bytes() as usize;
+    }
+}
+
+fn zero_record_register(b: &mut FunctionBuilder<'_>, ty: ir::Type) -> Value {
+    if ty == types::F64 {
+        b.ins().f64const(0.0)
+    } else {
+        b.ins().iconst(ty, 0)
+    }
+}
+
 /// Each ABI wrapper calls its compiled procedure directly, after the owning
-/// thread check and the once-only initializer. Refused threads never touch VBA
-/// state, ByRef cells or result out pointers.
+/// thread check and the once-only initializer. Refused threads leave VBA state
+/// and ByRef cells untouched. System V implicit results contain an empty value.
 pub struct NativeWrapperOptions<'a> {
     pub hresult: bool,
     pub string_encoding: u32,
@@ -1790,22 +1885,18 @@ pub fn compile_native_wrapper(
     } = options;
     let aggregate = body.layout.has_result
         && matches!(body.layout.result, ScalarType::Variant | ScalarType::Record);
-    if module.target_config().default_call_conv == cranelift_codegen::isa::CallConv::SystemV
-        && (!hresult && aggregate
-            || body
-                .layout
-                .parameters
-                .iter()
-                .zip(&body.layout.by_ref_parameters)
-                .any(|(ty, by_ref)| *ty == ScalarType::Variant && !by_ref))
-    {
-        return Err(JitError::unsupported(
-            "native System V by-value aggregate boundary",
-        ));
-    }
-    let register_record = body.register_record_result();
-    let result_abi = register_record.unwrap_or_else(|| abi_type(body.layout.result));
-    let hidden = aggregate && register_record.is_none() && !hresult;
+    let system_v =
+        module.target_config().default_call_conv == cranelift_codegen::isa::CallConv::SystemV;
+    let record_registers = if system_v && body.layout.result == ScalarType::Record {
+        system_v_record_registers(&body.layout.record_slots[&body.layout.return_slot])
+    } else {
+        body.register_record_result()
+            .map(|ty| (ty, 0))
+            .into_iter()
+            .collect()
+    };
+    let result_abi = abi_type(body.layout.result);
+    let hidden = aggregate && record_registers.is_empty() && !hresult;
     let mut signature = module.make_signature();
     if hidden {
         signature.params.push(AbiParam::new(types::I64));
@@ -1816,11 +1907,16 @@ pub fn compile_native_wrapper(
         .iter()
         .zip(&body.layout.by_ref_parameters)
     {
-        signature.params.push(AbiParam::new(if *by_ref {
-            types::I64
+        let parameter = if system_v && !by_ref && *ty == ScalarType::Variant {
+            // The 24-byte Automation Variant is passed in memory on System V AMD64.
+            AbiParam::special(
+                types::I64,
+                ir::ArgumentPurpose::StructArgument(VARIANT_SIZE as u32),
+            )
         } else {
-            abi_type(*ty)
-        }));
+            AbiParam::new(if *by_ref { types::I64 } else { abi_type(*ty) })
+        };
+        signature.params.push(parameter);
     }
     if hresult && body.layout.has_result {
         signature.params.push(AbiParam::new(types::I64));
@@ -1829,6 +1925,10 @@ pub fn compile_native_wrapper(
         signature.returns.push(AbiParam::new(types::I32));
     } else if hidden {
         signature.returns.push(AbiParam::new(types::I64));
+    } else if !record_registers.is_empty() {
+        signature
+            .returns
+            .extend(record_registers.iter().map(|(ty, _)| AbiParam::new(*ty)));
     } else if body.layout.has_result {
         signature.returns.push(AbiParam::new(result_abi));
     }
@@ -1877,12 +1977,18 @@ pub fn compile_native_wrapper(
                 i64::from(calcvba_rt_abi::native_export::E_WRONG_THREAD),
             );
             b.ins().return_(&[error]);
+        } else if system_v && hidden {
+            let out = caller_out.expect("implicit System V result pointer");
+            store_aggregate_result(&mut b, out, body.result_size(), None);
+            b.ins().return_(&[out]);
+        } else if !record_registers.is_empty() {
+            let zeros: Vec<_> = record_registers
+                .iter()
+                .map(|(ty, _)| zero_record_register(&mut b, *ty))
+                .collect();
+            b.ins().return_(&zeros);
         } else if body.layout.has_result {
-            let value = if register_record.is_some() {
-                b.ins().iconst(result_abi, 0)
-            } else {
-                zero(&mut b, body.layout.result)
-            };
+            let value = zero(&mut b, body.layout.result);
             b.ins().return_(&[value]);
         } else {
             b.ins().return_(&[]);
@@ -2155,25 +2261,7 @@ pub fn compile_native_wrapper(
             b.ins().brif(out, store, &[], returned, &[]);
             b.switch_to_block(store);
             if aggregate {
-                let mut offset = 0;
-                while offset < body.result_size() {
-                    let remaining = body.result_size() - offset;
-                    let (ty, width) = if remaining >= 8 {
-                        (types::I64, 8)
-                    } else if remaining >= 4 {
-                        (types::I32, 4)
-                    } else if remaining >= 2 {
-                        (types::I16, 2)
-                    } else {
-                        (types::I8, 1)
-                    };
-                    let value = b.ins().stack_load(ty, output, offset as i32);
-                    let empty = b.ins().iconst(ty, 0);
-                    let value = b.ins().select(status, empty, value);
-                    b.ins()
-                        .store(ir::MemFlagsData::new(), value, out, offset as i32);
-                    offset += width;
-                }
+                store_aggregate_result(&mut b, out, body.result_size(), Some((output, status)));
             } else {
                 let value = b.ins().stack_load(abi_type(body.layout.result), output, 0);
                 let empty = zero(&mut b, body.layout.result);
@@ -2187,13 +2275,19 @@ pub fn compile_native_wrapper(
             b.ins().return_(&[error]);
         } else if hidden {
             b.ins().return_(&[caller_out.unwrap()]);
+        } else if !record_registers.is_empty() {
+            let results: Vec<_> = record_registers
+                .iter()
+                .map(|(ty, offset)| {
+                    let value = b.ins().stack_load(*ty, output, *offset);
+                    let empty = zero_record_register(&mut b, *ty);
+                    b.ins().select(status, empty, value)
+                })
+                .collect();
+            b.ins().return_(&results);
         } else if body.layout.has_result {
             let result = b.ins().stack_load(result_abi, output, 0);
-            let empty = if register_record.is_some() {
-                b.ins().iconst(result_abi, 0)
-            } else {
-                zero(&mut b, body.layout.result)
-            };
+            let empty = zero(&mut b, body.layout.result);
             let result = b.ins().select(status, empty, result);
             b.ins().return_(&[result]);
         } else {

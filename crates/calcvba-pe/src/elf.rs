@@ -20,6 +20,7 @@ pub const FREE_BSTR: &str = "CalcVbaFreeBstr";
 pub const HELPER_ABI: u64 = abi_hash(CONTRACT.as_bytes());
 // ELF templates produced before the ANSI string import helper.
 const LEGACY_HELPER_ABI: u64 = 0x9284eb403a199f65;
+const ANSI_HELPER_ABI: u64 = 0x3f9f7e0d379e5b48;
 const ENTRIES: &[u8; 16] = b"CVBEXE_ENTRY_V1!";
 type File<'a> = ElfFile64<'a, LittleEndian>;
 type Header = FileHeader64<LittleEndian>;
@@ -342,11 +343,13 @@ impl<'a> Template<'a> {
             .data()
             .map_err(error)?;
         let manifest = Manifest::decode(data)?;
-        if !matches!(manifest.abi, HELPER_ABI | LEGACY_HELPER_ABI)
-            || manifest
-                .helpers
-                .iter()
-                .any(|helper| !executable(&file, helper.rva.into()))
+        if !matches!(
+            manifest.abi,
+            HELPER_ABI | LEGACY_HELPER_ABI | ANSI_HELPER_ABI
+        ) || manifest
+            .helpers
+            .iter()
+            .any(|helper| !executable(&file, helper.rva.into()))
         {
             return Err(error("invalid helper ABI or address"));
         }

@@ -18,6 +18,9 @@ mod errors;
 mod execution;
 #[cfg(windows)]
 mod foreign;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[path = "linux/foreign.rs"]
+mod foreign;
 #[cfg(any(
     windows,
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")

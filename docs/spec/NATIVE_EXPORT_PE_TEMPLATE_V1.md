@@ -359,11 +359,17 @@ covers linked and generated frames. The templates link against glibc 2.39.
 
 The portable boundary covers numeric scalars, ByVal BSTR, terminated UTF-16
 and terminated ANSI inputs, and BSTR string results. ANSI input uses the
-project's Codepage, defaulting to Windows-1252. Free results and error strings by calling
-`void CalcVbaFreeBstr(uint16_t *)` from the same shared object. The initial ELF
-helper set refuses reachable native Declare operations and Windows early-bound
-COM calls. Implicit by-value aggregate export returns are refused. The build reports unavailable helpers for remaining owning
-operations, including SAFEARRAYs and UDTs.
+project's Codepage, defaulting to Windows-1252. Free results and error strings
+by calling `void CalcVbaFreeBstr(uint16_t *)` from the same shared object. ELF
+bodies can call native libraries by name with scalar and pointer `Declare`
+signatures. Each call site retains the library and the System V call interface
+until shutdown. By-value Variant arguments and results use the 24-byte System V
+memory convention. Records can be passed ByRef and returned by value or through
+an explicit HResult output pointer. By-value record results follow the System V
+AMD64 register and memory classification. ByRef typed SAFEARRAYs retain their
+rank, bounds and element storage across reads and writes. Windows early-bound
+COM calls and native ParamArray alias construction are refused. The builder
+reports unavailable helpers for remaining owning array operations.
 
 ## 10. Primary references and corrected historical claims
 

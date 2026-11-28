@@ -1,8 +1,9 @@
 // Run one source module with a parameterless Main on a dedicated Web Worker.
 // The worker mounts a fresh C: drive. Use absolute C: paths as keys in files,
 // with Uint8Array contents or null for empty directories. onFiles receives
-// the resulting tree in the same format.
-export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKey, files, onFiles, signal } = {}) {
+// the resulting tree in the same format. Supply additional modules as
+// { name, source, class } records, where class defaults to false.
+export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKey, files, onFiles, modules, signal } = {}) {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
             reject(signal.reason);
@@ -68,6 +69,6 @@ export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKe
                 finish(reject, error);
             }
         };
-        worker.postMessage({ source, dialogs, locale, timeZone, settingsKey, files: imported });
+        worker.postMessage({ source, dialogs, locale, timeZone, settingsKey, files: imported, modules });
     });
 }

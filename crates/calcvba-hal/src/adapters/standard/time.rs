@@ -1,11 +1,10 @@
 use crate::{error::HalResult, model::CapabilityId, traits::TimeLocaleHal};
-use calcvba_runtime::Variant;
 #[cfg(any(windows, unix))]
 use calcvba_runtime::ymd_to_serial;
+use calcvba_runtime::{Variant, date::DETERMINISTIC_DATE_SERIAL};
 
 use super::StandardHostServices;
 
-const DETERMINISTIC_DATE_SERIAL: f64 = 46_082.0;
 const DETERMINISTIC_SECONDS: f64 = 45_296.0;
 const VBA_EPOCH_OFFSET_DAYS: f64 = 25_569.0;
 

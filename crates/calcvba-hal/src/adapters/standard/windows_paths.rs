@@ -349,6 +349,9 @@ impl StandardHostServices {
 
     #[cfg(not(windows))]
     pub(super) fn windows_temp_dir(&self) -> Option<String> {
+        if self.files.is_virtual() {
+            return self.fallback_windows_dir(&[&["Temp"]]);
+        }
         let host_path = if cfg!(target_os = "wasi") {
             std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
         } else {

@@ -494,7 +494,7 @@ impl ProcessEnvHal for StandardHostServices {
 
     fn environ_variant(&self, key: Variant) -> HalResult<Variant> {
         let capability = CapabilityId::ProcessEnv;
-        if !self.supports(capability) {
+        if !self.supports(capability) && !self.files.is_virtual() {
             return Err(self.unsupported(capability, "environ"));
         }
         let virtual_table = deterministic_environment(self.profile);
@@ -510,7 +510,7 @@ impl ProcessEnvHal for StandardHostServices {
                 )
                 .with_host_error_code(5));
             }
-            if self.native_process_enabled() || self.wasi_native() {
+            if self.native_process_enabled() || self.wasi_native() || self.files.is_virtual() {
                 #[cfg(not(windows))]
                 if self.policy.windows_faithful || self.uses_windows_paths() {
                     let folded_name = fold_env_name(name);
@@ -554,7 +554,7 @@ impl ProcessEnvHal for StandardHostServices {
             )
             .with_host_error_code(5));
         }
-        if self.native_process_enabled() || self.wasi_native() {
+        if self.native_process_enabled() || self.wasi_native() || self.files.is_virtual() {
             #[cfg(not(windows))]
             let variables: Vec<_> = if self.policy.windows_faithful || self.uses_windows_paths() {
                 self.windows_environment()
@@ -801,7 +801,7 @@ impl StandardHostServices {
                 None => self.fallback_windows_dir(&[&["AppData", "Roaming"]]),
             });
         let hostname = env::var_os("HOSTNAME").or_else(|| {
-            if cfg!(target_os = "wasi") {
+            if cfg!(target_os = "wasi") || self.files.is_virtual() {
                 return None;
             }
             std::fs::read_to_string("/proc/sys/kernel/hostname")

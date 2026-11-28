@@ -4,7 +4,7 @@ use calcvba_hal::{
     callbacks::HostCallbacks,
     model::{HostPolicy, UiVirtualizationMode},
 };
-use calcvba_runtime::{print_display_text, regional};
+use calcvba_runtime::{date, print_display_text, regional};
 use std::sync::Arc;
 
 #[link(wasm_import_module = "calcvba_browser")]
@@ -25,6 +25,11 @@ unsafe extern "C" {
 fn emit(kind: u32, text: &str) {
     // SAFETY: the import copies the string synchronously from the live Wasm memory.
     unsafe { report(kind, text.as_ptr(), text.len()) }
+}
+
+fn browser_local_time_serial() -> f64 {
+    // SAFETY: the import takes no pointers and returns the browser's local clock in milliseconds.
+    25569.0 + unsafe { local_time_millis() } / 86_400_000.0
 }
 
 struct BrowserCallbacks;
@@ -59,8 +64,7 @@ impl HostCallbacks for BrowserCallbacks {
     }
 
     fn on_local_time_serial(&self) -> Option<f64> {
-        // SAFETY: the import takes no pointers and returns the browser's local clock in milliseconds.
-        Some(25569.0 + unsafe { local_time_millis() } / 86_400_000.0)
+        Some(browser_local_time_serial())
     }
 }
 
@@ -69,7 +73,7 @@ pub extern "C" fn calcvba_source_alloc(len: usize) -> *mut u8 {
     Box::into_raw(vec![0_u8; len].into_boxed_slice()).cast()
 }
 
-/// Consumes source, settings and virtual file buffers allocated by `calcvba_source_alloc`.
+/// Consumes source, settings, virtual file and module buffers allocated by `calcvba_source_alloc`.
 /// A null settings pointer disables settings. An empty settings buffer starts a new store.
 ///
 /// # Safety
@@ -85,6 +89,8 @@ pub unsafe extern "C" fn calcvba_run_source(
     settings_len: usize,
     files_ptr: *mut u8,
     files_len: usize,
+    modules_ptr: *mut u8,
+    modules_len: usize,
 ) {
     // SAFETY: the worker hands back each matching, initialized boxed slice exactly once.
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
@@ -101,7 +107,17 @@ pub unsafe extern "C" fn calcvba_run_source(
         // SAFETY: the optional slice follows the same allocation contract.
         unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(files_ptr, files_len)) }
     });
+    let modules = (!modules_ptr.is_null()).then(|| {
+        // SAFETY: the optional slice follows the same allocation contract.
+        unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(modules_ptr, modules_len)) }
+    });
     let result = (|| {
+        let modules: Vec<(String, String, bool)> = modules
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
         let source = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
         let settings = settings
             .as_deref()
@@ -128,7 +144,10 @@ pub unsafe extern "C" fn calcvba_run_source(
             settings: settings.is_some(),
             files: true,
         };
-        let result = regional::with_settings(regional, || execute(source, services, &host));
+        let result = date::with_date_clock(
+            || browser_local_time_serial().floor(),
+            || regional::with_settings(regional, || execute(source, modules, services, &host)),
+        );
         // A normal VBA error can follow a successful SaveSetting or DeleteSetting.
         if let Some(snapshot) = host
             .settings_snapshot()
@@ -150,18 +169,53 @@ pub unsafe extern "C" fn calcvba_run_source(
 
 fn execute(
     source: &str,
+    additional: Vec<(String, String, bool)>,
     services: portability::BrowserServices,
     host: &BrowserWorkerHost,
 ) -> Result<String, String> {
+    let entry_module = source
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(attribute, value)| {
+            let mut words = attribute.split_ascii_whitespace();
+            if !words.next()?.eq_ignore_ascii_case("Attribute")
+                || !words.next()?.eq_ignore_ascii_case("VB_Name")
+                || words.next().is_some()
+            {
+                return None;
+            }
+            value
+                .trim()
+                .strip_prefix('"')?
+                .split_once('"')
+                .map(|(name, _)| name)
+        })
+        .unwrap_or("Entry");
+    let mut modules = vec![sym::ModuleUnit {
+        module_name: entry_module.into(),
+        module_kind: sym::ModuleKind::Procedural,
+        attributes: sym::ModuleAttributes::named(entry_module),
+        source: source.into(),
+    }];
+    modules.extend(
+        additional
+            .into_iter()
+            .map(|(name, source, class)| sym::ModuleUnit {
+                attributes: sym::ModuleAttributes::named(&name),
+                module_name: name,
+                module_kind: if class {
+                    sym::ModuleKind::Class
+                } else {
+                    sym::ModuleKind::Procedural
+                },
+                source,
+            }),
+    );
     let manifest = sym::SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: sym::ProjectKind::Source,
-        modules: vec![sym::ModuleUnit {
-            module_name: "Entry".into(),
-            module_kind: sym::ModuleKind::Procedural,
-            attributes: sym::ModuleAttributes::named("Entry"),
-            source: source.into(),
-        }],
+        modules,
         references: Vec::new(),
         reference_projects: Vec::new(),
         conditional_constants: Default::default(),
@@ -184,7 +238,8 @@ fn execute(
     let entry = procedures
         .iter()
         .find(|proc| {
-            proc.name.eq_ignore_ascii_case("Main")
+            proc.module.eq_ignore_ascii_case(entry_module)
+                && proc.name.eq_ignore_ascii_case("Main")
                 && proc.visibility == Visibility::Public
                 && program.funcs[proc.index].param_count == 0
         })

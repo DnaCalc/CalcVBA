@@ -24,10 +24,25 @@ try {
     const calc = await runVba("Public Function Main() As Long\nMain = 6 * 7\nEnd Function");
     assert(calc === "42", `Arithmetic returned ${calc}`);
 
+    const linked = await runVba(`Attribute VB_Name = "Dashboard"
+        Public Function Main() As Long
+        Dim item As New Widget
+        Main = item.Answer()
+    End Function`, { modules: [{ name: "Widget", class: true, source: `
+        Public Function Answer() As Long
+            Answer = 17
+        End Function` }] });
+    assert(linked === "17", `Class module returned ${linked}`);
+
     const serial = await runVba("Public Function Main() As Double\nMain = CDbl(Date)\nEnd Function",
         { timeZone: "UTC" });
     assert(Number(serial) === Math.floor(Date.now() / 86400000) + 25569,
         `UTC clock returned ${serial}`);
+
+    const year = await runVba(`Public Function Main() As Boolean
+        Main = Year(DateValue("Dec 30")) = Year(Date) And Year(CDate("Dec 30")) = Year(Date)
+    End Function`, { timeZone: "UTC" });
+    assert(year === "True", `Yearless conversions returned ${year}`);
 
     const modal = `Public Function Main() As String
         Dim response As Long, value As String
@@ -64,6 +79,7 @@ try {
     let output;
     const answer = await runVba(`Public Function Main() As String
         Dim text As String
+        If Environ$("TEMP") <> "C:\\" Then Err.Raise 5
         ChDir "C:\\Input"
         Open "greeting.txt" For Input As #1
         Line Input #1, text

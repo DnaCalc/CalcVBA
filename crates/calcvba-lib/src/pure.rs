@@ -2089,13 +2089,10 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
     }
 }
 
-/// The current calendar year (UTC).
+/// The current year in the selected calendar.
 fn current_year(calendar: Calendar) -> i64 {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
     calendar
-        .parts(ymd_to_serial(1970, 1, 1) + seconds.div_euclid(86_400) as f64)
+        .parts(calcvba_runtime::date::current_date_serial())
         .0
 }
 

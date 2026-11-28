@@ -131,18 +131,45 @@ fn time_fraction(values: &[u32], pm: Option<bool>) -> Option<f64> {
     Some(f64::from(hour * 3600 + minute * 60 + second) / 86_400.0)
 }
 
-fn current_year() -> i32 {
-    let secs = std::time::SystemTime::now()
+pub const DETERMINISTIC_DATE_SERIAL: f64 = 46_082.0;
+
+thread_local! {
+    static DATE_CLOCK: std::cell::Cell<Option<fn() -> f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Use the owning host's local date for conversions that omit a year.
+pub fn with_date_clock<T>(clock: fn() -> f64, run: impl FnOnce() -> T) -> T {
+    struct RestoreClock(Option<fn() -> f64>);
+    impl Drop for RestoreClock {
+        fn drop(&mut self) {
+            DATE_CLOCK.set(self.0);
+        }
+    }
+    let _restore = RestoreClock(DATE_CLOCK.replace(Some(clock)));
+    run()
+}
+
+pub fn current_date_serial() -> f64 {
+    DATE_CLOCK
+        .get()
+        .map_or_else(default_date_serial, |clock| clock())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn default_date_serial() -> f64 {
+    DETERMINISTIC_DATE_SERIAL
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn default_date_serial() -> f64 {
+    let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let days = secs.div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let year = yoe + era * 400 + i64::from(mp >= 10);
-    year as i32
+        .map_or(0, |duration| duration.as_secs() as i64);
+    crate::ymd_to_serial(1970, 1, 1) + seconds.div_euclid(86_400) as f64
+}
+
+fn current_year() -> i32 {
+    crate::serial_to_ymd(current_date_serial()).0 as i32
 }
 
 /// A year token: two digits are windowed (00-29 -> 20xx, 30-99 -> 19xx); otherwise 100-9999.

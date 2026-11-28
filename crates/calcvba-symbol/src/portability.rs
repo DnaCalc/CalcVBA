@@ -223,7 +223,7 @@ fn host_support(row: &Feature, host: Host, browser: BrowserServices) -> Support 
                         | "InputB/$"
                         | "Width"
                 )))
-            || row.name == "Environ/$"
+            || (!browser.files && row.name == "Environ/$")
             || (!browser.settings
                 && matches!(
                     row.name,

@@ -105,8 +105,10 @@ self.onmessage = async ({ data }) => {
             const initialSettings = snapshot === undefined ? [0, 0] : allocate(snapshot);
             const initialFiles = allocate(JSON.stringify(Object.fromEntries(Object.entries(data.files ?? {})
                 .map(([path, bytes]) => [path, bytes === null ? null : Array.from(bytes)]))));
+            const modules = allocate(JSON.stringify((data.modules ?? [])
+                .map(({ name, source, class: isClass = false }) => [name, source, isClass])));
             wasm.calcvba_run_source(pointer, length, data.dialogs && self.crossOriginIsolated,
-                locale.toLowerCase() === "en-za", ...initialSettings, ...initialFiles);
+                locale.toLowerCase() === "en-za", ...initialSettings, ...initialFiles, ...modules);
             if (!message) throw new Error("CalcVBA did not report a result");
             return { message: { ...message, files }, settings };
         };

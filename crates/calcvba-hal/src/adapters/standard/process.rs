@@ -200,6 +200,9 @@ fn environment_value(value: &std::ffi::OsStr) -> Variant {
 
 impl ProcessEnvHal for StandardHostServices {
     fn command_variant(&self) -> HalResult<Variant> {
+        if self.runtime_class() == crate::model::HalRuntimeClass::WasmBrowserSandbox {
+            return Ok(Variant::from_string(BStr::empty()));
+        }
         let capability = CapabilityId::ProcessEnv;
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "command"));

@@ -11,8 +11,9 @@ cp target/wasm32-unknown-unknown/debug/calcvba_host.wasm examples/browser/
 Serve the directory over HTTPS or loopback HTTP. For modal dialogs, send
 `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` and supply an `onDialog` handler.
-Open `probe.html` to check arithmetic, the local clock, dialog replies and load
-refusals. The page can also run without cross-origin isolation.
+Open `probe.html` to check arithmetic, the local clock, dialog replies, file
+operations, settings, and call-time refusals. The page can also run without
+cross-origin isolation.
 
 ```js
 import { runVba } from "./runner.mjs";
@@ -26,10 +27,16 @@ const text = await runVba(source, {
 });
 ```
 
-The source contains a parameterless public `Main` procedure. The worker checks
-it in Windows-faithful mode and runs it on VM3. `runVba` resolves to the text
-of a function result or an empty string after a Sub. Pass an `AbortSignal` as
-`signal` to cancel the worker.
+The source contains a parameterless public `Main` procedure. Supply sibling
+modules with `modules`, an array of `{ name, source, class }` records. Omit
+`class` for standard modules. The worker checks the project in Windows-faithful
+mode and runs it on VM3. `runVba` resolves to the text of a function result or
+an empty string after a Sub. Pass an `AbortSignal` as `signal` to cancel the
+worker.
+
+Each run starts with a fresh virtual C drive. Pass `files` with absolute C drive
+paths as keys and `Uint8Array` contents or `null` for empty directories.
+`onFiles` receives the resulting files and directories in the same format.
 
 A dialog handler receives a `message` with prompt and VBA style, or an `input`
 with prompt and default value. Return the selected VBA button number for a

@@ -692,7 +692,7 @@ impl ComHal for StandardHostServices {
             return self.create_object_variant(Variant::from_string(class.to_string()));
         }
 
-        if !self.supports(capability) {
+        if !self.supports(capability) && !self.policy.windows_faithful {
             return Err(self.unsupported(capability, "get_object"));
         }
 

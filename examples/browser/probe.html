@@ -44,6 +44,22 @@ try {
     End Function`, { timeZone: "UTC" });
     assert(year === "True", `Yearless conversions returned ${year}`);
 
+    const command = await runVba(`Public Function Main() As String
+        Main = TypeName(Command) & "|" & CStr(Len(Command$))
+    End Function`);
+    assert(command === "String|0", `Command returned ${command}`);
+
+    const lookup = await runVba(`Public Function Main() As String
+        Dim value As Object
+        On Error Resume Next
+        Set value = GetObject(, "Scripting.Dictionary")
+        Main = CStr(Err.Number)
+        Err.Clear
+        Set value = GetObject("C:\\Absent\\placeholder.cvp")
+        Main = Main & "|" & CStr(Err.Number)
+    End Function`);
+    assert(lookup === "429|432", `GetObject returned ${lookup}`);
+
     const modal = `Public Function Main() As String
         Dim response As Long, value As String
         Debug.Print "before"

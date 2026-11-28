@@ -672,7 +672,7 @@ fn build_native_artifact(
 }
 
 fn write_native_image(path: &Path, bytes: &[u8], executable: bool) -> Result<(), BuildError> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     if LINUX_ELF {
         use std::{
             io::{self, Write},
@@ -705,14 +705,24 @@ fn write_native_image(path: &Path, bytes: &[u8], executable: bool) -> Result<(),
                 file.write_all(bytes)?;
                 let current = file.metadata()?.permissions().mode();
                 let mut mode = old_mode.unwrap_or(current);
-                if executable {
+                let reader = if executable {
                     mode |= (mode & 0o444) >> 2;
-                }
-                if mode != current {
+                    // Open an independent reader before applying the final access bits.
+                    if current & 0o400 == 0 {
+                        file.set_permissions(fs::Permissions::from_mode(current | 0o400))?;
+                    }
+                    Some(fs::File::open(&temporary)?)
+                } else {
+                    None
+                };
+                if mode != current || (executable && current & 0o400 == 0) {
                     file.set_permissions(fs::Permissions::from_mode(mode))?;
                 }
                 file.sync_all()?;
                 drop(file);
+                if let Some(reader) = reader {
+                    wait_for_executable_writers(&reader)?;
+                }
                 fs::rename(&temporary, path)
             })();
             if publish.is_err() {
@@ -725,9 +735,49 @@ fn write_native_image(path: &Path, bytes: &[u8], executable: bool) -> Result<(),
             source,
         });
     }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let _ = executable;
     write_bytes(path, bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_executable_writers(reader: &fs::File) -> std::io::Result<()> {
+    use std::{
+        io,
+        os::fd::AsRawFd,
+        time::{Duration, Instant},
+    };
+
+    let set_lease = |kind: libc::c_int| {
+        // SAFETY: reader keeps the staging file descriptor open throughout fcntl.
+        if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETLEASE, kind) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        // execve rejects an inode while any writable descriptor is alive. A concurrently
+        // forked child may hold a copy until exec closes it. A read lease checks that count.
+        let error = match set_lease(libc::F_RDLCK) {
+            Ok(()) => return set_lease(libc::F_UNLCK),
+            Err(error) => error,
+        };
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EAGAIN) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(libc::EAGAIN) => return Err(io::Error::from_raw_os_error(libc::ETXTBSY)),
+            Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM | libc::EACCES) => {
+                // Some filesystems and kernels have no leases. Publish after closing our
+                // own descriptor, as for the shared-library artifact.
+                return Ok(());
+            }
+            _ => return Err(error),
+        }
+    }
 }
 
 /// The compiled-in template is also available to packaging tools.

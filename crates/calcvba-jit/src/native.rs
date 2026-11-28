@@ -1767,6 +1767,7 @@ fn zero(b: &mut FunctionBuilder<'_>, ty: ScalarType) -> Value {
 pub struct NativeWrapperOptions<'a> {
     pub hresult: bool,
     pub string_encoding: u32,
+    pub ansi_codepage: Option<u16>,
     pub source: &'a str,
     /// The first ABI parameter is an Automation wrapper whose second word
     /// retains the native project instance. Only ComExe emits this wrapper.
@@ -1783,36 +1784,24 @@ pub fn compile_native_wrapper(
     let NativeWrapperOptions {
         hresult,
         string_encoding,
+        ansi_codepage,
         source,
         com_receiver,
     } = options;
     let aggregate = body.layout.has_result
         && matches!(body.layout.result, ScalarType::Variant | ScalarType::Record);
-    if module.target_config().default_call_conv == cranelift_codegen::isa::CallConv::SystemV {
-        if !hresult && aggregate
+    if module.target_config().default_call_conv == cranelift_codegen::isa::CallConv::SystemV
+        && (!hresult && aggregate
             || body
                 .layout
                 .parameters
                 .iter()
                 .zip(&body.layout.by_ref_parameters)
-                .any(|(ty, by_ref)| *ty == ScalarType::Variant && !by_ref)
-        {
-            return Err(JitError::unsupported(
-                "native System V by-value aggregate boundary",
-            ));
-        }
-        if string_encoding == 2
-            && body
-                .layout
-                .parameters
-                .iter()
-                .zip(&body.layout.by_ref_parameters)
-                .any(|(ty, by_ref)| *ty == ScalarType::String && !by_ref)
-        {
-            return Err(JitError::unsupported(
-                "native System V exports require BSTR or UTF-16 strings",
-            ));
-        }
+                .any(|(ty, by_ref)| *ty == ScalarType::Variant && !by_ref))
+    {
+        return Err(JitError::unsupported(
+            "native System V by-value aggregate boundary",
+        ));
     }
     let register_record = body.register_record_result();
     let result_abi = register_record.unwrap_or_else(|| abi_type(body.layout.result));
@@ -2084,9 +2073,15 @@ pub fn compile_native_wrapper(
         {
             let value = if !by_ref && *ty == ScalarType::String && string_encoding != 0 {
                 let out = b.ins().stack_addr(types::I64, imports, (i * 8) as i32);
-                let encoding = b.ins().iconst(types::I32, i64::from(string_encoding));
-                let helper =
-                    module.declare_func_in_func(runtime.values["cvb_string_import"], b.func);
+                let (helper, encoding) = if string_encoding == 2
+                    && let Some(codepage) = ansi_codepage
+                {
+                    ("cvb_string_import_ansi", u32::from(codepage))
+                } else {
+                    ("cvb_string_import", string_encoding)
+                };
+                let encoding = b.ins().iconst(types::I32, i64::from(encoding));
+                let helper = module.declare_func_in_func(runtime.values[helper], b.func);
                 let call = b.ins().call(helper, &[*value, encoding, out]);
                 let status = b.inst_results(call)[0];
                 let next = b.create_block();

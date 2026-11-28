@@ -20,6 +20,7 @@ calcvba-bundle.workspace = true
 cranelift-codegen.workspace = true
 cranelift-module.workspace = true
 calcvba-project.workspace = true
+calcvba-runtime.workspace = true
 calcvba-symbol.workspace = true
 serde.workspace = true
 serde_json.workspace = true

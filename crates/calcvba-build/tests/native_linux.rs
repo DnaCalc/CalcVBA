@@ -290,3 +290,39 @@ fn linux_utf16_and_hresult_descriptor_controls_the_c_abi() {
         assert_eq!(stop(), 0);
     }
 }
+
+#[test]
+fn linux_ansi_inputs_use_the_project_codepage() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+
+    let bytes = [0x82, 0xa0, 0];
+    for (codepage, expected_len) in [(1252, 2), (932, 1)] {
+        let directory = Directory::new(&format!("ansi-{codepage}"));
+        let options = directory.project(
+            "NativeLibrary",
+            r#"<NativeExport Include="ReadLength"><Module>Code</Module><Procedure>ReadLength</Procedure><StringEncoding>Ansi</StringEncoding></NativeExport>"#,
+            "Public Function ReadLength(ByVal text As String) As Long\nReadLength = Len(text)\nEnd Function\n",
+        );
+        let manifest = std::fs::read_to_string(&options.project_path).unwrap();
+        std::fs::write(
+            &options.project_path,
+            manifest.replace(
+                "</PropertyGroup>",
+                &format!("<Codepage>{codepage}</Codepage></PropertyGroup>"),
+            ),
+        )
+        .unwrap();
+        let output = build_native_library(&options).unwrap();
+        let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+        let read = get_proc_address(library.handle(), "ReadLength").unwrap();
+        let stop = get_proc_address(library.handle(), "CalcVbaShutdown").unwrap();
+        // SAFETY: the fixture exports these exact C signatures and bytes is NUL-terminated.
+        unsafe {
+            let read = std::mem::transmute::<usize, extern "C" fn(*const u8) -> i32>(read);
+            let stop = std::mem::transmute::<usize, extern "C" fn() -> i32>(stop);
+            assert_eq!(read(bytes.as_ptr()), expected_len);
+            assert_eq!(read(std::ptr::null()), 0);
+            assert_eq!(stop(), 0);
+        }
+    }
+}

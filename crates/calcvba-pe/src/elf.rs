@@ -18,6 +18,8 @@ const PAGE: u32 = 4096;
 const CONTRACT: &str = include_str!("../../../assets/native/helpers-linux-x64-v1.txt");
 pub const FREE_BSTR: &str = "CalcVbaFreeBstr";
 pub const HELPER_ABI: u64 = abi_hash(CONTRACT.as_bytes());
+// ELF templates produced before the ANSI string import helper.
+const LEGACY_HELPER_ABI: u64 = 0x9284eb403a199f65;
 const ENTRIES: &[u8; 16] = b"CVBEXE_ENTRY_V1!";
 type File<'a> = ElfFile64<'a, LittleEndian>;
 type Header = FileHeader64<LittleEndian>;
@@ -340,7 +342,7 @@ impl<'a> Template<'a> {
             .data()
             .map_err(error)?;
         let manifest = Manifest::decode(data)?;
-        if manifest.abi != HELPER_ABI
+        if !matches!(manifest.abi, HELPER_ABI | LEGACY_HELPER_ABI)
             || manifest
                 .helpers
                 .iter()

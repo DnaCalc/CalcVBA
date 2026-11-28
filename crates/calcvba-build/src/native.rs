@@ -149,6 +149,22 @@ fn native_body_imports(
                 .map_err(native_error)?,
         );
     }
+    if LINUX_ELF {
+        let name = "cvb_string_import_ansi";
+        let mut signature = module.make_signature();
+        signature.params = vec![
+            AbiParam::new(ptr),
+            AbiParam::new(types::I32),
+            AbiParam::new(ptr),
+        ];
+        signature.returns.push(AbiParam::new(types::I32));
+        value_helpers.insert(
+            name,
+            module
+                .declare_helper(name, 1, &signature)
+                .map_err(native_error)?,
+        );
+    }
     let mut foreign_states = std::collections::HashMap::new();
     for (procedure, function) in program.funcs.iter().enumerate() {
         for block in &function.blocks {
@@ -562,6 +578,11 @@ fn build_native_artifact(
                     calcvba_project::StringEncoding::Utf16 => 1,
                     calcvba_project::StringEncoding::Ansi => 2,
                 },
+                ansi_codepage: LINUX_ELF.then_some(
+                    loaded
+                        .codepage
+                        .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE),
+                ),
                 source: &loaded.manifest.project_name,
                 com_receiver: com
                     .as_ref()

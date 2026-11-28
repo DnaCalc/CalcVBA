@@ -165,6 +165,40 @@ pub unsafe extern "C" fn cvb_string_import(src: *const u8, encoding: u32, out: *
 }
 
 /// # Safety
+/// The input is null or a terminated ANSI string. The output is a live BSTR cell.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_string_import_ansi(
+    src: *const u8,
+    codepage: u32,
+    out: *mut u8,
+) -> i32 {
+    use calcvba_runtime::ansi;
+
+    boundary(|| {
+        let codepage = u16::try_from(codepage).map_err(|_| 5)?;
+        if !ansi::is_supported_codepage(codepage) {
+            return Err(5);
+        }
+        let bytes = if src.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: the foreign caller supplies a live, NUL-terminated string.
+            unsafe { std::ffi::CStr::from_ptr(src.cast()) }.to_bytes()
+        };
+        let units = ansi::with_codepage(Some(codepage), || ansi::ansi_decode_units(bytes));
+        // SAFETY: out is an initialized BSTR destination, as required by the wrapper ABI.
+        unsafe {
+            write(
+                std::ptr::null_mut(),
+                out,
+                8,
+                &Variant::from_utf16_units(&units),
+            )
+        }
+    })
+}
+
+/// # Safety
 /// These are initialized BSTR cells. The result may alias either input.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cvb_string_concat(out: *mut u8, a: *const u8, b: *const u8) -> i32 {

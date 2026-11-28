@@ -357,12 +357,12 @@ generated code, state and metadata. It updates the shared object's dynamic
 symbol tables or the PIE's Main/error/shutdown record. The ELF unwind index
 covers linked and generated frames. The templates link against glibc 2.39.
 
-The portable boundary covers numeric scalars, ByVal BSTR or terminated UTF-16
-inputs and BSTR string results. Free results and error strings by calling
+The portable boundary covers numeric scalars, ByVal BSTR, terminated UTF-16
+and terminated ANSI inputs, and BSTR string results. ANSI input uses the
+project's Codepage, defaulting to Windows-1252. Free results and error strings by calling
 `void CalcVbaFreeBstr(uint16_t *)` from the same shared object. The initial ELF
 helper set refuses reachable native Declare operations and Windows early-bound
-COM calls. ANSI inputs and implicit by-value aggregate export returns are
-refused. The build reports unavailable helpers for remaining owning
+COM calls. Implicit by-value aggregate export returns are refused. The build reports unavailable helpers for remaining owning
 operations, including SAFEARRAYs and UDTs.
 
 ## 10. Primary references and corrected historical claims

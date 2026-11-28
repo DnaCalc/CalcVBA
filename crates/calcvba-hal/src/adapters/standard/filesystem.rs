@@ -12,7 +12,9 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::{thread, time::Duration};
 
-use super::{StandardHostServices, time::system_time_to_local_vba_serial};
+use super::{
+    StandardHostServices, local_fs::LocalFileSystem, time::system_time_to_local_vba_serial,
+};
 
 // VBA file-attribute bits. These are deliberately identical to the Win32
 // `FILE_ATTRIBUTE_*` values, which is what `GetAttr`/`SetAttr` expose.
@@ -300,7 +302,12 @@ fn io_error_code(err: &std::io::Error, not_found: i32, other: i32) -> i32 {
 }
 
 /// The path-reading functions distinguish a missing file from a missing parent.
-fn metadata_error_code(err: &std::io::Error, path: &Path, mapped: bool) -> i32 {
+fn metadata_error_code(
+    err: &std::io::Error,
+    path: &Path,
+    mapped: bool,
+    files: &LocalFileSystem,
+) -> i32 {
     if path.as_os_str().is_empty() {
         return 53;
     }
@@ -315,7 +322,7 @@ fn metadata_error_code(err: &std::io::Error, path: &Path, mapped: bool) -> i32 {
             err.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
         )
-        && path.parent().is_some_and(|parent| !parent.is_dir())
+        && path.parent().is_some_and(|parent| !files.is_dir(parent))
     {
         return 76;
     }
@@ -714,7 +721,7 @@ fn advance_input_separator(data: &[u8], mut cursor: usize) -> usize {
 }
 
 #[cfg(target_os = "windows")]
-fn remove_file_with_retry(host_path: &PathBuf) -> std::io::Result<()> {
+fn remove_file_with_retry(host_path: &Path) -> std::io::Result<()> {
     const MAX_ATTEMPTS: usize = 8;
     const RETRY_DELAY_MS: u64 = 25;
 
@@ -735,8 +742,8 @@ fn remove_file_with_retry(host_path: &PathBuf) -> std::io::Result<()> {
     Err(last_err.unwrap_or_else(|| std::io::Error::other("remove_file retry loop exhausted")))
 }
 
-fn same_host_path(left: &Path, right: &Path) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
+fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
+    match (files.canonicalize(left), files.canonicalize(right)) {
         (Ok(left), Ok(right)) => {
             #[cfg(windows)]
             {
@@ -753,15 +760,33 @@ fn same_host_path(left: &Path, right: &Path) -> bool {
 }
 
 impl StandardHostServices {
+    fn file_attributes(&self, path: &Path) -> std::io::Result<i32> {
+        if let Some(tree) = &self.files.virtual_tree {
+            return tree.borrow().attributes(path);
+        }
+        path_attribute_bits(path, self.uses_windows_paths())
+    }
+
+    fn set_file_attributes(&self, path: &Path, attributes: i32) -> std::io::Result<()> {
+        if let Some(tree) = &self.files.virtual_tree {
+            return tree.borrow_mut().set_attributes(path, attributes);
+        }
+        apply_file_attributes(path, attributes, self.uses_windows_paths())
+    }
+
     fn flush_host_file(&self, entry: &FileHandleState) -> HalResult<()> {
         let Some(path) = entry.host_path.as_ref().filter(|_| entry.mode != 0) else {
             return Ok(());
         };
         let flush = || -> std::io::Result<()> {
-            fs::write(path, &entry.data)?;
+            if self.files.is_virtual() && !entry.modified {
+                return Ok(());
+            }
+            self.files.write(path, &entry.data, self.file_time())?;
             #[cfg(not(windows))]
             if entry.modified
                 && self.uses_windows_paths()
+                && !self.files.is_virtual()
                 && let Some(bits) = read_mapped_attributes(path)?
                 && bits & VB_ARCHIVE == 0
             {
@@ -786,8 +811,15 @@ impl StandardHostServices {
         else {
             return Ok(());
         };
-        let (number, message) = match fs::metadata(parent) {
-            Ok(meta) if meta.is_dir() => return Ok(()),
+        if self.files.is_dir(parent) {
+            return Ok(());
+        }
+        let parent_metadata = if self.files.is_virtual() {
+            Err(std::io::ErrorKind::NotADirectory.into())
+        } else {
+            fs::metadata(parent)
+        };
+        let (number, message) = match parent_metadata {
             Ok(_) => (76, "parent is not a directory".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
                 (76, error.to_string())
@@ -803,13 +835,13 @@ impl StandardHostServices {
         .with_host_error_code(number))
     }
 
-    fn kill_host_file(&self, path: &PathBuf) -> HalResult<()> {
+    fn kill_host_file(&self, path: &Path) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
         let fault = |code| {
             HalError::adapter_fault(self.profile, capability, "kill", path.display().to_string())
                 .with_host_error_code(code)
         };
-        let attrs = path_attribute_bits(path, self.uses_windows_paths()).map_err(|_| fault(53))?;
+        let attrs = self.file_attributes(path).map_err(|_| fault(53))?;
         if attrs & (VB_HIDDEN | VB_SYSTEM | VB_DIRECTORY) != 0 {
             return Err(fault(53));
         }
@@ -824,7 +856,7 @@ impl StandardHostServices {
                 entry
                     .host_path
                     .as_deref()
-                    .is_some_and(|open| same_host_path(open, path))
+                    .is_some_and(|open| same_host_path(&self.files, open, path))
             })
         {
             return Err(fault(55));
@@ -832,7 +864,7 @@ impl StandardHostServices {
         #[cfg(windows)]
         let result = remove_file_with_retry(path);
         #[cfg(not(windows))]
-        let result = fs::remove_file(path);
+        let result = self.files.remove_file(path);
         result.map_err(|err| {
             fault(if err.kind() == std::io::ErrorKind::NotFound {
                 53
@@ -917,7 +949,7 @@ impl FileSystemHal for StandardHostServices {
                     )
                 })?
             };
-            let host_path = if self.native_fs_enabled() {
+            let host_path = if self.file_storage_enabled() {
                 let host_path =
                     self.map_path(&path_text.as_str(), capability, "open", mode != 0)?;
                 self.require_file_parent(&host_path, "open")?;
@@ -930,7 +962,7 @@ impl FileSystemHal for StandardHostServices {
             {
                 match mode {
                     0 => {
-                        let data = fs::read(host_path).map_err(|err| {
+                        let data = self.files.read(host_path).map_err(|err| {
                             HalError::adapter_fault(
                                 self.profile,
                                 capability,
@@ -943,12 +975,8 @@ impl FileSystemHal for StandardHostServices {
                         (data, len, 0)
                     }
                     1 => {
-                        OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .create(true)
-                            .truncate(true)
-                            .open(host_path.as_path())
+                        self.files
+                            .open_write(host_path, true, self.file_time())
                             .map_err(|err| {
                                 HalError::adapter_fault(
                                     self.profile,
@@ -963,12 +991,8 @@ impl FileSystemHal for StandardHostServices {
                         (Vec::new(), 0, 0)
                     }
                     2 => {
-                        OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .create(true)
-                            .truncate(false)
-                            .open(host_path.as_path())
+                        self.files
+                            .open_write(host_path, false, self.file_time())
                             .map_err(|err| {
                                 HalError::adapter_fault(
                                     self.profile,
@@ -980,7 +1004,7 @@ impl FileSystemHal for StandardHostServices {
                                     ),
                                 )
                             })?;
-                        let data = fs::read(host_path).unwrap_or_default();
+                        let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);
                         // VBA `Append` reports `Seek = 1` / `Loc = 0` on a fresh
                         // open even though the file is non-empty; the write cursor
@@ -989,12 +1013,8 @@ impl FileSystemHal for StandardHostServices {
                         (data, len, 0)
                     }
                     _ => {
-                        OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .create(true)
-                            .truncate(false)
-                            .open(host_path.as_path())
+                        self.files
+                            .open_write(host_path, false, self.file_time())
                             .map_err(|err| {
                                 HalError::adapter_fault(
                                     self.profile,
@@ -1006,7 +1026,7 @@ impl FileSystemHal for StandardHostServices {
                                     ),
                                 )
                             })?;
-                        let data = fs::read(host_path).unwrap_or_default();
+                        let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);
                         (data, len, 0)
                     }
@@ -1273,30 +1293,32 @@ impl FileSystemHal for StandardHostServices {
             ));
         };
         if path_text.as_str().contains('*') || path_text.as_str().contains('?') {
-            if self.native_fs_enabled() {
+            if self.file_storage_enabled() {
                 let wildcard_path = self.map_path(&path_text.as_str(), capability, "kill", true)?;
-                let matched_paths =
-                    expand_host_wildcard_paths(&wildcard_path, self.uses_windows_paths())
-                        .map_err(|err| {
-                            if self.uses_windows_paths()
-                                && err.kind() == std::io::ErrorKind::AlreadyExists
-                            {
-                                return self.windows_path_error(capability, "kill", err);
-                            }
-                            HalError::adapter_fault(
-                                self.profile,
-                                capability,
-                                "kill",
-                                format!("failed to expand wildcard Kill path {path_text}: {err}"),
-                            )
-                        })?
-                        .into_iter()
-                        .filter(|path| path.is_file())
-                        .filter(|path| {
-                            path_attribute_bits(path, self.uses_windows_paths())
-                                .is_ok_and(|attrs| attrs & (VB_HIDDEN | VB_SYSTEM) == 0)
-                        })
-                        .collect::<Vec<_>>();
+                let matched_paths = expand_host_wildcard_paths(
+                    &self.files,
+                    &wildcard_path,
+                    self.uses_windows_paths(),
+                )
+                .map_err(|err| {
+                    if self.uses_windows_paths() && err.kind() == std::io::ErrorKind::AlreadyExists
+                    {
+                        return self.windows_path_error(capability, "kill", err);
+                    }
+                    HalError::adapter_fault(
+                        self.profile,
+                        capability,
+                        "kill",
+                        format!("failed to expand wildcard Kill path {path_text}: {err}"),
+                    )
+                })?
+                .into_iter()
+                .filter(|path| self.files.is_file(path))
+                .filter(|path| {
+                    self.file_attributes(path)
+                        .is_ok_and(|attrs| attrs & (VB_HIDDEN | VB_SYSTEM) == 0)
+                })
+                .collect::<Vec<_>>();
                 if matched_paths.is_empty() {
                     return Err(HalError::adapter_fault(
                         self.profile,
@@ -1312,7 +1334,7 @@ impl FileSystemHal for StandardHostServices {
             }
             return Ok(Variant::from_i32(0));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let host_path = self.map_path(&path_text.as_str(), capability, "kill", true)?;
             self.kill_host_file(&host_path)?;
         }
@@ -1335,10 +1357,14 @@ impl FileSystemHal for StandardHostServices {
                 "path must be a string",
             ));
         };
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             // VBA `MkDir` creates a single directory (error 75 if it already
             // exists / the parent is missing); mirror with a non-recursive create.
-            fs::create_dir(self.map_path(&path_text.as_str(), capability, "mkdir", true)?)
+            self.files
+                .mkdir(
+                    &self.map_path(&path_text.as_str(), capability, "mkdir", true)?,
+                    self.file_time(),
+                )
                 .map_err(|err| {
                     HalError::adapter_fault(
                         self.profile,
@@ -1368,7 +1394,7 @@ impl FileSystemHal for StandardHostServices {
                 "path must be a string",
             ));
         };
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             // VBA `RmDir` removes an empty directory; `remove_dir` (non-recursive)
             // matches (it errors if the directory is non-empty or missing).
             let directory = self.map_path(&path_text.as_str(), capability, "rmdir", true)?;
@@ -1386,14 +1412,15 @@ impl FileSystemHal for StandardHostServices {
                 let current = self
                     .mapped_cur_dir(None)
                     .and_then(|path| self.map_path(&path, capability, "rmdir", false));
-                if current.is_ok_and(|path| path == directory || same_host_path(&path, &directory))
-                    || fs::metadata(&directory)
-                        .is_ok_and(|meta| meta.is_dir() && meta.permissions().readonly())
-                {
+                if current.is_ok_and(|path| {
+                    path == directory || same_host_path(&self.files, &path, &directory)
+                }) || self.file_attributes(&directory).is_ok_and(|attr| {
+                    attr & (VB_DIRECTORY | VB_READONLY) == VB_DIRECTORY | VB_READONLY
+                }) {
                     return Err(fault("directory is current or read-only".into(), 75));
                 }
             }
-            fs::remove_dir(directory).map_err(|err| {
+            self.files.rmdir(&directory).map_err(|err| {
                 let code = if mapped && err.kind() == std::io::ErrorKind::NotADirectory {
                     76
                 } else {
@@ -2042,7 +2069,7 @@ impl FileSystemHal for StandardHostServices {
         }
         // A read of process state; the deterministic lane reports the empty
         // string rather than leaking the real working directory.
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let letter = drive.as_bstr().and_then(|s| s.as_str().chars().next());
             if letter.is_some_and(|letter| !letter.is_ascii_alphabetic()) {
                 return Err(HalError::adapter_fault(
@@ -2081,7 +2108,7 @@ impl FileSystemHal for StandardHostServices {
         if !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "chdir"));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             if self.uses_windows_paths()
                 && let Some(text) = path.as_bstr()
             {
@@ -2107,26 +2134,25 @@ impl FileSystemHal for StandardHostServices {
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "filelen"));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let p = self.variant_to_path(&path, capability, "filelen", "path", false)?;
-            let len = fs::metadata(&p).map_err(|err| {
-                HalError::adapter_fault(
-                    self.profile,
-                    capability,
-                    "filelen",
-                    format!("failed to stat {}: {err}", p.display()),
-                )
-                .with_host_error_code(metadata_error_code(
-                    &err,
-                    &p,
-                    self.uses_windows_paths(),
-                ))
-            })?;
-            let bytes = if self.uses_windows_paths() && len.is_dir() {
-                0
-            } else {
-                len.len()
-            };
+            let bytes = self
+                .files
+                .len(&p, self.uses_windows_paths())
+                .map_err(|err| {
+                    HalError::adapter_fault(
+                        self.profile,
+                        capability,
+                        "filelen",
+                        format!("failed to stat {}: {err}", p.display()),
+                    )
+                    .with_host_error_code(metadata_error_code(
+                        &err,
+                        &p,
+                        self.uses_windows_paths(),
+                        &self.files,
+                    ))
+                })?;
             Ok(Variant::from_i32(bytes.min(i32::MAX as u64) as i32))
         } else {
             Ok(Variant::from_i32(0))
@@ -2141,7 +2167,7 @@ impl FileSystemHal for StandardHostServices {
         if !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "filecopy"));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let src = self.variant_to_path(&source, capability, "filecopy", "source", false)?;
             let dst = self.variant_to_path(&dest, capability, "filecopy", "destination", true)?;
             let fault = |code| {
@@ -2151,7 +2177,7 @@ impl FileSystemHal for StandardHostServices {
             if src.as_os_str().is_empty() || dst.as_os_str().is_empty() {
                 return Err(fault(75));
             }
-            if same_host_path(&src, &dst) {
+            if same_host_path(&self.files, &src, &dst) {
                 return Err(fault(70));
             }
             if self
@@ -2160,42 +2186,48 @@ impl FileSystemHal for StandardHostServices {
                 .values()
                 .any(|entry| {
                     entry.host_path.as_deref().is_some_and(|open| {
-                        (entry.mode != 0 && same_host_path(open, &src))
-                            || same_host_path(open, &dst)
+                        (entry.mode != 0 && same_host_path(&self.files, open, &src))
+                            || same_host_path(&self.files, open, &dst)
                     })
                 })
             {
                 return Err(fault(55));
             }
-            fs::copy(&src, &dst).map_err(|err| {
-                HalError::adapter_fault(
-                    self.profile,
-                    capability,
-                    "filecopy",
-                    format!(
-                        "failed to copy {} to {}: {err}",
-                        src.display(),
-                        dst.display()
-                    ),
-                )
-                .with_host_error_code(
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::PermissionDenied
-                            | std::io::ErrorKind::InvalidInput
-                            | std::io::ErrorKind::IsADirectory
-                    ) {
-                        75
-                    } else {
-                        let mapped = self.uses_windows_paths();
-                        let missing = if mapped && src.exists() { &dst } else { &src };
-                        metadata_error_code(&err, missing, mapped)
-                    },
-                )
-            })?;
+            self.files
+                .copy(&src, &dst, self.file_time())
+                .map_err(|err| {
+                    HalError::adapter_fault(
+                        self.profile,
+                        capability,
+                        "filecopy",
+                        format!(
+                            "failed to copy {} to {}: {err}",
+                            src.display(),
+                            dst.display()
+                        ),
+                    )
+                    .with_host_error_code(
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::PermissionDenied
+                                | std::io::ErrorKind::InvalidInput
+                                | std::io::ErrorKind::IsADirectory
+                        ) {
+                            75
+                        } else {
+                            let mapped = self.uses_windows_paths();
+                            let missing = if mapped && self.files.exists(&src) {
+                                &dst
+                            } else {
+                                &src
+                            };
+                            metadata_error_code(&err, missing, mapped, &self.files)
+                        },
+                    )
+                })?;
             // VBA creates ordinary destination attributes rather than copying
             // the source's read-only/hidden/system flags.
-            apply_file_attributes(&dst, VB_ARCHIVE, self.uses_windows_paths())
+            self.set_file_attributes(&dst, VB_ARCHIVE)
                 .map_err(|_| fault(75))?;
         }
         Ok(Variant::from_i32(0))
@@ -2206,9 +2238,9 @@ impl FileSystemHal for StandardHostServices {
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "getattr"));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let p = self.variant_to_path(&path, capability, "getattr", "path", false)?;
-            let bits = path_attribute_bits(&p, self.uses_windows_paths()).map_err(|err| {
+            let bits = self.file_attributes(&p).map_err(|err| {
                 HalError::adapter_fault(
                     self.profile,
                     capability,
@@ -2219,6 +2251,7 @@ impl FileSystemHal for StandardHostServices {
                     &err,
                     &p,
                     self.uses_windows_paths(),
+                    &self.files,
                 ))
             })?;
             // Excel returns a Long, including filesystem-specific high bits.
@@ -2251,9 +2284,9 @@ impl FileSystemHal for StandardHostServices {
                 ),
             ));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let p = self.variant_to_path(&path, capability, "setattr", "path", true)?;
-            apply_file_attributes(&p, requested, self.uses_windows_paths()).map_err(|err| {
+            self.set_file_attributes(&p, requested).map_err(|err| {
                 HalError::adapter_fault(
                     self.profile,
                     capability,
@@ -2290,7 +2323,7 @@ impl FileSystemHal for StandardHostServices {
         };
         // VBA `ChDrive` looks only at the first character; "" is a no-op.
         if let Some(letter) = text.as_str().chars().next()
-            && self.native_fs_enabled()
+            && self.file_storage_enabled()
         {
             if self.uses_windows_paths() {
                 self.mapped_ch_drive(letter)?;
@@ -2318,7 +2351,7 @@ impl FileSystemHal for StandardHostServices {
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "filedatetime"));
         }
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let p = self.variant_to_path(&path, capability, "filedatetime", "path", false)?;
             // A bare directory name is accepted, but its trailing separator is
             // not (Excel P_FileDateTime.14).
@@ -2335,6 +2368,26 @@ impl FileSystemHal for StandardHostServices {
                 )
                 .with_host_error_code(53));
             }
+            if let Some(tree) = &self.files.virtual_tree {
+                return tree
+                    .borrow()
+                    .modified(&p)
+                    .map(Variant::from_date_f64)
+                    .map_err(|error| {
+                        HalError::adapter_fault(
+                            self.profile,
+                            capability,
+                            "filedatetime",
+                            error.to_string(),
+                        )
+                        .with_host_error_code(metadata_error_code(
+                            &error,
+                            &p,
+                            true,
+                            &self.files,
+                        ))
+                    });
+            }
             let meta = fs::metadata(&p).map_err(|err| {
                 HalError::adapter_fault(
                     self.profile,
@@ -2346,6 +2399,7 @@ impl FileSystemHal for StandardHostServices {
                     &err,
                     &p,
                     self.uses_windows_paths(),
+                    &self.files,
                 ))
             })?;
             let modified = meta.modified().map_err(|err| {
@@ -2377,10 +2431,10 @@ impl FileSystemHal for StandardHostServices {
         }
         // Real rename when host filesystem access is enabled; otherwise the
         // deterministic lane has no host file to move (a documented no-op).
-        if self.native_fs_enabled() {
+        if self.file_storage_enabled() {
             let old = self.variant_to_path(&old_path, capability, "name", "old", true)?;
             let mut new = self.variant_to_path(&new_path, capability, "name", "new", true)?;
-            if self.uses_windows_paths() && fs::symlink_metadata(&new).is_ok() {
+            if self.uses_windows_paths() && self.files.entry_exists(&new) {
                 // The mapped lookup resolves both spellings to the same entry.
                 // Keep the requested basename for the actual case-only rename.
                 let spelling = new_path.as_bstr().and_then(|text| {
@@ -2411,7 +2465,7 @@ impl FileSystemHal for StandardHostServices {
                 };
                 new.set_file_name(case_only);
             }
-            fs::rename(&old, &new).map_err(|err| {
+            self.files.rename(&old, &new).map_err(|err| {
                 let fault = HalError::adapter_fault(
                     self.profile,
                     capability,
@@ -2590,6 +2644,7 @@ impl StandardHostServices {
 /// are all among the requested `attributes` (so `vbNormal` lists plain files only), and
 /// `.` and `..` join a wildcard listing that asks for directories.
 pub(super) fn dir_listing(
+    files: &LocalFileSystem,
     raw: &str,
     target: &Path,
     attrs: i32,
@@ -2602,12 +2657,12 @@ pub(super) fn dir_listing(
     };
     let wildcard = path_contains_wildcards(&pattern);
     let candidates = if wildcard {
-        match expand_host_wildcard_paths(&pattern, case_insensitive) {
+        match expand_host_wildcard_paths(files, &pattern, case_insensitive) {
             Ok(paths) => paths,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(err),
         }
-    } else if pattern.exists() {
+    } else if files.exists(&pattern) {
         vec![pattern.clone()]
     } else {
         Vec::new()
@@ -2640,7 +2695,9 @@ pub(super) fn dir_listing(
     let mut names: Vec<String> = candidates
         .iter()
         .filter(|path| {
-            let attributes = if case_insensitive {
+            let attributes = if let Some(tree) = &files.virtual_tree {
+                tree.borrow().attributes(path)
+            } else if case_insensitive {
                 path_attribute_bits(path, true)
             } else {
                 fs::metadata(path).map(|meta| file_attribute_bits(&meta))
@@ -2677,6 +2734,7 @@ pub(super) fn path_contains_wildcards(path: &Path) -> bool {
 }
 
 pub(super) fn expand_host_wildcard_paths(
+    files: &LocalFileSystem,
     path: &Path,
     case_insensitive: bool,
 ) -> std::io::Result<Vec<PathBuf>> {
@@ -2712,13 +2770,20 @@ pub(super) fn expand_host_wildcard_paths(
     }
 
     let mut matches = Vec::new();
-    expand_host_wildcard_components(&roots, &components[index..], &mut matches, case_insensitive)?;
+    expand_host_wildcard_components(
+        files,
+        &roots,
+        &components[index..],
+        &mut matches,
+        case_insensitive,
+    )?;
     matches.sort_by_key(|path| wildcard_casefold(&path.to_string_lossy()));
     matches.dedup();
     Ok(matches)
 }
 
 fn expand_host_wildcard_components(
+    files: &LocalFileSystem,
     bases: &[PathBuf],
     components: &[Component<'_>],
     matches: &mut Vec<PathBuf>,
@@ -2731,9 +2796,13 @@ fn expand_host_wildcard_components(
 
     let component = components[0];
     match component {
-        Component::CurDir => {
-            expand_host_wildcard_components(bases, &components[1..], matches, case_insensitive)
-        }
+        Component::CurDir => expand_host_wildcard_components(
+            files,
+            bases,
+            &components[1..],
+            matches,
+            case_insensitive,
+        ),
         Component::ParentDir => {
             let next = bases
                 .iter()
@@ -2743,7 +2812,13 @@ fn expand_host_wildcard_components(
                     path
                 })
                 .collect::<Vec<_>>();
-            expand_host_wildcard_components(&next, &components[1..], matches, case_insensitive)
+            expand_host_wildcard_components(
+                files,
+                &next,
+                &components[1..],
+                matches,
+                case_insensitive,
+            )
         }
         Component::Normal(part) => {
             let text = part.to_string_lossy();
@@ -2758,6 +2833,7 @@ fn expand_host_wildcard_components(
                     })
                     .collect::<Vec<_>>();
                 return expand_host_wildcard_components(
+                    files,
                     &next,
                     &components[1..],
                     matches,
@@ -2773,10 +2849,8 @@ fn expand_host_wildcard_components(
                     base.clone()
                 };
                 let mut names = BTreeMap::new();
-                for entry in fs::read_dir(&dir)? {
-                    let entry = entry?;
-                    let entry_path = entry.path();
-                    let entry_name = entry.file_name();
+                for entry_name in files.names(&dir)? {
+                    let entry_path = dir.join(&entry_name);
                     if !wildcard_match(&text, &entry_name.to_string_lossy(), case_insensitive) {
                         continue;
                     }
@@ -2791,13 +2865,19 @@ fn expand_host_wildcard_components(
                             format!("both {first:?} and {entry_name:?} match {text:?}"),
                         ));
                     }
-                    if components.len() > 1 && !entry.file_type()?.is_dir() {
+                    if components.len() > 1 && !files.entry_is_dir(&entry_path)? {
                         continue;
                     }
                     next.push(entry_path);
                 }
             }
-            expand_host_wildcard_components(&next, &components[1..], matches, case_insensitive)
+            expand_host_wildcard_components(
+                files,
+                &next,
+                &components[1..],
+                matches,
+                case_insensitive,
+            )
         }
         Component::Prefix(_) | Component::RootDir => {
             unreachable!("prefix/root handled before recursion")

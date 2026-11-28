@@ -580,10 +580,10 @@ impl ProcessEnvHal for StandardHostServices {
 
     fn dir_variant(&self, path: Variant, attrs: Variant) -> HalResult<Variant> {
         let capability = CapabilityId::ProcessEnv;
-        if !self.supports(capability) {
+        if !self.supports(capability) && !self.files.is_virtual() {
             return Err(self.unsupported(capability, "dir"));
         }
-        if self.native_process_enabled() || self.wasi_native() {
+        if self.native_process_enabled() || self.wasi_native() || self.files.is_virtual() {
             let is_continuation = match path.vtype() {
                 VarType::Empty | VarType::Null => true,
                 VarType::String => false,
@@ -638,6 +638,7 @@ impl ProcessEnvHal for StandardHostServices {
                 .unwrap_or(0);
             let raw = path.as_bstr().map(|text| text.as_str().to_string());
             let mut names = dir_listing(
+                &self.files,
                 raw.as_deref().unwrap_or(""),
                 &target,
                 attrs,

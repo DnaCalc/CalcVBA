@@ -1,0 +1,218 @@
+//! File contents supplied by a browser page, on the owning VBA thread.
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+};
+
+const READ_ONLY: i32 = 1;
+const DIRECTORY: i32 = 16;
+const ARCHIVE: i32 = 32;
+
+struct Entry {
+    attributes: i32,
+    bytes: Vec<u8>,
+    modified: f64,
+}
+
+pub(super) struct VirtualFileSystem {
+    entries: BTreeMap<PathBuf, Entry>,
+}
+
+impl VirtualFileSystem {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(super) fn new() -> Self {
+        Self {
+            entries: BTreeMap::from([(
+                PathBuf::from("/"),
+                Entry {
+                    attributes: DIRECTORY,
+                    bytes: Vec::new(),
+                    modified: 0.0,
+                },
+            )]),
+        }
+    }
+
+    fn entry(&self, path: &Path) -> io::Result<&Entry> {
+        self.entries
+            .get(path)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    fn require_parent(&self, path: &Path) -> io::Result<()> {
+        if path.parent().is_some_and(|parent| self.is_dir(parent)) {
+            Ok(())
+        } else {
+            Err(ErrorKind::NotADirectory.into())
+        }
+    }
+
+    pub(super) fn is_dir(&self, path: &Path) -> bool {
+        self.entry(path)
+            .is_ok_and(|entry| entry.attributes & DIRECTORY != 0)
+    }
+
+    pub(super) fn exists(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub(super) fn names(&self, directory: &Path) -> io::Result<Vec<OsString>> {
+        if self.entry(directory)?.attributes & DIRECTORY == 0 {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        Ok(self
+            .entries
+            .keys()
+            .filter(|path| path.parent() == Some(directory))
+            .filter_map(|path| path.file_name().map(OsString::from))
+            .collect())
+    }
+
+    pub(super) fn attributes(&self, path: &Path) -> io::Result<i32> {
+        Ok(self.entry(path)?.attributes)
+    }
+
+    pub(super) fn set_attributes(&mut self, path: &Path, attributes: i32) -> io::Result<()> {
+        let entry = self.entries.get_mut(path).ok_or(ErrorKind::NotFound)?;
+        entry.attributes = (entry.attributes & DIRECTORY) | attributes;
+        Ok(())
+    }
+
+    pub(super) fn modified(&self, path: &Path) -> io::Result<f64> {
+        Ok(self.entry(path)?.modified)
+    }
+
+    pub(super) fn len(&self, path: &Path) -> io::Result<usize> {
+        Ok(self.entry(path)?.bytes.len())
+    }
+
+    pub(super) fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let entry = self.entry(path)?;
+        if entry.attributes & DIRECTORY != 0 {
+            return Err(ErrorKind::IsADirectory.into());
+        }
+        Ok(entry.bytes.clone())
+    }
+
+    pub(super) fn open_write(
+        &mut self,
+        path: &Path,
+        truncate: bool,
+        modified: f64,
+    ) -> io::Result<()> {
+        self.require_parent(path)?;
+        let entry = self
+            .entries
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Entry {
+                attributes: ARCHIVE,
+                bytes: Vec::new(),
+                modified,
+            });
+        if entry.attributes & (DIRECTORY | READ_ONLY) != 0 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        if truncate {
+            entry.bytes.clear();
+            entry.attributes |= ARCHIVE;
+            entry.modified = modified;
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(&mut self, path: &Path, bytes: &[u8], modified: f64) -> io::Result<()> {
+        self.open_write(path, true, modified)?;
+        self.entries
+            .get_mut(path)
+            .ok_or(ErrorKind::NotFound)?
+            .bytes
+            .extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub(super) fn mkdir(&mut self, path: &Path, modified: f64) -> io::Result<()> {
+        if self.exists(path) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        self.require_parent(path)?;
+        self.entries.insert(
+            path.to_path_buf(),
+            Entry {
+                attributes: DIRECTORY,
+                bytes: Vec::new(),
+                modified,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn remove_file(&mut self, path: &Path) -> io::Result<()> {
+        if self.entry(path)?.attributes & DIRECTORY != 0 {
+            return Err(ErrorKind::IsADirectory.into());
+        }
+        self.entries.remove(path);
+        Ok(())
+    }
+
+    pub(super) fn rmdir(&mut self, path: &Path) -> io::Result<()> {
+        if path == Path::new("/") {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        if !self.names(path)?.is_empty() {
+            return Err(ErrorKind::DirectoryNotEmpty.into());
+        }
+        self.entries.remove(path);
+        Ok(())
+    }
+
+    pub(super) fn rename(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        self.require_parent(destination)?;
+        let source_entry = self.entry(source)?;
+        if source == Path::new("/") || destination.starts_with(source) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        if source_entry.attributes & DIRECTORY == 0 {
+            let entry = self.entries.remove(source).ok_or(ErrorKind::NotFound)?;
+            self.entries.insert(destination.to_path_buf(), entry);
+        } else {
+            let entries: Vec<_> = self
+                .entries
+                .keys()
+                .filter_map(|path| {
+                    let suffix = path.strip_prefix(source).ok()?;
+                    let new = if suffix.as_os_str().is_empty() {
+                        destination.to_path_buf()
+                    } else {
+                        destination.join(suffix)
+                    };
+                    Some((path.clone(), new))
+                })
+                .collect();
+            for (old, new) in entries {
+                if let Some(entry) = self.entries.remove(&old) {
+                    self.entries.insert(new, entry);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(super) fn snapshot(&self) -> BTreeMap<String, Option<&[u8]>> {
+        self.entries
+            .iter()
+            .filter_map(|(path, entry)| {
+                let path = path.strip_prefix("/").ok()?;
+                if path.as_os_str().is_empty() {
+                    return None;
+                }
+                let name = format!("C:\\{}", path.to_string_lossy().replace('/', "\\"));
+                let bytes = (entry.attributes & DIRECTORY == 0).then_some(entry.bytes.as_slice());
+                Some((name, bytes))
+            })
+            .collect()
+    }
+}

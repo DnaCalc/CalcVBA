@@ -51,7 +51,7 @@ self.onmessage = async ({ data }) => {
             }
             return { buffer, result: result[1] };
         };
-        let message, settings;
+        let message, settings, files;
         const imports = {
             calcvba_browser: {
                 report(kind, ptr, len) {
@@ -60,6 +60,9 @@ self.onmessage = async ({ data }) => {
                         self.postMessage({ kind: "print", text });
                     } else if (kind === 3) {
                         settings = text;
+                    } else if (kind === 4) {
+                        files = Object.fromEntries(Object.entries(JSON.parse(text))
+                            .map(([path, data]) => [path, data === null ? null : Uint8Array.from(data)]));
                     } else {
                         message = { kind: kind === 1 ? "result" : "error", text };
                     }
@@ -100,15 +103,19 @@ self.onmessage = async ({ data }) => {
             const locale = data.locale ?? navigator.language;
             const [pointer, length] = allocate(data.source);
             const initialSettings = snapshot === undefined ? [0, 0] : allocate(snapshot);
+            const initialFiles = allocate(JSON.stringify(Object.fromEntries(Object.entries(data.files ?? {})
+                .map(([path, bytes]) => [path, bytes === null ? null : Array.from(bytes)]))));
             wasm.calcvba_run_source(pointer, length, data.dialogs && self.crossOriginIsolated,
-                locale.toLowerCase() === "en-za", ...initialSettings);
+                locale.toLowerCase() === "en-za", ...initialSettings, ...initialFiles);
             if (!message) throw new Error("CalcVBA did not report a result");
-            return { message, settings };
+            return { message: { ...message, files }, settings };
         };
         const result = data.settingsKey === undefined
             ? execute().message
             : await runWithSettings(data.settingsKey, execute);
-        self.postMessage(result);
+        const buffers = Object.values(result.files ?? {})
+            .filter(bytes => bytes !== null).map(bytes => bytes.buffer);
+        self.postMessage(result, buffers);
     } catch (error) {
         self.postMessage({ kind: "error", text: String(error) });
     }

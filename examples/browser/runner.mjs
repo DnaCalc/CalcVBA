@@ -1,5 +1,8 @@
 // Run one source module with a parameterless Main on a dedicated Web Worker.
-export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKey, signal } = {}) {
+// The worker mounts a fresh C: drive. Use absolute C: paths as keys in files,
+// with Uint8Array contents or null for empty directories. onFiles receives
+// the resulting tree in the same format.
+export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKey, files, onFiles, signal } = {}) {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
             reject(signal.reason);
@@ -9,6 +12,12 @@ export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKe
             reject(new TypeError("settingsKey must be a nonempty string"));
             return;
         }
+        const imported = Object.fromEntries(Object.entries(files ?? {}).map(([path, data]) => {
+            if (data !== null && !(data instanceof Uint8Array)) {
+                throw new TypeError(`Virtual file ${path} must be a Uint8Array or null for a directory`);
+            }
+            return [path, data];
+        }));
         const worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
         const dialogs = Boolean(onDialog && globalThis.crossOriginIsolated
             && typeof SharedArrayBuffer === "function");
@@ -22,6 +31,7 @@ export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKe
         worker.onerror = event => finish(reject, new Error(event.message));
         worker.onmessage = async ({ data }) => {
             try {
+                if (data.files) onFiles?.(data.files);
                 switch (data.kind) {
                     case "result":
                         finish(resolve, data.text);
@@ -58,6 +68,6 @@ export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKe
                 finish(reject, error);
             }
         };
-        worker.postMessage({ source, dialogs, locale, timeZone, settingsKey });
+        worker.postMessage({ source, dialogs, locale, timeZone, settingsKey, files: imported });
     });
 }

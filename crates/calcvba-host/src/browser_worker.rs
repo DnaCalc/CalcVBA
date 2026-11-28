@@ -69,7 +69,7 @@ pub extern "C" fn calcvba_source_alloc(len: usize) -> *mut u8 {
     Box::into_raw(vec![0_u8; len].into_boxed_slice()).cast()
 }
 
-/// Consumes the source and optional settings buffers allocated by `calcvba_source_alloc`.
+/// Consumes source, settings and virtual file buffers allocated by `calcvba_source_alloc`.
 /// A null settings pointer disables settings. An empty settings buffer starts a new store.
 ///
 /// # Safety
@@ -83,6 +83,8 @@ pub unsafe extern "C" fn calcvba_run_source(
     en_za: bool,
     settings_ptr: *mut u8,
     settings_len: usize,
+    files_ptr: *mut u8,
+    files_len: usize,
 ) {
     // SAFETY: the worker hands back each matching, initialized boxed slice exactly once.
     let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
@@ -94,6 +96,10 @@ pub unsafe extern "C" fn calcvba_run_source(
                 settings_len,
             ))
         }
+    });
+    let files = (!files_ptr.is_null()).then(|| {
+        // SAFETY: the optional slice follows the same allocation contract.
+        unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(files_ptr, files_len)) }
     });
     let result = (|| {
         let source = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
@@ -109,12 +115,18 @@ pub unsafe extern "C" fn calcvba_run_source(
         };
         let mut policy = HostPolicy::native();
         policy.allow_interaction = dialogs;
+        policy.windows_faithful = true;
         policy.ui_virtualization = UiVirtualizationMode::HostCallback;
         let host = BrowserWorkerHost::new(policy, Arc::new(BrowserCallbacks), settings)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
+            .with_files(match files.as_deref() {
+                Some(bytes) => serde_json::from_slice(bytes).map_err(|error| error.to_string())?,
+                None => Default::default(),
+            })?;
         let services = portability::BrowserServices {
             dialogs,
             settings: settings.is_some(),
+            files: true,
         };
         let result = regional::with_settings(regional, || execute(source, services, &host));
         // A normal VBA error can follow a successful SaveSetting or DeleteSetting.
@@ -124,6 +136,10 @@ pub unsafe extern "C" fn calcvba_run_source(
         {
             emit(3, &snapshot);
         }
+        emit(
+            4,
+            &host.files_snapshot().map_err(|error| error.to_string())?,
+        );
         result
     })();
     match result {

@@ -29,6 +29,7 @@ mod diagnostics;
 mod dynlink;
 mod events;
 mod filesystem;
+mod local_fs;
 mod process;
 #[cfg(any(target_os = "linux", target_os = "wasi"))]
 mod settings_file;
@@ -36,6 +37,7 @@ mod settings_file;
 mod settings_registry;
 mod time;
 mod ui;
+mod virtual_fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_declare;
 #[cfg(target_os = "linux")]
@@ -138,6 +140,7 @@ pub(crate) struct StandardHostServices {
     #[cfg(target_os = "windows")]
     env_cache: StandardEnvCache,
     fs_state: Rc<RefCell<FileSystemState>>,
+    files: local_fs::LocalFileSystem,
     windows_paths: Rc<RefCell<windows_paths::WindowsPaths>>,
     dir_state: Rc<RefCell<DirSearchState>>,
     settings_state: Rc<RefCell<SettingsState>>,
@@ -179,6 +182,63 @@ impl BrowserWorkerHost {
             host.browser_settings = true;
         }
         Ok(Self(host))
+    }
+
+    /// Mount a fresh C: drive and import the page's files and empty directories.
+    pub fn with_files(
+        mut self,
+        entries: std::collections::BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<Self, String> {
+        self.0.policy = self.0.policy.with_windows_drive_root('C', "/");
+        self.0.files.virtual_tree =
+            Some(Rc::new(RefCell::new(virtual_fs::VirtualFileSystem::new())));
+        self.0
+            .set_capability_supported(CapabilityId::FileSystemIo, true);
+        let modified = self.0.file_time();
+        let capability = CapabilityId::FileSystemIo;
+        for (name, bytes) in entries {
+            let normalized = name.replace('/', "\\");
+            let Some((drive, suffix)) = normalized.split_once(":\\") else {
+                return Err(format!("Virtual file {name:?} needs an absolute C: path"));
+            };
+            if !drive.eq_ignore_ascii_case("C") || suffix.is_empty() {
+                return Err(format!("Virtual file {name:?} needs an absolute C: path"));
+            }
+            let parts: Vec<_> = suffix.split('\\').collect();
+            let mut path = String::from("C:");
+            for (index, part) in parts.iter().enumerate() {
+                if part.is_empty() || matches!(*part, "." | "..") {
+                    return Err(format!("Invalid virtual file component in {name:?}"));
+                }
+                path.push('\\');
+                path.push_str(part);
+                let target = self
+                    .0
+                    .map_path(&path, capability, "import_file", true)
+                    .map_err(|error| error.to_string())?;
+                let result = if index + 1 == parts.len()
+                    && let Some(data) = &bytes
+                {
+                    if self.0.files.exists(&target) {
+                        return Err(format!("Duplicate virtual file {name:?}"));
+                    }
+                    self.0.files.write(&target, data, modified)
+                } else if self.0.files.is_dir(&target) {
+                    Ok(())
+                } else {
+                    self.0.files.mkdir(&target, modified)
+                };
+                result.map_err(|error| format!("Could not import {name:?}: {error}"))?;
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn files_snapshot(&self) -> Result<String, serde_json::Error> {
+        if let Some(tree) = &self.0.files.virtual_tree {
+            return serde_json::to_string(&tree.borrow().snapshot());
+        }
+        Ok("{}".into())
     }
 
     pub fn services(&self) -> &dyn HostServices {
@@ -320,6 +380,7 @@ impl StandardHostServices {
             #[cfg(target_os = "windows")]
             env_cache,
             fs_state: Rc::new(RefCell::new(FileSystemState::default())),
+            files: local_fs::LocalFileSystem::default(),
             windows_paths: Rc::new(RefCell::new(windows_paths::WindowsPaths::default())),
             dir_state: Rc::new(RefCell::new(DirSearchState::default())),
             settings_state: Rc::new(RefCell::new(SettingsState::default())),
@@ -546,6 +607,18 @@ impl StandardHostServices {
             && self.profile == HalProfileId::Wasm
             && self.runtime_class == HalRuntimeClass::WasmWasiLocal
             && !self.policy.deterministic_mode
+    }
+
+    fn file_storage_enabled(&self) -> bool {
+        self.native_fs_enabled() || self.files.is_virtual()
+    }
+
+    fn file_time(&self) -> f64 {
+        self.files
+            .is_virtual()
+            .then(|| self.callbacks.as_ref()?.on_local_time_serial())
+            .flatten()
+            .unwrap_or_default()
     }
 
     fn native_fs_enabled(&self) -> bool {

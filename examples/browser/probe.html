@@ -37,8 +37,9 @@ try {
         Main = CStr(response) & "|" & value
     End Function`;
     let prints = [];
-    await refuses(modal, "MsgBox", { onPrint: text => prints.push(text) });
-    assert(prints.length === 0, "The refused project reached Main");
+    await refuses(modal, 'operation: "msg_box"', { onPrint: text => prints.push(text) });
+    assert(prints.join() === "before", "The modal refusal occurred before reaching the call");
+    prints = [];
 
     if (crossOriginIsolated) {
         const asked = [];
@@ -55,13 +56,34 @@ try {
             && asked[0].style === 4 && asked[1].defaultValue === "preset", `Dialog arguments changed: ${JSON.stringify(asked)}`);
         assert(prints.join() === "before", "The worker did not deliver Debug.Print");
     } else {
-        await refuses(modal, "MsgBox", {
+        await refuses(modal, 'operation: "msg_box"', {
             onDialog: () => { throw new Error("The non-isolated page received a modal request"); },
         });
     }
 
-    await refuses('Public Sub Main()\nOpen "C:\\probe.txt" For Input As #1\nEnd Sub', "Open");
-    await refuses('Public Sub Main()\nSaveSetting "A", "B", "C", "value"\nEnd Sub', "SaveSetting");
+    let output;
+    const answer = await runVba(`Public Function Main() As String
+        Dim text As String
+        ChDir "C:\\Input"
+        Open "greeting.txt" For Input As #1
+        Line Input #1, text
+        Close #1
+        MkDir "C:\\Output"
+        Open "C:\\Output\\Result.txt" For Output As #1
+        Print #1, text
+        Close #1
+        Main = CurDir$ & "|" & Dir$("C:\\Output\\*.TXT")
+    End Function`, {
+        files: { "C:\\Input\\Greeting.txt": Uint8Array.of(99, 97, 102, 233, 13, 10) },
+        onFiles: files => output = files,
+    });
+    assert(answer === "C:\\Input|Result.txt", `Unexpected VBA result: ${answer}`);
+    if (String(output?.["C:\\Output\\Result.txt"]) !== "99,97,102,233,13,10") {
+        throw new Error("Incorrect output file");
+    }
+    await refuses('Public Sub Main()\nOpen "C:\\probe.txt" For Input As #1\nEnd Sub', "53");
+    await refuses('Public Sub Main()\nSaveSetting "A", "B", "C", "value"\nEnd Sub', 'operation: "save_setting"');
+    await refuses('Public Sub Main()\nOpen "C:\\Absent\\probe.txt" For Output As #1\nEnd Sub', "76");
     const settings = { settingsKey: "probe" };
     const save = (key, value) => runVba(`Public Sub Main()
         SaveSetting "Probe", "General", "${key}", "${value}"
@@ -91,10 +113,10 @@ try {
     assert(await runVba(getFirst, settings) === "before error",
         "A completed SaveSetting was lost after a VBA error");
 
-    await refuses('Public Sub Main()\nShell "cmd"\nEnd Sub', "Shell");
-    await refuses('Public Sub Main()\nSet app = CreateObject("Excel.Application")\nEnd Sub', "CreateObject");
-    await refuses('Public Sub Main()\nSendKeys "x"\nEnd Sub', "SendKeys");
-    await refuses('Public Sub Main()\nAppActivate "Excel"\nEnd Sub', "AppActivate");
+    await refuses('Public Sub Main()\nShell "cmd"\nEnd Sub', 'operation: "shell"');
+    await refuses('Public Sub Main()\nSet app = CreateObject("Excel.Application")\nEnd Sub', "uncaught error 429:");
+    await refuses('Public Sub Main()\nSendKeys "x"\nEnd Sub', 'operation: "send_keys"');
+    await refuses('Public Sub Main()\nAppActivate "Excel"\nEnd Sub', 'operation: "app_activate"');
     result.textContent = crossOriginIsolated ? "PASS isolated" : "PASS without isolation";
 } catch (error) {
     result.textContent = `FAIL ${error.message ?? error}\n${error.stack ?? ""}`;

@@ -40,6 +40,7 @@ impl WindowsPaths {
         policy: &HostPolicy,
         text: &str,
         write: bool,
+        files: &super::local_fs::LocalFileSystem,
     ) -> io::Result<(Option<char>, PathBuf, PathBuf)> {
         let normalized = text.replace('\\', "/");
         let (drive, share, path) = if let Some(unc) = normalized.strip_prefix("//") {
@@ -122,14 +123,15 @@ impl WindowsPaths {
                     "Windows mount is read-only",
                 ));
             }
-            (mapped_root(&mount.root)?, mount.prefix.as_slice())
+            (mapped_root(&mount.root, files)?, mount.prefix.as_slice())
         } else if let Some(share) = share {
-            (mapped_root(share)?, &[][..])
+            (mapped_root(share, files)?, &[][..])
         } else {
             (
                 resolve_root(
                     &policy.windows_drive_roots,
                     drive.expect("drive path has a drive"),
+                    files,
                 )?,
                 &[][..],
             )
@@ -148,14 +150,14 @@ impl WindowsPaths {
                 absolute.push(&name);
                 continue;
             }
-            let name = matching_entry(&absolute, &name)?;
+            let name = matching_entry(&absolute, &name, files)?;
             absolute.push(&name);
             // WASI resolves files through its preopened capabilities. Rust's
             // canonicalize is unavailable there.
             if cfg!(target_os = "wasi") {
                 continue;
             }
-            match fs::canonicalize(&absolute) {
+            match files.canonicalize(&absolute) {
                 Ok(path) if !path.starts_with(&root) => {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -163,8 +165,7 @@ impl WindowsPaths {
                     ));
                 }
                 Err(error)
-                    if error.kind() != io::ErrorKind::NotFound
-                        || fs::symlink_metadata(&absolute).is_ok() =>
+                    if error.kind() != io::ErrorKind::NotFound || files.entry_exists(&absolute) =>
                 {
                     return Err(error);
                 }
@@ -175,7 +176,7 @@ impl WindowsPaths {
     }
 }
 
-fn mapped_root(path: &Path) -> io::Result<PathBuf> {
+fn mapped_root(path: &Path, files: &super::local_fs::LocalFileSystem) -> io::Result<PathBuf> {
     if cfg!(target_os = "wasi") {
         let metadata = fs::metadata(path)?;
         if metadata.is_dir() {
@@ -183,21 +184,29 @@ fn mapped_root(path: &Path) -> io::Result<PathBuf> {
         }
         return Err(io::Error::from(io::ErrorKind::NotADirectory));
     }
-    fs::canonicalize(path)
+    files.canonicalize(path)
 }
 
-fn resolve_root(roots: &BTreeMap<char, PathBuf>, drive: char) -> io::Result<PathBuf> {
+fn resolve_root(
+    roots: &BTreeMap<char, PathBuf>,
+    drive: char,
+    files: &super::local_fs::LocalFileSystem,
+) -> io::Result<PathBuf> {
     let root = roots.get(&drive).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!("drive {drive}: is unmapped"),
         )
     })?;
-    mapped_root(root)
+    mapped_root(root, files)
 }
 
-fn matching_entry(directory: &Path, name: &str) -> io::Result<std::ffi::OsString> {
-    let names = match fs::read_dir(directory) {
+fn matching_entry(
+    directory: &Path,
+    name: &str,
+    files: &super::local_fs::LocalFileSystem,
+) -> io::Result<std::ffi::OsString> {
+    let names = match files.names(directory) {
         Ok(names) => names,
         Err(error)
             if matches!(
@@ -211,8 +220,7 @@ fn matching_entry(directory: &Path, name: &str) -> io::Result<std::ffi::OsString
     };
     let folded = name.to_lowercase();
     let mut existing: Option<std::ffi::OsString> = None;
-    for entry in names {
-        let candidate = entry?.file_name();
+    for candidate in names {
         if candidate.to_string_lossy().to_lowercase() == folded {
             if let Some(first) = existing {
                 return Err(io::Error::new(
@@ -229,7 +237,7 @@ fn matching_entry(directory: &Path, name: &str) -> io::Result<std::ffi::OsString
 impl StandardHostServices {
     pub(super) fn uses_windows_paths(&self) -> bool {
         !cfg!(windows)
-            && self.native_fs_enabled()
+            && self.file_storage_enabled()
             && (self.policy.windows_faithful
                 || !self.policy.windows_drive_roots.is_empty()
                 || !self.policy.windows_drive_mounts.is_empty()
@@ -251,7 +259,7 @@ impl StandardHostServices {
         }
         self.windows_paths
             .borrow()
-            .resolve(&self.policy, text, write)
+            .resolve(&self.policy, text, write, &self.files)
             .map(|(_, path, _)| path)
             .map_err(|error| self.windows_path_error(capability, operation, error))
     }
@@ -276,9 +284,9 @@ impl StandardHostServices {
         }
         let mut state = self.windows_paths.borrow_mut();
         let (drive, path, relative) = state
-            .resolve(&self.policy, text, false)
+            .resolve(&self.policy, text, false, &self.files)
             .map_err(|error| self.windows_path_error(CapabilityId::FileSystemIo, "chdir", error))?;
-        if !path.is_dir() {
+        if !self.files.is_dir(&path) {
             return Err(self.windows_path_error(
                 CapabilityId::FileSystemIo,
                 "chdir",
@@ -330,11 +338,11 @@ impl StandardHostServices {
             .policy
             .windows_drive_mounts
             .iter()
-            .any(|mount| mount.drive == drive && mapped_root(&mount.root).is_ok())
+            .any(|mount| mount.drive == drive && mapped_root(&mount.root, &self.files).is_ok())
         {
             return Ok(());
         }
-        resolve_root(&self.policy.windows_drive_roots, drive)
+        resolve_root(&self.policy.windows_drive_roots, drive, &self.files)
             .map(|_| ())
             .map_err(|error| self.windows_path_error(CapabilityId::FileSystemIo, operation, error))
     }
@@ -352,7 +360,10 @@ impl StandardHostServices {
 
     #[cfg(not(windows))]
     pub(super) fn windows_path_for_host(&self, path: &Path) -> Option<String> {
-        let absolute = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let absolute = self
+            .files
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf());
         let state = self.windows_paths.borrow();
         let drives = self
             .policy
@@ -366,7 +377,7 @@ impl StandardHostServices {
                     .map(|mount| (mount.drive, mount.prefix.as_slice(), &mount.root)),
             )
             .filter_map(|(drive, prefix, path)| {
-                let root = mapped_root(path).ok()?;
+                let root = mapped_root(path, &self.files).ok()?;
                 let suffix = absolute.strip_prefix(&root).ok()?;
                 let mut relative: PathBuf = prefix.iter().collect();
                 if !suffix.as_os_str().is_empty() {
@@ -383,7 +394,7 @@ impl StandardHostServices {
             .windows_unc_roots
             .iter()
             .filter_map(|((server, share), path)| {
-                let root = mapped_root(path).ok()?;
+                let root = mapped_root(path, &self.files).ok()?;
                 let suffix = absolute.strip_prefix(&root).ok()?;
                 let windows = format!(
                     r"\\{server}\{share}\{}",
@@ -394,10 +405,11 @@ impl StandardHostServices {
         shares
             .chain(drives)
             .filter(|(_, _, windows)| {
-                let Ok((_, resolved, _)) = state.resolve(&self.policy, windows, false) else {
+                let Ok((_, resolved, _)) = state.resolve(&self.policy, windows, false, &self.files)
+                else {
                     return false;
                 };
-                fs::canonicalize(&resolved).unwrap_or(resolved) == absolute
+                self.files.canonicalize(&resolved).unwrap_or(resolved) == absolute
             })
             .max_by_key(|(depth, prefix, _)| (*depth, *prefix))
             .map(|(_, _, windows)| windows)
@@ -410,7 +422,7 @@ impl StandardHostServices {
             .windows_drive_roots
             .get_key_value(&'C')
             .or_else(|| self.policy.windows_drive_roots.iter().next())?;
-        let root = mapped_root(root_path).ok()?;
+        let root = mapped_root(root_path, &self.files).ok()?;
         for segments in candidates {
             let mut candidate = root.clone();
             let mut windows_parts = Vec::with_capacity(segments.len());
@@ -423,14 +435,14 @@ impl StandardHostServices {
                     valid = false;
                     break;
                 }
-                let Ok(matched) = matching_entry(&candidate, segment) else {
+                let Ok(matched) = matching_entry(&candidate, segment, &self.files) else {
                     valid = false;
                     break;
                 };
                 candidate.push(&matched);
                 windows_parts.push(matched.to_string_lossy().into_owned());
             }
-            if valid && candidate.is_dir() {
+            if valid && self.files.is_dir(&candidate) {
                 return Some(format!("{drive}:\\{}", windows_parts.join("\\")));
             }
         }

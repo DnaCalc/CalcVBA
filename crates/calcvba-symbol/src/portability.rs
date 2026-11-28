@@ -212,17 +212,18 @@ pub fn lookup_matrix(
 
 fn host_support(row: &Feature, host: Host, browser: BrowserServices) -> Support {
     if host == Host::Browser
-        && (row.area == "FileSystem"
-            || matches!(
-                row.name,
-                "Open / Close / Get / Put"
-                    | "Print # / Write # / Line Input #"
-                    | "Name ... As"
-                    | "Input/$"
-                    | "InputB/$"
-                    | "Width"
-                    | "Environ/$"
-            )
+        && ((!browser.files
+            && (row.area == "FileSystem"
+                || matches!(
+                    row.name,
+                    "Open / Close / Get / Put"
+                        | "Print # / Write # / Line Input #"
+                        | "Name ... As"
+                        | "Input/$"
+                        | "InputB/$"
+                        | "Width"
+                )))
+            || row.name == "Environ/$"
             || (!browser.settings
                 && matches!(
                     row.name,
@@ -317,6 +318,7 @@ pub fn com_activation_support(
 pub struct BrowserServices {
     pub dialogs: bool,
     pub settings: bool,
+    pub files: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

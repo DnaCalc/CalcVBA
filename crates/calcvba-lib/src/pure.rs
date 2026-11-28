@@ -3357,6 +3357,8 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
+const ROUNDED_INTEGER_POWER_MAX: f64 = 1_048_576.0;
+
 /// The shape of Excel's annuity formulas, fitted to every measured FV/PV/Pmt/IPmt/PPmt case
 /// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is a Double `pow`; the begin/end factor
 /// `1 + i*t` is rounded to a Double; everything else is evaluated in x87 extended precision and
@@ -3364,7 +3366,15 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
 /// functions and combine them. An exact-zero extended result takes the plain Double evaluation,
 /// because [`X80`] has no signed zero (Excel's `FV` of nper 0 is +0, `PV`'s is -0).
 fn annuity_terms(i: f64, n: f64, t: f64) -> (f64, f64) {
-    ((1.0 + i).powf(n), 1.0 + i * t)
+    let base = 1.0 + i;
+    // A whole number of periods can use the same rounded power on every host.
+    let growth =
+        if base.is_finite() && n.fract() == 0.0 && (1.0..=ROUNDED_INTEGER_POWER_MAX).contains(&n) {
+            pow_rounded(base, n)
+        } else {
+            base.powf(n)
+        };
+    (growth, 1.0 + i * t)
 }
 
 fn ext_result(value: X80) -> Option<f64> {
@@ -3998,7 +4008,7 @@ fn pow_rounded(base: f64, n: f64) -> f64 {
     let odd = whole && n.abs() < 9.007_199_254_740_992e15 && (n % 2.0).abs() == 1.0;
     let sign = if base < 0.0 && odd { -1.0 } else { 1.0 };
     let b = base.abs();
-    let v = if whole && (1.0..=1_048_576.0).contains(&n) {
+    let v = if whole && (1.0..=ROUNDED_INTEGER_POWER_MAX).contains(&n) {
         let mut k = n as u32;
         let mut x = Dd(b, 0.0);
         let mut acc = Dd(1.0, 0.0);

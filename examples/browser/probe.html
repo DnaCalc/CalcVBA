@@ -60,6 +60,26 @@ try {
     End Function`);
     assert(lookup === "429|432", `GetObject returned ${lookup}`);
 
+    const annuity = await runVba(`Private Type DoubleValue
+        value As Double
+    End Type
+    Private Type DoubleBits
+        low As Long
+        high As Long
+    End Type
+    Private Function Bits(ByVal value As Double) As String
+        Dim number As DoubleValue, bitsValue As DoubleBits
+        number.value = value
+        LSet bitsValue = number
+        Bits = Right$("00000000" & Hex$(bitsValue.high), 8) & Right$("00000000" & Hex$(bitsValue.low), 8)
+    End Function
+    Public Function Main() As String
+        Main = Bits(PV(-0.02, 24, -100)) & "|" & Bits(Pmt(0.05, 10, 100, , 1)) _
+            & "|" & Bits(Pmt(0.05, 10, 100, 0, 2)) & "|" & Bits(Pmt(0.05, 10, 100, 0, -1))
+    End Function`);
+    assert(annuity === "40A85F8EA4F04A4A|C028AAE3C6B39F48|C028AAE3C6B39F48|C028AAE3C6B39F48",
+        `PV and Pmt bits changed: ${annuity}`);
+
     const modal = `Public Function Main() As String
         Dim response As Long, value As String
         Debug.Print "before"

@@ -747,7 +747,6 @@ impl StandardHostServices {
                     .with_host_error_code(5)
             };
             let location = settings_file::settings_path().map_err(fault)?;
-            #[cfg(target_os = "linux")]
             let _lock = settings_file::lock(&location, write).map_err(fault)?;
             let mut state = settings_file::read(&location).map_err(fault)?;
             let answer = operation_body(&mut state)?;

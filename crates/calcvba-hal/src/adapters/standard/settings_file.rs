@@ -4,7 +4,7 @@ use super::process::{SettingEntry, SettingsState};
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -56,6 +56,51 @@ pub(super) fn lock(path: &Path, write: bool) -> io::Result<Option<File>> {
         lock.lock_shared()?;
     }
     Ok(Some(lock))
+}
+
+#[cfg(any(target_os = "wasi", test))]
+pub(super) struct WasiSettingsLock(PathBuf);
+
+#[cfg(any(target_os = "wasi", test))]
+impl Drop for WasiSettingsLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(target_os = "wasi")]
+pub(super) fn lock(path: &Path, write: bool) -> io::Result<Option<WasiSettingsLock>> {
+    write.then(|| lock_wasi_writer(path)).transpose()
+}
+
+#[cfg(any(target_os = "wasi", test))]
+fn lock_wasi_writer(path: &Path) -> io::Result<WasiSettingsLock> {
+    use std::time::{Duration, Instant};
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let marker = path.with_extension("wasi.lock");
+    let started = Instant::now();
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(_) => return Ok(WasiSettingsLock(marker)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "VBA settings writer is busy",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 type Row = ((String, String, String), SettingEntry);
@@ -118,12 +163,43 @@ pub(super) fn write(path: &Path, state: &SettingsState) -> io::Result<()> {
         }
     };
     let result = (|| {
-        serde_json::to_writer(&file, state)?;
-        file.sync_all()?;
+        let mut output = io::BufWriter::new(file);
+        serde_json::to_writer(&mut output, state)?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
         fs::rename(&temporary, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasi_writers_serialize_read_modify_write() {
+        let root =
+            std::env::temp_dir().join(format!("calcvba-wasi-settings-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("counter");
+        fs::write(&path, [0]).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..10 {
+                        let _lock = lock_wasi_writer(&path).unwrap();
+                        let count = fs::read(&path).unwrap()[0];
+                        std::thread::yield_now();
+                        fs::write(&path, [count + 1]).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read(&path).unwrap(), [40]);
+        assert!(!path.with_extension("wasi.lock").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

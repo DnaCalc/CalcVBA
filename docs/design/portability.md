@@ -127,7 +127,11 @@ Counts for Windows-dialect code (rows: 214):
 ### WebAssembly: WASI
 - **Profile:** CalcVBA's WasmWasiLocal profile turns off the file system, process/environment and dynamic linking. A WASI runtime gives preopened directories, environment variables passed explicitly, clocks, and stdio.
 - **File statements:** run through the path map onto preopened directories, the only file access there is.
-- **Settings:** a file in a preopened directory.
+- **Settings:** a file in a preopened directory. `XDG_CONFIG_HOME` (or `HOME` as
+  a fallback) selects its location. Guest writers use `settings.wasi.lock` to
+  serialize updates and replace the completed file atomically. An interrupted
+  guest can leave its marker behind. The embedder can remove that marker once
+  all guest writers have stopped.
 - **Environ:** whatever the embedder passes, plus the synthesised Windows names.
 - **No processes or dynamic linking:** Shell, every Declare without an emulation, COM, AddressOf and UserForms (no window system) are rejected.
 - **Execution:** no JIT (no runtime code generation), so VM3 runs.

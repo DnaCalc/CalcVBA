@@ -19,7 +19,7 @@
 //! The library, the entry point and a libffi CIF are prepared once per `Declare` and kept.
 use super::StandardHostServices;
 use crate::error::{HalError, HalResult};
-use crate::model::CapabilityId;
+use crate::model::{CapabilityId, HalProfileId, native_host_profile};
 use crate::traits::{DynLinkDescriptorView, write_through_reference};
 use calcvba_com::call::{ComArg, ComArgValue};
 use calcvba_com::windows_ffi_bridge::{
@@ -170,6 +170,23 @@ fn param_vt(param_type: &str) -> Option<u16> {
     })
 }
 
+fn permits_faithful_native_declare(
+    native_profile: HalProfileId,
+    active_profile: HalProfileId,
+    mac_dialect: bool,
+    library: &str,
+) -> bool {
+    if mac_dialect {
+        native_profile == HalProfileId::MacOs
+            && active_profile == HalProfileId::MacOs
+            && library
+                .rsplit_once('.')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("dylib"))
+    } else {
+        native_profile == HalProfileId::Windows
+    }
+}
+
 /// Loads (or reuses) the plan for `descriptor`.
 pub(super) fn plan(
     host: &StandardHostServices,
@@ -212,7 +229,14 @@ pub(super) fn plan(
         state.declare_plans.insert(key, Rc::clone(&plan));
         return Ok(plan);
     }
-    if host.policy.windows_faithful && !cfg!(windows) {
+    if host.policy.windows_faithful
+        && !permits_faithful_native_declare(
+            native_host_profile(),
+            host.profile(),
+            host.policy.mac_dialect,
+            descriptor.library,
+        )
+    {
         return Err(vba_fault(
             host,
             53,
@@ -1029,5 +1053,102 @@ pub(super) fn invoke(
 impl std::fmt::Debug for DeclarePlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DeclarePlan")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permits_faithful_native_declare;
+    use crate::model::HalProfileId::{Linux, MacOs, Wasm, Windows};
+
+    #[test]
+    fn faithful_mac_dylibs_are_native_only_on_the_matching_host() {
+        assert!(permits_faithful_native_declare(
+            MacOs,
+            MacOs,
+            true,
+            "libSystem.B.dylib"
+        ));
+        assert!(permits_faithful_native_declare(
+            MacOs,
+            MacOs,
+            true,
+            "/project/libExample.DYLIB"
+        ));
+        assert!(!permits_faithful_native_declare(
+            MacOs,
+            MacOs,
+            false,
+            "libSystem.B.dylib"
+        ));
+        assert!(!permits_faithful_native_declare(
+            MacOs,
+            MacOs,
+            true,
+            "kernel32.dll"
+        ));
+        assert!(!permits_faithful_native_declare(
+            Linux,
+            Linux,
+            true,
+            "libSystem.B.dylib"
+        ));
+        assert!(!permits_faithful_native_declare(
+            Wasm,
+            Wasm,
+            true,
+            "libSystem.B.dylib"
+        ));
+        assert!(!permits_faithful_native_declare(
+            Windows,
+            Windows,
+            true,
+            "libSystem.B.dylib"
+        ));
+        assert!(!permits_faithful_native_declare(
+            Linux,
+            MacOs,
+            true,
+            "libSystem.B.dylib"
+        ));
+        assert!(permits_faithful_native_declare(
+            Windows,
+            Windows,
+            false,
+            "kernel32.dll"
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selecting_the_windows_profile_cannot_load_unix_libraries_in_faithful_mode() {
+        use crate::model::HostPolicy;
+        use crate::traits::DynLinkDescriptorView;
+
+        let host = super::StandardHostServices::new(
+            Windows,
+            HostPolicy {
+                windows_faithful: true,
+                ..HostPolicy::native()
+            },
+        );
+        let descriptor = DynLinkDescriptorView {
+            descriptor_id: 1,
+            declared_name: "GetPid",
+            library: "libc.so.6",
+            alias: "getpid",
+            ordinal_alias: false,
+            symbol: 1.into(),
+            marshal_lane: "m1-native-ffi",
+            calling_convention: "platform-default",
+            selection_policy: "case-insensitive-canonical",
+            param_count: 0,
+            param_types: &[],
+            param_by_ref: &[],
+            return_type: None,
+            return_record_layout: None,
+        };
+        let err = super::plan(&host, &descriptor).expect_err("Unix library must be refused");
+        assert_eq!(err.host_error_code, Some(53));
     }
 }

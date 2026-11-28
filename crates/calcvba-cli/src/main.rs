@@ -85,7 +85,12 @@ fn extract_host_flags(args: Vec<String>) -> Vec<String> {
 }
 
 /// Install the policy wrapper last: later `set_*` calls rebuild the host.
-fn apply_policy(engine: &mut Engine, project_root: Option<&Path>, workbook_project: bool) {
+fn apply_policy(
+    engine: &mut Engine,
+    project_root: Option<&Path>,
+    workbook_project: bool,
+    mac_dialect: bool,
+) {
     use calcvba_symbol::portability::Mode;
     let mode = PORTABILITY_MODE
         .get()
@@ -96,6 +101,8 @@ fn apply_policy(engine: &mut Engine, project_root: Option<&Path>, workbook_proje
             Mode::Native
         });
     engine.set_portability_mode(mode);
+    let mut policy = engine.host_policy().clone();
+    policy.mac_dialect = mac_dialect;
     if mode == Mode::WindowsFaithful
         && let Some(root) = project_root
     {
@@ -104,21 +111,19 @@ fn apply_policy(engine: &mut Engine, project_root: Option<&Path>, workbook_proje
         } else {
             root
         };
-        engine.set_host_policy(
-            engine
-                .host_policy()
-                .clone()
-                .with_windows_drive_root('C', root),
-        );
+        policy = if mac_dialect {
+            policy.with_mac_posix_root(root)
+        } else {
+            policy.with_windows_drive_root('C', root)
+        };
     }
     if let Some(cp) = CODEPAGE.get().copied() {
-        engine.set_host_policy(engine.host_policy().clone().with_codepage(cp));
+        policy = policy.with_codepage(cp);
     }
     if let Some(names) = WINDOWS_ENV.get().filter(|names| !names.is_empty()) {
-        let mut policy = engine.host_policy().clone();
         policy.windows_environment_passthrough.clone_from(names);
-        engine.set_host_policy(policy);
     }
+    engine.set_host_policy(policy);
     if let Some(mode) = POLICY_MODE.get().copied() {
         engine.wrap_host_services(|inner| {
             calcvba_hal::PolicyHost::with_mode(inner, mode).into_host()
@@ -323,6 +328,7 @@ fn run_execute(mut cli_args: Vec<String>) {
         &mut engine,
         args.as_ref().and_then(|args| args.source_path.parent()),
         false,
+        false,
     );
     let source = args
         .as_ref()
@@ -433,6 +439,8 @@ fn run_project(args: Vec<String>) {
         &mut engine,
         project_file.parent(),
         loaded.manifest.project_kind == calcvba_project::manifest::ProjectKind::Host,
+        loaded.conditional_compilation_target.host
+            == calcvba_symbol::cond_comp::ConditionalCompilationHost::Mac,
     );
     if parsed.dump_bootstrap {
         println!("BOOTSTRAP:{}", resolved.fingerprint());

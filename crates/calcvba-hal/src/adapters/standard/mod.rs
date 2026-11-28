@@ -30,6 +30,7 @@ mod dynlink;
 mod events;
 mod filesystem;
 mod local_fs;
+mod posix_paths;
 mod process;
 #[cfg(any(target_os = "linux", target_os = "wasi"))]
 mod settings_file;
@@ -142,6 +143,7 @@ pub(crate) struct StandardHostServices {
     fs_state: Rc<RefCell<FileSystemState>>,
     files: local_fs::LocalFileSystem,
     windows_paths: Rc<RefCell<windows_paths::WindowsPaths>>,
+    mac_directory: Rc<RefCell<PathBuf>>,
     dir_state: Rc<RefCell<DirSearchState>>,
     settings_state: Rc<RefCell<SettingsState>>,
     browser_settings: bool,
@@ -382,6 +384,7 @@ impl StandardHostServices {
             fs_state: Rc::new(RefCell::new(FileSystemState::default())),
             files: local_fs::LocalFileSystem::default(),
             windows_paths: Rc::new(RefCell::new(windows_paths::WindowsPaths::default())),
+            mac_directory: Rc::new(RefCell::new(PathBuf::new())),
             dir_state: Rc::new(RefCell::new(DirSearchState::default())),
             settings_state: Rc::new(RefCell::new(SettingsState::default())),
             browser_settings: false,
@@ -1591,6 +1594,10 @@ impl HostServices for StandardHostServices {
 
     fn process(&self) -> &dyn ProcessEnvHal {
         self
+    }
+
+    fn portable_automation_enabled(&self) -> bool {
+        !self.policy.mac_dialect
     }
 
     fn com(&self) -> &dyn ComHal {

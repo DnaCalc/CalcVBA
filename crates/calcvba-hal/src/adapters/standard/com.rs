@@ -465,7 +465,8 @@ impl ComHal for StandardHostServices {
             )
             .with_host_error_code(429)
         };
-        if prog_id_name.is_empty() || prog_id_name.trim() != prog_id_name {
+        if self.policy.mac_dialect || prog_id_name.is_empty() || prog_id_name.trim() != prog_id_name
+        {
             return Err(absent());
         }
         if let Some(projection) = &self.portable_objects

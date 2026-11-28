@@ -594,6 +594,10 @@ impl HostServices for PolicyHost {
         })
         .with_parent(parent)
     }
+    fn portable_automation_enabled(&self) -> bool {
+        self.inner.portable_automation_enabled()
+    }
+
     fn authorize_com_activation(&self, op: &'static str, target: &str) -> HalResult<()> {
         // The inner host resolves these classes internally for both activation routes.
         // GetObject may bind an arbitrary moniker regardless of its class argument.

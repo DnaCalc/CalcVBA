@@ -355,6 +355,11 @@ pub fn with_builtin_scripting(
     manifest: &SymbolProjectManifest,
     source: crate::DictionarySource,
 ) -> Cow<'_, SymbolProjectManifest> {
+    if manifest.conditional_compilation_target.host
+        == crate::cond_comp::ConditionalCompilationHost::Mac
+    {
+        return Cow::Borrowed(manifest);
+    }
     let has_scripting_ref = manifest.references.iter().any(|reference| match reference {
         ProjectReference::TypeLibrary { name, guid, .. } => {
             name.eq_ignore_ascii_case("Scripting")

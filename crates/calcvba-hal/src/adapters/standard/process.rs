@@ -616,7 +616,7 @@ impl ProcessEnvHal for StandardHostServices {
             // Explicit Dir("") starts a fresh search in the current directory;
             // only the omitted pathname continues the previous search.
             let target = if path.as_bstr().is_some_and(|text| text.is_empty()) {
-                if self.uses_windows_paths() {
+                if self.uses_windows_paths() || self.uses_mac_paths() {
                     self.map_path("*", capability, "dir", false)?
                 } else {
                     std::env::current_dir()

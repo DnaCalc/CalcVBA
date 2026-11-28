@@ -557,3 +557,91 @@ fn run_image_enforces_portability_modes_without_source_on_both_backends() {
     assert!(native.status.success(), "{stderr}");
     assert_eq!(stderr.trim(), "entered Main");
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_mac_project_uses_posix_paths_on_both_backends() {
+    let root = std::env::temp_dir().join(format!("calcvba-mac-dialect-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for backend in ["vm3", "jit"] {
+        let directory = root.join(backend);
+        fs::create_dir(&directory).unwrap();
+        let project = directory.join("Fixture.basproj");
+        fs::write(&project, r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>MacFixture</ProjectName><Dialect>mac</Dialect></PropertyGroup><ItemGroup><Module Include="Entry.bas"/></ItemGroup></Project>"#).unwrap();
+        fs::write(
+            directory.join("Entry.bas"),
+            r#"Option Explicit
+#If Mac And VBA7 And Not Win32 And Not Win64 Then
+Private Const Persona As String = "Mac"
+#Else
+Private Const Persona As String = "Other"
+#End If
+Private Declare PtrSafe Function MissingDylib Lib "libcalcvba_vc2_absent.dylib" () As Long
+Public Sub Main()
+    Debug.Print Persona & "|" & CurDir$ & "|" & MacID("TEXT")
+    MkDir "/Sub"
+    ChDir "/sub"
+    Open "probe.txt" For Output As #1
+    Print #1, "data"
+    Close #1
+    Debug.Print CurDir$ & "|" & FileLen("/SUB/PROBE.TXT")
+    SaveSetting "CalcVBAProbe", "Mac", "Text", "saved"
+    Dim missing As Long
+    On Error Resume Next
+    missing = MissingDylib()
+    Debug.Print Err.Number
+    ActivationProbe
+End Sub
+Public Sub ActivationProbe()
+    Dim obj As Object
+    On Error Resume Next
+    Set obj = CreateObject("Scripting.Dictionary")
+    Debug.Print Err.Number
+    Err.Clear
+    Set obj = CreateObject("VBScript.RegExp")
+    Debug.Print Err.Number
+End Sub
+Public Sub ReadSetting()
+    Debug.Print GetSetting("CalcVBAProbe", "mac", "text", "missing")
+End Sub
+"#,
+        )
+        .unwrap();
+        let run = |entry, mode| {
+            Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+                .args([
+                    "run-project",
+                    "--backend",
+                    backend,
+                    "--profile",
+                    "linux-stdio",
+                    "--portability-mode",
+                    mode,
+                    "--entry",
+                    entry,
+                ])
+                .arg(&project)
+                .env("XDG_CONFIG_HOME", directory.join("config"))
+                .output()
+                .unwrap()
+        };
+        let output = run("Entry.Main", "windows-faithful");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            ["Mac|/|1413830740", "/Sub|6", "53", "429", "429"]
+        );
+        let native = run("Entry.ActivationProbe", "native");
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(String::from_utf8_lossy(&native.stderr), "429\n429\n");
+        let stored = run("Entry.ReadSetting", "windows-faithful");
+        assert!(stored.status.success(), "{stored:?}");
+        assert_eq!(String::from_utf8_lossy(&stored.stderr).trim(), "saved");
+        assert_eq!(
+            fs::read(directory.join("Sub/probe.txt")).unwrap(),
+            b"data\r\n"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

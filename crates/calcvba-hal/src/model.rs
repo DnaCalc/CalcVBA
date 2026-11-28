@@ -151,6 +151,10 @@ pub struct HostPolicy {
     pub windows_shell_commands: std::collections::BTreeMap<String, ShellCommand>,
     /// Host variables explicitly exposed to a Windows-dialect project off Windows.
     pub windows_environment_passthrough: Vec<String>,
+    /// Use VBA for Mac behavior for platform-specific services.
+    pub mac_dialect: bool,
+    /// Private root used for paths in a Mac-dialect project.
+    pub mac_posix_root: Option<std::path::PathBuf>,
     /// Host roots for Windows-dialect drive letters. Empty uses host paths.
     pub windows_drive_roots: std::collections::BTreeMap<char, std::path::PathBuf>,
     /// Windows drive prefixes with explicit access to a host directory.
@@ -201,6 +205,8 @@ impl HostPolicy {
             windows_faithful: false,
             windows_shell_commands: Default::default(),
             windows_environment_passthrough: Vec::new(),
+            mac_dialect: false,
+            mac_posix_root: None,
             windows_drive_roots: Default::default(),
             windows_drive_mounts: Vec::new(),
             windows_unc_roots: Default::default(),
@@ -219,6 +225,12 @@ impl HostPolicy {
             com_invocation_strategy: ComInvocationStrategy::PreferVtable,
             wasm_runtime_class: WasmRuntimeClass::Wasi,
         }
+    }
+
+    pub fn with_mac_posix_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.mac_dialect = true;
+        self.mac_posix_root = Some(root.into());
+        self
     }
 
     pub fn with_windows_drive_root(
@@ -337,6 +349,8 @@ impl Default for HostPolicy {
             windows_faithful: false,
             windows_shell_commands: Default::default(),
             windows_environment_passthrough: Vec::new(),
+            mac_dialect: false,
+            mac_posix_root: None,
             windows_drive_roots: Default::default(),
             windows_drive_mounts: Vec::new(),
             windows_unc_roots: Default::default(),

@@ -2067,6 +2067,9 @@ impl FileSystemHal for StandardHostServices {
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "curdir"));
         }
+        if self.uses_mac_paths() {
+            return Ok(Variant::from_string(self.mac_cur_dir()));
+        }
         // A read of process state; the deterministic lane reports the empty
         // string rather than leaking the real working directory.
         if self.file_storage_enabled() {
@@ -2109,6 +2112,12 @@ impl FileSystemHal for StandardHostServices {
             return Err(self.denied(capability, "chdir"));
         }
         if self.file_storage_enabled() {
+            if self.uses_mac_paths()
+                && let Some(text) = path.as_bstr()
+            {
+                self.mac_ch_dir(&text.as_str())?;
+                return Ok(Variant::from_i32(0));
+            }
             if self.uses_windows_paths()
                 && let Some(text) = path.as_bstr()
             {

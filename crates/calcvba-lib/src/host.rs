@@ -636,7 +636,9 @@ pub fn create_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Var
         // The current COM host interface has no ServerName parameter (dc-q6brh.26).
         let _ = as_str(server)?;
     }
-    if activation_target(&prog_id).eq_ignore_ascii_case("VBScript.RegExp") {
+    if host.portable_automation_enabled()
+        && activation_target(&prog_id).eq_ignore_ascii_case("VBScript.RegExp")
+    {
         return Ok(crate::regexp::new_regexp());
     }
     host.authorize_com_activation("create_object", &activation_target(&prog_id))?;

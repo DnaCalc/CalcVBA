@@ -112,6 +112,11 @@ pub trait HostServices {
     fn is_host_class(&self, _target: &str) -> bool {
         false
     }
+    /// Whether the project's dialect supplies portable implementations of COM classes.
+    fn portable_automation_enabled(&self) -> bool {
+        true
+    }
+
     /// Policy hook before CreateObject/GetObject or New reaches the COM facet.
     /// The default permits it; PolicyHost denies or audits native activation.
     fn authorize_com_activation(&self, _op: &'static str, _target: &str) -> HalResult<()> {

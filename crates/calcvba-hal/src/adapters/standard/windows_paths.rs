@@ -176,7 +176,10 @@ impl WindowsPaths {
     }
 }
 
-fn mapped_root(path: &Path, files: &super::local_fs::LocalFileSystem) -> io::Result<PathBuf> {
+pub(super) fn mapped_root(
+    path: &Path,
+    files: &super::local_fs::LocalFileSystem,
+) -> io::Result<PathBuf> {
     if cfg!(target_os = "wasi") {
         let metadata = fs::metadata(path)?;
         if metadata.is_dir() {
@@ -201,7 +204,7 @@ fn resolve_root(
     mapped_root(root, files)
 }
 
-fn matching_entry(
+pub(super) fn matching_entry(
     directory: &Path,
     name: &str,
     files: &super::local_fs::LocalFileSystem,
@@ -238,6 +241,7 @@ impl StandardHostServices {
     pub(super) fn uses_windows_paths(&self) -> bool {
         !cfg!(windows)
             && self.file_storage_enabled()
+            && !self.uses_mac_paths()
             && (self.policy.windows_faithful
                 || !self.policy.windows_drive_roots.is_empty()
                 || !self.policy.windows_drive_mounts.is_empty()
@@ -251,6 +255,11 @@ impl StandardHostServices {
         operation: &'static str,
         write: bool,
     ) -> HalResult<PathBuf> {
+        if self.uses_mac_paths() && !text.is_empty() {
+            return self
+                .mac_path(text, capability, operation)
+                .map(|(_, path)| path);
+        }
         if !self.uses_windows_paths() || text.is_empty() {
             return Ok(PathBuf::from(text));
         }

@@ -140,9 +140,14 @@ pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f6
     let minutes = std::env::var("CALCVBA_WASI_UTC_OFFSET_MINUTES")
         .ok()
         .and_then(|value| value.parse::<i32>().ok())
-        .filter(|minutes| (-1439..=1439).contains(minutes))
-        .unwrap_or_default();
-    utc_system_time_to_vba_serial(time) + f64::from(minutes) / 1_440.0
+        .filter(|minutes| (-1439..=1439).contains(minutes));
+    let seconds = minutes.map(|minutes| minutes * 60).or_else(|| {
+        let name = std::env::var("TZ").ok()?;
+        let zone = jiff::tz::TimeZone::get(&name).ok()?;
+        let timestamp = jiff::Timestamp::try_from(time).ok()?;
+        Some(zone.to_offset(timestamp).seconds())
+    });
+    utc_system_time_to_vba_serial(time) + f64::from(seconds.unwrap_or_default()) / 86_400.0
 }
 
 #[cfg(not(any(windows, unix, target_os = "wasi")))]
@@ -291,6 +296,20 @@ mod tests {
                 ((observed_serial - utc_serial) * 86_400.0).abs() > 60.0,
                 "non-UTC local clock must not report UTC wall-clock serial"
             );
+        }
+    }
+
+    #[cfg(target_os = "wasi")]
+    #[test]
+    #[ignore = "requires a WASI runtime with TZ=America/New_York"]
+    fn wasi_clock_uses_named_timezone_across_dst() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        assert_eq!(std::env::var("TZ").as_deref(), Ok("America/New_York"));
+        for (seconds, offset_hours) in [(1_705_320_000, -5), (1_721_044_800, -4)] {
+            let utc = UNIX_EPOCH + Duration::from_secs(seconds);
+            let offset = system_time_to_local_vba_serial(utc) - utc_system_time_to_vba_serial(utc);
+            assert!((offset * 24.0 - f64::from(offset_hours)).abs() < 1e-8);
         }
     }
 }

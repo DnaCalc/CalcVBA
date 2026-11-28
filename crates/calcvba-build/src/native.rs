@@ -673,27 +673,52 @@ fn build_native_artifact(
 
 fn write_native_image(path: &Path, bytes: &[u8], executable: bool) -> Result<(), BuildError> {
     #[cfg(unix)]
-    if LINUX_ELF && executable {
+    if LINUX_ELF {
         use std::{
-            io::Write,
+            io::{self, Write},
             os::unix::fs::{OpenOptionsExt, PermissionsExt},
+            sync::atomic::{AtomicUsize, Ordering},
         };
-        let write = || -> std::io::Result<()> {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o777)
-                .open(path)?;
-            let mode = file.metadata()?.permissions().mode();
-            file.write_all(bytes)?;
-            // Replacing an existing artifact preserves its access bits and
-            // makes it executable for the users who can already read it.
-            let executable = mode | ((mode & 0o444) >> 2);
-            if executable != mode {
-                file.set_permissions(fs::Permissions::from_mode(executable))?;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let write = || -> io::Result<()> {
+            let old_mode = match fs::metadata(path) {
+                Ok(metadata) => Some(metadata.permissions().mode()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let (temporary, mut file) = loop {
+                let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+                let temporary =
+                    path.with_file_name(format!(".calcvba-{}-{serial}.tmp", std::process::id()));
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o666)
+                    .open(&temporary)
+                {
+                    Ok(file) => break (temporary, file),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            };
+            let publish = (|| {
+                file.write_all(bytes)?;
+                let current = file.metadata()?.permissions().mode();
+                let mut mode = old_mode.unwrap_or(current);
+                if executable {
+                    mode |= (mode & 0o444) >> 2;
+                }
+                if mode != current {
+                    file.set_permissions(fs::Permissions::from_mode(mode))?;
+                }
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&temporary, path)
+            })();
+            if publish.is_err() {
+                let _ = fs::remove_file(&temporary);
             }
-            Ok(())
+            publish
         };
         return write().map_err(|source| BuildError::Io {
             path: path.display().to_string(),

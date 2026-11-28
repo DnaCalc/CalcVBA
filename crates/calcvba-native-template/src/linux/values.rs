@@ -1,6 +1,11 @@
 //! Portable Automation cells used at the Linux native boundary.
 use calcvba_automation::{oleaut, variant::VariantCore};
-use calcvba_runtime::{ObjectRef, Variant, bstr::BStr, object_ref::RawRuntimeIUnknown};
+use calcvba_runtime::{
+    ObjectRef, Variant,
+    bstr::BStr,
+    object_ref::RawRuntimeIUnknown,
+    safe_array::{SafeArray, SafeArrayBound, is_locked_raw, preserved_element_index},
+};
 use std::ffi::c_void;
 
 pub(super) fn boundary(work: impl FnOnce() -> Result<(), i32>) -> i32 {
@@ -114,6 +119,18 @@ pub unsafe extern "C" fn cvb_value_copy(dst: *mut u8, src: *const u8, to: u32, f
     boundary(|| unsafe { copy(dst, src, to, from) })
 }
 
+unsafe fn clear_array(cell: *mut *mut c_void) -> Result<(), i32> {
+    // SAFETY: the nonnull descriptor is owned exclusively by this cell.
+    unsafe {
+        let array = cell.read();
+        if !array.is_null() {
+            super::execution::automation_status(oleaut::safe_array_destroy(array))?;
+            cell.write(std::ptr::null_mut());
+        }
+    }
+    Ok(())
+}
+
 /// # Safety
 /// The caller owns this initialized writable cell of kind.
 #[unsafe(no_mangle)]
@@ -130,6 +147,7 @@ pub unsafe extern "C" fn cvb_value_clear(cell: *mut u8, kind: u32) -> i32 {
                         .replace(std::ptr::null_mut()),
                 )),
                 12 => *cell.cast::<Variant>() = Variant::empty(),
+                kind if kind & 0x2000 != 0 => clear_array(cell.cast())?,
                 _ => {}
             }
         }
@@ -264,6 +282,89 @@ pub unsafe extern "C" fn cvb_array_bound(
             oleaut::safe_array_get_lbound(array, dimension, out)
         };
         super::execution::automation_status(status)
+    })
+}
+
+/// # Safety
+/// The cell owns its nullable descriptor and pairs contains rank lower/upper pairs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cvb_array_redim_encoded(
+    cell: *mut *mut c_void,
+    kind: u32,
+    rank: u32,
+    pairs: *const i32,
+    preserve: u32,
+    fixed: u32,
+    _context: *const calcvba_rt_abi::native_export::Context,
+) -> i32 {
+    boundary(|| {
+        let rank = rank as usize;
+        if rank == 0 || rank > 60 || kind == 36 {
+            return Err(5);
+        }
+        let kind = u16::try_from(kind).map_err(|_| 13)?;
+        // SAFETY: the compiler retains rank pairs, and the caller owns the
+        // descriptor throughout this operation on the owning VBA thread.
+        unsafe {
+            let pairs = std::slice::from_raw_parts(pairs, rank * 2);
+            let mut bounds = Vec::with_capacity(rank);
+            for &[lower, upper] in pairs.as_chunks::<2>().0 {
+                if upper < lower {
+                    return Err(9);
+                }
+                let count =
+                    u32::try_from(i64::from(upper) - i64::from(lower) + 1).map_err(|_| 9)?;
+                bounds.push(SafeArrayBound { lower, count });
+            }
+            let raw = cell.read();
+            let previous = SafeArray::borrow_raw(raw, None);
+            if is_locked_raw(raw) || previous.as_ref().is_some_and(|array| array.is_fixed_size()) {
+                return Err(10);
+            }
+            if !SafeArray::supports_intrinsic_element_vartype(kind)
+                || previous
+                    .as_ref()
+                    .is_some_and(|array| array.element_vartype() != kind)
+            {
+                return Err(13);
+            }
+            let old_bounds = if preserve != 0
+                && let Some(previous) = &previous
+            {
+                let old_bounds = previous.bounds().ok_or(9)?;
+                if old_bounds.len() != rank
+                    || old_bounds[..rank - 1] != bounds[..rank - 1]
+                    || old_bounds[rank - 1].lower != bounds[rank - 1].lower
+                {
+                    return Err(9);
+                }
+                Some(old_bounds)
+            } else {
+                None
+            };
+            let mut next = SafeArray::from_zeroed_intrinsic_nd(&bounds, kind).map_err(|_| 7)?;
+            if let Some(mut previous) = previous {
+                if let Some(iid) = previous.iid() {
+                    next.set_iid(iid);
+                }
+                if let Some(old_bounds) = old_bounds {
+                    for index in 0..previous.len() {
+                        if let Some(target) = preserved_element_index(index, &old_bounds, &bounds) {
+                            let value = previous.variant_element(index).map_err(|_| 13)?;
+                            next.set_variant_element(target, &value).map_err(|_| 13)?;
+                        }
+                    }
+                }
+                if previous.swap_storage(&mut next) {
+                    previous.set_fixed_size(fixed != 0);
+                    return Ok(());
+                }
+            }
+            next.set_fixed_size(fixed != 0);
+            clear_array(cell)?;
+            cell.write(next.into_raw_safearray_ptr());
+            Ok(())
+        }
     })
 }
 

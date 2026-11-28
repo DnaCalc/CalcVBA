@@ -367,9 +367,12 @@ until shutdown. By-value Variant arguments and results use the 24-byte System V
 memory convention. Records can be passed ByRef and returned by value or through
 an explicit HResult output pointer. By-value record results follow the System V
 AMD64 register and memory classification. ByRef typed SAFEARRAYs retain their
-rank, bounds and element storage across reads and writes. Windows early-bound
-COM calls and native ParamArray alias construction are refused. The builder
-reports unavailable helpers for remaining owning array operations.
+rank, bounds and element storage across reads and writes. A compatible ReDim
+keeps the descriptor address and ReDim Preserve copies the retained elements.
+The builder publishes the ELF image by rename so a loaded image remains valid.
+Windows early-bound COM calls and native ParamArray alias construction are
+refused. The builder reports unavailable helpers for remaining owning array
+operations.
 
 ## 10. Primary references and corrected historical claims
 

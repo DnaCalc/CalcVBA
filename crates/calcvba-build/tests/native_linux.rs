@@ -680,3 +680,106 @@ End Sub
         "-4|17",
     );
 }
+
+#[test]
+fn linux_native_redim_preserve_keeps_descriptor_and_payload() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+    use calcvba_runtime::safe_array::{SafeArray, SafeArrayBound};
+    use std::ffi::c_void;
+
+    let directory = Directory::new("redim");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        r#"<NativeExport Include="Grow"><Module>Code</Module><Procedure>Grow</Procedure></NativeExport><NativeExport Include="LocalArray"><Module>Code</Module><Procedure>LocalArray</Procedure></NativeExport>"#,
+        r#"Public Function Grow(ByRef items() As Long) As Long
+    ReDim Preserve items(-2 To -1, 4 To 7)
+    items(-1, 7) = items(-1, 6) + 2
+    Grow = items(-1, 7)
+End Function
+Public Function LocalArray() As Long
+    Dim values() As Long
+    ReDim values(0 To 2)
+    values(2) = 40
+    ReDim Preserve values(0 To 3)
+    values(3) = 2
+    LocalArray = values(2) + values(3)
+End Function
+"#,
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let address = |name| get_proc_address(library.handle(), name).unwrap();
+    // SAFETY: the function descriptors expose these exact native signatures.
+    let (grow, local) = unsafe {
+        (
+            std::mem::transmute::<usize, extern "C" fn(&mut *mut c_void) -> i32>(address("Grow")),
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(address("LocalArray")),
+        )
+    };
+    let mut array = SafeArray::from_zeroed_typed_scalars_nd(
+        vec![
+            SafeArrayBound {
+                lower: -2,
+                count: 2,
+            },
+            SafeArrayBound { lower: 4, count: 3 },
+        ],
+        3,
+    )
+    .unwrap();
+    assert!(array.set_i32_element(5, 40).unwrap());
+    let original = array.raw_safearray_ptr();
+    let mut argument = original;
+    assert_eq!(grow(&mut argument), 42);
+    assert_eq!(argument, original);
+    assert_eq!(array.i32_element(5).unwrap(), Some(40));
+    assert_eq!(array.i32_element(7).unwrap(), Some(42));
+    assert_eq!(local(), 42);
+}
+
+#[test]
+fn linux_native_executable_can_be_rebuilt_while_the_old_image_runs() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+    };
+
+    let directory = Directory::new("republish-executable");
+    let options = directory.project(
+        "Exe",
+        "",
+        r#"Private Declare PtrSafe Function ReadByte Lib "libc.so.6" Alias "read" (ByVal fd As Long, ByRef value As Byte, ByVal count As LongPtr) As LongPtr
+Public Sub Main()
+    Dim value As Byte, received As LongPtr
+    Debug.Print "running"
+    received = ReadByte(0, value, 1)
+    Debug.Print "old"
+End Sub
+"#,
+    );
+    let output = build_native_executable(&options).unwrap();
+    let mut old_image = Command::new(&output.exe_path)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(old_image.stderr.take().unwrap());
+    let mut ready = String::new();
+    stderr.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "running");
+    std::fs::write(
+        directory.0.join("Code.bas"),
+        "Public Sub Main()\nDebug.Print \"new\"\nEnd Sub\n",
+    )
+    .unwrap();
+    let rebuilt = build_native_executable(&options);
+    old_image.stdin.take().unwrap().write_all(&[0]).unwrap();
+    let mut old_result = String::new();
+    stderr.read_line(&mut old_result).unwrap();
+    assert!(old_image.wait().unwrap().success());
+    assert_eq!(old_result.trim(), "old");
+    let rebuilt = rebuilt.unwrap();
+    let new_image = Command::new(rebuilt.exe_path).output().unwrap();
+    assert!(new_image.status.success(), "{new_image:?}");
+    assert_eq!(String::from_utf8_lossy(&new_image.stderr).trim(), "new");
+}

@@ -1731,6 +1731,17 @@ impl SafeArray {
         Self::from_bounds_and_variants(bounds, element_vt, None)
     }
 
+    /// Allocate an intrinsic SAFEARRAY with every element initialized to its zero value.
+    pub fn from_zeroed_intrinsic_nd(
+        bounds: &[SafeArrayBound],
+        element_vt: u16,
+    ) -> Result<Self, String> {
+        let kind = SafeArrayElementKind::from_vartype(element_vt).ok_or_else(|| {
+            format!("unsupported intrinsic SAFEARRAY element vartype 0x{element_vt:04X}")
+        })?;
+        Self::allocate(bounds, ElementType::Intrinsic(kind), true)
+    }
+
     pub fn from_zeroed_typed_scalars_nd(
         bounds: Vec<SafeArrayBound>,
         element_vt: u16,

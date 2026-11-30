@@ -1,0 +1,3 @@
+InStrGerman.1=Long:1
+InStrGerman.2=Long:1
+InStrGerman.3=Long:1

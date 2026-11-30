@@ -381,12 +381,60 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
     if !(1..=i32::MAX / 2 + 1).contains(&start) {
         return Err(LibError::invalid_call("invalid InStr start position"));
     }
+    let from = start as usize - 1;
+    if german_collation(mode) {
+        return Ok(vi32(
+            find_units_sharp_s(&hay, &needle, from).map_or(0, |at| at as i32 + 1),
+        ));
+    }
     let hay = compare_fold_units(&hay, text);
     let needle = compare_fold_units(&needle, text);
-    let from = start as usize - 1;
     Ok(vi32(
         find_units(&hay, &needle, from).map_or(0, |at| at as i32 + 1),
     ))
+}
+
+/// An explicit German LCID (primary language 0x07: 1031, 2055, 3079, 4103, 5127). Windows'
+/// German collation treats sharp s as `ss`; `vbTextCompare` (the default locale) does not.
+fn german_collation(mode: i32) -> bool {
+    mode > 4 && mode & 0x3FF == 0x07
+}
+
+/// A case-insensitive search where sharp s (and capital sharp s) equals `ss`, the match
+/// starting and ending on whole characters. Excel 16.0.20625: `InStr(1, "Stra" & ChrW(223) &
+/// "e", "STRASSE", 1031)` is 1, as are `InStr(1, "ss", ChrW(223), 1031)` and
+/// `InStr(1, ChrW(223), "SS", 1031)`. Positions are the haystack's own code units.
+fn find_units_sharp_s(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+    // The expanded units, and for each the haystack index of the character it came from.
+    fn expand(units: &[u16]) -> (Vec<u16>, Vec<usize>) {
+        let folded = map_case_units(units, |c| simple_case(c, c.to_lowercase()));
+        let mut out = Vec::with_capacity(folded.len());
+        let mut origin = Vec::with_capacity(folded.len());
+        for (i, &u) in units.iter().enumerate() {
+            let f = folded[i];
+            if u == 0xDF || u == 0x1E9E {
+                out.extend([0x73, 0x73]);
+                origin.extend([i, i]);
+            } else {
+                out.push(f);
+                origin.push(i);
+            }
+        }
+        (out, origin)
+    }
+    let (hay_x, hay_origin) = expand(hay);
+    let (needle_x, _) = expand(needle);
+    if needle_x.is_empty() || needle_x.len() > hay_x.len() {
+        return None;
+    }
+    let boundary = |at: usize| at == 0 || at == hay_x.len() || hay_origin[at] != hay_origin[at - 1];
+    (0..=hay_x.len() - needle_x.len()).find_map(|i| {
+        (hay_origin[i] >= from
+            && boundary(i)
+            && boundary(i + needle_x.len())
+            && hay_x[i..i + needle_x.len()] == *needle_x)
+            .then_some(hay_origin[i])
+    })
 }
 
 fn instr_compare_mode(args: &[Variant], index: usize) -> LibResult<i32> {

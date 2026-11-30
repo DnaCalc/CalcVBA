@@ -11,6 +11,7 @@ struct Counting;
 thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
+    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
 }
 
 fn track(delta: isize) {
@@ -34,6 +35,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = ALLOCATED.try_with(|a| a.set(a.get() + new_size.saturating_sub(layout.size())));
         track(new_size as isize - layout.size() as isize);
         // SAFETY: same contract as the caller's.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -594,4 +596,39 @@ fn a_thousand_modules_on_one_big_stream_cost_a_bounded_amount() {
         started.elapsed(),
         blob.len()
     );
+}
+
+/// Opening a project lists its modules; it does not decompress every module's source.
+#[test]
+fn opening_a_project_does_not_decompress_every_module() {
+    use calcvba_ovba::cfb_write::{Node, write};
+    use calcvba_ovba::compress::compress;
+    let record = |id: u16, data: &[u8]| {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    };
+    let mut dir = record(0x04, b"P");
+    let mut streams = Vec::new();
+    let packed = compress(&vec![b' '; 64 << 10]).unwrap();
+    for k in 0..64 {
+        dir.extend(record(0x19, format!("M{k}").as_bytes()));
+        dir.extend(record(0x1a, format!("M{k}").as_bytes()));
+        dir.extend(record(0x31, &0u32.to_le_bytes()));
+        dir.extend(record(0x2b, b""));
+        streams.push((format!("M{k}"), Node::Stream(packed.clone())));
+    }
+    streams.push(("dir".to_owned(), Node::Stream(compress(&dir).unwrap())));
+    let blob = write(vec![("VBA".to_owned(), Node::Storage(streams))]).unwrap();
+    let before = ALLOCATED.with(Cell::get);
+    let project = calcvba_ovba::read_project(&blob).unwrap();
+    let allocated = ALLOCATED.with(Cell::get) - before;
+    assert_eq!(project.modules().len(), 64);
+    assert!(
+        allocated < 1 << 20,
+        "{allocated} bytes allocated to list 64 modules"
+    );
+    let first = &project.modules()[0];
+    assert_eq!(project.source_bytes(first).unwrap().len(), 64 << 10);
 }

@@ -5,6 +5,8 @@
 use crate::cfb::{Compound, is_compound};
 use crate::compress::{DecompressError, decompress, decompress_source};
 use std::fmt;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a module is, as the `dir` stream and the `PROJECT` stream together say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,10 +37,6 @@ pub struct Module {
     /// Where the compressed source begins in the module stream; what comes before it is the
     /// compiled performance cache.
     pub source_offset: u32,
-    /// The length of the source in bytes in the project's code page, after decompression. `None`
-    /// when the module's stream is missing, malformed or expands past the limit: the module is
-    /// still listed, and [`Project::source`] reports why.
-    pub source_len: Option<usize>,
 }
 
 /// Bounds on what a project may expand to. Every decompression is refused past its limit.
@@ -51,7 +49,7 @@ pub struct Limits {
     /// Most modules a project may have.
     pub max_modules: usize,
     /// Most bytes all the modules' sources together may expand to while their lengths are
-    /// measured at read time. A module past the budget is listed without a length; its source
+    /// measured by [`Project::source_len`]. A module past the budget has no length; its source
     /// can still be asked for.
     pub max_total_bytes: usize,
 }
@@ -117,6 +115,9 @@ pub struct Project<'a> {
     modules: Vec<Module>,
     references: Vec<String>,
     signed: bool,
+    /// Each module's measured source length, filled on first request.
+    lengths: Vec<OnceLock<Option<usize>>>,
+    budget: AtomicUsize,
 }
 
 impl<'a> Project<'a> {
@@ -140,6 +141,30 @@ impl<'a> Project<'a> {
     /// checked.
     pub fn signed(&self) -> bool {
         self.signed
+    }
+
+    /// The length of a module's source in bytes in the project's code page, after decompression:
+    /// measured on the first request and kept. `None` when the module's stream is missing,
+    /// malformed or expands past the limit ([`Project::source`] reports why), or when the
+    /// modules measured so far used up [`Limits::max_total_bytes`].
+    pub fn source_len(&self, module: &Module) -> Option<usize> {
+        let measure = || {
+            if self.budget.load(Ordering::Relaxed) == 0 {
+                return None;
+            }
+            let len = self.source_bytes(module).ok().map(|bytes| bytes.len());
+            let cost = len.unwrap_or(self.limits.max_module_bytes);
+            let _ = self
+                .budget
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+                    Some(b.saturating_sub(cost))
+                });
+            len
+        };
+        match self.modules.iter().position(|m| std::ptr::eq(m, module)) {
+            Some(index) => *self.lengths[index].get_or_init(measure),
+            None => measure(),
+        }
     }
 
     /// A module's source as stored, in the project's code page, with `Attribute` lines and
@@ -221,8 +246,9 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
         modules: Vec::new(),
         references: parsed.references,
         signed,
+        lengths: Vec::new(),
+        budget: AtomicUsize::new(limits.max_total_bytes),
     };
-    let mut budget = limits.max_total_bytes;
     let mut modules = Vec::with_capacity(parsed.modules.len());
     for raw in parsed.modules {
         let kind = match layout
@@ -233,21 +259,17 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
             None if raw.procedural => ModuleKind::Standard,
             None => ModuleKind::Class,
         };
-        let mut module = Module {
+        let module = Module {
             name: raw.name,
             stream_name: raw.stream_name,
             kind,
             read_only: raw.read_only,
             private: raw.private,
             source_offset: raw.offset,
-            source_len: None,
         };
-        if budget > 0 {
-            module.source_len = project.source_bytes(&module).ok().map(|bytes| bytes.len());
-            budget = budget.saturating_sub(module.source_len.unwrap_or(limits.max_module_bytes));
-        }
         modules.push(module);
     }
+    project.lengths = modules.iter().map(|_| OnceLock::new()).collect();
     project.modules = modules;
     Ok(project)
 }

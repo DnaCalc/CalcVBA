@@ -28,7 +28,7 @@ fn reads_the_modules_of_a_project_excel_saved() {
         let listed: Vec<_> = project
             .modules()
             .iter()
-            .map(|m| (m.name.as_str(), m.kind, m.private, m.source_len))
+            .map(|m| (m.name.as_str(), m.kind, m.private, project.source_len(m)))
             .collect();
         assert_eq!(
             listed,
@@ -49,7 +49,7 @@ fn reads_the_modules_of_a_project_excel_saved() {
         );
         assert_eq!(
             Some(project.source_bytes(form).unwrap().len()),
-            form.source_len
+            project.source_len(form)
         );
     }
 }
@@ -142,7 +142,10 @@ fn a_limit_stops_a_project_whose_module_expands_too_far() {
     };
     let project = read_project_with_limits(&bytes, tight).unwrap();
     assert!(
-        project.modules().iter().all(|m| m.source_len.is_none()),
+        project
+            .modules()
+            .iter()
+            .all(|m| project.source_len(m).is_none()),
         "listed without length"
     );
     assert_eq!(
@@ -217,8 +220,8 @@ fn a_damaged_module_stream_is_listed_without_source() {
     bytes[at + 2] = 0; // the chunk header's signature bits
     let project = read_project(&bytes).unwrap();
     assert_eq!(project.modules().len(), 2);
-    assert!(project.modules()[0].source_len.is_some());
-    assert_eq!(project.modules()[1].source_len, None);
+    assert!(project.source_len(&project.modules()[0]).is_some());
+    assert_eq!(project.source_len(&project.modules()[1]), None);
     assert!(matches!(
         project.source(&project.modules()[1]),
         Err(ReadError::Invalid(_))
@@ -243,7 +246,7 @@ fn the_total_expansion_budget_stops_measuring_lengths() {
     let measured = project
         .modules()
         .iter()
-        .filter(|m| m.source_len.is_some())
+        .filter(|m| project.source_len(m).is_some())
         .count();
     assert!(measured > 0 && measured < project.modules().len());
     let last = project.modules().last().unwrap();

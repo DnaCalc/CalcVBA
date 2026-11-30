@@ -188,3 +188,111 @@ End Sub
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+mod types_only {
+    use super::*;
+    use calcvba_com::{
+        OptionalParamDefault, SourceTypeKind, TypeLibMemberInvokeKind as Kind,
+        TypeLibMemberMetadata, TypeLibMetadataBlob, TypeLibParamType as Ty, TypeLibResolveRequest,
+        TypeLibResolvedIdentity, TypeLibWireType,
+    };
+    use calcvba_host::portability::Mode;
+    use calcvba_host_api::RuntimeProvider;
+    use calcvba_symbol::TypeLibResolver;
+    use std::rc::Rc;
+
+    /// Descriptor-only library: the class has types but no registered server here.
+    struct TypesOnlyWidgets;
+    impl TypeLibResolver for TypesOnlyWidgets {
+        fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            if request.reference_name != "Widgets" {
+                return None;
+            }
+            let member = TypeLibMemberMetadata {
+                name: "Count".into(),
+                token: 1,
+                vtable_slot: Some(7),
+                requires_argument: false,
+                invoke_kind: Kind::PropertyGet,
+                parameter_names: vec![],
+                parameter_optional: vec![],
+                parameter_optional_defaults: Vec::<OptionalParamDefault>::new(),
+                is_default_member: false,
+                parameter_wire_types: vec![],
+                parameter_iids: vec![],
+                parameter_types: vec![],
+                return_type: Some(Ty::Long),
+                return_wire_type: Some(TypeLibWireType::Automation(Ty::Long)),
+                callconv_is_stdcall: true,
+                is_dual: true,
+                interface_iid: None,
+                source_typekind: Some(SourceTypeKind::Interface),
+                vtable_slot_bound: Some(7),
+            };
+            Some(TypeLibMetadataBlob {
+                constants: Vec::new(),
+                identity: TypeLibResolvedIdentity {
+                    reference_name: request.reference_name.clone(),
+                    requested_coclass: request.requested_coclass.clone(),
+                    importlib: "descriptor".into(),
+                    libid: request.libid_hint.clone(),
+                    major_version: 1,
+                    minor_version: 0,
+                    lcid: None,
+                    cache_key: "types-only-widgets".into(),
+                },
+                activation_prog_id: Some("Widgets.Widget".into()),
+                member_name_to_token: vec![("Count".into(), 1)],
+                members: vec![member],
+                events: vec![],
+                coclass_names: vec!["Widget".into()],
+                enum_type_names: Vec::new(),
+                coclass_prog_ids: vec![("Widget".into(), "Widgets.Widget".into())],
+                app_objects: Vec::new(),
+                extensible: false,
+            })
+        }
+    }
+
+    #[test]
+    fn early_bound_types_compile_and_creation_raises_429() {
+        let mut project = api::Project::module(
+            "Main",
+            r#"Option Explicit
+Private entered As Long
+Public Function Answer() As Long
+    Dim w As Widgets.Widget
+    Answer = 42
+End Function
+Public Function Create() As Long
+    Dim w As Widgets.Widget
+    entered = 1
+    Set w = New Widgets.Widget
+    Create = w.Count
+End Function
+"#,
+        );
+        let mut reference = api::TypeLibraryReference::named("Widgets");
+        reference.libid = Some("{1967BEAC-A012-4000-8000-000000000003}".into());
+        project.references.push(reference);
+        let provider = Provider::default()
+            .with_portability_mode(Mode::WindowsFaithful)
+            .with_type_libraries(Rc::new(TypesOnlyWidgets));
+        for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+            let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+            let answer = session
+                .bind("Main", "Answer", api::ProcedureKind::Function)
+                .unwrap();
+            assert_eq!(
+                session.call_bound(&answer, &[], 10_000).unwrap(),
+                api::Variant::from_i32(42)
+            );
+            let create = session
+                .bind("Main", "Create", api::ProcedureKind::Function)
+                .unwrap();
+            let error = session.call_bound(&create, &[], 10_000).unwrap_err();
+            assert!(error.to_string().contains("429"), "{error}");
+        }
+    }
+}

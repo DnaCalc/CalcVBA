@@ -248,7 +248,10 @@ impl ProcessEnvHal for NullHostServices {
 
 impl ComHal for NullHostServices {
     fn create_object_variant(&self, _prog_id: Variant) -> HalResult<Variant> {
-        Err(self.unsupported(CapabilityId::ComActivationDispatch, "create_object"))
+        // No class is registered with this host: Excel answers 429 for a class it cannot create.
+        Err(self
+            .unsupported(CapabilityId::ComActivationDispatch, "create_object")
+            .with_host_error_code(429))
     }
 
     fn get_object_variant(&self, _pathname: Variant, _class: Variant) -> HalResult<Variant> {

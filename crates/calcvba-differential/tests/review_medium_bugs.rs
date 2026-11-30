@@ -51,7 +51,6 @@ fn row19_qualified_module_indexed_property_let() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn row20_same_module_qualified_private_access() {
     let m1 = "Public r As Variant\nPrivate Function Helper() As Long\n    Helper = 4\nEnd Function\nSub Main()\n    r = CStr(Module1.Helper())\nEnd Sub\n";
     expect_modules(&[("Module1", Procedural, m1)], "4");
@@ -137,4 +136,18 @@ fn row38_cdec_of_tiny_numbers_rounds_to_the_nearest_decimal() {
     // 9E-30 is below half of the smallest Decimal step (5E-29): it rounds to 0; 9E-29 to 1E-28.
     let src = "Public r As Variant\nSub Main()\n    r = CStr(CDec(9E-30)) & \",\" & CStr(CDec(9E-29)) & \",\" & CStr(CDec(9E-300))\nEnd Sub\n";
     expect(src, "0,0.0000000000000000000000000001,0");
+}
+
+#[test]
+fn row20_private_member_is_not_visible_from_another_module() {
+    let m1 = "Private Function Helper() As Long\n    Helper = 4\nEnd Function\n";
+    let main = "Public r As Variant\nSub Main()\n    r = CStr(Module1.Helper())\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let modules = [("Module1", Procedural, m1), ("Main", Procedural, main)];
+        let outcome = run_modules(executor, &modules, "VBAProject");
+        assert!(
+            outcome.unsupported.is_some() || outcome.result.is_err(),
+            "{executor:?} bound a private member of another module"
+        );
+    }
 }

@@ -3079,9 +3079,22 @@ impl<'a> ProcLower<'a> {
                 .map(|symbol| (symbol.kind, symbol.scope))
         };
         let owner_binding = self.resolve(owner)?;
-        let (SymbolKind::Enum, enum_scope) = kind_of(&owner_binding)? else {
+        let (owner_kind, enum_scope) = kind_of(&owner_binding)?;
+        if owner_kind == SymbolKind::Module {
+            // `Module1.Helper` from inside Module1: its own Private members are visible by
+            // the scope chain, so the member must be declared in a Module scope called `owner`.
+            let member_binding = self.resolve(member)?;
+            let (_, member_scope) = kind_of(&member_binding)?;
+            let symbols = &self.g.env.symbols;
+            let scope = symbols.scope(member_scope).ok()?;
+            let name = scope.name.and_then(|id| symbols.name(id))?;
+            return (scope.kind == calcvba_symbol::model::ScopeKind::Module
+                && name.folded == calcvba_symbol::model::fold_identifier(owner))
+            .then_some(member_binding);
+        }
+        if owner_kind != SymbolKind::Enum {
             return None;
-        };
+        }
         let member_binding = self.resolve(member)?;
         let (SymbolKind::EnumMember, member_scope) = kind_of(&member_binding)? else {
             return None;

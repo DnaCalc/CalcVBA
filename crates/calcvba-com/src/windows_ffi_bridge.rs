@@ -1172,6 +1172,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_loads_of_one_library_reuse_one_handle() {
+        // Review row 105 (refuted): the Unix loader caches its dlopen handle by name.
+        let first = load_library("libc.so.6").expect("libc");
+        let second = load_library("LIBC.so.6").expect("libc again");
+        assert_eq!(first, second);
+    }
+
+    #[test]
     fn translate_library_name_strips_dll_suffix() {
         let result = translate_library_name("mylib.dll");
         assert!(

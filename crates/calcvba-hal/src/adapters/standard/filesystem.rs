@@ -987,6 +987,7 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
+                                .with_host_error_code(io_error_code(&err, 53, 75))
                             })?;
                         (Vec::new(), 0, 0)
                     }
@@ -1003,6 +1004,7 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
+                                .with_host_error_code(io_error_code(&err, 53, 75))
                             })?;
                         let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);
@@ -1025,6 +1027,7 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
+                                .with_host_error_code(io_error_code(&err, 53, 75))
                             })?;
                         let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);
@@ -3126,6 +3129,34 @@ mod vba_file_tests {
 
     fn int(n: i32) -> Variant {
         Variant::from_i32(n)
+    }
+
+    #[test]
+    fn open_for_output_append_and_binary_report_host_error_codes() {
+        let dir = Scratch::new("open-write-codes");
+        let host = host();
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        // A directory is not a file: Path/File access error (75) for every writing mode.
+        for mode in [1, super::MODE_APPEND, super::MODE_BINARY] {
+            assert_eq!(
+                code(open(&host, dir.path("sub"), mode, 1, 0)),
+                Some(75),
+                "directory, mode {mode}"
+            );
+        }
+        // A read-only file: Permission denied (70).
+        let ro = dir.0.join("ro.txt");
+        std::fs::write(&ro, b"x").unwrap();
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro, perms).unwrap();
+        for mode in [1, super::MODE_APPEND, super::MODE_BINARY] {
+            assert_eq!(
+                code(open(&host, dir.path("ro.txt"), mode, 1, 0)),
+                Some(70),
+                "read-only file, mode {mode}"
+            );
+        }
     }
 
     #[test]

@@ -220,3 +220,41 @@ impl VirtualFileSystem {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> VirtualFileSystem {
+        let dir = |_: ()| Entry {
+            attributes: DIRECTORY,
+            bytes: Vec::new(),
+            modified: 0.0,
+        };
+        let mut fs = VirtualFileSystem {
+            entries: BTreeMap::new(),
+        };
+        fs.entries.insert(PathBuf::from("/"), dir(()));
+        fs
+    }
+
+    #[test]
+    fn rename_never_replaces_an_existing_entry() {
+        let mut fs = tree();
+        fs.mkdir(Path::new("/a"), 0.0).unwrap();
+        fs.mkdir(Path::new("/b"), 0.0).unwrap();
+        fs.write(Path::new("/a/f.txt"), b"x", 0.0).unwrap();
+        fs.write(Path::new("/b/g.txt"), b"y", 0.0).unwrap();
+        fs.write(Path::new("/c.txt"), b"z", 0.0).unwrap();
+        // A directory over a directory, a file over a directory and a file over a file.
+        for (from, to) in [("/a", "/b"), ("/c.txt", "/b"), ("/c.txt", "/a/f.txt")] {
+            let err = fs.rename(Path::new(from), Path::new(to)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{from} -> {to}");
+        }
+        assert!(fs.exists(Path::new("/a/f.txt")));
+        assert!(fs.exists(Path::new("/b/g.txt")));
+        assert!(fs.exists(Path::new("/c.txt")));
+        fs.rename(Path::new("/c.txt"), Path::new("/d.txt")).unwrap();
+        assert!(fs.exists(Path::new("/d.txt")) && !fs.exists(Path::new("/c.txt")));
+    }
+}

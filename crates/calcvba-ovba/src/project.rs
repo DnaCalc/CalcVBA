@@ -3,7 +3,7 @@
 //! Nothing is compiled or run.
 
 use crate::cfb::{Compound, is_compound};
-use crate::compress::{DecompressError, decompress};
+use crate::compress::{DecompressError, decompress, decompress_source};
 use std::fmt;
 
 /// What a module is, as the `dir` stream and the `PROJECT` stream together say.
@@ -154,12 +154,7 @@ impl<'a> Project<'a> {
         let packed = stream
             .get(module.source_offset as usize..)
             .ok_or_else(|| invalid(format!("{path}: source offset past the stream")))?;
-        let mut bytes = decompress(packed, self.limits.max_module_bytes)?;
-        // A raw final chunk is zero padded to 4096 bytes (MS-OVBA 2.4.1.3.10); source text has no NULs.
-        while bytes.last() == Some(&0) {
-            bytes.pop();
-        }
-        Ok(bytes)
+        Ok(decompress_source(packed, self.limits.max_module_bytes)?)
     }
 
     /// A module's source as text, decoded from the project's code page (characters the code

@@ -105,6 +105,29 @@ pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError
     Ok(output)
 }
 
+/// Like [`decompress`], for module source: the zero padding of a final raw chunk (a short,
+/// incompressible last chunk is stored raw and zero padded to 4096 bytes, MS-OVBA 2.4.1.3.10) is
+/// dropped. Trailing zeros anywhere else are source bytes and stay.
+pub fn decompress_source(input: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
+    let mut output = decompress(input, limit)?;
+    // `decompress` accepted the container, so its chunk headers are well formed; every chunk
+    // but the last holds 4096 bytes.
+    let (mut at, mut index, mut raw) = (1usize, 0usize, false);
+    while at + 2 <= input.len() {
+        let header = u16::from_le_bytes([input[at], input[at + 1]]);
+        raw = header & 0x8000 == 0;
+        at += usize::from(header & 0xfff) + 3;
+        index += 1;
+    }
+    if raw {
+        let chunk_start = 4096 * (index - 1);
+        while output.len() > chunk_start && output.last() == Some(&0) {
+            output.pop();
+        }
+    }
+    Ok(output)
+}
+
 fn offset_bits(size: usize) -> u32 {
     let mut bits = 4;
     while (1usize << bits) < size {

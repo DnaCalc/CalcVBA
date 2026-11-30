@@ -350,3 +350,27 @@ fn an_unmappable_code_page_still_lists_the_modules() {
         );
     }
 }
+
+/// Only the zero padding of a final raw chunk is dropped; NUL bytes a compressed container
+/// decompresses to are source bytes.
+#[test]
+fn trailing_nuls_are_kept_except_the_padding_of_a_final_raw_chunk() {
+    use calcvba_ovba::compress::decompress_source;
+    let text = b"Sub A()\r\nEnd Sub\r\n\0\0\0";
+    assert_eq!(
+        decompress_source(&compress(text).unwrap(), 1 << 20).unwrap(),
+        text
+    );
+    // An incompressible short tail is stored raw and padded: the padding goes.
+    let mut noise = Vec::new();
+    let mut x = 0x2545_f491u32;
+    for _ in 0..4000 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        noise.push((x as u8) | 1);
+    }
+    let packed = compress(&noise).unwrap();
+    assert_eq!(decompress_source(&packed, 1 << 20).unwrap(), noise);
+    assert_eq!(decompress(&packed, 1 << 20).unwrap().len(), 4096);
+}

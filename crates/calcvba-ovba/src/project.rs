@@ -35,8 +35,10 @@ pub struct Module {
     /// Where the compressed source begins in the module stream; what comes before it is the
     /// compiled performance cache.
     pub source_offset: u32,
-    /// The length of the source in bytes in the project's code page, after decompression.
-    pub source_len: usize,
+    /// The length of the source in bytes in the project's code page, after decompression. `None`
+    /// when the module's stream is missing, malformed or expands past the limit: the module is
+    /// still listed, and [`Project::source`] reports why.
+    pub source_len: Option<usize>,
 }
 
 /// Bounds on what a project may expand to. Every decompression is refused past its limit.
@@ -226,9 +228,9 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
             read_only: raw.read_only,
             private: raw.private,
             source_offset: raw.offset,
-            source_len: 0,
+            source_len: None,
         };
-        module.source_len = project.source_bytes(&module)?.len();
+        module.source_len = project.source_bytes(&module).ok().map(|bytes| bytes.len());
         modules.push(module);
     }
     project.modules = modules;

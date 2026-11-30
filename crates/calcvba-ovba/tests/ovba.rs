@@ -36,10 +36,10 @@ fn reads_the_modules_of_a_project_excel_saved() {
         assert_eq!(
             listed,
             [
-                ("ThisWorkbook", ModuleKind::Document, false, 305),
-                ("Sheet1", ModuleKind::Document, false, 299),
-                ("Api", ModuleKind::Standard, false, 502),
-                ("ExampleForm", ModuleKind::Designer, true, 408),
+                ("ThisWorkbook", ModuleKind::Document, false, Some(305)),
+                ("Sheet1", ModuleKind::Document, false, Some(299)),
+                ("Api", ModuleKind::Standard, false, Some(502)),
+                ("ExampleForm", ModuleKind::Designer, true, Some(408)),
             ]
         );
         let form = &project.modules()[3];
@@ -50,7 +50,10 @@ fn reads_the_modules_of_a_project_excel_saved() {
                 "Public Function Answer() As Long\r\n Answer = 42\r\nEnd Function\r\n\r\n"
             )
         );
-        assert_eq!(project.source_bytes(form).unwrap().len(), form.source_len);
+        assert_eq!(
+            Some(project.source_bytes(form).unwrap().len()),
+            form.source_len
+        );
     }
 }
 
@@ -140,8 +143,13 @@ fn a_limit_stops_a_project_whose_module_expands_too_far() {
         max_module_bytes: 100,
         ..Limits::default()
     };
+    let project = read_project_with_limits(&bytes, tight).unwrap();
+    assert!(
+        project.modules().iter().all(|m| m.source_len.is_none()),
+        "listed without length"
+    );
     assert_eq!(
-        read_project_with_limits(&bytes, tight).err(),
+        project.source(&project.modules()[0]).err(),
         Some(ReadError::Limit("decompressed bytes"))
     );
     let few = Limits {
@@ -186,4 +194,42 @@ fn not_a_project_is_refused_without_panicking() {
             })
         });
     }
+}
+
+/// A module whose stream is damaged is listed without a length; the others still read.
+#[test]
+fn a_damaged_module_stream_is_listed_without_source() {
+    let modules = [
+        SourceModule {
+            name: "Good",
+            kind: SourceModuleKind::Standard,
+            source: "Sub A()\nEnd Sub\n",
+        },
+        SourceModule {
+            name: "Bad",
+            kind: SourceModuleKind::Standard,
+            source: "Sub B()\nEnd Sub\n",
+        },
+    ];
+    let mut bytes = write_project(&modules).unwrap();
+    let stream = {
+        let compound = calcvba_ovba::cfb::Compound::open(&bytes).unwrap();
+        compound.read("VBA/Bad").unwrap().unwrap()
+    };
+    let at = bytes.windows(8).position(|w| w == &stream[..8]).unwrap();
+    bytes[at + 2] = 0; // the chunk header's signature bits
+    let project = read_project(&bytes).unwrap();
+    assert_eq!(project.modules().len(), 2);
+    assert!(project.modules()[0].source_len.is_some());
+    assert_eq!(project.modules()[1].source_len, None);
+    assert!(matches!(
+        project.source(&project.modules()[1]),
+        Err(ReadError::Invalid(_))
+    ));
+    assert!(
+        project
+            .source(&project.modules()[0])
+            .unwrap()
+            .contains("Sub A()")
+    );
 }

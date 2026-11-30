@@ -6,6 +6,7 @@ use std::fmt;
 
 /// A compressed container that cannot be decoded, or that expands past the caller's limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecompressError {
     /// The container is malformed; the text names the part.
     Invalid(&'static str),
@@ -138,8 +139,7 @@ fn offset_bits(size: usize) -> u32 {
 
 /// Compress `input` into a container. An incompressible final chunk shorter than 4096 bytes is
 /// stored as a raw chunk padded with zero bytes (readers drop trailing zeros of module source).
-/// Always `Some`.
-pub fn compress(input: &[u8]) -> Option<Vec<u8>> {
+pub fn compress(input: &[u8]) -> Vec<u8> {
     let mut output = vec![1];
     for chunk in input.chunks(4096) {
         let packed = compress_chunk(chunk);
@@ -155,7 +155,7 @@ pub fn compress(input: &[u8]) -> Option<Vec<u8>> {
             output.resize(output.len() + 4096 - chunk.len(), 0);
         }
     }
-    Some(output)
+    output
 }
 
 fn compress_chunk(chunk: &[u8]) -> Vec<u8> {

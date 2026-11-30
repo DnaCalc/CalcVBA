@@ -13,6 +13,7 @@ const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 
 /// The kind of module to author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceModuleKind {
     /// A procedural module.
     Standard,
@@ -37,6 +38,7 @@ pub struct SourceModule<'a> {
 
 /// A source project could not be authored.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteError {
     /// A name is invalid, reserved, duplicated, or cannot bind to the requested document.
     ModuleName(String),
@@ -44,9 +46,6 @@ pub enum WriteError {
     Source(String),
     /// The source project exceeds a size limit.
     Limit(&'static str),
-    /// A stream's final chunk is shorter than 4096 bytes and does not compress below one chunk, which
-    /// MS-OVBA cannot store without padding it with NULs. Add or remove a comment line in the source.
-    Incompressible,
 }
 
 impl fmt::Display for WriteError {
@@ -60,9 +59,6 @@ impl fmt::Display for WriteError {
                 "invalid source in VBA module {name:?}: expected Windows-1252 code without module attributes or NUL"
             ),
             Self::Limit(limit) => write!(f, "VBA project exceeds {limit} limit"),
-            Self::Incompressible => f.write_str(
-                "a VBA stream's final chunk does not compress to fit MS-OVBA; change the source length",
-            ),
         }
     }
 }
@@ -95,12 +91,12 @@ pub fn write_project(modules: &[SourceModule<'_>]) -> Result<Vec<u8>, WriteError
         if bytes > MAX_PROJECT_BYTES {
             return Err(WriteError::Limit("project bytes"));
         }
-        let packed = compress_vba_stream(&source).ok_or(WriteError::Incompressible)?;
+        let packed = compress_vba_stream(&source);
         streams.push((module.name.to_owned(), Node::Stream(packed)));
     }
     streams.push((
         "dir".to_owned(),
-        Node::Stream(compress_vba_stream(&directory(modules)).ok_or(WriteError::Incompressible)?),
+        Node::Stream(compress_vba_stream(&directory(modules))),
     ));
     cfb_write::write(vec![
         (

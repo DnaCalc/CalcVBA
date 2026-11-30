@@ -126,7 +126,7 @@ fn compression_round_trips_and_refuses_what_expands_past_the_limit() {
     let text: Vec<u8> = (0..20_000u32)
         .map(|i| b"abcabcabd\r\n"[(i % 11) as usize])
         .collect();
-    let packed = compress(&text).unwrap();
+    let packed = compress(&text);
     assert!(packed.len() < text.len());
     assert_eq!(decompress(&packed, usize::MAX).unwrap(), text);
     assert!(decompress(&packed, 100).is_err());
@@ -284,7 +284,7 @@ fn with_code_page(bytes: &[u8], code_page: u16) -> Vec<u8> {
                 }
                 at += 6 + size;
             }
-            data = compress(&dir).unwrap();
+            data = compress(&dir);
         }
         insert(&mut root, &entry.path, Node::Stream(data));
     }
@@ -360,10 +360,7 @@ fn an_unmappable_code_page_still_lists_the_modules() {
 fn trailing_nuls_are_kept_except_the_padding_of_a_final_raw_chunk() {
     use calcvba_ovba::compress::decompress_source;
     let text = b"Sub A()\r\nEnd Sub\r\n\0\0\0";
-    assert_eq!(
-        decompress_source(&compress(text).unwrap(), 1 << 20).unwrap(),
-        text
-    );
+    assert_eq!(decompress_source(&compress(text), 1 << 20).unwrap(), text);
     // An incompressible short tail is stored raw and padded: the padding goes.
     let mut noise = Vec::new();
     let mut x = 0x2545_f491u32;
@@ -373,7 +370,7 @@ fn trailing_nuls_are_kept_except_the_padding_of_a_final_raw_chunk() {
         x ^= x << 5;
         noise.push((x as u8) | 1);
     }
-    let packed = compress(&noise).unwrap();
+    let packed = compress(&noise);
     assert_eq!(decompress_source(&packed, 1 << 20).unwrap(), noise);
     assert_eq!(decompress(&packed, 1 << 20).unwrap().len(), 4096);
 }

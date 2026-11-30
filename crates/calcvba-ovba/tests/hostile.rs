@@ -362,10 +362,7 @@ mod variants {
     fn project_with_dir(dir: &[u8]) -> Vec<u8> {
         write(vec![(
             "VBA".to_owned(),
-            Node::Storage(vec![(
-                "dir".to_owned(),
-                Node::Stream(compress(dir).unwrap()),
-            )]),
+            Node::Storage(vec![("dir".to_owned(), Node::Stream(compress(dir)))]),
         )])
         .unwrap()
     }
@@ -374,6 +371,7 @@ mod variants {
         match error {
             DecompressError::Invalid(what) => what,
             DecompressError::Limit => "limit",
+            _ => "other",
         }
     }
 
@@ -484,7 +482,6 @@ mod variants {
             WriteError::ModuleName("x".into()),
             WriteError::Source("x".into()),
             WriteError::Limit("x"),
-            WriteError::Incompressible,
         ] {
             assert!(!error.to_string().is_empty());
         }
@@ -521,7 +518,7 @@ mod variants {
         chunk.extend(body);
         assert!(decompress(&chunk, 1 << 20).is_err());
         // The limit, for a literal and for a copy token and for a raw chunk.
-        let packed = compress(&[7u8; 5000]).unwrap();
+        let packed = compress(&[7u8; 5000]);
         assert_eq!(decompress(&packed, 10).err(), Some(DecompressError::Limit));
         assert_eq!(
             decompress(&packed, 4999).err(),
@@ -546,7 +543,7 @@ mod variants {
             let data: Vec<u8> = (0..len).map(|_| rng.below(alphabet) as u8).collect();
             // A trailing NUL is padding to the reader, so compare without it.
             let trimmed = data.iter().rposition(|b| *b != 0).map_or(0, |k| k + 1);
-            let back = decompress(&compress(&data).unwrap(), usize::MAX).unwrap();
+            let back = decompress(&compress(&data), usize::MAX).unwrap();
             assert_eq!(
                 &back[..len.min(back.len())][..trimmed.min(back.len())],
                 &data[..trimmed.min(back.len())]
@@ -578,11 +575,11 @@ fn a_thousand_modules_on_one_big_stream_cost_a_bounded_amount() {
         dir.extend(record(0x31, &0x7FFF_FFF0u32.to_le_bytes()));
         dir.extend(record(0x2b, b""));
     }
-    let big = compress(&vec![b' '; 3 << 20]).unwrap();
+    let big = compress(&vec![b' '; 3 << 20]);
     let blob = write(vec![(
         "VBA".to_owned(),
         Node::Storage(vec![
-            ("dir".to_owned(), Node::Stream(compress(&dir).unwrap())),
+            ("dir".to_owned(), Node::Stream(compress(&dir))),
             ("Big".to_owned(), Node::Stream(big)),
         ]),
     )])
@@ -611,7 +608,7 @@ fn opening_a_project_does_not_decompress_every_module() {
     };
     let mut dir = record(0x04, b"P");
     let mut streams = Vec::new();
-    let packed = compress(&vec![b' '; 64 << 10]).unwrap();
+    let packed = compress(&vec![b' '; 64 << 10]);
     for k in 0..64 {
         dir.extend(record(0x19, format!("M{k}").as_bytes()));
         dir.extend(record(0x1a, format!("M{k}").as_bytes()));
@@ -619,7 +616,7 @@ fn opening_a_project_does_not_decompress_every_module() {
         dir.extend(record(0x2b, b""));
         streams.push((format!("M{k}"), Node::Stream(packed.clone())));
     }
-    streams.push(("dir".to_owned(), Node::Stream(compress(&dir).unwrap())));
+    streams.push(("dir".to_owned(), Node::Stream(compress(&dir))));
     let blob = write(vec![("VBA".to_owned(), Node::Storage(streams))]).unwrap();
     let before = ALLOCATED.with(Cell::get);
     let project = calcvba_ovba::read_project(&blob).unwrap();
@@ -659,4 +656,13 @@ fn the_writer_refuses_duplicate_siblings_and_forbidden_names() {
     for name in ["a/b", "a\\b", "a:b", "a!b", "a\0b", ""] {
         assert!(write(vec![stream(name)]).is_none(), "{name:?}");
     }
+}
+
+#[test]
+fn a_compound_file_error_displays_and_is_an_error_without_tracker_ids() {
+    let error = Compound::open(b"short").err().unwrap();
+    let text = error.to_string();
+    assert!(text.contains("header"), "{text}");
+    let boxed: Box<dyn std::error::Error> = Box::new(error);
+    assert!(!boxed.to_string().contains("dc-"));
 }

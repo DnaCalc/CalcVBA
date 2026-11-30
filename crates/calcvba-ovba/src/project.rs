@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What a module is, as the `dir` stream and the `PROJECT` stream together say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ModuleKind {
     /// A procedural (standard) module.
     Standard,
@@ -67,6 +68,7 @@ impl Default for Limits {
 
 /// Why a project could not be read.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReadError {
     /// The bytes are not a compound file.
     NotCompound(String),

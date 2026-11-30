@@ -1,4 +1,4 @@
-//! The OLE compound file (MS-CFB) a legacy Excel workbook lives in: the header, the FAT, DIFAT and
+//! The OLE compound file (MS-CFB) a legacy Office file (and a `vbaProject.bin`) lives in: the header, the FAT, DIFAT and
 //! mini FAT chains, and the directory, read from memory. The reader is tolerant where the format
 //! allows it (a short last sector, a stream size past its chain) and refuses what it cannot
 //! follow (a chain that loops or leaves the file), never panicking on a malformed file.
@@ -16,12 +16,20 @@ const MAX_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CfbError(pub String);
 
+impl std::fmt::Display for CfbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "compound file: {}", self.0)
+    }
+}
+impl std::error::Error for CfbError {}
+
 fn bad<T>(what: impl Into<String>) -> Result<T, CfbError> {
     Err(CfbError(what.into()))
 }
 
 /// What a directory entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntryKind {
     Storage,
     Stream,
@@ -407,10 +415,7 @@ impl<'a> Compound<'a> {
             insert(&mut root, &relative, Node::Stream(data));
         }
         crate::cfb_write::write(root).map(Some).ok_or_else(|| {
-            CfbError(
-                "the extracted compound storage exceeds the sector writer limit (dc-4j0e)"
-                    .to_owned(),
-            )
+            CfbError("the extracted compound storage exceeds the sector writer limit".to_owned())
         })
     }
 

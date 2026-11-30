@@ -46,3 +46,78 @@ fn for_loop_counter_through_byref_variant_keeps_the_link() {
     // i = 1 -> 101 -> exit; the counter holds 101.
     check_both(source, "101");
 }
+
+fn check_modules_both(
+    modules: &[(&str, calcvba_symbol::manifest::ModuleKind, &str)],
+    expected: &str,
+) {
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = calcvba_differential::run_modules(executor, modules, "VBAProject");
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?} unsupported: {:?}",
+            outcome.unsupported
+        );
+        assert!(
+            outcome
+                .handle_balance
+                .is_none_or(|balance| balance.is_zero()),
+            "{executor:?} leaked runtime handles: {:?}",
+            outcome.handle_balance
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        assert_eq!(
+            values.first(),
+            Some(&canon(&Variant::from_string(expected))),
+            "{executor:?} {values:?}"
+        );
+    }
+}
+
+const LOGGER: &str = "Public Log As String\n";
+const THING: &str =
+    "Private Sub Class_Terminate()\n    Logger.Log = Logger.Log & \"T,\"\nEnd Sub\n";
+
+#[test]
+fn class_terminate_runs_when_the_procedure_that_owned_the_object_exits() {
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let main = "Public r As Variant\nSub Make()\n    Dim o As Thing\n    Set o = New Thing\n    Logger.Log = Logger.Log & \"made,\"\nEnd Sub\nSub Main()\n    Make\n    Logger.Log = Logger.Log & \"after\"\n    r = Logger.Log\nEnd Sub\n";
+    check_modules_both(
+        &[
+            ("Logger", Procedural, LOGGER),
+            ("Thing", Class, THING),
+            ("Main", Procedural, main),
+        ],
+        "made,T,after",
+    );
+}
+
+#[test]
+fn class_terminate_runs_when_a_function_returns_into_an_expression() {
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let main = "Public r As Variant\nFunction Make() As Long\n    Dim o As Thing\n    Set o = New Thing\n    Make = 1\nEnd Function\nSub Main()\n    Dim n As Long\n    n = Make()\n    Logger.Log = Logger.Log & \"after\"\n    r = Logger.Log\nEnd Sub\n";
+    check_modules_both(
+        &[
+            ("Logger", Procedural, LOGGER),
+            ("Thing", Class, THING),
+            ("Main", Procedural, main),
+        ],
+        "T,after",
+    );
+}
+
+#[test]
+fn class_terminate_runs_for_a_for_each_enumerated_collection_item() {
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let main = "Public r As Variant\nSub Walk()\n    Dim c As New Collection\n    c.Add New Thing\n    c.Add New Thing\n    Dim x As Variant\n    For Each x In c\n        If Not IsObject(x) Then Exit For\n    Next x\n    Set c = Nothing\nEnd Sub\nSub Main()\n    Walk\n    Logger.Log = Logger.Log & \"after\"\n    r = Logger.Log\nEnd Sub\n";
+    check_modules_both(
+        &[
+            ("Logger", Procedural, LOGGER),
+            ("Thing", Class, THING),
+            ("Main", Procedural, main),
+        ],
+        "T,T,after",
+    );
+}

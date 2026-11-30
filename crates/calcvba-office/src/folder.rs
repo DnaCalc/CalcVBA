@@ -356,7 +356,11 @@ impl Project {
     /// Read an exported folder project. The UTF-8 source headers own VB_* values.
     pub fn from_folder(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let root = path.parent().unwrap_or(Path::new("."));
+        // A bare file name has the empty path as its parent, which cannot be canonicalized.
+        let root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let xml = std::fs::read_to_string(path)?;
         let bas = calcvba_project::parse_basproj_xml(&xml).map_err(invalid)?;
         if bas.sdk.split('/').next() != Some("CalcVBA.Sdk") {

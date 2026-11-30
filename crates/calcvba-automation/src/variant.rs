@@ -946,18 +946,20 @@ impl Variant {
     /// Decode an untrusted wire value into an owning Variant when no process-local
     /// pointer carrier is involved.
     ///
-    /// String, Object, ArrayVariant, and Record tags are rejected even when their
+    /// String, Object, ArrayVariant, Record, and ByRef tags are rejected even when their
     /// address bytes are zero. Callers with a live process-local source must use
     /// [`Self::from_trusted_wire_bytes`] and satisfy its unsafe preconditions.
     pub fn from_wire_bytes(bytes: [u8; WIRE_SIZE]) -> Result<Self, String> {
         let core = VariantCore::from_wire_bytes(bytes)?;
         match core.vtype() {
-            VarType::String | VarType::Object | VarType::ArrayVariant | VarType::Record => {
-                Err(format!(
-                    "pointer-carrying VARIANT wire bytes for {:?} require trusted in-process provenance",
-                    core.vtype()
-                ))
-            }
+            VarType::String
+            | VarType::Object
+            | VarType::ArrayVariant
+            | VarType::Record
+            | VarType::ByRef => Err(format!(
+                "pointer-carrying VARIANT wire bytes for {:?} require trusted in-process provenance",
+                core.vtype()
+            )),
             _ => Ok(Self::from_core(core)),
         }
     }

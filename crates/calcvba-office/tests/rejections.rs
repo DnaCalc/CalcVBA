@@ -202,5 +202,7 @@ fn sixteen_bit_hex_conditional_constants_are_negative() {
     assert_eq!(manifest.conditional_constants["Flag"], -1);
     assert_eq!(manifest.conditional_constants["Big"], 65536);
     assert_eq!(manifest.conditional_constants["Low"], 32767);
+    // The binary project holds signed 16-bit values only, so &H10000 is left out here.
+    project.properties.constants = "Flag = &HFFFF : Low = &H7FFF".into();
     project.to_bin().unwrap();
 }

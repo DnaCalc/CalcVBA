@@ -560,7 +560,7 @@ fn extract_top_level_mainline_lines_from_active_source(source: &str) -> Vec<(usi
         let continues = physical_line_continues(line);
 
         if let Some(end_term) = active_proc_end {
-            if lower == end_term {
+            if is_procedure_end(&lower, end_term) {
                 active_proc_end = None;
             }
             continue;
@@ -666,35 +666,34 @@ fn line_declares_proc_name(line: &str, proc_name: &str) -> bool {
 }
 
 fn procedure_end_term(lower: &str) -> Option<&'static str> {
-    if lower.starts_with("sub ")
-        || lower.starts_with("public sub ")
-        || lower.starts_with("private sub ")
-        || lower.starts_with("friend sub ")
+    // Optional scope and `Static` modifiers precede the procedure keyword.
+    let mut rest = lower;
+    while let Some(next) = ["public ", "private ", "friend ", "static "]
+        .iter()
+        .find_map(|modifier| rest.strip_prefix(modifier))
     {
+        rest = next.trim_start();
+    }
+    if rest.starts_with("sub ") {
         Some("end sub")
-    } else if lower.starts_with("function ")
-        || lower.starts_with("public function ")
-        || lower.starts_with("private function ")
-        || lower.starts_with("friend function ")
-    {
+    } else if rest.starts_with("function ") {
         Some("end function")
-    } else if lower.starts_with("property get ")
-        || lower.starts_with("public property get ")
-        || lower.starts_with("private property get ")
-        || lower.starts_with("friend property get ")
-        || lower.starts_with("property let ")
-        || lower.starts_with("public property let ")
-        || lower.starts_with("private property let ")
-        || lower.starts_with("friend property let ")
-        || lower.starts_with("property set ")
-        || lower.starts_with("public property set ")
-        || lower.starts_with("private property set ")
-        || lower.starts_with("friend property set ")
+    } else if rest.starts_with("property get ")
+        || rest.starts_with("property let ")
+        || rest.starts_with("property set ")
     {
         Some("end property")
     } else {
         None
     }
+}
+
+/// Whether the (lower-cased, trimmed) line is the terminator `end_term`, possibly followed by a
+/// comment or a `:` statement separator (`End Sub ' done`).
+fn is_procedure_end(lower: &str, end_term: &str) -> bool {
+    lower.strip_prefix(end_term).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '\'' || c == ':')
+    })
 }
 
 fn is_non_mainline_top_level_directive(line: &str) -> bool {
@@ -1348,6 +1347,14 @@ pub(crate) fn source_string_attribute(source: &str, name: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_procedures_and_commented_terminators_are_not_top_level_mainline() {
+        let source = "Public Static Sub Counter()\n    Dim n As Long\n    n = n + 1\nEnd Sub ' done\nStatic Function F() As Long\n    F = 1\nEnd Function : Rem x\nPrivate Static Sub G()\nEnd Sub\nDebug.Print 1\n";
+        let lines = extract_top_level_mainline_lines_from_active_source(source);
+        let text: Vec<_> = lines.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(text, ["Debug.Print 1"]);
+    }
 
     #[test]
     fn inferred_project_name_sanitizes_common_directory_names() {

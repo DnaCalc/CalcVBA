@@ -112,5 +112,5 @@ fn profile_folder(host: &StandardHostServices, name: &str) -> Option<String> {
             false,
         )
         .ok()?;
-    directory.is_dir().then_some(path)
+    host.files.is_dir(&directory).then_some(path)
 }

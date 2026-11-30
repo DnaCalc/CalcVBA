@@ -23,3 +23,43 @@ fn plain_scalar_wire_bytes_still_decode() {
     let v = Variant::from_wire_bytes(wire(0x0003, 41)).unwrap();
     assert_eq!(v.clone().as_i32(), Some(41));
 }
+
+use calcvba_automation::safe_array::{SafeArray, SafeArrayBound};
+use calcvba_automation::{
+    VbaRecord, VbaRecordFieldKind as Kind, VbaRecordFieldSpec as Field, VbaRecordLayout,
+};
+use std::sync::Arc;
+
+#[test]
+fn record_field_refuses_an_array_of_a_different_udt() {
+    let a = Arc::new(
+        VbaRecordLayout::new(vec![
+            Field::named("s", Kind::String),
+            Field::named("d", Kind::Double),
+        ])
+        .unwrap(),
+    );
+    let b = Arc::new(VbaRecordLayout::new(vec![Field::named("x", Kind::Long)]).unwrap());
+    let holder = Arc::new(
+        VbaRecordLayout::new(vec![Field::named(
+            "arr",
+            Kind::DynamicArray {
+                element: Box::new(Kind::Record(a)),
+            },
+        )])
+        .unwrap(),
+    );
+    let mut record = VbaRecord::new_default(holder).unwrap();
+    let wrong =
+        SafeArray::from_default_records_nd(vec![SafeArrayBound { count: 2, lower: 0 }], b).unwrap();
+    let result = record.write_field_variant(0, &Variant::from_safearray(wrong));
+    if result.is_ok() {
+        // The record now owns an array of the wrong layout: dropping it would free integer bytes
+        // as BSTR pointers, so leak it rather than crash the test.
+        std::mem::forget(record);
+    }
+    assert!(
+        result.is_err(),
+        "an array of UDT B was stored in an array-of-A field"
+    );
+}

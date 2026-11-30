@@ -1905,6 +1905,15 @@ pub(crate) unsafe fn write_field_variant_at(
             {
                 return Err("Type mismatch".to_string());
             }
+            // Every UDT array has the element type VT_RECORD, so the layouts must also agree:
+            // elements of another layout would be read and dropped with the wrong stride.
+            if let Some(expected) = element.array_record_layout()
+                && !value
+                    .record_array_layout()
+                    .is_some_and(|actual| expected.matches_structural(&actual))
+            {
+                return Err("Type mismatch".to_string());
+            }
             let raw = match value.try_as_safearray()? {
                 Some(array) => array.into_raw_safearray_ptr(),
                 None => ptr::null_mut(),

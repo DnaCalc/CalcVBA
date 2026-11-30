@@ -174,6 +174,10 @@ impl VirtualFileSystem {
         if source == Path::new("/") || destination.starts_with(source) {
             return Err(ErrorKind::InvalidInput.into());
         }
+        // Never replace an existing entry: that would orphan a directory's children.
+        if destination != source && self.entries.contains_key(destination) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
         if source_entry.attributes & DIRECTORY == 0 {
             let entry = self.entries.remove(source).ok_or(ErrorKind::NotFound)?;
             self.entries.insert(destination.to_path_buf(), entry);

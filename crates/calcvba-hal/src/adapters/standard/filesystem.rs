@@ -2545,7 +2545,8 @@ impl FileSystemHal for StandardHostServices {
                 capability,
                 "lock",
                 "Permission denied: range already locked",
-            ));
+            )
+            .with_host_error_code(70));
         }
         entry.locks.push(range);
         Ok(Variant::empty())

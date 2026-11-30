@@ -2538,16 +2538,15 @@ mod tests {
             Variant::from_i32(5),
         )
         .expect("lock 1..5");
-        assert!(
-            FileSystemHal::lock_variant(
-                &host,
-                handle.clone(),
-                Variant::from_i32(3),
-                Variant::from_i32(7),
-            )
-            .is_err(),
-            "overlapping lock should be rejected"
-        );
+        let overlap = FileSystemHal::lock_variant(
+            &host,
+            handle.clone(),
+            Variant::from_i32(3),
+            Variant::from_i32(7),
+        )
+        .expect_err("overlapping lock should be rejected");
+        // VBA raises 70 (Permission denied), not the generic Error 5.
+        assert_eq!(overlap.host_error_code, Some(70));
         FileSystemHal::unlock_variant(
             &host,
             handle.clone(),

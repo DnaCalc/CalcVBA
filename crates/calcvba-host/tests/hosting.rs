@@ -575,3 +575,53 @@ fn host_policy_codepage_overrides_the_module_codepage() {
         );
     }
 }
+
+#[test]
+fn explicit_project_codepage_applies_and_host_policy_still_overrides_it() {
+    use calcvba_symbol::manifest as sym;
+    let source = "Public Function Probe() As Long\nProbe = Asc(ChrW(&H3042))\nEnd Function\n";
+    let load = |codepage: u16| {
+        let manifest = sym::SymbolProjectManifest {
+            project_name: "Cp".into(),
+            project_kind: sym::ProjectKind::Library,
+            modules: vec![sym::ModuleUnit {
+                module_name: "M".into(),
+                module_kind: sym::ModuleKind::Procedural,
+                attributes: sym::ModuleAttributes::named("M"),
+                source: source.into(),
+            }],
+            references: vec![],
+            reference_projects: vec![],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: Some(codepage),
+        };
+        Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap()
+    };
+    let policy_932 = calcvba_hal::adapters::builder::HostBuilder::new()
+        .policy(calcvba_hal::HostPolicy::default().with_codepage(932))
+        .build();
+    let policy_1252 = calcvba_hal::adapters::builder::HostBuilder::new()
+        .policy(calcvba_hal::HostPolicy::default().with_codepage(1252))
+        .build();
+    for backend in backends() {
+        // (project codepage, host policy, expected Asc): the policy wins when it is set.
+        for (project, host, expected) in [
+            (1252, Some(policy_932.clone()), -32096),
+            (932, Some(policy_1252.clone()), 63),
+            (932, None, -32096),
+        ] {
+            let mut module = load(project);
+            if let Some(host) = host {
+                module = module.with_host(host);
+            }
+            let session = module.into_session(backend).unwrap();
+            let handle = session.bind("M", "Probe", ProcedureKind::Function).unwrap();
+            assert_eq!(
+                session.call_bound(&handle, &[], 100).unwrap().as_i32(),
+                Some(expected),
+                "{backend:?} project {project}"
+            );
+        }
+    }
+}

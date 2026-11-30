@@ -398,7 +398,7 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         module.source = decode(&source, properties.codepage)?
             .trim_end_matches('\0')
             .to_owned();
-        for line in project_stream.lines() {
+        for line in project_header_lines(&project_stream) {
             if let Some(value) = line.strip_prefix("Document=") {
                 let (name, version) = value
                     .split_once('/')
@@ -439,6 +439,15 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
 
 /// The module names PROJECT declares as classes (lower case), after checking that no module is
 /// declared twice by any of its Module=, Class=, Document= and BaseClass= lines.
+/// The lines of the PROJECT stream before its first `[section]` header. The `[Workspace]` and
+/// `[Host Extender Info]` sections hold `Name=26, 26, ...` window lines keyed by module names, so
+/// a module called `Document` or `CMG` must not be mistaken for the PROJECT keys of those names.
+fn project_header_lines(project_stream: &str) -> impl Iterator<Item = &str> {
+    project_stream
+        .lines()
+        .take_while(|line| !line.starts_with('['))
+}
+
 fn declared_classes(project_stream: &str) -> Result<std::collections::BTreeSet<String>> {
     let mut names = std::collections::BTreeSet::new();
     let mut classes = std::collections::BTreeSet::new();
@@ -636,7 +645,7 @@ fn updated_project_stream(project: &Project) -> String {
 }
 
 pub(crate) fn check_protection(project: &str) -> Result<()> {
-    for line in project.lines() {
+    for line in project_header_lines(project) {
         if let Some(value) = line.strip_prefix("CMG=") {
             let bytes = decrypt(value.trim_matches('"'))?;
             if bytes.len() != 4 {
@@ -814,6 +823,18 @@ fn decrypt(hex: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_lines_named_cmg_or_document_are_not_project_keys() {
+        let stream = "ID=\"{x}\"\r\nModule=CMG\r\nModule=Document\r\nName=\"P\"\r\n[Workspace]\r\nCMG=26, 26, 26, 26, C\r\nDocument=26, 26, 26, 26, C\r\n";
+        check_protection(stream).unwrap();
+        assert_eq!(
+            project_header_lines(stream)
+                .filter(|l| l.starts_with("Document="))
+                .count(),
+            0
+        );
+    }
+
     #[test]
     fn published_unlocked_protection_example() {
         assert_eq!(

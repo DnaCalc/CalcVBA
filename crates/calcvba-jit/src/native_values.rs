@@ -799,9 +799,17 @@ impl Values<'_> {
             return cell;
         }
         let ty = self.lower.layout.operand_type(operand).unwrap();
-        if matches!(operand, OxOperand::Const(OxConst::Empty | OxConst::Null)) {
+        if matches!(
+            operand,
+            OxOperand::Const(OxConst::Empty | OxConst::Null | OxConst::Missing)
+        ) {
             let mut bytes = vec![0; VARIANT_SIZE];
             bytes[0] = u8::from(matches!(operand, OxOperand::Const(OxConst::Null)));
+            if matches!(operand, OxOperand::Const(OxConst::Missing)) {
+                // Missing: VT_ERROR holding DISP_E_PARAMNOTFOUND.
+                bytes[0] = 10;
+                bytes[8..12].copy_from_slice(&0x8002_0004u32.to_le_bytes());
+            }
             return data(module, b, bytes, 8);
         }
         let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
@@ -860,7 +868,10 @@ impl Values<'_> {
         {
             let cell = self.cell(module, b, operand);
             b.ins().load(types::I64, ir::MemFlagsData::new(), cell, 0)
-        } else if matches!(operand, OxOperand::Const(OxConst::Empty | OxConst::Null)) {
+        } else if matches!(
+            operand,
+            OxOperand::Const(OxConst::Empty | OxConst::Null | OxConst::Missing)
+        ) {
             self.cell(module, b, operand)
         } else {
             self.lower.operand(b, operand, to)

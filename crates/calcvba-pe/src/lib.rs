@@ -270,7 +270,10 @@ pub fn patch_executable_entries(
     for (index, rva) in entries.into_iter().enumerate() {
         image::put32(bytes, offset + index * 4, rva);
     }
+    // The entries changed the image: recompute the checksum with its own field zeroed.
     image::put32(bytes, checksum, 0);
+    let sum = image::checksum(bytes);
+    image::put32(bytes, checksum, sum);
     Ok(())
 }
 

@@ -70,6 +70,30 @@ fn linked_fixture() -> Vec<u8> {
     p16(&mut b, 2568, 0xa000);
     b
 }
+#[test]
+fn executable_entry_patch_recomputes_the_pe_checksum() {
+    // Review row 78: patching the startup entries left CheckSum at 0.
+    let mut b = linked_fixture();
+    p16(&mut b, 150, 0x0022); // an EXE, not a DLL
+    b[1536 + 256..1536 + 272].copy_from_slice(b"CVBEXE_ENTRY_V1!");
+    let map = vec![
+        ("Main".to_string(), 0u16, 4096u32),
+        ("CalcVbaShutdown".to_string(), 1, 4096),
+        ("CalcVbaGetLastError".to_string(), 2, 4096),
+    ];
+    calcvba_pe::patch_executable_entries(&mut b, &map, "Main").expect("patch");
+    let stored = u32::from_le_bytes(b[152 + 64..152 + 68].try_into().unwrap());
+    assert_ne!(stored, 0);
+    let mut zeroed = b.clone();
+    zeroed[152 + 64..152 + 68].fill(0);
+    let mut sum = 0u64;
+    for chunk in zeroed.chunks(2) {
+        sum += u64::from(u16::from_le_bytes([chunk[0], *chunk.get(1).unwrap_or(&0)]));
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum = (sum & 0xffff) + (sum >> 16);
+    assert_eq!(stored, (sum as u32).wrapping_add(zeroed.len() as u32));
+}
 fn finished() -> Vec<u8> {
     finish_template(
         &linked_fixture(),

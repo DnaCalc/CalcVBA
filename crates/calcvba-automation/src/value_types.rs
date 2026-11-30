@@ -179,7 +179,9 @@ impl CurrencyValue {
     /// before scaling.  Returns `Err` on overflow.
     pub fn validate_from_f64(value: f64) -> Result<Self, String> {
         let scaled = value * Self::SCALE as f64;
-        if scaled < Self::MIN_SCALED as f64 || scaled > Self::MAX_SCALED as f64 || scaled.is_nan() {
+        // `i64::MAX as f64` rounds up to 2^63, which is not an i64: reject it.
+        if scaled < Self::MIN_SCALED as f64 || scaled >= Self::MAX_SCALED as f64 || scaled.is_nan()
+        {
             return Err(format!("Currency overflow: {value}"));
         }
         Ok(Self(scaled as i64))
@@ -188,9 +190,11 @@ impl CurrencyValue {
 
 /// VBA Date serial range: 100-Jan-1 (serial −657434) to 9999-Dec-31 (serial 2958465).
 pub fn validate_date_range(serial: f64) -> Result<f64, String> {
-    const DATE_MIN: f64 = -657_434.0;
-    const DATE_MAX: f64 = 2_958_465.0;
-    if serial.is_nan() || !(DATE_MIN..=DATE_MAX).contains(&serial) {
+    // The boundary days run through their last fraction: 100-01-01 holds -657434.x and
+    // 9999-12-31 holds 2958465.x.
+    const DATE_MIN_EXCLUSIVE: f64 = -657_435.0;
+    const DATE_MAX_EXCLUSIVE: f64 = 2_958_466.0;
+    if serial.is_nan() || serial <= DATE_MIN_EXCLUSIVE || serial >= DATE_MAX_EXCLUSIVE {
         return Err(format!("Date overflow: {serial}"));
     }
     Ok(serial)
@@ -219,7 +223,18 @@ impl core::fmt::Display for CurrencyValue {
 
 #[cfg(test)]
 mod tests {
-    use super::{CurrencyValue, F64Subtype, F64Value};
+    use super::{CurrencyValue, F64Subtype, F64Value, validate_date_range};
+
+    #[test]
+    fn currency_and_date_range_boundaries() {
+        // Review row 49.
+        assert!(CurrencyValue::validate_from_f64(922_337_203_685_477.5808).is_err());
+        assert!(CurrencyValue::validate_from_f64(-922_337_203_685_477.5808).is_ok());
+        assert!(validate_date_range(2_958_465.5).is_ok());
+        assert!(validate_date_range(2_958_466.0).is_err());
+        assert!(validate_date_range(-657_434.5).is_ok());
+        assert!(validate_date_range(-657_435.0).is_err());
+    }
 
     #[test]
     fn f64_value_preserves_bit_stable_shape() {

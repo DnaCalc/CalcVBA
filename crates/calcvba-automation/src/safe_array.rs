@@ -1157,9 +1157,10 @@ unsafe fn decode_element_variant(
         SafeArrayElementKind::Ui8 => {
             // SAFETY: kind == Ui8, so encode initialized this slot as a u64.
             let value = unsafe { *ptr.cast::<u64>() };
-            Variant::from_i64(i64::try_from(value).map_err(|_| {
-                format!("VT_UI8 SAFEARRAY element {value} exceeds i64 carrier range")
-            })?)
+            match i64::try_from(value) {
+                Ok(value) => Variant::from_i64(value),
+                Err(_) => Variant::from_u64(value),
+            }
         }
         // SAFETY: kind == R4, so encode initialized this slot as an f32.
         SafeArrayElementKind::R4 => Variant::from_f32(unsafe { *ptr.cast::<f32>() }),
@@ -3924,6 +3925,24 @@ mod tests {
         let recleared = cloned.with_fixed_size(false);
         assert!(!recleared.is_fixed_size());
         assert!(!recleared.clone().is_fixed_size());
+    }
+
+    #[test]
+    fn vt_ui8_element_above_i64_max_reads_as_unsigned() {
+        // Review row 50.
+        let array = SafeArray::from_typed_variants(
+            super::VT_UI8_VALUE,
+            vec![Variant::from_u64(u64::MAX), Variant::from_u64(5)],
+        )
+        .expect("typed array");
+        assert_eq!(
+            array.variant_element(0).expect("read"),
+            Variant::from_u64(u64::MAX)
+        );
+        assert_eq!(
+            array.variant_element(1).expect("read"),
+            Variant::from_i64(5)
+        );
     }
 
     #[test]

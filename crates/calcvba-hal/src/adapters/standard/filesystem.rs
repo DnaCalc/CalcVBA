@@ -2490,6 +2490,15 @@ impl FileSystemHal for StandardHostServices {
                     .with_host_error_code(58));
                 };
                 new.set_file_name(case_only);
+            } else if self.files.entry_exists(&new) {
+                // Name never replaces an existing file or folder, on any host.
+                return Err(HalError::adapter_fault(
+                    self.profile,
+                    capability,
+                    "name",
+                    format!("destination {} already exists", new.display()),
+                )
+                .with_host_error_code(58));
             }
             self.files.rename(&old, &new).map_err(|err| {
                 let fault = HalError::adapter_fault(

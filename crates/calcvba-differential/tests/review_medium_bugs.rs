@@ -163,3 +163,32 @@ fn row123_integer_minimum_literal_forms() {
         "the literal -32768% should not bind in this compiler (the generator avoids it)"
     );
 }
+
+#[test]
+fn row98_name_onto_an_existing_file_raises_58() {
+    let dir = std::env::temp_dir().join(format!("calcvba-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    std::fs::write(&a, "A").unwrap();
+    std::fs::write(&b, "B").unwrap();
+    let src = format!(
+        "Public r As Variant\nSub Main()\n    On Error Resume Next\n    Name \"{}\" As \"{}\"\n    r = CStr(Err.Number)\nEnd Sub\n",
+        a.display(),
+        b.display()
+    );
+    let outcome = calcvba_differential::run_with_engine_setup(Executor::Vm3, &src, &|engine| {
+        engine.set_hal_profile(calcvba_hal::HalProfileId::Linux);
+        engine.set_host_policy(calcvba_hal::model::HostPolicy::native());
+    });
+    let kept = std::fs::read_to_string(&b).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+    let values = outcome.result.unwrap();
+    assert_eq!(
+        values.first(),
+        Some(&canon(&Variant::from_string("58"))),
+        "{values:?}"
+    );
+    assert_eq!(kept, "B", "the destination was overwritten");
+}

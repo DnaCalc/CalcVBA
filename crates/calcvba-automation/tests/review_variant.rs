@@ -158,3 +158,35 @@ fn a_null_vt_unknown_survives_trusted_cell_copy_and_safearray_decode() {
     let decoded = array.try_variant_elements().unwrap().unwrap();
     assert_eq!(decoded[0].raw_vt(), 13, "SafeArray decode");
 }
+
+#[test]
+fn concurrent_safearray_lock_and_unlock_do_not_lose_counts() {
+    use calcvba_automation::safe_array::{is_locked_raw, lock_raw, unlock_raw};
+    let array = SafeArray::from_typed_variants(3, vec![Variant::from_i32(1)]).unwrap();
+    let raw = array.raw_safearray_ptr() as usize;
+    // Hold one lock so unlocking never reaches zero (and frees nothing) while racing.
+    // SAFETY: `array` is live for the whole test.
+    unsafe { lock_raw(raw as *mut _) };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(move || {
+                for _ in 0..200_000 {
+                    // SAFETY: `array` outlives the scope and is locked by the caller.
+                    unsafe {
+                        lock_raw(raw as *mut _);
+                        unlock_raw(raw as *mut _);
+                    }
+                }
+            });
+        }
+    });
+    // SAFETY: still live; the one remaining lock is ours.
+    assert!(unsafe { is_locked_raw(raw as *mut _) });
+    // SAFETY: releases the one lock taken above.
+    unsafe { unlock_raw(raw as *mut _) };
+    // SAFETY: still live.
+    assert!(
+        !unsafe { is_locked_raw(raw as *mut _) },
+        "racing lock/unlock lost an update"
+    );
+}

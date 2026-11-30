@@ -262,7 +262,7 @@ pub struct SafeArray {
 unsafe impl Send for SafeArray {}
 // SAFETY: no `&self` method mutates the descriptor or payload (this module has
 // no interior mutability; `c_locks` is changed only through `lock_raw` /
-// `unlock_raw`, by the VM thread that runs the program holding the reference),
+// `unlock_raw`, atomically),
 // so shared access performs only reads plus atomic AddRefs when object elements
 // are cloned out — data-race-free.
 unsafe impl Sync for SafeArray {}
@@ -3208,7 +3208,9 @@ impl Drop for SafeArray {
         // record assignment that replaces a locked field array leaves the reference writing to
         // the detached array. The last `unlock_raw` frees it.
         // SAFETY: this value owns the live descriptor.
-        if unsafe { (*self.header.as_ptr()).c_locks } > 0 {
+        if unsafe { c_locks_cell(self.header.as_ptr()) }.load(core::sync::atomic::Ordering::Acquire)
+            > 0
+        {
             orphans::park(self.header.as_ptr().cast(), self.record.take());
             return;
         }
@@ -3279,8 +3281,17 @@ mod orphans {
 /// `raw` is a live descriptor.
 pub unsafe fn lock_raw(raw: *mut core::ffi::c_void) {
     let header = raw.cast::<RawSafeArray>();
-    // SAFETY: forwarded from the caller; the VM thread is the only one changing `cLocks`.
-    unsafe { (*header).c_locks += 1 };
+    // SAFETY: forwarded from the caller; `cLocks` is accessed only atomically.
+    unsafe { c_locks_cell(header) }.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+}
+
+/// `cLocks` as an atomic: a shared `SafeArray` may be locked from several threads.
+///
+/// # Safety
+/// `header` is a live descriptor; `cLocks` is a naturally aligned `u32`.
+unsafe fn c_locks_cell<'a>(header: *mut RawSafeArray) -> &'a core::sync::atomic::AtomicU32 {
+    // SAFETY: forwarded from the caller.
+    unsafe { core::sync::atomic::AtomicU32::from_ptr(core::ptr::addr_of_mut!((*header).c_locks)) }
 }
 
 /// `SafeArrayUnlock`: releases a [`lock_raw`]. The last release of an orphaned descriptor frees
@@ -3292,8 +3303,15 @@ pub unsafe fn unlock_raw(raw: *mut core::ffi::c_void) {
     let header = raw.cast::<RawSafeArray>();
     // SAFETY: forwarded from the caller.
     let remaining = unsafe {
-        (*header).c_locks = (*header).c_locks.saturating_sub(1);
-        (*header).c_locks
+        let cell = c_locks_cell(header);
+        let previous = cell
+            .fetch_update(
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire,
+                |locks| Some(locks.saturating_sub(1)),
+            )
+            .unwrap_or(0);
+        previous.saturating_sub(1)
     };
     if remaining == 0
         && let Some(record) = orphans::take(raw)
@@ -3339,7 +3357,10 @@ impl Drop for ArrayLock {
 /// `raw` is null or a live descriptor.
 pub unsafe fn is_locked_raw(raw: *mut core::ffi::c_void) -> bool {
     // SAFETY: forwarded from the caller.
-    !raw.is_null() && unsafe { (*raw.cast::<RawSafeArray>()).c_locks } > 0
+    !raw.is_null()
+        && unsafe { c_locks_cell(raw.cast::<RawSafeArray>()) }
+            .load(core::sync::atomic::Ordering::Acquire)
+            > 0
 }
 
 impl core::fmt::Debug for SafeArray {

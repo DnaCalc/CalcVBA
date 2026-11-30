@@ -254,9 +254,12 @@ impl<'a> Compound<'a> {
         let mut out = Vec::new();
         let mut at = start;
         let mut steps = 0usize;
+        // A chain cannot visit more sectors than the file holds; a FAT that lists one sector
+        // many times must not let a loop copy that sector as often as the FAT has entries.
+        let most = self.fat.len().min(self.data.len() / self.sector_size) + 1;
         while at <= MAX_REGULAR {
             steps += 1;
-            if steps > self.fat.len() + 1 {
+            if steps > most {
                 return bad("a sector chain loops");
             }
             let Some(begin) = (at as usize)
@@ -293,7 +296,13 @@ impl<'a> Compound<'a> {
         let mut steps = 0usize;
         while at <= MAX_REGULAR && (out.len() as u64) < size {
             steps += 1;
-            if steps > self.mini_fat.len() + 1 {
+            if steps
+                > self
+                    .mini_fat
+                    .len()
+                    .min(self.mini_stream.len() / self.mini_size)
+                    + 1
+            {
                 return bad("a mini sector chain loops");
             }
             let Some(begin) = (at as usize)

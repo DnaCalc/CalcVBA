@@ -14,6 +14,13 @@ impl Directory {
         Self(path)
     }
 
+    fn run(&self, source: &str) -> std::process::Output {
+        let output = build_native_executable(&self.options(source)).unwrap();
+        std::process::Command::new(output.exe_path)
+            .output()
+            .unwrap()
+    }
+
     fn options(&self, source: &str) -> NativeLibraryBuildOptions {
         let project_path = self.0.join("Project.basproj");
         std::fs::write(
@@ -46,4 +53,14 @@ fn omitted_paramarray_element_does_not_panic_the_native_build() {
     // report an error, never panic in the AOT lowering.
     let built = std::panic::catch_unwind(|| build_native_executable(&options).map(|_| ()));
     assert!(built.is_ok(), "the native build panicked");
+}
+
+#[test]
+fn native_arrays_copy_box_and_return() {
+    let directory = Directory::new("arrays");
+    let result = directory.run(
+        "Public Function MakeA() As Long()\n    Dim a(1 To 3) As Long\n    a(2) = 7\n    MakeA = a\nEnd Function\nPublic Function Boxed() As Variant\n    Dim a(1 To 2) As Long\n    a(1) = 5\n    Boxed = a\nEnd Function\nPublic Sub Main()\n    Dim b() As Long\n    b = MakeA()\n    Dim c() As Long\n    c = b\n    Dim v As Variant\n    v = Boxed()\n    Debug.Print b(2) & \",\" & c(2) & \",\" & IsArray(v) & \",\" & UBound(c)\nEnd Sub\n",
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), "7,7,True,3");
 }

@@ -49,6 +49,14 @@ pub(super) unsafe fn read(
                 .map(Variant::from_string)
                 .map_err(|_| 7);
         }
+        if kind & 0x2000 != 0 {
+            // A SAFEARRAY cell: read a deep copy, so the Variant owns its own descriptor.
+            let raw = cell.cast::<*mut c_void>().read();
+            return match SafeArray::clone_from_raw_safearray(raw, None) {
+                Some(array) => Ok(Variant::from_safearray(array)),
+                None => Ok(Variant::unallocated_array((kind & 0x0FFF) as u16)),
+            };
+        }
         let size = width(kind)?;
         let mut bytes = Variant::empty().to_wire_bytes();
         bytes[..2].copy_from_slice(&(kind as u16).to_le_bytes());
@@ -81,6 +89,20 @@ pub(super) unsafe fn write(
         }
         if kind == 12 {
             *cell.cast::<Variant>() = value.try_clone().map_err(|_| 7)?;
+            return Ok(());
+        }
+        if kind & 0x2000 != 0 {
+            if value.vtype() != calcvba_runtime::VarType::ArrayVariant
+                || value.array_element_vartype() != Some((kind & 0x0FFF) as u16)
+            {
+                return Err(13);
+            }
+            let raw = match value.try_as_safearray().map_err(|_| 7)? {
+                Some(array) => array.into_raw_safearray_ptr(),
+                None => std::ptr::null_mut(),
+            };
+            let previous = cell.cast::<*mut c_void>().replace(raw);
+            drop(SafeArray::from_raw_safearray_owned(previous, None));
             return Ok(());
         }
         let converted;

@@ -376,7 +376,10 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
     properties.help_file = if let Some(path) = project_stream
         .lines()
         .find_map(|line| line.strip_prefix("HelpFile=\"")?.strip_suffix('"'))
+        // The writer doubles quotes inside the quoted path.
+        .map(|path| path.replace("\"\"", "\""))
     {
+        let path = path.as_str();
         let wide = path
             .encode_utf16()
             .flat_map(u16::to_le_bytes)

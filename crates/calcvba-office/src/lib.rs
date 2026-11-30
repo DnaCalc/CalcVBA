@@ -469,9 +469,16 @@ fn parse_constants(text: &str) -> Result<BTreeMap<String, i32>> {
             .strip_prefix("&H")
             .or_else(|| value.strip_prefix("&h"))
         {
-            u32::from_str_radix(hex, 16)
-                .map(|n| n as i32)
-                .map_err(invalid)?
+            // Up to four hex digits is an Integer literal (`&HFFFF` is -1); more is a Long.
+            if hex.len() <= 4 {
+                u16::from_str_radix(hex, 16)
+                    .map(|n| i32::from(n as i16))
+                    .map_err(invalid)?
+            } else {
+                u32::from_str_radix(hex, 16)
+                    .map(|n| n as i32)
+                    .map_err(invalid)?
+            }
         } else {
             value.parse().map_err(invalid)?
         };

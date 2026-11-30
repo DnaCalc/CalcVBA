@@ -184,3 +184,23 @@ fn signed_binary_workbook_refuses_write_back() {
     file.project.modules[0].source.push_str("\r\n' edited\r\n");
     assert!(matches!(file.to_bytes(), Err(Error::Unsupported(_))));
 }
+
+#[test]
+fn help_file_with_a_quote_round_trips() {
+    let mut project = calcvba_office::Project::read_bin(&project_bin()).unwrap();
+    project.properties.help_file = "a\"b.chm".into();
+    let bin = project.to_bin().unwrap();
+    let again = calcvba_office::Project::read_bin(&bin).unwrap();
+    assert_eq!(again.properties.help_file, "a\"b.chm");
+}
+
+#[test]
+fn sixteen_bit_hex_conditional_constants_are_negative() {
+    let mut project = calcvba_office::Project::read_bin(&project_bin()).unwrap();
+    project.properties.constants = "Flag = &HFFFF : Big = &H10000 : Low = &H7FFF".into();
+    let manifest = project.to_manifest().unwrap();
+    assert_eq!(manifest.conditional_constants["Flag"], -1);
+    assert_eq!(manifest.conditional_constants["Big"], 65536);
+    assert_eq!(manifest.conditional_constants["Low"], 32767);
+    project.to_bin().unwrap();
+}

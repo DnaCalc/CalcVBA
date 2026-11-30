@@ -188,3 +188,45 @@ fn a_reentrant_call_outside_a_running_procedure_is_a_reentry_error() {
         ));
     }
 }
+
+#[test]
+fn reentrant_calls_refuse_an_object_owned_by_another_session() {
+    use calcvba_host::provider::Provider;
+    let mut project = api::Project::module(
+        "Api",
+        "Public Function Make() As Object\nSet Make = New Widget\nEnd Function\nPublic Function Take(ByVal o As Object) As Long\nTake = 1\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Widget".into(),
+        source: "Public Value As Long\n".into(),
+    });
+    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+        if backend == api::Backend::Jit && !cfg!(feature = "jit") {
+            continue;
+        }
+        let provider = Provider::default().with_class_modules(vec!["Widget".into()]);
+        let owner = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let other = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let make = owner
+            .bind("Api", "Make", api::ProcedureKind::Function)
+            .unwrap();
+        let object = owner.call_bound(&make, &[], 10_000).unwrap();
+        let take = other
+            .bind("Api", "Take", api::ProcedureKind::Function)
+            .unwrap();
+        assert!(
+            matches!(
+                other.call_bound(&take, std::slice::from_ref(&object), 10_000),
+                Err(api::Error::ArgumentMismatch)
+            ),
+            "{backend:?} call_bound"
+        );
+        assert!(
+            matches!(
+                other.call_bound_reentrant(&take, std::slice::from_ref(&object)),
+                Err(api::Error::ArgumentMismatch)
+            ),
+            "{backend:?} call_bound_reentrant"
+        );
+    }
+}

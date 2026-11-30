@@ -1170,15 +1170,7 @@ impl<'a> Session<'a> {
         args: &[Variant],
     ) -> Result<Variant, Error> {
         self.validate(handle)?;
-        let procedure = &self.module.procedures[handle.metadata];
-        if args.len() != procedure.parameters.len()
-            || args
-                .iter()
-                .zip(&procedure.parameters)
-                .any(|(value, p)| !prepared_argument_matches(value, &p.ty))
-        {
-            return Err(Error::ArgumentMismatch);
-        }
+        self.check_dynamic_arguments(handle, args)?;
         let unit = self.module.programs().len() - 1;
         match calcvba_runtime::events::call_project_procedure_for(
             self.object_owner.borrow().id(),
@@ -1199,6 +1191,26 @@ impl<'a> Session<'a> {
             }),
         }
     }
+    /// Exact-arity prepared arguments, and no project object owned by another session.
+    fn check_dynamic_arguments(
+        &self,
+        handle: &BoundProcedure,
+        args: &[Variant],
+    ) -> Result<(), Error> {
+        let procedure = &self.module.procedures[handle.metadata];
+        let owner = self.object_owner.borrow().id();
+        if args.len() != procedure.parameters.len()
+            || args.iter().zip(&procedure.parameters).any(|(value, p)| {
+                !prepared_argument_matches(value, &p.ty)
+                    || value.as_object_ref().is_some_and(|object| {
+                        object.is_project_instance() && object.object_owner_id() != Some(owner)
+                    })
+            })
+        {
+            return Err(Error::ArgumentMismatch);
+        }
+        Ok(())
+    }
     /// Explicit dynamic adapter: exact-arity arguments already prepared by host.
     pub fn call_bound(
         &self,
@@ -1217,22 +1229,7 @@ impl<'a> Session<'a> {
             .executing
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
-        let procedure = &self.module.procedures[handle.metadata];
-        if args.len() != procedure.parameters.len()
-            || args.iter().zip(&procedure.parameters).any(|(value, p)| {
-                !prepared_argument_matches(value, &p.ty)
-                    || value.as_object_ref().is_some_and(|object| {
-                        object.is_project_instance()
-                            && object.object_owner_id()
-                                != Some(
-                                    calcvba_runtime::object_owner::RuntimeObjectOwner::current()
-                                        .id(),
-                                )
-                    })
-            })
-        {
-            return Err(Error::ArgumentMismatch);
-        }
+        self.check_dynamic_arguments(handle, args)?;
         match &self.executable {
             Executable::Interpreter(state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;

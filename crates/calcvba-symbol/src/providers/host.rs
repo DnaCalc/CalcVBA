@@ -102,4 +102,29 @@ impl Provider for HostProvider {
             .iter()
             .any(|blob| blob.is_known_object_type(type_name))
     }
+
+    fn source_event_metadata(
+        &self,
+        recv: &VarTypeRef,
+    ) -> Option<Vec<calcvba_com::TypeLibEventMetadata>> {
+        self.blobs
+            .iter()
+            .find_map(|blob| blob.source_event_metadata(recv))
+    }
+
+    fn source_events(&self, recv: &VarTypeRef) -> Option<Vec<(String, i32)>> {
+        self.blobs.iter().find_map(|blob| blob.source_events(recv))
+    }
+
+    fn resolve_coclass(&self, name: &str) -> Option<String> {
+        self.blobs
+            .iter()
+            .find_map(|blob| blob.resolve_coclass(name))
+    }
+
+    fn has_ambiguous_unqualified_name(&self, name: &str) -> bool {
+        self.blobs
+            .iter()
+            .any(|blob| blob.has_ambiguous_unqualified_name(name))
+    }
 }

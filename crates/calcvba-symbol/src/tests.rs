@@ -1135,6 +1135,27 @@ fn coclass_resolves_to_activation_prog_id() {
 }
 
 #[test]
+fn host_provider_forwards_coclass_events_and_ambiguity_queries() {
+    // Review row 24: the host scope forwards every Provider query to its typelibs.
+    let host = HostProvider::new(vec![widget_blob()]);
+    let direct = ComTypeLibProvider::new(widget_blob());
+    assert_eq!(
+        host.resolve_coclass("Widget").as_deref(),
+        Some("Widget.Thing")
+    );
+    let recv = VarTypeRef::Object("Widget".into());
+    assert_eq!(host.source_events(&recv), direct.source_events(&recv));
+    assert_eq!(
+        host.source_event_metadata(&recv).map(|m| m.len()),
+        direct.source_event_metadata(&recv).map(|m| m.len())
+    );
+    assert_eq!(
+        host.has_ambiguous_unqualified_name("Widget"),
+        direct.has_ambiguous_unqualified_name("Widget")
+    );
+}
+
+#[test]
 fn library_level_coclass_resolves_bare_and_qualified_names() {
     // A library-wide COM reference such as `Scripting` has no requested coclass,
     // but its coclasses are still valid early-bound type names in VBA.

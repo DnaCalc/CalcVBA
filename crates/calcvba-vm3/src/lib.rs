@@ -49,10 +49,10 @@ use calcvba_oxir::value::{
 };
 use calcvba_oxir::{BlockId, FuncId, ImportId, LocalId, OxInst, OxProgram, OxTerminator, OxTy};
 use calcvba_rt_abi::{
-    ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram, MarshalArgRef,
-    ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
-    VBA_COLLECTION_ROUTE_KEY, array_subscript, collection_member_name, marshal_ox_args,
-    marshal_ox_call_args, object_member_route, object_receiver, ox_const_variant,
+    ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
+    MarshalArgRef, ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
+    VBA_COLLECTION_ROUTE_KEY, array_subscript, class_operand_pick, collection_member_name,
+    marshal_ox_args, marshal_ox_call_args, object_member_route, object_receiver, ox_const_variant,
     project_has_default_get, read_default_value, resolve_project_default_member,
     runtime_class_descriptors_for_program, variant_changed,
 };
@@ -1665,16 +1665,14 @@ impl<'h> Vm3<'h> {
                         if let Some(res) = fast {
                             try_vm!(self.write_packed_f64(top, cur_prog, dst, res));
                         } else {
-                            let l =
-                                try_vm!(self.eval_packed_arith_operand(top, cur_prog, &code, lhs));
-                            let r =
-                                try_vm!(self.eval_packed_arith_operand(top, cur_prog, &code, rhs));
-                            try_vm!(self.store_packed_arith(
-                                top,
-                                cur_prog,
-                                dst,
-                                arith::div(&l, &r)
-                            ));
+                            let out =
+                                match try_vm!(self.eval_packed_operator_pair(
+                                    top, cur_prog, &code, lhs, rhs, true
+                                )) {
+                                    OperatorPair::Operands(l, r) => arith::div(&l, &r),
+                                    OperatorPair::Answer(v) => Ok(v),
+                                };
+                            try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
                         }
                     }
                     VmOp::ArithWidening { dst, lhs, rhs, op } => {
@@ -1778,13 +1776,14 @@ impl<'h> Vm3<'h> {
                                 try_vm!(self.write_packed_f64(top, cur_prog, dst, v));
                             }
                             None => {
-                                let l = try_vm!(
-                                    self.eval_packed_arith_operand(top, cur_prog, &code, lhs)
-                                );
-                                let r = try_vm!(
-                                    self.eval_packed_arith_operand(top, cur_prog, &code, rhs)
-                                );
-                                let out = eval_arith_op(&l, &r, op, NumericMode::Widening);
+                                let out = match try_vm!(self.eval_packed_operator_pair(
+                                    top, cur_prog, &code, lhs, rhs, true
+                                )) {
+                                    OperatorPair::Operands(l, r) => {
+                                        eval_arith_op(&l, &r, op, NumericMode::Widening)
+                                    }
+                                    OperatorPair::Answer(v) => Ok(v),
+                                };
                                 try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
                             }
                         }
@@ -1842,17 +1841,20 @@ impl<'h> Vm3<'h> {
                         if let Some(res) = fast {
                             try_vm!(self.write_packed_place(top, cur_prog, dst, res));
                         } else {
-                            let l =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, lhs));
-                            let r =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, rhs));
-                            let result = arith::concat(&l, &r).and_then(|value| {
-                                if coerce_to_string && value.vtype() != VarType::String {
-                                    arith::coerce_string(&value)
-                                } else {
-                                    Ok(value)
+                            let result =
+                                match try_vm!(self.eval_packed_operator_pair(
+                                    top, cur_prog, &code, lhs, rhs, false
+                                )) {
+                                    OperatorPair::Operands(l, r) => arith::concat(&l, &r),
+                                    OperatorPair::Answer(v) => Ok(v),
                                 }
-                            });
+                                .and_then(|value| {
+                                    if coerce_to_string && value.vtype() != VarType::String {
+                                        arith::coerce_string(&value)
+                                    } else {
+                                        Ok(value)
+                                    }
+                                });
                             try_vm!(self.store_packed_arith(top, cur_prog, dst, result));
                         }
                     }
@@ -2247,17 +2249,19 @@ impl<'h> Vm3<'h> {
                         if let Some(v) = fast {
                             try_vm!(self.write_packed_place(top, cur_prog, dst, v));
                         } else {
-                            let l =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, lhs));
-                            let r =
-                                try_vm!(self.eval_packed_arith_value(top, cur_prog, &code, rhs));
-                            let out = match op {
-                                LogicalOp::And => arith::and(&l, &r),
-                                LogicalOp::Or => arith::or(&l, &r),
-                                LogicalOp::Xor => arith::xor(&l, &r),
-                                LogicalOp::Eqv => arith::eqv(&l, &r),
-                                LogicalOp::Imp => arith::imp(&l, &r),
-                            };
+                            let out =
+                                match try_vm!(self.eval_packed_operator_pair(
+                                    top, cur_prog, &code, lhs, rhs, false
+                                )) {
+                                    OperatorPair::Operands(l, r) => match op {
+                                        LogicalOp::And => arith::and(&l, &r),
+                                        LogicalOp::Or => arith::or(&l, &r),
+                                        LogicalOp::Xor => arith::xor(&l, &r),
+                                        LogicalOp::Eqv => arith::eqv(&l, &r),
+                                        LogicalOp::Imp => arith::imp(&l, &r),
+                                    },
+                                    OperatorPair::Answer(v) => Ok(v),
+                                };
                             try_vm!(self.store_packed_arith(top, cur_prog, dst, out));
                         }
                     }
@@ -2876,6 +2880,51 @@ impl<'h> Vm3<'h> {
     ) -> Result<Variant, Vm3Error> {
         let loc = self.resolve_packed(top, cur_prog, place);
         self.read_loc_as_new(loc)
+    }
+
+    /// A binary operator's operands, or VBE7's answer for a VBA class object held in a Variant
+    /// (the operation dropped: [`class_operand_pick`]).
+    fn operator_pair(
+        &mut self,
+        left: Variant,
+        right: Variant,
+        arith: bool,
+    ) -> Result<OperatorPair, Vm3Error> {
+        if left.raw_vt() != 9 && left.raw_vt() != 13 && right.raw_vt() != 9 && right.raw_vt() != 13
+        {
+            return Ok(OperatorPair::Operands(left, right));
+        }
+        if let Some(pick) = class_operand_pick(&left, &right).map_err(Vm3Error::Fault)? {
+            let chosen = match pick {
+                ClassOperandPick::Left => left,
+                ClassOperandPick::Right => right,
+            };
+            return Ok(OperatorPair::Answer(self.arithmetic_value(chosen)?));
+        }
+        if arith {
+            let l = self.arithmetic_operand(left)?;
+            let r = self.arithmetic_operand(right)?;
+            Ok(OperatorPair::Operands(l, r))
+        } else {
+            let l = self.arithmetic_value(left)?;
+            let r = self.arithmetic_value(right)?;
+            Ok(OperatorPair::Operands(l, r))
+        }
+    }
+
+    #[inline]
+    fn eval_packed_operator_pair(
+        &mut self,
+        top: usize,
+        cur_prog: usize,
+        code: &CompiledFunc,
+        lhs: PackedOp,
+        rhs: PackedOp,
+        arith: bool,
+    ) -> Result<OperatorPair, Vm3Error> {
+        let l = self.eval_packed_op(top, cur_prog, code, lhs)?;
+        let r = self.eval_packed_op(top, cur_prog, code, rhs)?;
+        self.operator_pair(l, r, arith)
     }
 
     #[inline]
@@ -4468,30 +4517,35 @@ impl<'h> Vm3<'h> {
             } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
-                let l = self.arithmetic_operand(left)?;
-                let r = self.arithmetic_operand(right)?;
-                let out = match op {
-                    ArithOp::Add => arith::add(&l, &r, *mode),
-                    ArithOp::Sub => arith::sub(&l, &r, *mode),
-                    ArithOp::Mul => arith::mul(&l, &r, *mode),
-                    ArithOp::IntDiv => arith::int_div(&l, &r, *mode),
-                    ArithOp::Mod => arith::modulo(&l, &r, *mode),
+                let out = match self.operator_pair(left, right, true)? {
+                    OperatorPair::Operands(l, r) => match op {
+                        ArithOp::Add => arith::add(&l, &r, *mode),
+                        ArithOp::Sub => arith::sub(&l, &r, *mode),
+                        ArithOp::Mul => arith::mul(&l, &r, *mode),
+                        ArithOp::IntDiv => arith::int_div(&l, &r, *mode),
+                        ArithOp::Mod => arith::modulo(&l, &r, *mode),
+                    },
+                    OperatorPair::Answer(v) => Ok(v),
                 };
                 self.store_arith(dst, out)?;
             }
             OxInst::Div { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
-                let l = self.arithmetic_operand(left)?;
-                let r = self.arithmetic_operand(right)?;
-                self.store_arith(dst, arith::div(&l, &r))?;
+                let out = match self.operator_pair(left, right, true)? {
+                    OperatorPair::Operands(l, r) => arith::div(&l, &r),
+                    OperatorPair::Answer(v) => Ok(v),
+                };
+                self.store_arith(dst, out)?;
             }
             OxInst::Pow { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
-                let l = self.arithmetic_operand(left)?;
-                let r = self.arithmetic_operand(right)?;
-                self.store_arith(dst, arith::pow(&l, &r))?;
+                let out = match self.operator_pair(left, right, true)? {
+                    OperatorPair::Operands(l, r) => arith::pow(&l, &r),
+                    OperatorPair::Answer(v) => Ok(v),
+                };
+                self.store_arith(dst, out)?;
             }
             OxInst::Neg { dst, src, mode } => {
                 let value = self.operand(src)?;
@@ -4501,9 +4555,11 @@ impl<'h> Vm3<'h> {
             OxInst::Concat { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
-                let l = self.arithmetic_value(left)?;
-                let r = self.arithmetic_value(right)?;
-                self.store_arith(dst, arith::concat(&l, &r))?;
+                let out = match self.operator_pair(left, right, false)? {
+                    OperatorPair::Operands(l, r) => arith::concat(&l, &r),
+                    OperatorPair::Answer(v) => Ok(v),
+                };
+                self.store_arith(dst, out)?;
             }
             OxInst::Compare {
                 dst,
@@ -4525,14 +4581,15 @@ impl<'h> Vm3<'h> {
             OxInst::Logical { dst, op, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
-                let l = self.arithmetic_value(left)?;
-                let r = self.arithmetic_value(right)?;
-                let out = match op {
-                    LogicalOp::And => arith::and(&l, &r),
-                    LogicalOp::Or => arith::or(&l, &r),
-                    LogicalOp::Xor => arith::xor(&l, &r),
-                    LogicalOp::Eqv => arith::eqv(&l, &r),
-                    LogicalOp::Imp => arith::imp(&l, &r),
+                let out = match self.operator_pair(left, right, false)? {
+                    OperatorPair::Operands(l, r) => match op {
+                        LogicalOp::And => arith::and(&l, &r),
+                        LogicalOp::Or => arith::or(&l, &r),
+                        LogicalOp::Xor => arith::xor(&l, &r),
+                        LogicalOp::Eqv => arith::eqv(&l, &r),
+                        LogicalOp::Imp => arith::imp(&l, &r),
+                    },
+                    OperatorPair::Answer(v) => Ok(v),
                 };
                 self.store_arith(dst, out)?;
             }
@@ -8083,6 +8140,20 @@ impl<'h> Vm3<'h> {
         id: NativeImplId,
         argv: &[Variant],
     ) -> Result<Option<Variant>, Vm3Error> {
+        if id == NativeImplId::Like && argv.len() >= 2 {
+            // `Like` over a VBA class object in a Variant answers that object's default
+            // member, as every other binary operator does ([`class_operand_pick`]).
+            return match class_operand_pick(&argv[0], &argv[1]).map_err(Vm3Error::Fault)? {
+                None => Ok(None),
+                Some(pick) => {
+                    let chosen = match pick {
+                        ClassOperandPick::Left => argv[0].clone(),
+                        ClassOperandPick::Right => argv[1].clone(),
+                    };
+                    Ok(Some(self.arithmetic_value(chosen)?))
+                }
+            };
+        }
         if !matches!(id, NativeImplId::Len | NativeImplId::LenB) {
             return Ok(None);
         }
@@ -9384,6 +9455,11 @@ fn try_build_default_elements(
 
 /// VBA `Nothing`/empty test (mirrors vm2): a null object reference, `Empty`/`Null`, or a
 /// numeric zero (the literal-0-as-Nothing representation). Used by `Let`/`Set` validation.
+enum OperatorPair {
+    Operands(Variant, Variant),
+    Answer(Variant),
+}
+
 fn is_nothing(value: &Variant) -> bool {
     match value.vtype() {
         VarType::Object => value

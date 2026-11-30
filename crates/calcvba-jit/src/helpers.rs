@@ -8134,6 +8134,49 @@ unsafe fn arithmetic_value_for_jit(
     )
 }
 
+/// VBE7's answer for a binary operator over a VBA class object held in a Variant
+/// ([`calcvba_rt_abi::class_operand_pick`]): that object's default member, the operation
+/// dropped. `None` is the ordinary operation.
+/// # Safety
+/// State/run are the matching live execution roots; the operands own their carriers.
+unsafe fn class_operand_answer_for_jit(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    lhs: &Variant,
+    rhs: &Variant,
+) -> Result<Option<Variant>, i32> {
+    let pick = match calcvba_rt_abi::class_operand_pick(lhs, rhs) {
+        Ok(None) => return Ok(None),
+        Ok(Some(pick)) => pick,
+        // SAFETY: no run or state borrow survives the fault write.
+        Err(fault) => return Err(unsafe { calcvba_rt_abi::seat_fault(state, fault) }),
+    };
+    let chosen = match pick {
+        calcvba_rt_abi::ClassOperandPick::Left => lhs.clone(),
+        calcvba_rt_abi::ClassOperandPick::Right => rhs.clone(),
+    };
+    // SAFETY: the chosen operand is an owned clone and the roots are live.
+    unsafe { arithmetic_value_for_jit(state, run, chosen) }.map(Some)
+}
+
+/// Store a class-operand answer into the destination slot.
+/// # Safety
+/// State/run are the matching live execution roots.
+unsafe fn store_operator_answer(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    dst_area: u32,
+    dst_index: u32,
+    value: Variant,
+) -> i32 {
+    // SAFETY: null was rejected by the caller and no operand borrow of `run` remains.
+    let run = unsafe { &mut *run };
+    let Some(slot) = slot_mut(run, dst_area, dst_index) else {
+        return ST_FAULT;
+    };
+    store_slot(state, slot, value)
+}
+
 pub(crate) unsafe extern "C" fn rt_jit_arith_v_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
@@ -8168,6 +8211,15 @@ pub(crate) unsafe extern "C" fn rt_jit_arith_v_to_slot(
         if nothing(&lhs) || nothing(&rhs) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_runtime_error_number(state, 13) };
+        }
+        // SAFETY: operand clones own their carriers and the roots are live.
+        match unsafe { class_operand_answer_for_jit(state, run, &lhs, &rhs) } {
+            Ok(Some(answer)) => {
+                // SAFETY: null was rejected and the answer owns its carrier.
+                return unsafe { store_operator_answer(state, run, dst_area, dst_index, answer) };
+            }
+            Ok(None) => {}
+            Err(status) => return status,
         }
         // SAFETY: operand clones own their carriers; the shared run_ref borrow
         // has ended before either default member can invoke VBA or host code.
@@ -8212,6 +8264,15 @@ pub(crate) unsafe extern "C" fn rt_jit_concat_v_to_slot(
         let Some(rhs) = variant_operand_value_from_compiled_desc!(run_ref, operands[1]) else {
             return ST_FAULT;
         };
+        // SAFETY: operand clones own their carriers and the roots are live.
+        match unsafe { class_operand_answer_for_jit(state, run, &lhs, &rhs) } {
+            Ok(Some(answer)) => {
+                // SAFETY: null was rejected and the answer owns its carrier.
+                return unsafe { store_operator_answer(state, run, dst_area, dst_index, answer) };
+            }
+            Ok(None) => {}
+            Err(status) => return status,
+        }
         // SAFETY: the operand owns its carrier and the shared run borrow has ended; a
         // default member read (`w & "x"`, `w = 42`, `CLng(w)`) may run VBA or host code.
         let lhs = match unsafe { arithmetic_value_for_jit(state, run, lhs) } {
@@ -8501,6 +8562,15 @@ pub(crate) unsafe extern "C" fn rt_jit_logical_v_to_slot(
         let Some(rhs) = variant_operand_value_from_compiled_desc!(run_ref, operands[1]) else {
             return ST_FAULT;
         };
+        // SAFETY: operand clones own their carriers and the roots are live.
+        match unsafe { class_operand_answer_for_jit(state, run, &lhs, &rhs) } {
+            Ok(Some(answer)) => {
+                // SAFETY: null was rejected and the answer owns its carrier.
+                return unsafe { store_operator_answer(state, run, dst_area, dst_index, answer) };
+            }
+            Ok(None) => {}
+            Err(status) => return status,
+        }
         // SAFETY: the operand owns its carrier and the shared run borrow has ended; a
         // default member read (`w & "x"`, `w = 42`, `CLng(w)`) may run VBA or host code.
         let lhs = match unsafe { arithmetic_value_for_jit(state, run, lhs) } {
@@ -10332,7 +10402,19 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
                 v.as_object_ref()
                     .is_some_and(|o| o.is_project_instance() && !o.is_nothing_placeholder())
             };
-            if matches!(
+            let mut like_answer = None;
+            if id == calcvba_bundle::NativeImplId::Like && argv.len() >= 2 {
+                // `Like` over a VBA class object in a Variant answers that object's default
+                // member, as every other binary operator does (as VM3).
+                // SAFETY: the operand clones own their carriers and the roots are live.
+                match unsafe { class_operand_answer_for_jit(state, run, &argv[0], &argv[1]) } {
+                    Ok(value) => like_answer = value,
+                    Err(status) => return status,
+                }
+            }
+            if like_answer.is_some() {
+                answer = like_answer;
+            } else if matches!(
                 id,
                 calcvba_bundle::NativeImplId::Len | calcvba_bundle::NativeImplId::LenB
             ) && argv.first().is_some_and(is_vba_object)

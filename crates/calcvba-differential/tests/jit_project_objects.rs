@@ -703,9 +703,11 @@ fn untyped_project_default_arithmetic_preserves_identity_and_caller_frame() {
     ];
     for executor in [Executor::Vm3, Executor::Jit] {
         assert_completed_with_i32(
+            // VBE7 answers `x + 1` over a VBA class object in a Variant with the object's
+            // default member (41), the addition dropped (object-operators probes).
             "project default arithmetic",
             run_modules(executor, &modules, "VBAProject"),
-            42,
+            41,
         );
     }
 }

@@ -89,3 +89,43 @@ pub fn project_has_default_get(value: &Variant) -> bool {
             )
     })
 }
+
+/// Which operand of a binary operator VBE7 answers with its default member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassOperandPick {
+    Left,
+    Right,
+}
+
+fn holds_project_class_object(value: &Variant) -> bool {
+    value.vtype() == VarType::Object
+        && value
+            .as_object_ref()
+            .is_some_and(|o| !o.is_nothing_placeholder() && o.is_project_instance())
+}
+
+/// VBE7's rule for a binary operator (`+ - * / \ Mod ^ & Like And Or Xor Eqv Imp`) over a VBA
+/// class object held in a Variant: the operation is dropped and the answer is the right
+/// operand's default member when it holds such an object, else the left's (a Null right
+/// operand is invalid use of Null, 94). Binding converts an operand that is a call result
+/// (and the left operand beside it) to its simple value first, so such operands never reach
+/// this rule holding an object. `None` is the ordinary operation.
+pub fn class_operand_pick(
+    left: &Variant,
+    right: &Variant,
+) -> Result<Option<ClassOperandPick>, Fault> {
+    if (left.raw_vt() != 9 && left.raw_vt() != 13) && (right.raw_vt() != 9 && right.raw_vt() != 13)
+    {
+        return Ok(None);
+    }
+    if holds_project_class_object(right) {
+        return Ok(Some(ClassOperandPick::Right));
+    }
+    if holds_project_class_object(left) {
+        if right.vtype() == VarType::Null {
+            return Err(Fault::standard(94));
+        }
+        return Ok(Some(ClassOperandPick::Left));
+    }
+    Ok(None)
+}

@@ -6,8 +6,8 @@
 //! data value, an object's default member) and gives the logical operators' declared types; VBE7
 //! follows that except for a binary operator over a VBA class object in a Variant, which answers
 //! that object's default member (the right operand's when it is one and not a call result, else
-//! the left's) without performing the operation. The simple-data-value rules hold on VM3 and the
-//! JIT; that VBE7 behaviour is not copied yet (`known-differences.txt`).
+//! the left's) without performing the operation. Both rules hold on VM3 and the JIT;
+//! `known-differences.txt` lists any line that does not.
 
 use calcvba_differential::{Canon, Executor, run_modules};
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};

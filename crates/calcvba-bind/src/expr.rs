@@ -3,7 +3,9 @@
 //! expression denotes an l-value).
 
 use calcvba_bundle::NumericMode;
-use calcvba_bundle::coreir::{CoreArg, CoreBinOp, CoreConst, CorePlace, CoreUnOp, CoreValue};
+use calcvba_bundle::coreir::{
+    CoreArg, CoreBinOp, CoreCallee, CoreConst, CorePlace, CoreUnOp, CoreValue,
+};
 use calcvba_bundle::{BundleImport, ExportToken, ProjectMemberKind};
 use calcvba_symbol::binding::DispatchRoute;
 use calcvba_symbol::model::SymbolKind;
@@ -337,12 +339,7 @@ impl<'a> ProcLower<'a> {
     /// is converted as VBA compiles it: a late get of its default member, called before the
     /// operator (`o + 1` with `o As Object` is 43; probe temp/variant-layout-probe/ops13).
     pub(crate) fn object_operand_value(&self, operand: Bound) -> Bound {
-        // An Enum-typed value can still be carried as `Object(name)`: it is a Long.
-        if !matches!(
-            self.g.resolve_udt_type(operand.ty.clone()),
-            VarTypeRef::Object(_)
-        ) || self.g.is_project_udt(&operand.ty)
-        {
+        if !self.is_object_operand(&operand) {
             return operand;
         }
         value_bound(
@@ -353,6 +350,35 @@ impl<'a> ProcLower<'a> {
             ),
             VarTypeRef::Variant,
         )
+    }
+
+    /// A procedure, member or default-member call result; library intrinsics (`CVar`, `Abs`,
+    /// `CInt`) are not.
+    fn is_call_result(&self, value: &CoreValue) -> bool {
+        match value {
+            CoreValue::Coerce { value, .. } => self.is_call_result(value),
+            CoreValue::Call { callee, .. } => match callee {
+                CoreCallee::Native(_) => false,
+                CoreCallee::ExternProc { import } => self
+                    .g
+                    .imports
+                    .borrow()
+                    .imports
+                    .get(*import)
+                    .is_none_or(|item| !item.unit.eq_ignore_ascii_case("VBA")),
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether [`Self::object_operand_value`] converts `operand`. An Enum-typed value can
+    /// still be carried as `Object(name)`: it is a Long.
+    fn is_object_operand(&self, operand: &Bound) -> bool {
+        matches!(
+            self.g.resolve_udt_type(operand.ty.clone()),
+            VarTypeRef::Object(_)
+        ) && !self.g.is_project_udt(&operand.ty)
     }
 
     fn bind_binary(&mut self, node: SyntaxNode<'_>) -> Result<Bound, BindError> {
@@ -389,8 +415,23 @@ impl<'a> ProcLower<'a> {
         if op != CoreBinOp::Is {
             lhs = self.bind_default_member_value_context(lhs, lhs_node.text().trim())?;
             rhs = self.bind_default_member_value_context(rhs, rhs_node.text().trim())?;
+            let lhs_converted = self.is_object_operand(&lhs);
+            let rhs_converted = self.is_object_operand(&rhs);
             lhs = self.object_operand_value(lhs);
             rhs = self.object_operand_value(rhs);
+            // VBE7 answers a binary operator over a VBA class object held in a Variant with an
+            // object's default member, the operation dropped, unless the right operand is a
+            // call result (a procedure or member call, or a static Object converted by a late
+            // default get). Then the operator is ordinary: read both Variant operands' simple
+            // values first so the runtime rule (`class_operand_pick`) sees no object.
+            if is_class_object_operator(op) && self.is_call_result(&rhs.value) {
+                if lhs.ty == VarTypeRef::Variant && !lhs_converted {
+                    lhs.value = CoreValue::LetValue(Box::new(lhs.value));
+                }
+                if rhs.ty == VarTypeRef::Variant && !rhs_converted {
+                    rhs.value = CoreValue::LetValue(Box::new(rhs.value));
+                }
+            }
         }
         if op == CoreBinOp::Is && (!is_object_is_operand(&lhs.ty) || !is_object_is_operand(&rhs.ty))
         {
@@ -803,4 +844,14 @@ pub(crate) fn comparison_binop(tok: SyntaxToken<'_>) -> Option<CoreBinOp> {
         SyntaxKind::GtEq => Some(CoreBinOp::Ge),
         _ => None,
     }
+}
+
+/// The binary operators VBE7 answers with a VBA class object's default member (comparisons
+/// and `Is` are not affected).
+fn is_class_object_operator(op: CoreBinOp) -> bool {
+    use CoreBinOp::*;
+    matches!(
+        op,
+        Add | Sub | Mul | Div | IntDiv | Mod | Pow | Concat | And | Or | Xor | Eqv | Imp | Like
+    )
 }

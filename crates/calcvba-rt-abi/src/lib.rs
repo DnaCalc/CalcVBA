@@ -20,8 +20,9 @@ pub use class_descriptor::{
     runtime_invoke_kind_from_typelib, runtime_member_params, vba_record_layout_for_program_record,
 };
 pub use default_member::{
-    ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, collection_member_name, object_member_route,
-    object_receiver, project_has_default_get, read_default_value, resolve_project_default_member,
+    ClassOperandPick, ObjectMemberRoute, VBA_COLLECTION_ROUTE_KEY, class_operand_pick,
+    collection_member_name, object_member_route, object_receiver, project_has_default_get,
+    read_default_value, resolve_project_default_member,
 };
 pub use library_object::{invoke_library_object, normalize_call_by_name_err_fault};
 pub use termination::drain_terminations;

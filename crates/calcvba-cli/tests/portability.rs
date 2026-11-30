@@ -44,3 +44,26 @@ fn check_reports_host_shims_and_windows_dependencies_at_source_lines() {
         );
     }
 }
+
+#[test]
+fn a_host_flag_given_twice_with_different_values_is_refused() {
+    let path = std::env::temp_dir().join(format!("calcvba-flags-{}.bas", std::process::id()));
+    fs::write(&path, "Sub Main()\nEnd Sub\n").unwrap();
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .arg("run")
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let conflicting = run(&["--policy", "full", "--policy", "safe"]);
+    let same = run(&["--policy", "safe", "--policy", "safe"]);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(conflicting.status.code(), Some(2), "{conflicting:?}");
+    assert!(
+        String::from_utf8_lossy(&conflicting.stderr).contains("more than once"),
+        "{conflicting:?}"
+    );
+    assert!(same.status.success(), "{same:?}");
+}

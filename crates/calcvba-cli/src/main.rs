@@ -33,6 +33,12 @@ static PORTABILITY_MODE: std::sync::OnceLock<calcvba_symbol::portability::Mode> 
 static CODEPAGE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 static WINDOWS_ENV: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
+/// A host flag given twice with different values: the first would silently win, so refuse.
+fn repeated_flag(name: &str) -> ! {
+    eprintln!("calcvba-cli: {name} is given more than once with different values");
+    std::process::exit(2);
+}
+
 fn extract_host_flags(args: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut windows_env = Vec::new();
@@ -42,7 +48,9 @@ fn extract_host_flags(args: Vec<String>) -> Vec<String> {
             let value = iter.next().unwrap_or_default();
             match calcvba_hal::PolicyMode::from_name(&value) {
                 Some(mode) => {
-                    let _ = POLICY_MODE.set(mode);
+                    if POLICY_MODE.set(mode).is_err() && POLICY_MODE.get() != Some(&mode) {
+                        repeated_flag("--policy");
+                    }
                 }
                 None => {
                     eprintln!("calcvba-cli: --policy takes `safe` or `full`");
@@ -57,7 +65,9 @@ fn extract_host_flags(args: Vec<String>) -> Vec<String> {
                 );
                 std::process::exit(2);
             };
-            let _ = PORTABILITY_MODE.set(mode);
+            if PORTABILITY_MODE.set(mode).is_err() && PORTABILITY_MODE.get() != Some(&mode) {
+                repeated_flag("--portability-mode");
+            }
         } else if arg == "--pass-env" {
             let name = iter.next().unwrap_or_default();
             if name.is_empty() || name.contains(['=', '\0']) {
@@ -75,7 +85,9 @@ fn extract_host_flags(args: Vec<String>) -> Vec<String> {
                 eprintln!("calcvba-cli: unsupported --codepage `{cp}`");
                 std::process::exit(2);
             }
-            let _ = CODEPAGE.set(cp);
+            if CODEPAGE.set(cp).is_err() && CODEPAGE.get() != Some(&cp) {
+                repeated_flag("--codepage");
+            }
         } else {
             out.push(arg);
         }

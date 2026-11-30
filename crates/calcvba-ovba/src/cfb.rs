@@ -121,6 +121,12 @@ impl<'a> Compound<'a> {
                     fat_sectors.push(n);
                 }
             }
+            // A file cannot hold more FAT sectors than sectors; a looping DIFAT chain would
+            // otherwise list the same few sectors thousands of times and the FAT built from them
+            // grows quadratically.
+            if fat_sectors.len() > sector_count {
+                return bad("the DIFAT lists more FAT sectors than the file has sectors");
+            }
             difat = u32_at(bytes, sector_size - 4);
             steps += 1;
         }

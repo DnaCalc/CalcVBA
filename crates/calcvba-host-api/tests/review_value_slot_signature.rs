@@ -29,3 +29,27 @@ fn distinct_parameter_carriers_have_distinct_signatures() {
         }
     }
 }
+
+#[test]
+fn a_fault_for_another_context_is_not_destroyed_by_a_mismatched_take() {
+    use calcvba_host_api::{TypedContext, TypedFault, take_typed_fault};
+    let mut first = TypedContext {
+        remaining_blocks: 1,
+    };
+    let second = TypedContext {
+        remaining_blocks: 1,
+    };
+    let number = TypedFault {
+        number: 13,
+        description: "Type mismatch".into(),
+        source: None,
+        help_file: None,
+        help_context: None,
+    }
+    .publish(&mut first);
+    assert!(take_typed_fault(&raw const second, number).is_none());
+    assert!(
+        take_typed_fault(&raw const first, number).is_some(),
+        "the mismatched take consumed the pending fault"
+    );
+}

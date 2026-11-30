@@ -606,8 +606,16 @@ impl TypedFault {
 /// Consume the fault belonging to this exact synchronous callback context.
 /// A context address is compared only; it is never reconstructed or dereferenced.
 pub fn take_typed_fault(context: *const TypedContext, number: i32) -> Option<TypedFault> {
-    PENDING_FAULT
-        .with(|slot| slot.take())
-        .filter(|(key, fault)| *key == context.addr() && fault.number == number)
-        .map(|(_, fault)| fault)
+    PENDING_FAULT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        // Leave a fault that belongs to another context (or another error number) in place.
+        if slot
+            .as_ref()
+            .is_some_and(|(key, fault)| *key == context.addr() && fault.number == number)
+        {
+            slot.take().map(|(_, fault)| fault)
+        } else {
+            None
+        }
+    })
 }

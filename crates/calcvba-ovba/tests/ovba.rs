@@ -233,3 +233,25 @@ fn a_damaged_module_stream_is_listed_without_source() {
             .contains("Sub A()")
     );
 }
+
+/// The lengths are measured within a total budget: past it, modules are listed without one.
+#[test]
+fn the_total_expansion_budget_stops_measuring_lengths() {
+    let bytes = fixture("FormsWorkbook.vbaProject.bin");
+    let budget = Limits {
+        max_total_bytes: 600,
+        ..Limits::default()
+    };
+    let project = read_project_with_limits(&bytes, budget).unwrap();
+    let measured = project
+        .modules()
+        .iter()
+        .filter(|m| m.source_len.is_some())
+        .count();
+    assert!(measured > 0 && measured < project.modules().len());
+    let last = project.modules().last().unwrap();
+    assert!(
+        project.source(last).unwrap().contains("Answer = 42"),
+        "source is still available"
+    );
+}

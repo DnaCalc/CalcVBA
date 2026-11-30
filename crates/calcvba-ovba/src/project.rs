@@ -50,6 +50,10 @@ pub struct Limits {
     pub max_module_bytes: usize,
     /// Most modules a project may have.
     pub max_modules: usize,
+    /// Most bytes all the modules' sources together may expand to while their lengths are
+    /// measured at read time. A module past the budget is listed without a length; its source
+    /// can still be asked for.
+    pub max_total_bytes: usize,
 }
 
 impl Default for Limits {
@@ -58,6 +62,7 @@ impl Default for Limits {
             max_dir_bytes: 4 * 1024 * 1024,
             max_module_bytes: 4 * 1024 * 1024,
             max_modules: 1024,
+            max_total_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -211,6 +216,7 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
         references: parsed.references,
         signed,
     };
+    let mut budget = limits.max_total_bytes;
     let mut modules = Vec::with_capacity(parsed.modules.len());
     for raw in parsed.modules {
         let kind = match layout
@@ -230,7 +236,10 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
             source_offset: raw.offset,
             source_len: None,
         };
-        module.source_len = project.source_bytes(&module).ok().map(|bytes| bytes.len());
+        if budget > 0 {
+            module.source_len = project.source_bytes(&module).ok().map(|bytes| bytes.len());
+            budget = budget.saturating_sub(module.source_len.unwrap_or(limits.max_module_bytes));
+        }
         modules.push(module);
     }
     project.modules = modules;

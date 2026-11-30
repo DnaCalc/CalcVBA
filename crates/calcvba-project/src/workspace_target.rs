@@ -25,7 +25,12 @@ pub fn load_workspace_target(path: &Path) -> Result<LoadedProject, BasProjError>
         return load_convention_project(path);
     }
 
-    match path.extension().and_then(|ext| ext.to_str()) {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("vbp") => load_vbp(path),
         Some("basproj") | None => load_basproj(path),
         Some(other) => Err(BasProjError::UnsupportedPath {
@@ -47,7 +52,11 @@ pub fn discover_project_file_in_dir(
     let mut matches = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some(extension))
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        })
         .collect::<Vec<_>>();
     matches.sort();
     match matches.len() {
@@ -93,6 +102,16 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn project_file_discovery_ignores_extension_case() {
+        let dir = std::env::temp_dir().join(format!("calcvba_upper_proj_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join("App.BASPROJ"), "<Project/>").expect("write");
+        let found = discover_project_file_in_dir(&dir, "basproj").expect("discover");
+        fs::remove_dir_all(&dir).ok();
+        assert!(found.is_some(), "uppercase .BASPROJ skipped");
+    }
 
     #[test]
     fn load_workspace_target_prefers_basproj_in_directory() {

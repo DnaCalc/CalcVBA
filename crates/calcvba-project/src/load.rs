@@ -893,8 +893,9 @@ fn parse_attribute_line(
     module_name: &str,
 ) -> Result<(), BasProjError> {
     let Some(rest) = line
-        .strip_prefix("Attribute ")
-        .or_else(|| line.strip_prefix("attribute "))
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("attribute "))
+        .map(|_| &line[10..])
     else {
         return Ok(());
     };
@@ -1061,7 +1062,7 @@ fn discover_modules_recursive(
         if path.is_dir() {
             discover_modules_recursive(_base_dir, &path, modules)?;
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            let module_kind = match ext {
+            let module_kind = match ext.to_ascii_lowercase().as_str() {
                 "bas" => Some(ModuleKind::Procedural),
                 "cls" => Some(ModuleKind::Class),
                 "frm" => Some(ModuleKind::Form),
@@ -1347,6 +1348,21 @@ pub(crate) fn source_string_attribute(source: &str, name: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribute_lines_and_module_extensions_are_case_insensitive() {
+        // Review row 28: `ATTRIBUTE VB_Name` and `Module1.BAS` are VBA-valid spellings.
+        let mut attrs = ModuleAttributes::default();
+        parse_attribute_line("ATTRIBUTE VB_Name = \"New\"", &mut attrs, "Old").expect("parse");
+        assert_eq!(attrs.vb_name, "New");
+
+        let dir = std::env::temp_dir().join(format!("calcvba_upper_ext_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("Module1.BAS"), "Public Sub A()\nEnd Sub\n").expect("write");
+        let modules = discover_modules(&dir).expect("discover");
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(modules.len(), 1, "uppercase .BAS skipped");
+    }
 
     #[test]
     fn static_procedures_and_commented_terminators_are_not_top_level_mainline() {

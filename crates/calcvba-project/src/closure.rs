@@ -66,11 +66,30 @@ pub fn load_project_closure_with_entry(
                 conditional_compilation_target: Some(dep.conditional_compilation_target),
             })
             .collect();
+        // A project reference names the referenced project's `<ProjectName>`, which
+        // need not match the referenced file's stem.
+        let mut dep_names = node
+            .direct_refs
+            .iter()
+            .map(|dep| nodes.get(dep).map(|dep| dep.project_name.clone()));
+        let references = node
+            .references
+            .iter()
+            .map(|reference| match reference {
+                sym::ProjectReference::Project { .. } => match dep_names.next().flatten() {
+                    Some(name) => sym::ProjectReference::Project {
+                        referenced_project_name: name,
+                    },
+                    None => reference.clone(),
+                },
+                other => other.clone(),
+            })
+            .collect();
         manifests.push(sym::SymbolProjectManifest {
             project_name: node.project_name.clone(),
             project_kind: node.project_kind,
             modules: node.modules.clone(),
-            references: node.references.clone(),
+            references,
             reference_projects,
             conditional_constants: node.conditional_constants.clone(),
             conditional_compilation_target: node.conditional_compilation_target,
@@ -458,6 +477,45 @@ mod tests {
         assert_eq!(closure.len(), 1);
         assert_eq!(closure[0].project_name, "App");
         assert!(closure[0].reference_projects.is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn project_reference_uses_the_referenced_project_name_not_the_file_stem() {
+        // Review row 28: `<ProjectName>` of the referenced project, not its file stem.
+        let root = unique_root("ref_name");
+        let lib = write_project(
+            &root,
+            "Lib",
+            "Library",
+            None,
+            &[(
+                "LibMod.bas",
+                "Public Function One() As Long\nOne = 1\nEnd Function\n",
+            )],
+            &[],
+        );
+        let text = std::fs::read_to_string(&lib).expect("read");
+        std::fs::write(
+            &lib,
+            text.replace("<ProjectName>Lib<", "<ProjectName>MyLib<"),
+        )
+        .expect("write");
+        let app = write_project(
+            &root,
+            "App",
+            "Exe",
+            Some("Main.Run"),
+            &[("Main.bas", "Public Sub Run()\nEnd Sub\n")],
+            &["../Lib/Lib.basproj"],
+        );
+        let closure = load_project_closure(&app).expect("closure");
+        let app_m = &closure[1];
+        assert_eq!(app_m.reference_projects[0].project_name, "MyLib");
+        assert!(app_m.references.iter().any(|r| matches!(
+            r,
+            sym::ProjectReference::Project { referenced_project_name } if referenced_project_name == "MyLib"
+        )));
         std::fs::remove_dir_all(&root).ok();
     }
 

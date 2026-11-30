@@ -1205,7 +1205,11 @@ fn resolve_project_enum_member_by_name(
         let Some(symbol) = symbols.symbol(sym) else {
             continue;
         };
-        if symbol.kind == SymbolKind::EnumMember && symbol.visibility == Some(Visibility::Public) {
+        // A sibling module's `Public Const` is visible by its bare name just like a public
+        // enum member.
+        if matches!(symbol.kind, SymbolKind::EnumMember | SymbolKind::Const)
+            && symbol.visibility == Some(Visibility::Public)
+        {
             matches.push(sym);
         }
     }

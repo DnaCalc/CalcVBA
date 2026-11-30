@@ -47,7 +47,6 @@ fn property_get_and_let_keep_their_own_optional_defaults() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn public_const_from_sibling_module_folds() {
     let a = "Public Const A As Long = 10\n";
     let main = "Public r As Variant\nPublic Const B As Long = A + 1\nSub F(Optional x As Long = A)\n    r = CStr(x) & \",\" & CStr(B)\nEnd Sub\nSub Main()\n    F\nEnd Sub\n";
@@ -124,6 +123,20 @@ fn redim_implicit_local_fails_under_option_explicit() {
         assert!(
             outcome.unsupported.is_some() || outcome.result.is_err(),
             "{executor:?} compiled an undeclared ReDim target under Option Explicit"
+        );
+    }
+}
+
+#[test]
+fn private_const_from_sibling_module_does_not_fold() {
+    let a = "Const A As Long = 10\n";
+    let main = "Public r As Variant\nPublic Const B As Long = A + 1\nSub Main()\n    r = CStr(B)\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let modules = [("Module1", Procedural, a), ("Main", Procedural, main)];
+        let outcome = run_modules(executor, &modules, "VBAProject");
+        assert!(
+            outcome.unsupported.is_some() || outcome.result.is_err(),
+            "{executor:?} folded a private sibling Const"
         );
     }
 }

@@ -1,0 +1,27 @@
+[package]
+name = "calcvba-ovba-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+calcvba-ovba = { path = ".." }
+
+# Not part of the CalcVBA workspace.
+[workspace]
+
+[[bin]]
+name = "decompress"
+path = "fuzz_targets/decompress.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "read_project"
+path = "fuzz_targets/read_project.rs"
+test = false
+doc = false

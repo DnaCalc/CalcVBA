@@ -247,6 +247,58 @@ End Sub
 
 #[test]
 #[cfg(target_os = "linux")]
+fn faithful_declare_get_temp_path_leaves_excel_last_dll_error_126() {
+    // Excel 20625 reads LastDllError 126 after every GetTempPathW call (size query, short
+    // buffer, full buffer), whatever the error was before.
+    let path = std::env::temp_dir().join(format!(
+        "calcvba-declare-temp-error-{}.bas",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        r#"
+Private Declare PtrSafe Function TempPath Lib "kernel32.dll" Alias "GetTempPathW" (ByVal capacity As Long, ByVal buffer As LongPtr) As Long
+
+Sub Main()
+    Dim buffer As String, a As Long, b As Long, c As Long
+    buffer = String$(300, "x")
+    a = TempPath(0, 0)
+    Debug.Print Err.LastDllError
+    b = TempPath(8, StrPtr(buffer))
+    Debug.Print Err.LastDllError
+    c = TempPath(300, StrPtr(buffer))
+    Debug.Print Err.LastDllError
+End Sub
+"#,
+    )
+    .unwrap();
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["126", "126", "126"],
+            "{backend}"
+        );
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn faithful_mode_refuses_known_entry_with_wrong_signature() {
     let path = std::env::temp_dir().join(format!(
         "calcvba-portability-abi-{}.bas",

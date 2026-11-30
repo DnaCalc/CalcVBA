@@ -86,6 +86,8 @@ unsafe extern "C" fn get_temp_path_wide(
 ) -> u32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
+    // Excel 20625 reads ERROR_MOD_NOT_FOUND after every call, whatever the error was before.
+    host.last_dll_error.set(126);
     let (mut path, separator) = match host.windows_temp_dir() {
         Some(path) => (path, '\\'),
         None => (std::env::temp_dir().to_string_lossy().into_owned(), '/'),

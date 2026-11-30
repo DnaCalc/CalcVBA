@@ -3,7 +3,73 @@
 use calcvba_oxir::OxTy;
 use calcvba_rt_abi::native_export::Context;
 use std::collections::HashMap;
+#[cfg(not(windows))]
+use std::ffi::c_void as SAFEARRAY;
+#[cfg(windows)]
 use windows_sys::Win32::System::{Com::SAFEARRAY, Ole::*};
+
+/// The array element address for `indices` (rank 1 here), by the platform's Automation.
+unsafe fn element_pointer(
+    array: *mut SAFEARRAY,
+    indices: *const i32,
+) -> Result<*mut core::ffi::c_void, i32> {
+    let mut element = std::ptr::null_mut();
+    // SAFETY: a live one-dimensional descriptor and one index, retained by the active frame.
+    #[cfg(windows)]
+    unsafe {
+        super::values::status(SafeArrayPtrOfIndex(array, indices, &mut element))?;
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        super::execution::automation_status(calcvba_automation::oleaut::safe_array_ptr_of_index(
+            array,
+            indices,
+            &mut element,
+        ))?;
+    }
+    Ok(element)
+}
+
+/// The lower bound of dimension 1.
+unsafe fn lower_bound(array: *mut SAFEARRAY) -> Result<i32, i32> {
+    let mut lower = 0;
+    // SAFETY: a live descriptor retained by the active frame.
+    #[cfg(windows)]
+    unsafe {
+        super::values::status(SafeArrayGetLBound(array, 1, &mut lower))?;
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        super::execution::automation_status(calcvba_automation::oleaut::safe_array_get_lbound(
+            array, 1, &mut lower,
+        ))?;
+    }
+    Ok(lower)
+}
+
+/// A scratch Variant cell the runtime writes the converted element into.
+#[cfg(windows)]
+struct Scratch(super::values::OwnedVariant);
+#[cfg(windows)]
+impl Scratch {
+    fn new() -> Self {
+        Self(super::values::OwnedVariant::empty())
+    }
+    fn cell(&mut self) -> *mut u8 {
+        (&raw mut self.0.0).cast()
+    }
+}
+#[cfg(not(windows))]
+struct Scratch(calcvba_runtime::Variant);
+#[cfg(not(windows))]
+impl Scratch {
+    fn new() -> Self {
+        Self(calcvba_runtime::Variant::empty())
+    }
+    fn cell(&mut self) -> *mut u8 {
+        (&raw mut self.0).cast()
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Aliases {
@@ -82,10 +148,8 @@ pub unsafe extern "C" fn cvb_paramarray_set(
             if rank != 1 || array.read().is_null() {
                 return Err(9);
             }
-            let mut element = std::ptr::null_mut();
-            super::values::status(SafeArrayPtrOfIndex(array.read(), indices, &mut element))?;
-            let mut lower = 0;
-            super::values::status(SafeArrayGetLBound(array.read(), 1, &mut lower))?;
+            let _ = element_pointer(array.read(), indices)?;
+            let lower = lower_bound(array.read())?;
             let flat = indices.read().checked_sub(lower).ok_or(9)? as usize;
             if let Some(Some((target, target_kind, fixed_len))) = aliases.targets.get(flat).copied()
             {
@@ -135,14 +199,14 @@ pub unsafe extern "C" fn cvb_paramarray_set(
                 for (index, alias) in aliases.targets.iter().enumerate() {
                     if *alias == Some((target, target_kind, fixed_len)) {
                         let coordinate = lower.checked_add(index as i32).ok_or(6)?;
-                        let mut native = super::values::OwnedVariant::empty();
-                        super::services::write(context, (&raw mut native.0).cast(), 12, &element)?;
+                        let mut native = Scratch::new();
+                        super::services::write(context, native.cell(), 12, &element)?;
                         let status = super::values::cvb_array_set(
                             array,
                             &coordinate,
                             1,
                             kind,
-                            (&raw const native.0).cast(),
+                            native.cell(),
                             12,
                         );
                         if status != 0 {

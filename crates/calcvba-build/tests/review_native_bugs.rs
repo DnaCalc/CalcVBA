@@ -64,3 +64,13 @@ fn native_arrays_copy_box_and_return() {
     assert!(result.status.success(), "{result:?}");
     assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), "7,7,True,3");
 }
+
+#[test]
+fn native_paramarray_collects_arguments_and_writes_through_byref_aliases() {
+    let directory = Directory::new("paramarray");
+    let result = directory.run(
+        "Public Function Sum(ParamArray a() As Variant) As Long\n    Dim i As Long, t As Long\n    For i = LBound(a) To UBound(a)\n        t = t + a(i)\n    Next i\n    Sum = t\nEnd Function\nPublic Sub Bump(ParamArray a() As Variant)\n    a(0) = a(0) + 1\nEnd Sub\nPublic Function Count(ParamArray a() As Variant) As Long\n    Count = UBound(a) - LBound(a) + 1\nEnd Function\nPublic Sub Main()\n    Dim x As Long\n    x = 5\n    Bump x\n    Debug.Print Sum(1, 2, 3) & \",\" & x & \",\" & Count() & \",\" & Count(7, 8)\nEnd Sub\n",
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), "6,6,0,2");
+}

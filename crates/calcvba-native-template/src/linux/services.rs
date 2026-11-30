@@ -12,10 +12,13 @@ pub(super) struct Runtime {
     pub(super) frames: Vec<Frame>,
     pub(super) members: super::members::Calls,
     pub(super) classes: super::classes::Classes,
+    pub(super) param_arrays: super::parameters::Arrays,
 }
 
 impl Runtime {
-    pub(super) fn end_frame(&mut self, _depth: u32) {}
+    pub(super) fn end_frame(&mut self, depth: u32) {
+        self.param_arrays.retain(|_, aliases| aliases.depth < depth);
+    }
 }
 
 pub(super) unsafe fn runtime(context: *mut Context) -> *mut Runtime {
@@ -41,6 +44,7 @@ pub(super) unsafe fn runtime(context: *mut Context) -> *mut Runtime {
                 frames: Vec::new(),
                 members: Default::default(),
                 classes: Default::default(),
+                param_arrays: Default::default(),
             };
             (*context).services = Box::into_raw(Box::new(runtime)).cast();
         }

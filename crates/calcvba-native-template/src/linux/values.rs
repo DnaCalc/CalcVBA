@@ -266,21 +266,35 @@ pub unsafe extern "C" fn cvb_array_set(
 }
 
 /// # Safety
-/// The array and indices describe a retained element. The source is initialized.
+/// metadata contains element count, result kind, lower bound, then input kinds;
+/// arguments retains exactly that many native cells and out is initialized.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cvb_paramarray_set(
-    _context: *mut calcvba_rt_abi::native_export::Context,
-    array: *const *mut c_void,
-    indices: *const i32,
-    rank: u32,
-    kind: u32,
-    value: *const u8,
-    from: u32,
+pub unsafe extern "C" fn cvb_array_literal(
+    metadata: *const u32,
+    arguments: *const *const u8,
+    out: *mut u8,
 ) -> i32 {
-    // The Linux template has no ParamArray alias constructor. Array stores use
-    // the ordinary element path with the same generated cells.
-    // SAFETY: forwards the retained cells and indices to the array helper.
-    unsafe { cvb_array_set(array, indices, rank, kind, value, from) }
+    // SAFETY: descriptors are compiler-generated, immutable and aligned.
+    boundary(|| unsafe {
+        let count = metadata.read() as usize;
+        let to = metadata.add(1).read();
+        let lower = metadata.add(2).read() as i32;
+        let mut values = Vec::with_capacity(count);
+        for index in 0..count {
+            values.push(read(
+                std::ptr::null_mut(),
+                arguments.add(index).read(),
+                metadata.add(index + 3).read(),
+            )?);
+        }
+        let array = SafeArray::array_literal(lower, values).map_err(|_| 7)?;
+        write(
+            std::ptr::null_mut(),
+            out,
+            to,
+            &Variant::from_safearray(array),
+        )
+    })
 }
 
 /// # Safety

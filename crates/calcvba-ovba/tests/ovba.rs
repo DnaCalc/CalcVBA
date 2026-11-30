@@ -24,10 +24,7 @@ fn reads_the_modules_of_a_project_excel_saved() {
         assert_eq!(project.name(), "VBAProject");
         assert_eq!(project.code_page(), 1252);
         assert!(!project.signed());
-        assert_eq!(
-            project.references(),
-            ["stdole", "Office", "MSForms", "MSForms"]
-        );
+        assert_eq!(project.references(), ["stdole", "Office", "MSForms"]);
         let listed: Vec<_> = project
             .modules()
             .iter()

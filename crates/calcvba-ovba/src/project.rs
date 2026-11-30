@@ -278,6 +278,7 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
     let mut unicode_name: Option<String> = None;
     let mut unicode_stream: Option<String> = None;
     let mut at = 0usize;
+    let mut in_control = false;
     fn finish(
         current: &mut Option<RawModule>,
         unicode_name: &mut Option<String>,
@@ -325,7 +326,18 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
                 );
             }
             0x04 => out.name = decode(data, out.code_page)?,
+            // A REFERENCECONTROL (0x2F) embeds a second name record (the extended name
+            // of the same reference) before its 0x30 record; only the first names it.
+            0x2f => in_control = true,
+            0x30 => in_control = false,
+            0x16 if in_control => {}
             0x16 => out.references.push(decode(data, out.code_page)?),
+            // The Unicode form of the name that precedes it.
+            0x3e if !in_control && !data.is_empty() => {
+                if let Some(last) = out.references.last_mut() {
+                    *last = utf16(data);
+                }
+            }
             0x19 => {
                 finish(
                     &mut current,
@@ -343,13 +355,13 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
                     offset: 0,
                 });
             }
-            0x47 if current.is_some() => unicode_name = Some(utf16(data)),
+            0x47 if current.is_some() && !data.is_empty() => unicode_name = Some(utf16(data)),
             0x1a if current.is_some() => {
                 if let Some(m) = current.as_mut() {
                     m.stream_name = decode(data, out.code_page)?;
                 }
             }
-            0x32 if current.is_some() => unicode_stream = Some(utf16(data)),
+            0x32 if current.is_some() && !data.is_empty() => unicode_stream = Some(utf16(data)),
             0x31 if current.is_some() => {
                 let offset = u32_of(data)?;
                 if let Some(m) = current.as_mut() {
@@ -417,4 +429,51 @@ fn parse_project_stream(text: &str) -> Vec<(ModuleKind, String)> {
         found.push((kind, name.to_owned()));
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    #[test]
+    fn empty_unicode_name_records_keep_the_mbcs_names() {
+        // Review row 110: a zero-length 0x47/0x32 record must not blank a valid name.
+        let mut dir = record(0x03, &1252u16.to_le_bytes());
+        dir.extend(record(0x04, b"P"));
+        dir.extend(record(0x19, b"Module1"));
+        dir.extend(record(0x47, b""));
+        dir.extend(record(0x1a, b"Module1"));
+        dir.extend(record(0x32, b""));
+        dir.extend(record(0x2b, b""));
+        let parsed = parse_dir(&dir, 10).expect("dir");
+        assert_eq!(parsed.modules[0].name, "Module1");
+        assert_eq!(parsed.modules[0].stream_name, "Module1");
+    }
+
+    #[test]
+    fn a_control_reference_is_listed_once_and_unicode_names_win() {
+        // Review row 109: REFERENCECONTROL embeds a second name record; 0x3E is the
+        // Unicode form of the name before it.
+        let utf16 =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut dir = record(0x03, &1252u16.to_le_bytes());
+        dir.extend(record(0x04, b"P"));
+        dir.extend(record(0x16, b"stdole"));
+        dir.extend(record(0x3e, &utf16("stdole")));
+        dir.extend(record(0x16, b"MSForms"));
+        dir.extend(record(0x3e, &utf16("MSForms")));
+        dir.extend(record(0x2f, b""));
+        dir.extend(record(0x16, b"MSForms"));
+        dir.extend(record(0x3e, &utf16("MSForms")));
+        dir.extend(record(0x30, b""));
+        let parsed = parse_dir(&dir, 10).expect("dir");
+        assert_eq!(parsed.references, ["stdole", "MSForms"]);
+    }
 }

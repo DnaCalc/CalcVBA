@@ -98,6 +98,31 @@ pub struct Module {
     pub(crate) text_offset: u32,
 }
 
+/// The lower-case name a procedure declaration line declares (`Public Property Get Item(...)` is
+/// `item`), or `None` for any other line.
+fn declared_procedure(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let mut word = words.next()?;
+    while matches!(
+        word.to_ascii_lowercase().as_str(),
+        "public" | "private" | "friend" | "static"
+    ) {
+        word = words.next()?;
+    }
+    match word.to_ascii_lowercase().as_str() {
+        "sub" | "function" => {}
+        "property" => {
+            words.next()?;
+        }
+        _ => return None,
+    }
+    let name = words.next()?;
+    let end = name
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(name.len());
+    Some(name[..end].to_ascii_lowercase())
+}
+
 impl Module {
     /// Body as shown in the VBE code pane. Export-only attributes remain in `source`.
     pub fn code(&self) -> String {
@@ -291,17 +316,40 @@ impl Project {
                     module.name, module.kind
                 )));
             }
-            let attributes = module
-                .source
-                .lines()
-                .filter(|line| {
-                    line.trim_start()
-                        .to_ascii_lowercase()
-                        .starts_with("attribute ")
-                })
-                .map(|line| format!("{line}\r\n"))
-                .collect::<String>();
-            module.source = attributes + &body;
+            // Module-level attributes go back to the top. A procedure-level one
+            // (`Attribute Item.VB_UserMemId = 0`) follows the declaration of the procedure it
+            // names, or is dropped with that procedure.
+            let mut header = String::new();
+            let mut procedure_attributes: Vec<(String, &str)> = Vec::new();
+            for line in module.source.lines().filter(|line| {
+                line.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("attribute ")
+            }) {
+                let owner = line
+                    .split_once('=')
+                    .and_then(|(lhs, _)| lhs.trim().get(10..))
+                    .and_then(|key| key.split_once('.'))
+                    .map(|(proc, _)| proc.trim().to_ascii_lowercase());
+                match owner {
+                    Some(proc) => procedure_attributes.push((proc, line)),
+                    None => {
+                        header.push_str(line);
+                        header.push_str("\r\n");
+                    }
+                }
+            }
+            let mut merged = String::new();
+            for line in body.split_inclusive("\r\n") {
+                merged.push_str(line);
+                if let Some(name) = declared_procedure(line) {
+                    for (_, attribute) in procedure_attributes.iter().filter(|(p, _)| *p == name) {
+                        merged.push_str(attribute);
+                        merged.push_str("\r\n");
+                    }
+                }
+            }
+            module.source = header + &merged;
         } else {
             let attributes = match kind {
                 ModuleKind::Standard => format!("Attribute VB_Name = \"{name}\"\r\n"),

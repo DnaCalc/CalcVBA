@@ -206,3 +206,21 @@ fn sixteen_bit_hex_conditional_constants_are_negative() {
     project.properties.constants = "Flag = &HFFFF : Low = &H7FFF".into();
     project.to_bin().unwrap();
 }
+
+#[test]
+fn procedure_level_attributes_stay_with_their_procedure_through_put_module() {
+    let mut project = calcvba_office::Project::read_bin(&project_bin()).unwrap();
+    let index = project
+        .modules
+        .iter()
+        .position(|m| m.name == "Api")
+        .unwrap();
+    let source = "Attribute VB_Name = \"Api\"\r\nPublic Function Answer() As Long\r\nAttribute Answer.VB_Description = \"d\"\r\n    Answer = 42\r\nEnd Function\r\n";
+    project.modules[index].source = source.into();
+    let code = project.modules[index].code();
+    assert!(!code.contains("Attribute"));
+    project
+        .put_module("Api", calcvba_office::ModuleKind::Standard, &code)
+        .unwrap();
+    assert_eq!(project.modules[index].source.trim_end(), source.trim_end());
+}

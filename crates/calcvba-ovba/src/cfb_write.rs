@@ -104,11 +104,16 @@ fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
 
 /// The compound file holding `root`'s children, or `None` if its sector IDs cannot be represented.
 pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
-    // A directory entry name holds at most 31 UTF-16 units; a longer one would be
-    // truncated after the siblings were ordered by their full names.
+    // A directory entry name holds 1 to 31 UTF-16 units; a longer one would be truncated after
+    // the siblings were ordered by their full names. MS-CFB forbids `/ \ : !` and NUL in a
+    // name, and siblings compare without regard to case, so two cannot share a name.
     fn names_fit(children: &[(String, Node)]) -> bool {
+        let mut seen = std::collections::HashSet::new();
         children.iter().all(|(name, node)| {
-            name.encode_utf16().count() <= 31
+            let units = name.encode_utf16().count();
+            (1..=31).contains(&units)
+                && !name.contains(['/', '\\', ':', '!', '\0'])
+                && seen.insert(name.to_uppercase())
                 && match node {
                     Node::Storage(kids) => names_fit(kids),
                     Node::Stream(_) => true,

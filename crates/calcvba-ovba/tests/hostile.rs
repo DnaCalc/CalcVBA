@@ -632,3 +632,31 @@ fn opening_a_project_does_not_decompress_every_module() {
     let first = &project.modules()[0];
     assert_eq!(project.source_bytes(first).unwrap().len(), 64 << 10);
 }
+
+#[test]
+fn the_writer_refuses_duplicate_siblings_and_forbidden_names() {
+    use calcvba_ovba::cfb_write::{Node, write};
+    let stream = |name: &str| (name.to_owned(), Node::Stream(vec![1]));
+    assert!(write(vec![stream("A"), stream("B")]).is_some());
+    // MS-CFB compares names without regard to case: one name twice cannot be searched for.
+    assert!(write(vec![stream("A"), stream("A")]).is_none());
+    assert!(write(vec![stream("Abc"), stream("aBC")]).is_none());
+    assert!(
+        write(vec![(
+            "S".to_owned(),
+            Node::Storage(vec![stream("x"), stream("X")])
+        )])
+        .is_none()
+    );
+    // The same name under different storages is fine.
+    assert!(
+        write(vec![
+            ("S".to_owned(), Node::Storage(vec![stream("x")])),
+            ("T".to_owned(), Node::Storage(vec![stream("x")])),
+        ])
+        .is_some()
+    );
+    for name in ["a/b", "a\\b", "a:b", "a!b", "a\0b", ""] {
+        assert!(write(vec![stream(name)]).is_none(), "{name:?}");
+    }
+}

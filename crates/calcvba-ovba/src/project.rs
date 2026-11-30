@@ -341,7 +341,12 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
         };
         match id {
             // PROJECTVERSION: the size field counts the major version only; a minor follows.
-            0x09 => at += 2,
+            0x09 => {
+                if at.checked_add(2).is_none_or(|end| end > dir.len()) {
+                    return Err(invalid("the project version record has no minor version"));
+                }
+                at += 2;
+            }
             0x03 => {
                 out.code_page = u16::from_le_bytes(
                     data.try_into()
@@ -463,6 +468,18 @@ mod tests {
         out.extend((data.len() as u32).to_le_bytes());
         out.extend(data);
         out
+    }
+
+    #[test]
+    fn a_project_version_record_without_its_minor_version_is_refused() {
+        let mut dir = record(0x03, &1252u16.to_le_bytes());
+        dir.extend(record(0x09, &[1, 0, 0, 0]));
+        assert!(parse_dir(&dir, 10).is_err(), "minor version missing");
+        let mut dir = record(0x03, &1252u16.to_le_bytes());
+        dir.extend(record(0x09, &[1, 0, 0, 0]));
+        dir.extend([5, 0]);
+        dir.extend(record(0x04, b"P"));
+        assert_eq!(parse_dir(&dir, 10).expect("dir").name, "P");
     }
 
     #[test]

@@ -39,3 +39,32 @@ fn looping_difat_chain_is_rejected_without_a_huge_fat() {
         started.elapsed()
     );
 }
+
+#[test]
+fn incompressible_module_source_is_written_and_read_back() {
+    use calcvba_ovba::{SourceModule, SourceModuleKind, read_project, write_project};
+    // 4000 pseudo-random printable bytes in one comment line: the compressed chunk would be
+    // larger than the data, so the container needs a raw chunk (MS-OVBA 2.4.1.3.10).
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let noise: String = (0..4000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect();
+    let source = format!("' {noise}\n");
+    let blob = write_project(&[SourceModule {
+        name: "Noise",
+        kind: SourceModuleKind::Standard,
+        source: &source,
+    }])
+    .expect("an incompressible source can still be written");
+    let project = read_project(&blob).unwrap();
+    let module = &project.modules()[0];
+    assert_eq!(
+        project.source(module).unwrap().trim_end(),
+        format!("Attribute VB_Name = \"Noise\"\r\n' {noise}").trim_end()
+    );
+}

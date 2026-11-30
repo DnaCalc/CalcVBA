@@ -105,9 +105,9 @@ fn offset_bits(size: usize) -> u32 {
     bits
 }
 
-/// Compress `input` into a container. Returns `None` for an incompressible final chunk shorter
-/// than 4096 bytes: the format has no way to store it, since a raw chunk always decompresses to
-/// 4096 bytes.
+/// Compress `input` into a container. An incompressible final chunk shorter than 4096 bytes is
+/// stored as a raw chunk padded with zero bytes (readers drop trailing zeros of module source).
+/// Always `Some`.
 pub fn compress(input: &[u8]) -> Option<Vec<u8>> {
     let mut output = vec![1];
     for chunk in input.chunks(4096) {
@@ -116,11 +116,12 @@ pub fn compress(input: &[u8]) -> Option<Vec<u8>> {
             let header = 0xb000u16 | (packed.len() as u16 - 1);
             output.extend_from_slice(&header.to_le_bytes());
             output.extend_from_slice(&packed);
-        } else if chunk.len() == 4096 {
+        } else {
+            // A raw chunk always holds 4096 bytes; a shorter final chunk is padded with zeros,
+            // which readers drop (MS-OVBA 2.4.1.3.10).
             output.extend_from_slice(&0x3fffu16.to_le_bytes());
             output.extend_from_slice(chunk);
-        } else {
-            return None;
+            output.resize(output.len() + 4096 - chunk.len(), 0);
         }
     }
     Some(output)

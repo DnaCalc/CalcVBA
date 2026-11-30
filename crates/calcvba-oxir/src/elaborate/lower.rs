@@ -948,6 +948,49 @@ impl<'a> Lowerer<'a> {
         t
     }
 
+    /// True when `value` is statically a number, never a `String` or a `Variant` that may hold one.
+    fn value_is_plainly_numeric(&self, value: &CoreValue) -> bool {
+        match value {
+            CoreValue::Const(c) => matches!(
+                c,
+                CoreConst::Bool(_)
+                    | CoreConst::I16(_)
+                    | CoreConst::I32(_)
+                    | CoreConst::I64(_)
+                    | CoreConst::F64(_)
+                    | CoreConst::F32(_)
+                    | CoreConst::Currency(_)
+                    | CoreConst::Date(_)
+            ),
+            CoreValue::Load(place) => matches!(
+                self.place_static_ty(place),
+                Some(
+                    OxTy::Bool
+                        | OxTy::Byte
+                        | OxTy::Integer
+                        | OxTy::Long
+                        | OxTy::LongLong
+                        | OxTy::Single
+                        | OxTy::Double
+                        | OxTy::Currency
+                        | OxTy::Date
+                        | OxTy::Decimal
+                )
+            ),
+            CoreValue::Coerce {
+                to: coreir::CoerceTarget::Numeric(_),
+                ..
+            } => true,
+            CoreValue::Binary { num, lhs, rhs, .. } => match num {
+                NumericMode::Checked(_) => true,
+                NumericMode::Widening => {
+                    self.value_is_plainly_numeric(lhs) && self.value_is_plainly_numeric(rhs)
+                }
+            },
+            _ => false,
+        }
+    }
+
     fn place_static_ty(&self, place: &coreir::CorePlace) -> Option<OxTy> {
         match place {
             coreir::CorePlace::Local(l) => self.locals.get(l.0).map(|local| local.ty.clone()),
@@ -1269,6 +1312,11 @@ impl<'a> Lowerer<'a> {
                         num,
                         ..
                     } = inner
+                        // `+` concatenates two strings (or two string Variants), so the numeric
+                        // fast path needs operands that are known to be numbers.
+                        && (*op != CoreBinOp::Add
+                            || (self.value_is_plainly_numeric(lhs)
+                                && self.value_is_plainly_numeric(rhs)))
                         && (*op == CoreBinOp::Div
                             || matches!(
                                 *num,

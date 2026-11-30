@@ -1063,23 +1063,43 @@ fn like_tokens(pattern: &[u16], text: bool) -> LibResult<Vec<LikeToken>> {
     Ok(tokens)
 }
 
+/// Matches `s` against the pattern by simulating every pattern position at once, so
+/// repeated `*` cost O(len(s) * len(p)) rather than backtracking exponentially.
 fn like_match(s: &[u16], p: &[LikeToken]) -> bool {
-    let Some((first, rest)) = p.split_first() else {
-        return s.is_empty();
-    };
-    match first {
-        LikeToken::Any => (0..=s.len()).any(|i| like_match(&s[i..], rest)),
-        LikeToken::One => !s.is_empty() && like_match(&s[1..], rest),
-        LikeToken::Digit => {
-            !s.is_empty() && (0x30..=0x39).contains(&s[0]) && like_match(&s[1..], rest)
-        }
-        LikeToken::Unit(u) => !s.is_empty() && s[0] == *u && like_match(&s[1..], rest),
-        LikeToken::Set { negate, ranges } => {
-            !s.is_empty()
-                && (ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&s[0])) != *negate)
-                && like_match(&s[1..], rest)
+    fn close(states: &mut [bool], p: &[LikeToken]) {
+        for i in 0..p.len() {
+            if states[i] && matches!(p[i], LikeToken::Any) {
+                states[i + 1] = true;
+            }
         }
     }
+    let mut current = vec![false; p.len() + 1];
+    current[0] = true;
+    close(&mut current, p);
+    for &unit in s {
+        let mut next = vec![false; p.len() + 1];
+        for (i, token) in p.iter().enumerate() {
+            if !current[i] {
+                continue;
+            }
+            match token {
+                LikeToken::Any => next[i] = true,
+                LikeToken::One => next[i + 1] = true,
+                LikeToken::Digit => next[i + 1] |= (0x30..=0x39).contains(&unit),
+                LikeToken::Unit(u) => next[i + 1] |= unit == *u,
+                LikeToken::Set { negate, ranges } => {
+                    next[i + 1] |=
+                        ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&unit)) != *negate
+                }
+            }
+        }
+        close(&mut next, p);
+        current = next;
+        if !current.iter().any(|state| *state) {
+            return false;
+        }
+    }
+    current[p.len()]
 }
 
 /// `ChrW(code)` — genuine WIDE: the single UTF-16 CODE UNIT whose value is the
@@ -2471,15 +2491,7 @@ pub fn month_name(args: &[Variant]) -> LibResult<Variant> {
 /// `WeekdayName(weekday, [abbreviate], [firstdayofweek])` — the weekday is
 /// relative to `firstdayofweek` (default vbSunday = 1), 1-based.
 pub fn weekday_name(args: &[Variant]) -> LibResult<Variant> {
-    const NAMES: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
+    let region = calcvba_runtime::regional::current();
     let weekday = as_i32(need(args, 0)?)?;
     let abbreviate = abbreviate_name(args)?;
     // firstdayofweek: 0 = vbUseSystemDayOfWeek (treat as Sunday), default vbSunday.
@@ -2497,8 +2509,12 @@ pub fn weekday_name(args: &[Variant]) -> LibResult<Variant> {
         ));
     }
     let idx = ((weekday - 1) + (first - 1)).rem_euclid(7) as usize;
-    let name = NAMES[idx];
-    Ok(vstr(if abbreviate { &name[..3] } else { name }))
+    let name = if abbreviate {
+        &region.abbreviated_weekdays[idx]
+    } else {
+        &region.weekdays[idx]
+    };
+    Ok(vstr(name))
 }
 
 /// `LenB(value)` — byte count. A String is its UTF-16 payload bytes; any other Variant is
@@ -4667,6 +4683,27 @@ mod tests {
     fn vs(s: &str) -> Variant {
         Variant::from_string(s.to_string())
     }
+    #[test]
+    fn like_with_many_stars_does_not_backtrack_exponentially() {
+        // Review row 51: 35 'a's against nine `*a` groups and a failing tail.
+        let text = "a".repeat(35);
+        assert!(!like_(&text, "*a*a*a*a*a*a*a*a*a*b"));
+        assert!(like_(&text, "*a*a*a*a*a*a*a*a*a*"));
+    }
+
+    #[test]
+    fn weekday_name_follows_the_active_regional_settings() {
+        let mut region = calcvba_runtime::regional::RegionalSettings::en_us();
+        region.weekdays[0] = "Dimanche".into();
+        region.abbreviated_weekdays[0] = "dim".into();
+        calcvba_runtime::regional::with_settings(region, || {
+            let name = weekday_name(&[Variant::from_i32(1)]).unwrap();
+            assert_eq!(name.as_bstr().unwrap().as_str(), "Dimanche");
+            let short = weekday_name(&[Variant::from_i32(1), Variant::from_bool(true)]).unwrap();
+            assert_eq!(short.as_bstr().unwrap().as_str(), "dim");
+        });
+    }
+
     fn like_(s: &str, p: &str) -> bool {
         like(&[vs(s), vs(p)]).unwrap().as_bool().unwrap()
     }

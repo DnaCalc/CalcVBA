@@ -339,3 +339,223 @@ fn many_streams_sharing_one_chain_are_not_extracted_once_each() {
         data.len()
     );
 }
+
+mod variants {
+    use super::*;
+    use calcvba_ovba::cfb_write::{Node, write};
+    use calcvba_ovba::compress::{DecompressError, compress, decompress};
+    use calcvba_ovba::{
+        Limits, ReadError, SourceModule, SourceModuleKind, WriteError, read_project,
+        read_project_with_limits, write_project,
+    };
+
+    fn record(id: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    /// A compound file holding `VBA/dir` as the given records.
+    fn project_with_dir(dir: &[u8]) -> Vec<u8> {
+        write(vec![(
+            "VBA".to_owned(),
+            Node::Storage(vec![(
+                "dir".to_owned(),
+                Node::Stream(compress(dir).unwrap()),
+            )]),
+        )])
+        .unwrap()
+    }
+
+    fn invalid_text(error: DecompressError) -> &'static str {
+        match error {
+            DecompressError::Invalid(what) => what,
+            DecompressError::Limit => "limit",
+        }
+    }
+
+    #[test]
+    fn every_read_error_is_reachable() {
+        assert!(matches!(
+            read_project(b"nope"),
+            Err(ReadError::NotCompound(_))
+        ));
+        // A code page no decoder exists for.
+        let mut dir = record(0x03, &1u16.to_le_bytes());
+        dir.extend(record(0x04, b"P"));
+        assert_eq!(
+            read_project(&project_with_dir(&dir)).err(),
+            Some(ReadError::Codepage(1))
+        );
+        // A record that runs past the stream.
+        let mut dir = record(0x04, b"P");
+        dir.extend(&0x19u16.to_le_bytes());
+        dir.extend(&1000u32.to_le_bytes());
+        assert!(matches!(
+            read_project(&project_with_dir(&dir)).err(),
+            Some(ReadError::Invalid(_))
+        ));
+        // A module with no stream name.
+        let mut dir = record(0x04, b"P");
+        dir.extend(record(0x19, b"M"));
+        dir.extend(record(0x2b, b""));
+        let blob = project_with_dir(&dir);
+        assert!(matches!(
+            read_project(&blob).err(),
+            Some(ReadError::Invalid(_))
+        ));
+        let tiny = Limits {
+            max_dir_bytes: 4,
+            ..Limits::default()
+        };
+        assert_eq!(
+            read_project_with_limits(&blob, tiny).err(),
+            Some(ReadError::Limit("decompressed bytes"))
+        );
+        // A dir that is not a compressed container.
+        let broken = write(vec![(
+            "VBA".to_owned(),
+            Node::Storage(vec![("dir".to_owned(), Node::Stream(vec![9, 9, 9]))]),
+        )])
+        .unwrap();
+        assert!(matches!(
+            read_project(&broken).err(),
+            Some(ReadError::Invalid(_))
+        ));
+        // Every variant formats.
+        for error in [
+            ReadError::NotCompound("x".into()),
+            ReadError::NoProject,
+            ReadError::Invalid("x".into()),
+            ReadError::Limit("x"),
+            ReadError::Codepage(1),
+        ] {
+            assert!(!error.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_write_error_is_reachable() {
+        let module = |name, source| SourceModule {
+            name,
+            kind: SourceModuleKind::Standard,
+            source,
+        };
+        assert!(matches!(
+            write_project(&[module("1x", "")]),
+            Err(WriteError::ModuleName(_))
+        ));
+        assert!(matches!(
+            write_project(&[module("A", "Attribute VB_Name = \"A\"")]),
+            Err(WriteError::Source(_))
+        ));
+        assert!(matches!(
+            write_project(&[module("A", "a\0b")]),
+            Err(WriteError::Source(_))
+        ));
+        assert!(matches!(
+            write_project(&[module("A", "' \u{20ac}\u{4e2d}")]),
+            Err(WriteError::Source(_))
+        ));
+        let many: Vec<SourceModule> = (0..1025)
+            .map(|k| module(Box::leak(format!("M{k}").into_boxed_str()), ""))
+            .collect();
+        assert_eq!(
+            write_project(&many).err(),
+            Some(WriteError::Limit("module count"))
+        );
+        let big = " ".repeat(4 * 1024 * 1024 + 1);
+        assert_eq!(
+            write_project(&[module("A", &big)]).err(),
+            Some(WriteError::Limit("module bytes"))
+        );
+        let three = " ".repeat(3 * 1024 * 1024);
+        assert_eq!(
+            write_project(&[
+                module("A", &three),
+                module("B", &three),
+                module("C", &three)
+            ])
+            .err(),
+            Some(WriteError::Limit("project bytes"))
+        );
+        for error in [
+            WriteError::ModuleName("x".into()),
+            WriteError::Source("x".into()),
+            WriteError::Limit("x"),
+            WriteError::Incompressible,
+        ] {
+            assert!(!error.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_decompress_error_is_reachable() {
+        let cases: [(&[u8], &str); 8] = [
+            (&[], "signature"),
+            (&[1, 0], "chunk header"),
+            (&[1, 0, 0, 0], "chunk signature"),
+            (&[1, 0xff, 0xbf], "chunk size"),
+            (&[1, 0x00, 0x30, 1], "raw chunk size"),
+            (&[1, 0x01, 0xb0, 0x01, 0x00], "copy token"),
+            (
+                &[1, 0x02, 0xb0, 0x01, 0x00, 0x00],
+                "copy distance or expanded chunk size",
+            ),
+            (&[1, 0x01, 0xb0, 0x01], "chunk size"),
+        ];
+        for (input, what) in cases {
+            let got = decompress(input, 1 << 20).err().map(invalid_text);
+            assert_eq!(got, Some(what), "{input:?}");
+        }
+        // A chunk expanding past 4096 bytes: 4097 literals in a 4096-byte chunk.
+        let mut chunk = vec![1u8];
+        let mut body = Vec::new();
+        for _ in 0..4097usize.div_ceil(8) {
+            body.push(0xff);
+            body.extend([0u8; 8]);
+        }
+        let header = 0xb000u16 | (body.len() as u16 - 1);
+        chunk.extend(header.to_le_bytes());
+        chunk.extend(body);
+        assert!(decompress(&chunk, 1 << 20).is_err());
+        // The limit, for a literal and for a copy token and for a raw chunk.
+        let packed = compress(&[7u8; 5000]).unwrap();
+        assert_eq!(decompress(&packed, 10).err(), Some(DecompressError::Limit));
+        assert_eq!(
+            decompress(&packed, 4999).err(),
+            Some(DecompressError::Limit)
+        );
+        assert_eq!(decompress(&packed, 5000).unwrap().len(), 5000);
+        let mut raw = vec![1u8, 0xff, 0x3f];
+        raw.extend([1u8; 4096]);
+        assert_eq!(decompress(&raw, 4095).err(), Some(DecompressError::Limit));
+        assert_eq!(decompress(&packed, usize::MAX).unwrap().len(), 5000);
+        for error in [DecompressError::Invalid("x"), DecompressError::Limit] {
+            assert!(!error.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn random_data_round_trips_and_random_containers_never_panic() {
+        let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+        for case in 0..300 {
+            let len = rng.below(9000);
+            let alphabet = [2, 4, 40, 256][case % 4];
+            let data: Vec<u8> = (0..len).map(|_| rng.below(alphabet) as u8).collect();
+            // A trailing NUL is padding to the reader, so compare without it.
+            let trimmed = data.iter().rposition(|b| *b != 0).map_or(0, |k| k + 1);
+            let back = decompress(&compress(&data).unwrap(), usize::MAX).unwrap();
+            assert_eq!(
+                &back[..len.min(back.len())][..trimmed.min(back.len())],
+                &data[..trimmed.min(back.len())]
+            );
+            let mut junk: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
+            if let Some(first) = junk.first_mut() {
+                *first = 1;
+            }
+            let _ = decompress(&junk, 1 << 16);
+        }
+    }
+}

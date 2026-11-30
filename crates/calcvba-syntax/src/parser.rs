@@ -2150,6 +2150,9 @@ impl<'a> Parser<'a> {
             // For i = start To end [Step step]
             if self.at(SyntaxKind::Ident) || self.current().is_keyword() {
                 self.bump(); // counter variable
+                if self.at(SyntaxKind::TypeSuffix) {
+                    self.bump();
+                }
             }
             self.eat_whitespace();
             if self.at(SyntaxKind::Eq) {

@@ -53,6 +53,14 @@ fn elseif_then_colon_keeps_multiline_body() {
 }
 
 #[test]
+fn for_counter_with_type_suffix() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim t As Long\n    For i% = 1 To 3\n        t = t + i%\n    Next i%\n    r = CStr(t)\nEnd Sub\n",
+        "6",
+    );
+}
+
+#[test]
 fn else_colon_statement_then_more_lines() {
     check(
         "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    Else: x = 2\n        x = x + 5\n    End If\n    r = CStr(x)\nEnd Sub\n",

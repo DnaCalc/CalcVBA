@@ -394,9 +394,16 @@ impl<'a> Compound<'a> {
                 insert(&mut root, &relative, Node::Storage(Vec::new()));
             }
         }
+        let mut total = 0usize;
         for entry in under.iter().filter(|e| e.kind == EntryKind::Stream) {
             let relative: Vec<&str> = entry.path[prefix.len()..].split('/').collect();
             let data = self.read_entry(entry)?;
+            // Streams never share sectors, so what they hold cannot exceed the file; entries
+            // that all claim one chain would otherwise copy it once each.
+            total += data.len();
+            if total > self.data.len() {
+                return bad("the streams of the storage hold more bytes than the file");
+            }
             insert(&mut root, &relative, Node::Stream(data));
         }
         crate::cfb_write::write(root).map(Some).ok_or_else(|| {

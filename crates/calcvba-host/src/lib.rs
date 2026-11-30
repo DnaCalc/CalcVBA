@@ -538,7 +538,7 @@ impl<'a> Session<'a> {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = next_owner.enter();
-        self.automatic.clear();
+        let _policy = self.host.enter_com_policy();
         match &self.executable {
             Executable::Interpreter(state) => {
                 let next = calcvba_vm3::Vm3::link_with_budget(
@@ -547,6 +547,10 @@ impl<'a> Session<'a> {
                     Some(INITIALIZATION_BUDGET),
                 )
                 .map_err(vm_error)?;
+                // Clearing may run handlers, so it happens with the state unborrowed, and only
+                // once the replacement exists: a failed reset leaves the old bindings in place.
+                drop(state.try_borrow_mut().map_err(|_| Error::Reentry)?);
+                self.automatic.clear();
                 *state.try_borrow_mut().map_err(|_| Error::Reentry)? = next;
             }
             #[cfg(feature = "jit")]
@@ -562,6 +566,10 @@ impl<'a> Session<'a> {
                         vba_source: result.err.source,
                     });
                 }
+                // Clearing may run handlers, so it happens with the state unborrowed, and only
+                // once the replacement exists: a failed reset leaves the old bindings in place.
+                drop(state.try_borrow_mut().map_err(|_| Error::Reentry)?);
+                self.automatic.clear();
                 *state.try_borrow_mut().map_err(|_| Error::Reentry)? = next;
             }
         }

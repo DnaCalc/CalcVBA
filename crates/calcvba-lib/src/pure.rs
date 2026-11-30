@@ -1635,7 +1635,8 @@ fn currency_op(op: Math1Op, scaled: i64) -> LibResult<Variant> {
             let q = scaled / 10_000;
             let rem = scaled % 10_000;
             let q = if rem != 0 && scaled < 0 { q - 1 } else { q };
-            q * 10_000
+            q.checked_mul(10_000)
+                .ok_or_else(|| LibError::overflow("Int overflows Currency"))?
         }
     };
     Ok(Variant::from_currency_scaled_i64(result))

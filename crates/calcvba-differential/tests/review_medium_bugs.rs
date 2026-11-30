@@ -85,15 +85,20 @@ fn row61_ubound_at_i32_max() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn row41_int_of_currency_minimum_does_not_panic() {
-    let src = "Public r As Variant\nSub Main()\n    Dim c As Currency\n    c = -922337203685477.5807@\n    On Error Resume Next\n    c = Int(c - 0.0001@)\n    r = CStr(Err.Number)\nEnd Sub\n";
+    let src = "Public r As Variant\nSub Main()\n    Dim c As Currency\n    c = -922337203685477.5807@\n    c = c - 0.0001@\n    On Error Resume Next\n    c = Int(c)\n    r = CStr(Err.Number)\nEnd Sub\n";
     for executor in [Executor::Vm3, Executor::Jit] {
         let outcome = run(executor, src);
         assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
-        outcome
+        let values = outcome
             .result
             .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        // Int(-922337203685477.5808) rounds below the Currency range: Overflow.
+        assert_eq!(
+            values.first(),
+            Some(&canon(&Variant::from_string("6"))),
+            "{executor:?} {values:?}"
+        );
     }
 }
 

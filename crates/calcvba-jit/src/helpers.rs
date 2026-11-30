@@ -7663,14 +7663,8 @@ pub(crate) unsafe extern "C" fn rt_jit_bound_to_slot(
         let value = match which {
             0 => bound.lower,
             1 => {
-                let Ok(count) = i32::try_from(bound.count) else {
-                    // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
-                    return unsafe { rt_raise_subscript_out_of_range(state) };
-                };
-                let Some(value) = bound
-                    .lower
-                    .checked_add(count)
-                    .and_then(|value| value.checked_sub(1))
+                // Widen first: `lower + count` can pass i32::MAX while the upper bound still fits.
+                let Ok(value) = i32::try_from(i64::from(bound.lower) + i64::from(bound.count) - 1)
                 else {
                     // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                     return unsafe { rt_raise_subscript_out_of_range(state) };

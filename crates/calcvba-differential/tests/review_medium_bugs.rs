@@ -1,0 +1,130 @@
+//! dc-a7niy: medium-severity claims of the architecture review (dc-qgjfq), run on VM3 and the JIT.
+
+use calcvba_differential::{Canon, Executor, canon, run, run_modules};
+use calcvba_runtime::Variant;
+use calcvba_symbol::manifest::ModuleKind::Procedural;
+
+fn expect(source: &str, expected: &str) {
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?} unsupported: {:?}",
+            outcome.unsupported
+        );
+        let snap = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        let want: Canon = canon(&Variant::from_string(expected));
+        assert_eq!(snap.first(), Some(&want), "{executor:?} {snap:?}");
+    }
+}
+
+fn expect_modules(modules: &[(&str, calcvba_symbol::manifest::ModuleKind, &str)], expected: &str) {
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(executor, modules, "VBAProject");
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?} unsupported: {:?}",
+            outcome.unsupported
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        assert_eq!(
+            values.first(),
+            Some(&canon(&Variant::from_string(expected))),
+            "{executor:?} {values:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "dc-a7niy pending"]
+fn row19_qualified_module_indexed_property_let() {
+    let m1 = "Dim store(1 To 3) As Long\nPublic Property Let Items(i As Long, v As Long)\n    store(i) = v\nEnd Property\nPublic Property Get Items(i As Long) As Long\n    Items = store(i)\nEnd Property\n";
+    let main = "Public r As Variant\nSub Main()\n    Module1.Items(2) = 5\n    r = CStr(Module1.Items(2))\nEnd Sub\n";
+    expect_modules(
+        &[("Module1", Procedural, m1), ("Main", Procedural, main)],
+        "5",
+    );
+}
+
+#[test]
+#[ignore = "dc-a7niy pending"]
+fn row20_same_module_qualified_private_access() {
+    let m1 = "Public r As Variant\nPrivate Function Helper() As Long\n    Helper = 4\nEnd Function\nSub Main()\n    r = CStr(Module1.Helper())\nEnd Sub\n";
+    expect_modules(&[("Module1", Procedural, m1)], "4");
+}
+
+#[test]
+#[ignore = "dc-a7niy pending"]
+fn row26_trailing_decimal_float() {
+    expect(
+        "Public r As Variant\nSub Main()\n    Dim x As Double\n    x = 1.\n    r = CStr(x + 2.)\nEnd Sub\n",
+        "3",
+    );
+}
+
+#[test]
+fn row26_property_type_suffix_and_bracketed_declaration() {
+    let src = "Public r As Variant\nPublic Property Get Foo%()\n    Foo = 7\nEnd Property\nSub Main()\n    Dim [my var] As Long\n    [my var] = Foo\n    r = CStr([my var])\nEnd Sub\n";
+    expect(src, "7");
+}
+
+#[test]
+fn row26_array_returning_function() {
+    let src = "Public r As Variant\nFunction Make() As Long()\n    Dim a(1 To 2) As Long\n    a(2) = 9\n    Make = a\nEnd Function\nSub Main()\n    Dim b() As Long\n    b = Make()\n    r = CStr(b(2))\nEnd Sub\n";
+    expect(src, "9");
+}
+
+#[test]
+fn row61_ubound_at_i32_max() {
+    let src = "Public r As Variant\nSub Main()\n    Dim a(2147483646 To 2147483647) As Byte\n    r = CStr(UBound(a)) & \",\" & CStr(LBound(a))\nEnd Sub\n";
+    expect(src, "2147483647,2147483646");
+}
+
+#[test]
+#[ignore = "dc-a7niy pending"]
+fn row41_int_of_currency_minimum_does_not_panic() {
+    let src = "Public r As Variant\nSub Main()\n    Dim c As Currency\n    c = -922337203685477.5807@\n    On Error Resume Next\n    c = Int(c - 0.0001@)\n    r = CStr(Err.Number)\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, src);
+        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+        outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+    }
+}
+
+#[test]
+fn row43_malformed_date_strings_are_rejected() {
+    let src = "Public r As Variant\nSub Main()\n    On Error Resume Next\n    Dim d As Date\n    d = CDate(\"2020-01-101\")\n    r = CStr(Err.Number)\nEnd Sub\n";
+    expect(src, "13");
+}
+
+#[test]
+fn row44_numeric_string_overflow_is_error_6() {
+    let src = "Public r As Variant\nSub Main()\n    On Error Resume Next\n    Dim n As Long\n    n = CLng(\"99999999999\")\n    r = CStr(Err.Number)\nEnd Sub\n";
+    expect(src, "6");
+}
+
+#[test]
+fn row38_cdec_of_a_tiny_number() {
+    // Whether Excel rounds to 0 or 1E-28 is not recorded; this only checks it neither panics nor errors.
+    let src = "Public r As Variant\nSub Main()\n    Dim d As Variant\n    d = CDec(9E-30)\n    r = TypeName(d)\nEnd Sub\n";
+    expect(src, "Decimal");
+}
+
+#[test]
+#[ignore = "dc-a7niy pending"]
+fn row40_decimal_arithmetic_with_a_huge_double_does_not_panic() {
+    let src = "Public r As Variant\nSub Main()\n    On Error Resume Next\n    Dim d As Variant\n    d = CDec(1) + 1E+120\n    r = CStr(Err.Number)\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, src);
+        assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+        outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+    }
+}

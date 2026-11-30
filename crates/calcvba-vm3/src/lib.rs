@@ -5117,7 +5117,10 @@ impl<'h> Vm3<'h> {
                 let bound = &bounds[self.array_bound_index(dimension.as_ref(), &bounds)?];
                 let value = match which {
                     BoundWhich::Lower => bound.lower,
-                    BoundWhich::Upper => bound.lower + bound.count as i32 - 1,
+                    BoundWhich::Upper => {
+                        i32::try_from(i64::from(bound.lower) + i64::from(bound.count) - 1)
+                            .map_err(|_| Vm3Error::Fault(Fault::new(9, "subscript out of range")))?
+                    }
                 };
                 self.store(dst, Variant::from_i32(value))?;
             }

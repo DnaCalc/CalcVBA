@@ -67,3 +67,21 @@ fn a_host_flag_given_twice_with_different_values_is_refused() {
     );
     assert!(same.status.success(), "{same:?}");
 }
+
+#[test]
+fn an_unreadable_run_source_is_a_diagnostic_not_a_usage_error() {
+    let path = std::env::temp_dir().join(format!("calcvba-bad-{}.oxi", std::process::id()));
+    fs::write(&path, [0xFFu8, 0xFE]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .arg("run-image")
+        .arg(&path)
+        .args(["--diagnostic-format", "json"])
+        .output()
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    let text = String::from_utf8_lossy(&output.stderr).to_string()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("usage:"), "{text}");
+    assert!(text.contains("HOST-E-READ"), "{text}");
+    assert_eq!(output.status.code(), Some(1), "{text}");
+}

@@ -306,10 +306,28 @@ fn run_execute(mut cli_args: Vec<String>) {
     let args = if cli_args.is_empty() {
         None
     } else {
-        Some(parse_run_args_from(cli_args).unwrap_or_else(|| {
-            eprintln!("usage: calcvba-cli run <source.bas> [--diagnostic-format <human|json>] [bootstrap options]");
-            std::process::exit(2);
-        }))
+        Some(match parse_run_args_checked(cli_args) {
+            Ok(args) => args,
+            Err(RunArgsFailure::Usage) => {
+                eprintln!(
+                    "usage: calcvba-cli run <source.bas> [--diagnostic-format <human|json>] [bootstrap options]"
+                );
+                std::process::exit(2);
+            }
+            Err(RunArgsFailure::Unreadable {
+                path,
+                error,
+                diagnostic_format,
+            }) => {
+                let diagnostic = OxDiagnostic::error(
+                    "HOST-E-READ",
+                    OxDiagnosticPhase::Host,
+                    format!("cannot read {}: {error}", path.display()),
+                );
+                emit_diagnostic("calcvba-cli", &diagnostic, diagnostic_format);
+                std::process::exit(1);
+            }
+        })
     };
     let diagnostic_format = args
         .as_ref()
@@ -718,10 +736,27 @@ struct BuildArgs {
     com_executable: bool,
 }
 
+/// Why the arguments of `run` did not parse: a usage error, or a source file that cannot be read
+/// (a missing file, or text that is not UTF-8), which is reported as such.
+enum RunArgsFailure {
+    Usage,
+    Unreadable {
+        path: PathBuf,
+        error: std::io::Error,
+        diagnostic_format: DiagnosticFormat,
+    },
+}
+
+#[cfg(test)]
 fn parse_run_args_from(args: Vec<String>) -> Option<RunArgs> {
+    parse_run_args_checked(args).ok()
+}
+
+fn parse_run_args_checked(args: Vec<String>) -> Result<RunArgs, RunArgsFailure> {
+    let usage = || RunArgsFailure::Usage;
     let mut iter = args.into_iter();
-    if iter.next()? != "run" {
-        return None;
+    if iter.next().ok_or_else(usage)? != "run" {
+        return Err(usage());
     }
     let collected: Vec<String> = iter.collect();
     let mut path: Option<String> = None;
@@ -740,25 +775,36 @@ fn parse_run_args_from(args: Vec<String>) -> Option<RunArgs> {
             "--jit" => backend = ExecBackend::Jit,
             "--backend" => {
                 i += 1;
-                backend = parse_exec_backend(collected.get(i)?)?;
+                backend =
+                    parse_exec_backend(collected.get(i).ok_or_else(usage)?).ok_or_else(usage)?;
             }
             "--diagnostic-format" => {
                 i += 1;
-                diagnostic_format = parse_diagnostic_format(collected.get(i)?)?;
+                diagnostic_format = parse_diagnostic_format(collected.get(i).ok_or_else(usage)?)
+                    .ok_or_else(usage)?;
             }
             _ => match consume_bootstrap_flag(&mut bootstrap, arg, collected.get(i + 1)) {
                 Some(Ok(())) => i += 1,
-                Some(Err(())) => return None,
+                Some(Err(())) => return Err(usage()),
                 None if !arg.starts_with('-') && path.is_none() => path = Some(arg.to_string()),
-                None => return None,
+                None => return Err(usage()),
             },
         }
         i += 1;
     }
 
-    let source_path = PathBuf::from(path?);
-    let source = fs::read_to_string(&source_path).ok()?;
-    Some(RunArgs {
+    let source_path = PathBuf::from(path.ok_or_else(usage)?);
+    let source = match fs::read_to_string(&source_path) {
+        Ok(source) => source,
+        Err(error) => {
+            return Err(RunArgsFailure::Unreadable {
+                path: source_path,
+                error,
+                diagnostic_format,
+            });
+        }
+    };
+    Ok(RunArgs {
         source_path,
         source,
         dump_values,

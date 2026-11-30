@@ -48,8 +48,17 @@ fn parse(xml: &str) -> Result<Xml> {
                 text.clear();
                 if !empty {
                     stack.push(tag);
-                } else if let Some(value) = item.take() {
-                    result.items.push(value);
+                } else if stack.last().is_some_and(|s| s == "ItemGroup") {
+                    // An item with no children: `<Module Include="a.bas"/>`.
+                    if let Some(value) = item.take() {
+                        result.items.push(value);
+                    }
+                } else if stack.last().is_some_and(|s| s == "PropertyGroup") {
+                    result.properties.insert(tag, String::new());
+                } else if let Some(item) = &mut item {
+                    // An empty metadata child (`<StreamName />`) leaves the item open for its
+                    // siblings.
+                    item.values.insert(tag, String::new());
                 }
             }
             quick_xml::events::Event::Text(e) => text.push_str(&e.unescape().map_err(invalid)?),
@@ -530,7 +539,19 @@ impl Project {
 }
 #[cfg(test)]
 mod tests {
-    use super::constant_separators;
+    use super::{constant_separators, parse};
+    #[test]
+    fn an_empty_metadata_element_does_not_close_its_item() {
+        let xml = parse(
+            "<Project><PropertyGroup><HelpFile/><ProjectName>P</ProjectName></PropertyGroup><ItemGroup><Module Include=\"Api.bas\"><StreamName /><ReadOnly>true</ReadOnly></Module><Module Include=\"B.bas\"/></ItemGroup></Project>",
+        )
+        .unwrap();
+        assert_eq!(xml.properties["ProjectName"], "P");
+        assert_eq!(xml.items.len(), 2);
+        assert_eq!(xml.items[0].include, "Api.bas");
+        assert_eq!(xml.items[0].values["ReadOnly"], "true");
+        assert_eq!(xml.items[1].include, "B.bas");
+    }
     #[test]
     fn conditional_string_literals_keep_their_punctuation_and_escaped_quotes() {
         let source = "A = 1 : Text = \"a:b;c\"\"d\" : B = 2";

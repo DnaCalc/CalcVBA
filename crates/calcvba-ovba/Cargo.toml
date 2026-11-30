@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version = "1.88"
 description = "Portable reader and writer for Office VBA project containers (vbaProject.bin: MS-CFB, MS-OVBA)"
 keywords = ["vba", "ovba", "office", "macros"]
 

@@ -374,3 +374,18 @@ fn trailing_nuls_are_kept_except_the_padding_of_a_final_raw_chunk() {
     assert_eq!(decompress_source(&packed, 1 << 20).unwrap(), noise);
     assert_eq!(decompress(&packed, 1 << 20).unwrap().len(), 4096);
 }
+
+/// The fixtures are shipped in the crate: they name no local user.
+#[test]
+fn fixtures_carry_no_local_user_name() {
+    for file in [
+        "FormsWorkbook.vbaProject.bin",
+        "MetadataWorkbook.vbaProject.bin",
+    ] {
+        let bytes = fixture(file);
+        let wide: Vec<u8> = "GOVERT".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for needle in [b"GOVERT".as_slice(), &wide] {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle), "{file}");
+        }
+    }
+}

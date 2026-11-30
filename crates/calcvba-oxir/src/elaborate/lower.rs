@@ -1897,7 +1897,14 @@ impl<'a> Lowerer<'a> {
         // statement, so all of it faults to the For's pad; the body statements have
         // their own pads. `cur_fault` is already the For's pad on entry.
         let for_pad = self.cur_fault;
-        let var_place = self.simple_place(var)?;
+        // A local or global counter is addressed directly; a compound one (a class field, a
+        // record member) is re-read before each test and stored back after each write.
+        let simple_counter = Self::is_simple_place(var);
+        let var_place = if simple_counter {
+            Some(self.simple_place(var)?)
+        } else {
+            None
+        };
         let (var_op, counter_ty) = self.lower_place_load(var)?;
         // A fixed-integer counter OVERFLOWS at the increment when it would pass the
         // type's max (`For i As Integer = ... To 32767` raises Err 6 after the body
@@ -1971,10 +1978,13 @@ impl<'a> Lowerer<'a> {
         } else {
             None
         };
-        self.emit(OxInst::Assign {
-            dst: var_place,
-            value: start_op,
-        });
+        match &var_place {
+            Some(place) => self.emit(OxInst::Assign {
+                dst: place.clone(),
+                value: start_op,
+            }),
+            None => self.store_to_place(var, start_op)?,
+        }
 
         // step >= 0 ? (fixed at entry — the step sign never changes)
         let nonneg = self.new_temp(compare_result_type(&step_ty, &OxTy::Long));
@@ -2008,21 +2018,23 @@ impl<'a> Lowerer<'a> {
         );
         // ascending: counter <= limit
         let cond_t = self.new_temp(compare_result_type(&counter_ty, &end_ty));
+        let asc_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
         self.emit(OxInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
             dst: OxPlace::Temp(cond_t),
             op: CmpOp::Le,
-            lhs: var_op.clone(),
+            lhs: asc_lhs,
             rhs: OxOperand::temp(limit),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
         self.finish_to(OxTerminator::Jump(test), desc);
         // descending: counter >= limit (writes the same cond temp)
+        let desc_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
         self.emit(OxInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
             dst: OxPlace::Temp(cond_t),
             op: CmpOp::Ge,
-            lhs: var_op.clone(),
+            lhs: desc_lhs,
             rhs: OxOperand::temp(limit),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
@@ -2062,15 +2074,44 @@ impl<'a> Lowerer<'a> {
                 go,
             );
         }
-        self.emit(OxInst::Arith {
-            dst: var_place,
-            op: ArithOp::Add,
-            lhs: var_op,
-            rhs: OxOperand::temp(step_t),
-            mode: step_mode,
-        });
+        let step_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
+        match &var_place {
+            Some(place) => self.emit(OxInst::Arith {
+                dst: place.clone(),
+                op: ArithOp::Add,
+                lhs: step_lhs,
+                rhs: OxOperand::temp(step_t),
+                mode: step_mode,
+            }),
+            None => {
+                let next = self.new_temp(counter_ty.clone());
+                self.emit(OxInst::Arith {
+                    dst: OxPlace::Temp(next),
+                    op: ArithOp::Add,
+                    lhs: step_lhs,
+                    rhs: OxOperand::temp(step_t),
+                    mode: step_mode,
+                });
+                self.store_to_place(var, OxOperand::temp(next))?;
+            }
+        }
         self.finish_to(OxTerminator::Jump(head), after);
         Ok(())
+    }
+
+    /// The counter's current value for a `For` test or increment: the place itself when it is
+    /// a local or global, else a fresh read of the compound place (the body may have changed it).
+    fn reload_for_counter(
+        &mut self,
+        var: &coreir::CorePlace,
+        var_op: &OxOperand,
+        simple: bool,
+    ) -> Result<OxOperand> {
+        if simple {
+            Ok(var_op.clone())
+        } else {
+            Ok(self.lower_place_load(var)?.0)
+        }
     }
 
     /// A `For` limit or step bound for a `Variant` counter, checked as a number: a String

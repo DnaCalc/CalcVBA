@@ -45,13 +45,13 @@ fn fixed_string_compares_as_text_with_a_variant() {
     );
 }
 
-#[test]
-#[ignore = "dc-a7niy pending"]
-fn for_loop_over_a_class_field_counter() {
-    let cls = "Private i As Long\nPublic Function Run() As Long\n    Dim t As Long\n    For i = 1 To 5\n        t = t + i\n    Next i\n    Run = t + i\nEnd Function\n";
+fn class_counter_case(body: &str, want: &str) {
+    let cls = format!(
+        "Private i As Long\nPublic Function Run() As Long\n    Dim t As Long\n{body}End Function\n"
+    );
     let main = "Public r As Variant\nSub Main()\n    Dim o As New Counter\n    r = CStr(o.Run())\nEnd Sub\n";
     for executor in [Executor::Vm3, Executor::Jit] {
-        let modules = [("Counter", Class, cls), ("Main", Procedural, main)];
+        let modules = [("Counter", Class, cls.as_str()), ("Main", Procedural, main)];
         let outcome = run_modules(executor, &modules, "VBAProject");
         assert!(
             outcome.unsupported.is_none(),
@@ -63,10 +63,34 @@ fn for_loop_over_a_class_field_counter() {
             .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
         assert_eq!(
             values.first(),
-            Some(&canon(&Variant::from_string("21"))),
+            Some(&canon(&Variant::from_string(want))),
             "{executor:?} {values:?}"
         );
     }
+}
+
+#[test]
+fn for_loop_over_a_class_field_counter() {
+    class_counter_case(
+        "    For i = 1 To 5\n        t = t + i\n    Next i\n    Run = t * 100 + i\n",
+        "1506",
+    );
+}
+
+#[test]
+fn for_loop_over_a_class_field_counter_changed_by_the_body() {
+    class_counter_case(
+        "    For i = 1 To 5\n        t = t + i\n        i = i + 1\n    Next i\n    Run = t * 100 + i\n",
+        "907",
+    );
+}
+
+#[test]
+fn for_loop_over_a_class_field_counter_counts_down() {
+    class_counter_case(
+        "    For i = 5 To 1 Step -2\n        t = t + i\n    Next i\n    Run = t * 100 + i\n",
+        "899",
+    );
 }
 
 #[test]

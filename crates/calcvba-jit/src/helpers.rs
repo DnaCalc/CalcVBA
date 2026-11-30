@@ -4003,7 +4003,7 @@ pub(crate) unsafe fn invoke_project_member_with_me(
         };
         // SAFETY: descriptors and function metadata remain live for preparation.
         let ordered_args = unsafe { order_project_member_call_args(state, func, args, names) }?;
-        if run_ref.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run_ref.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated the live execution state.
             return Err(unsafe { rt_raise_out_of_stack(state) });
         }
@@ -4141,7 +4141,7 @@ pub(crate) unsafe fn invoke_project_procedure_values(
         } else {
             None
         };
-        if run_ref.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run_ref.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated the live execution state.
             return Err(unsafe { rt_raise_out_of_stack(state) });
         }
@@ -8844,7 +8844,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_noarg_sub(
         if func.param_count != 0 || func.return_local.is_some() {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -8921,7 +8921,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_noarg_func(
         if func.param_count != 0 || func.return_local.is_none() {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9058,7 +9058,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_sub(
         {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9124,7 +9124,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_func(
         {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9185,7 +9185,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_sub(
         {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9258,7 +9258,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_func(
         {
             return ST_FAULT;
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9325,7 +9325,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_sub(
                 return ST_FAULT;
             }
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9393,7 +9393,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_func(
                 return ST_FAULT;
             }
         }
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9455,7 +9455,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_proc_i32(
         let Some(caller_frame) = run.frames.len().checked_sub(1) else {
             return ST_FAULT;
         };
-        if run.frames.len() >= MAX_JIT_FRAMES {
+        if frame_limit_reached(run.frames.len()) {
             // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
             return unsafe { rt_raise_out_of_stack(state) };
         }
@@ -9648,7 +9648,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_extern_proc_i32(
             let Some(caller_frame) = run.frames.len().checked_sub(1) else {
                 return ST_FAULT;
             };
-            if run.frames.len() >= MAX_JIT_FRAMES {
+            if frame_limit_reached(run.frames.len()) {
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 return unsafe { rt_raise_out_of_stack(state) };
             }
@@ -9920,7 +9920,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_i32(
             let Some(caller_frame) = run.frames.len().checked_sub(1) else {
                 return ST_FAULT;
             };
-            if run.frames.len() >= MAX_JIT_FRAMES {
+            if frame_limit_reached(run.frames.len()) {
                 // SAFETY: the enclosing JIT boundary validated `state` as the live, uniquely owned execution state.
                 return unsafe { rt_raise_out_of_stack(state) };
             }

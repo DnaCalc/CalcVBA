@@ -886,7 +886,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         // SAFETY: the short read-only borrow ends before any runtime/entry call.
         let frame_limit_reached = {
             // SAFETY: null was rejected and this shared borrow ends before entry.
-            unsafe { (&*ctx.run).frames.len() >= MAX_JIT_FRAMES }
+            unsafe { frame_limit_reached((&*ctx.run).frames.len()) }
         };
         if frame_limit_reached {
             // SAFETY: the callback context validation above established that

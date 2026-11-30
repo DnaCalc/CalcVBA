@@ -89,6 +89,7 @@ mod helpers;
 mod library;
 mod lowering;
 pub mod native;
+mod stack_guard;
 mod typed;
 pub use typed::TypedEntry;
 

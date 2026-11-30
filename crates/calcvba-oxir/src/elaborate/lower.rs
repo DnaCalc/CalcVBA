@@ -1980,7 +1980,7 @@ impl<'a> Lowerer<'a> {
         };
         match &var_place {
             Some(place) => self.emit(OxInst::Assign {
-                dst: place.clone(),
+                dst: *place,
                 value: start_op,
             }),
             None => self.store_to_place(var, start_op)?,
@@ -2077,7 +2077,7 @@ impl<'a> Lowerer<'a> {
         let step_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
         match &var_place {
             Some(place) => self.emit(OxInst::Arith {
-                dst: place.clone(),
+                dst: *place,
                 op: ArithOp::Add,
                 lhs: step_lhs,
                 rhs: OxOperand::temp(step_t),

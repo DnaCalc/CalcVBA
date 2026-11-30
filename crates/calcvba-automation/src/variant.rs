@@ -1069,7 +1069,7 @@ impl Variant {
                 let object = unsafe { ObjectRef::from_raw_iunknown_addref(ptr) };
                 Ok(match object {
                     Some(value) => Self::from_object_ref_with_vt(value, core.raw_vt()),
-                    None => Self::from_core(VariantCore::from_bytes(VarType::Object, [0; 8])),
+                    None => Self::null_object_with_vt(core.raw_vt()),
                 })
             }
             VarType::ArrayVariant => {
@@ -1510,6 +1510,15 @@ impl Variant {
             VarType::Object as u16
         };
         Self::from_core(VariantCore::from_pointer(vt, value.into_raw_iunknown()))
+    }
+
+    /// A null interface cell keeping `VT_UNKNOWN` (13); any other `vt` is `Nothing`.
+    pub(crate) fn null_object_with_vt(vt: u16) -> Self {
+        if vt == 0x000D {
+            Self::from_core(VariantCore::from_pointer(0x000D, std::ptr::null::<u8>()))
+        } else {
+            Self::nothing()
+        }
     }
 
     pub fn nothing() -> Self {

@@ -1198,7 +1198,11 @@ unsafe fn decode_element_variant(
                         9
                     },
                 ),
-                None => Variant::nothing(),
+                None => Variant::null_object_with_vt(if kind == SafeArrayElementKind::Unknown {
+                    0x000D
+                } else {
+                    9
+                }),
             }
         }
         SafeArrayElementKind::Decimal => {

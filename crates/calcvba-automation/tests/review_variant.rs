@@ -141,3 +141,20 @@ fn a_live_vt_unknown_cell_keeps_its_vt_through_clone() {
     drop(cell);
     assert_eq!(object.refs.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+fn null_unknown() -> Variant {
+    // SAFETY: a null interface pointer owns nothing.
+    unsafe { Variant::adopt_automation(wire(13, 0)) }.expect("VT_UNKNOWN adopts")
+}
+
+#[test]
+fn a_null_vt_unknown_survives_trusted_cell_copy_and_safearray_decode() {
+    let cell = null_unknown();
+    // SAFETY: the core is a copy of a live cell that owns nothing.
+    let copy = unsafe { Variant::from_trusted_cell(&cell.core()) }.unwrap();
+    assert_eq!(copy.raw_vt(), 13, "trusted-cell copy");
+
+    let array = SafeArray::from_typed_variants(13, vec![null_unknown()]).unwrap();
+    let decoded = array.try_variant_elements().unwrap().unwrap();
+    assert_eq!(decoded[0].raw_vt(), 13, "SafeArray decode");
+}

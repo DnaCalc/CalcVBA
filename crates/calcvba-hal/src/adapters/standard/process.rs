@@ -438,7 +438,7 @@ impl ProcessEnvHal for StandardHostServices {
                 .args(&mapping.arguments)
                 .spawn()
                 .map_err(|error| shell_launch_error(self.profile, error))?;
-            return Ok(Variant::from_f64(f64::from(child.id())));
+            return Ok(Variant::from_f64(f64::from(reap_in_background(child))));
         }
         if self.native_process_enabled()
             && let Some(text) = command.as_bstr()
@@ -466,7 +466,7 @@ impl ProcessEnvHal for StandardHostServices {
                 let child = self
                     .spawn_probe_shell_process_text(&command_text)
                     .map_err(|error| shell_launch_error(self.profile, error))?;
-                return Ok(Variant::from_f64(f64::from(child.id())));
+                return Ok(Variant::from_f64(f64::from(reap_in_background(child))));
             }
         }
         if self.native_process_enabled() {
@@ -921,4 +921,15 @@ fn settings_missing_fault(
     message: &'static str,
 ) -> HalError {
     HalError::adapter_fault(profile, capability, op, message).with_host_error_code(5)
+}
+
+/// Shell does not wait for its child. Waiting on a helper thread reaps the process when
+/// it exits, so it does not stay a zombie for the life of a long-running host.
+#[cfg(not(windows))]
+fn reap_in_background(mut child: std::process::Child) -> u32 {
+    let id = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    id
 }

@@ -1,5 +1,5 @@
 //! Non-creating default-instance access for same-thread host lifecycle callbacks.
-use super::{PhaseDiagnostic, ProjectRuntimeSession, SessionBackend};
+use super::{PhaseDiagnostic, ProjectRuntimeSession, SessionBackend, jit_busy_diagnostic};
 use calcvba_rt_abi::DefaultInstanceContext;
 use calcvba_runtime::ObjectRef;
 use std::rc::Rc;
@@ -71,15 +71,16 @@ impl DefaultInstanceAccess {
 impl ProjectRuntimeSession {
     /// Obtain a non-creating view suitable for a host's unload callback. The view
     /// rejects access after this session is disposed and cannot move threads.
-    pub fn default_instances(&mut self) -> DefaultInstanceAccess {
+    ///
+    /// A JIT session lent to a synchronous event refuses nested access, like every
+    /// other session operation.
+    pub fn default_instances(&mut self) -> Result<DefaultInstanceAccess, PhaseDiagnostic> {
         let classes = match &mut self.backend {
             SessionBackend::Vm3(vm) => vm.default_instance_context(),
             SessionBackend::Jit(jit) => jit.session.default_instance_context(),
-            SessionBackend::JitBusy => {
-                panic!("default instances of a JIT session lent to an event")
-            }
+            SessionBackend::JitBusy => return Err(jit_busy_diagnostic()),
         };
-        DefaultInstanceAccess(Rc::new(Access { classes }))
+        Ok(DefaultInstanceAccess(Rc::new(Access { classes })))
     }
     /// Release an owned host reference and run eligible finalizers now, on the
     /// owning VBA thread. Other VBA, host or control references keep it alive.

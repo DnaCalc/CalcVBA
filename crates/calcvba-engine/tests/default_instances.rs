@@ -7,6 +7,9 @@ use calcvba_symbol::manifest::{
 use std::{cell::RefCell, rc::Rc};
 
 fn session() -> ProjectRuntimeSession {
+    session_with(HostConfig::vm3())
+}
+fn session_with(config: HostConfig) -> ProjectRuntimeSession {
     let mut panel = ModuleAttributes::named("Panel");
     panel.vb_predeclared_id = true;
     panel.vb_exposed = true;
@@ -97,7 +100,7 @@ End Function
     let core =
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
     let program = calcvba_oxir::elaborate::elaborate(&core).unwrap();
-    Engine::new(HostConfig::vm3())
+    Engine::new(config)
         .prepare_image_session(calcvba_oxir::OxImage::new(vec![program]))
         .unwrap()
 }
@@ -124,7 +127,7 @@ fn counts(session: &mut ProjectRuntimeSession, driver: &ObjectRef, expected: &st
 #[test]
 fn noncreating_lookup_reset_and_final_host_release_observe_the_same_default_slot() {
     let mut session = session();
-    let access = session.default_instances();
+    let access = session.default_instances().unwrap();
     let callback_access = access.clone();
     let resets = Rc::new(RefCell::new(vec![]));
     let observed = resets.clone();
@@ -187,7 +190,7 @@ fn noncreating_lookup_reset_and_final_host_release_observe_the_same_default_slot
 #[test]
 fn unload_preserves_a_control_that_holds_its_parent_until_that_reference_is_released() {
     let mut session = session();
-    let access = session.default_instances();
+    let access = session.default_instances().unwrap();
     let reset = access.clone();
     session.set_project_event_sink(move |owner, _, _| {
         reset
@@ -211,4 +214,24 @@ fn unload_preserves_a_control_that_holds_its_parent_until_that_reference_is_rele
     counts(&mut session, &driver, "1:1");
     session.release_class_instance(control);
     session.release_class_instance(driver);
+}
+
+#[test]
+fn default_instances_of_a_jit_session_lent_to_an_event_is_an_error_not_a_panic() {
+    let mut session = session_with(HostConfig::jit());
+    let seen = Rc::new(RefCell::new(None));
+    let observed = seen.clone();
+    session.set_reentrant_project_event_sink(move |mut lent, _, _, _| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lent.default_instances().is_err()
+        }));
+        *observed.borrow_mut() = Some(result);
+        (lent, Ok(()))
+    });
+    let panel = session.create_class_instance("Panel").unwrap();
+    invoke(&mut session, &panel, "CloseForm");
+    assert_eq!(
+        seen.borrow().as_ref().map(|r| r.as_ref().ok()),
+        Some(Some(&true))
+    );
 }

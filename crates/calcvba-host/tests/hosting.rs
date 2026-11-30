@@ -520,3 +520,58 @@ fn module_qualified_handles_keep_compiler_ids_and_distinct_signatures() {
         assert!(session.com_interfaces().is_empty());
     }
 }
+
+#[test]
+fn code_cache_key_includes_the_module_codepage() {
+    use calcvba_symbol::manifest as sym;
+    let source = "Public Function Probe() As Long\nProbe = Asc(ChrW(&H3042))\nEnd Function\n";
+    let load = |codepage: u16| {
+        let manifest = sym::SymbolProjectManifest {
+            project_name: "Cp".into(),
+            project_kind: sym::ProjectKind::Library,
+            modules: vec![sym::ModuleUnit {
+                module_name: "M".into(),
+                module_kind: sym::ModuleKind::Procedural,
+                attributes: sym::ModuleAttributes::named("M"),
+                source: source.into(),
+            }],
+            references: vec![],
+            reference_projects: vec![],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: Some(codepage),
+        };
+        Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap()
+    };
+    for backend in backends() {
+        let mut cache = calcvba_host::CodeCache::new(4, 1024 * 1024);
+        let mut answers = Vec::new();
+        for codepage in [1252, 932] {
+            let session = cache.prepare(load(codepage), backend).unwrap();
+            let handle = session.bind("M", "Probe", ProcedureKind::Function).unwrap();
+            answers.push(session.call_bound(&handle, &[], 100).unwrap().as_i32());
+        }
+        assert_eq!(answers, [Some(63), Some(-32096)], "{backend:?}");
+    }
+}
+
+#[test]
+fn host_policy_codepage_overrides_the_module_codepage() {
+    let source = "Public Function Probe() As Long\nProbe = Asc(ChrW(&H3042))\nEnd Function\n";
+    let host = calcvba_hal::adapters::builder::HostBuilder::new()
+        .policy(calcvba_hal::HostPolicy::default().with_codepage(932))
+        .build();
+    for backend in backends() {
+        let session = Module::load("M", source)
+            .unwrap()
+            .with_host(host.clone())
+            .into_session(backend)
+            .unwrap();
+        let handle = session.bind("M", "Probe", ProcedureKind::Function).unwrap();
+        assert_eq!(
+            session.call_bound(&handle, &[], 100).unwrap().as_i32(),
+            Some(-32096),
+            "{backend:?}"
+        );
+    }
+}

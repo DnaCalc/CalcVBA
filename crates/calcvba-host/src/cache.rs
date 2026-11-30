@@ -339,7 +339,12 @@ impl CodeCache {
                 .map_err(|e| Error::Compile(e.to_string()))?,
             signature: format!("{:?}|{:?}", module.procedures, module.documents),
             target,
-            host: format!("{:?}|{:?}", module.host.descriptor(), module.host.policy()),
+            host: format!(
+                "{:?}|{:?}|codepage={:?}",
+                module.host.descriptor(),
+                module.host.policy(),
+                module.codepage
+            ),
             backend,
         };
         let host = module.host.clone();

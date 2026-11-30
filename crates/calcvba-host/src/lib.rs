@@ -391,6 +391,11 @@ enum Executable<'a> {
     ),
 }
 
+/// The host policy's code page override wins over the project's own code page.
+fn effective_codepage(host: &dyn HostServices, module: &Module) -> Option<u16> {
+    host.policy().codepage.or(module.codepage)
+}
+
 pub struct Session<'a> {
     module: &'a Module,
     programs: Vec<&'a OxProgram>,
@@ -440,7 +445,7 @@ impl<'a> Session<'a> {
     ) -> Result<Self, Error> {
         let object_owner = calcvba_runtime::object_owner::RuntimeObjectOwner::fresh()
             .ok_or_else(|| Error::Backend("object owner identity exhausted".into()))?;
-        let _codepage = calcvba_runtime::ansi::enter_codepage(module.codepage);
+        let _codepage = calcvba_runtime::ansi::enter_codepage(effective_codepage(host, module));
         let _object_scope = object_owner.enter();
         let executable = match code {
             PreparedCode::Interpreter(_) => Executable::Interpreter(RefCell::new(
@@ -530,7 +535,8 @@ impl<'a> Session<'a> {
             .map_err(|_| Error::Reentry)?;
         let next_owner = calcvba_runtime::object_owner::RuntimeObjectOwner::fresh()
             .ok_or_else(|| Error::Backend("object owner identity exhausted".into()))?;
-        let _codepage = calcvba_runtime::ansi::enter_codepage(self.module.codepage);
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = next_owner.enter();
         self.automatic.clear();
         match &self.executable {
@@ -744,7 +750,10 @@ impl<'a> Session<'a> {
         self.typed_context.set(pointer);
         self.typed_depth.set(self.typed_depth.get() + 1);
         Ok(TypedActivation {
-            _codepage: calcvba_runtime::ansi::enter_codepage(self.module.codepage),
+            _codepage: calcvba_runtime::ansi::enter_codepage(effective_codepage(
+                self.host,
+                self.module,
+            )),
             _policy: self.host.enter_com_policy(),
             _executing: executing,
             depth: &self.typed_depth,
@@ -1197,7 +1206,8 @@ impl<'a> Session<'a> {
         args: &[Variant],
         max_steps: u64,
     ) -> Result<Variant, Error> {
-        let _codepage = calcvba_runtime::ansi::enter_codepage(self.module.codepage);
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = self.object_owner.borrow().enter();
         self.validate(handle)?;
         if self.suspended.get() != 0 {

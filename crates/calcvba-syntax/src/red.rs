@@ -669,22 +669,6 @@ impl<'a> SyntaxNode<'a> {
         {
             return vec![CaseSpec::Else];
         }
-        if let Some(is_tok) = self
-            .child_tokens()
-            .into_iter()
-            .find(|t| t.kind == SyntaxKind::KwIs)
-        {
-            let op = self
-                .child_tokens()
-                .into_iter()
-                .find(|t| t.offset > is_tok.offset && is_comparison_op(t.kind));
-            let value = self.expr_children().into_iter().next();
-            return match (op, value) {
-                (Some(op), Some(value)) => vec![CaseSpec::Is { op, value }],
-                (None, Some(value)) => vec![CaseSpec::Value(value)],
-                _ => Vec::new(),
-            };
-        }
         let block = self
             .body_block()
             .map(|b| b.text_range().0)
@@ -692,12 +676,31 @@ impl<'a> SyntaxNode<'a> {
         let mut specs = Vec::new();
         let mut pending: Option<SyntaxNode<'a>> = None;
         let mut expecting_hi = false;
+        let mut in_is = false;
+        let mut is_op = None;
         for el in self.children() {
             if el.offset() >= block {
                 break;
             }
             match el {
                 SyntaxElement::Token(t) if t.kind == SyntaxKind::KwTo => expecting_hi = true,
+                SyntaxElement::Token(t) if t.kind == SyntaxKind::KwIs => {
+                    if let Some(p) = pending.take() {
+                        specs.push(CaseSpec::Value(p));
+                    }
+                    in_is = true;
+                    is_op = None;
+                }
+                SyntaxElement::Token(t) if in_is && is_op.is_none() && is_comparison_op(t.kind) => {
+                    is_op = Some(t);
+                }
+                SyntaxElement::Node(n) if n.kind().is_expr() && in_is => {
+                    in_is = false;
+                    specs.push(match is_op.take() {
+                        Some(op) => CaseSpec::Is { op, value: n },
+                        None => CaseSpec::Value(n),
+                    });
+                }
                 SyntaxElement::Node(n) if n.kind().is_expr() => {
                     if expecting_hi {
                         if let Some(lo) = pending.take() {

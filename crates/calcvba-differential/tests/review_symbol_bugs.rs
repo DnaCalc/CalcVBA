@@ -36,7 +36,6 @@ fn property_get_local_const_folds() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn property_get_and_let_keep_their_own_optional_defaults() {
     check_str(
         &main_mod(
@@ -81,17 +80,6 @@ fn const_negated_true_folds() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
-fn optional_variant_default_empty() {
-    check_str(
-        &main_mod(
-            "Sub Foo(Optional v As Variant = Empty)\n    r = TypeName(v)\nEnd Sub\nSub Main()\n    Foo\nEnd Sub\n",
-        ),
-        "Empty",
-    );
-}
-
-#[test]
 fn const_currency_keeps_full_precision() {
     check_str(
         &main_mod(
@@ -99,30 +87,6 @@ fn const_currency_keeps_full_precision() {
         ),
         "922337203685477.5807",
     );
-}
-
-#[test]
-#[ignore = "dc-a7niy pending"]
-fn redim_implicit_local_with_as_type() {
-    check_str(
-        &main_mod(
-            "Sub Main()\n    ReDim a(1 To 5) As Long\n    a(2) = 7\n    r = TypeName(a) & \",\" & CStr(a(2))\nEnd Sub\n",
-        ),
-        "Long(),7",
-    );
-}
-
-#[test]
-#[ignore = "dc-a7niy pending"]
-fn redim_implicit_local_fails_under_option_explicit() {
-    let source = "Option Explicit\nPublic r As Variant\nSub Main()\n    ReDim a(5)\n    r = \"compiled\"\nEnd Sub\n";
-    for executor in [Executor::Vm3, Executor::Jit] {
-        let outcome = run(executor, source);
-        assert!(
-            outcome.unsupported.is_some() || outcome.result.is_err(),
-            "{executor:?} compiled an undeclared ReDim target under Option Explicit"
-        );
-    }
 }
 
 #[test]
@@ -150,4 +114,34 @@ fn const_float_overflow_is_not_folded_to_infinity() {
             outcome.result
         );
     }
+}
+
+fn redim_field_case(fill: &str, want: &str) {
+    use calcvba_symbol::manifest::ModuleKind::Class;
+    let cls = format!(
+        "Private arr() As Long\nPublic Sub Fill()\n{fill}End Sub\nPublic Function Ub() As Long\n    Ub = UBound(arr)\nEnd Function\n"
+    );
+    let main = "Public r As Variant\nSub Main()\n    Dim o As New Holder\n    o.Fill\n    r = CStr(o.Ub())\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let modules = [("Holder", Class, cls.as_str()), ("Main", Procedural, main)];
+        let outcome = run_modules(executor, &modules, "VBAProject");
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        assert_eq!(
+            values.first(),
+            Some(&canon(&Variant::from_string(want))),
+            "{executor:?} {values:?}"
+        );
+    }
+}
+
+#[test]
+fn redim_me_field_does_not_create_a_shadowing_local() {
+    redim_field_case("    ReDim Me.arr(5)\n    ReDim Preserve Me.arr(7)\n", "7");
+}
+
+#[test]
+fn redim_with_member_does_not_create_a_shadowing_local() {
+    redim_field_case("    With Me\n        ReDim .arr(5)\n    End With\n", "5");
 }

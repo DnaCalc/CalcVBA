@@ -651,6 +651,15 @@ impl ResolutionEnvironment {
         self.optional_defaults.by_proc.get(&(proc, index))
     }
 
+    /// Like [`Self::optional_default`] for a Property Let/Set accessor call.
+    pub fn optional_default_for_put(
+        &self,
+        proc: SymbolId,
+        index: usize,
+    ) -> Option<&calcvba_bundle::coreir::CoreConst> {
+        self.optional_defaults.by_put_proc.get(&(proc, index))
+    }
+
     /// Is `name` (any case) a user-defined `Type`?
     pub fn is_udt(&self, name: &str) -> bool {
         self.udt_fields

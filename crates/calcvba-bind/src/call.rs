@@ -2669,7 +2669,12 @@ impl<'a> ProcLower<'a> {
                     });
                 }
                 Some(CoreArg::Omitted) | None => {
-                    args.push(self.omitted_optional_arg(proc_sym, i, param));
+                    args.push(self.omitted_optional_arg(
+                        proc_sym,
+                        i,
+                        param,
+                        reserved_trailing_value_index.is_some(),
+                    ));
                 }
                 Some(arg) => args.push(arg),
             }
@@ -2701,11 +2706,22 @@ impl<'a> ProcLower<'a> {
     /// The argument for an omitted optional parameter: its folded default expression
     /// (coerced to the declared type), else the declared-type zero value, else
     /// `Missing` (a `Variant` optional with no default — an `Object` yields `Nothing`).
-    fn omitted_optional_arg(&self, proc_sym: SymbolId, index: usize, param: &Param) -> CoreArg {
+    fn omitted_optional_arg(
+        &self,
+        proc_sym: SymbolId,
+        index: usize,
+        param: &Param,
+        is_put: bool,
+    ) -> CoreArg {
         // A parameter typed with a module `Enum` is carried as `Object(name)` until resolved; it is a
         // `Long` (an `Object` here made the default store raise error 91).
         let ty = self.g.resolve_udt_type(param.ty.clone());
-        if let Some(c) = self.g.env.optional_default(proc_sym, index) {
+        let folded = if is_put {
+            self.g.env.optional_default_for_put(proc_sym, index)
+        } else {
+            self.g.env.optional_default(proc_sym, index)
+        };
+        if let Some(c) = folded {
             return CoreArg::ByVal(self.g.coerce_store(CoreValue::Const(c.clone()), &ty));
         }
         if !param.optional {

@@ -43,6 +43,8 @@ pub struct ExternalConstValue {
 pub struct FoldedOptionalDefaults {
     /// Existing same-project call path: logical procedure/property symbol + parameter index.
     pub by_proc: HashMap<(SymbolId, usize), CoreConst>,
+    /// Property Let/Set accessors, which share their logical property symbol with Get.
+    pub by_put_proc: HashMap<(SymbolId, usize), CoreConst>,
     /// Export-surface path: concrete procedure/accessor signature + parameter index.
     pub by_signature: HashMap<(SignatureId, usize), CoreConst>,
 }
@@ -314,7 +316,14 @@ impl OptionalDefaultFoldContext<'_> {
                             });
                         }
                     };
-                    out.by_proc.insert((proc_sym, i), default.clone());
+                    if matches!(
+                        property_accessor_kind(node),
+                        Some(ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet)
+                    ) {
+                        out.by_put_proc.insert((proc_sym, i), default.clone());
+                    } else {
+                        out.by_proc.insert((proc_sym, i), default.clone());
+                    }
                     if let Some(signature_id) = signature_id {
                         out.by_signature.insert((signature_id, i), default);
                     }

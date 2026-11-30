@@ -27,7 +27,26 @@ pub extern "C" fn cvb_enter_scalar() -> i32 {
         super::thread::set_last_error(saved);
         0
     } else {
-        super::thread::set_last_error(WRONG_THREAD as u32);
+        super::thread::LAST_ERROR.store(WRONG_THREAD, Ordering::Release);
         WRONG_THREAD
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_thread_rejection_is_stored_for_get_last_error() {
+        // Review row 76: the rejection must reach the shared last-error code.
+        super::super::thread::LAST_ERROR.store(0, Ordering::Release);
+        let claimed = std::thread::spawn(|| cvb_enter_scalar()).join().unwrap();
+        let foreign = std::thread::spawn(|| cvb_enter_scalar()).join().unwrap();
+        assert!(claimed == 0 || claimed == WRONG_THREAD);
+        assert_eq!(foreign, WRONG_THREAD);
+        assert_eq!(
+            super::super::thread::LAST_ERROR.load(Ordering::Acquire),
+            WRONG_THREAD
+        );
     }
 }

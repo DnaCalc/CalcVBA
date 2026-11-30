@@ -27,7 +27,14 @@ pub(super) unsafe fn runtime(context: *mut Context) -> *mut Runtime {
                 .policy(HostPolicy::native())
                 .build();
             // The Arc allocation stays alive until after the borrowing exec is dropped.
-            let exec = Box::new(ExecState::new(&*Arc::as_ptr(&host)));
+            let mut exec = Box::new(ExecState::new(&*Arc::as_ptr(&host)));
+            if !(*context).error_source.is_null() {
+                exec.default_error_source = String::from_utf8_lossy(std::slice::from_raw_parts(
+                    (*context).error_source,
+                    (*context).error_source_len,
+                ))
+                .into_owned();
+            }
             let runtime = Runtime {
                 exec,
                 _host: host,

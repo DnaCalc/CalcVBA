@@ -160,6 +160,18 @@ impl OfficeFile {
             }
             Container::Compound { original, root } => {
                 let mut out = cfb::CompoundFile::open(Cursor::new(original.clone()))?;
+                // A binary workbook keeps the project signature beside the project storage, not in
+                // it, so the check in write_project does not see it.
+                if out.walk().any(|entry| {
+                    entry
+                        .name()
+                        .to_ascii_lowercase()
+                        .contains("digitalsignature")
+                }) {
+                    return Err(Error::Unsupported(
+                        "signed compound VBA project write-back".into(),
+                    ));
+                }
                 let mut source = cfb::CompoundFile::open(Cursor::new(bin))?;
                 out.remove_storage_all(root)?;
                 copy_storage(&mut source, "/", &mut out, root, usize::MAX)?;

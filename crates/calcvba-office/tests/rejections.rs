@@ -135,3 +135,52 @@ fn unsupported_project_compilation_arguments_are_refused_before_output() {
         assert!(!output.exists());
     }
 }
+
+/// A binary workbook (.xls): the VBA project sits under `/_VBA_PROJECT_CUR`.
+fn xls_like(signed: bool) -> Vec<u8> {
+    let mut source = cfb::CompoundFile::open(Cursor::new(project_bin())).unwrap();
+    let mut out = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    out.create_storage("/_VBA_PROJECT_CUR").unwrap();
+    let entries = source
+        .walk()
+        .filter(|e| !e.is_root())
+        .map(|e| (e.path().to_path_buf(), e.is_stream()))
+        .collect::<Vec<_>>();
+    for (path, is_stream) in entries {
+        let target = PathBuf::from("/_VBA_PROJECT_CUR").join(path.strip_prefix("/").unwrap());
+        if is_stream {
+            let mut bytes = Vec::new();
+            source
+                .open_stream(&path)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            out.create_stream(&target)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+        } else {
+            out.create_storage(&target).unwrap();
+        }
+    }
+    if signed {
+        out.create_stream("/\u{5}DigitalSignature")
+            .unwrap()
+            .write_all(b"signature")
+            .unwrap();
+    }
+    out.into_inner().into_inner()
+}
+
+#[test]
+fn unsigned_binary_workbook_writes_back() {
+    let file = OfficeFile::read(&xls_like(false), &Default::default()).unwrap();
+    file.to_bytes().unwrap();
+}
+
+#[test]
+fn signed_binary_workbook_refuses_write_back() {
+    let mut file = OfficeFile::read(&xls_like(true), &Default::default()).unwrap();
+    file.project.modules[0].source.push_str("\r\n' edited\r\n");
+    assert!(matches!(file.to_bytes(), Err(Error::Unsupported(_))));
+}

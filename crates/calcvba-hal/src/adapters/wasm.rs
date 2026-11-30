@@ -223,6 +223,103 @@ impl FileSystemHal for WasmHostServices {
     fn loc_variant(&self, _handle: Variant) -> HalResult<Variant> {
         Err(self.unsupported(CapabilityId::FileSystemIo, "loc"))
     }
+
+    fn mkdir_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "mkdir"))
+    }
+
+    fn rmdir_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "rmdir"))
+    }
+
+    fn cur_dir_variant(&self, _drive: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "cur_dir"))
+    }
+
+    fn ch_dir_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "ch_dir"))
+    }
+
+    fn file_len_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "file_len"))
+    }
+
+    fn file_copy_variant(&self, _source: Variant, _dest: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "file_copy"))
+    }
+
+    fn get_attr_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "get_attr"))
+    }
+
+    fn set_attr_variant(&self, _path: Variant, _attributes: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "set_attr"))
+    }
+
+    fn ch_drive_variant(&self, _drive: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "ch_drive"))
+    }
+
+    fn file_date_time_variant(&self, _path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "file_date_time"))
+    }
+
+    fn file_attr_variant(&self, _handle: Variant, _kind: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "file_attr"))
+    }
+
+    fn input_chars_variant(&self, _handle: Variant, _count: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "input_chars"))
+    }
+
+    fn print_column_variant(&self, _handle: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "print_column"))
+    }
+
+    fn print_width_variant(&self, _handle: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "print_width"))
+    }
+
+    fn put_record_variant(
+        &self,
+        _handle: Variant,
+        _position: Variant,
+        _value: Variant,
+        _fixed: Variant,
+    ) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "put_record"))
+    }
+
+    fn get_record_variant(
+        &self,
+        _handle: Variant,
+        _position: Variant,
+        _vtype: Variant,
+        _str_len: Variant,
+    ) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "get_record"))
+    }
+
+    fn width_variant(&self, _handle: Variant, _width: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "width"))
+    }
+
+    fn name_variant(&self, _old_path: Variant, _new_path: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "name"))
+    }
+
+    fn lock_variant(&self, _handle: Variant, _start: Variant, _end: Variant) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "lock"))
+    }
+
+    fn unlock_variant(
+        &self,
+        _handle: Variant,
+        _start: Variant,
+        _end: Variant,
+    ) -> HalResult<Variant> {
+        Err(self.unsupported(CapabilityId::FileSystemIo, "unlock"))
+    }
 }
 
 impl ProcessEnvHal for WasmHostServices {
@@ -453,6 +550,24 @@ mod tests {
     use calcvba_runtime::{ObjectRef, Variant};
 
     use super::WasmHostServices;
+
+    #[test]
+    fn file_system_companions_report_capability_unavailable_for_this_profile() {
+        // Review row 99: these fell through to an AdapterFault tagged with the Null profile.
+        let host = WasmHostServices::new(crate::HostPolicy::default());
+        let errors = [
+            host.cur_dir_variant(Variant::empty()).expect_err("cur_dir"),
+            host.get_attr_variant(Variant::empty())
+                .expect_err("get_attr"),
+            host.mkdir_variant(Variant::empty()).expect_err("mkdir"),
+            host.name_variant(Variant::empty(), Variant::empty())
+                .expect_err("name"),
+        ];
+        for error in errors {
+            assert_eq!(error.kind, HalErrorKind::CapabilityUnavailable);
+            assert_eq!(error.profile, crate::model::HalProfileId::Wasm);
+        }
+    }
 
     #[test]
     fn wasm_backend_requires_scripted_or_fail_virtualization() {

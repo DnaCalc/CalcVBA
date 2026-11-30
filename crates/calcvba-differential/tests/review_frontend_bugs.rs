@@ -85,6 +85,22 @@ fn bare_call_with_empty_argument() {
 }
 
 #[test]
+fn ampersand_o_after_string_is_concatenation() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim obj As String\n    obj = \"y\"\n    r = \"x\" &obj\nEnd Sub\n",
+        "xy",
+    );
+}
+
+#[test]
+fn ampersand_digits_after_true_is_concatenation() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim s As String\n    s = True &17\n    r = s\nEnd Sub\n",
+        "True17",
+    );
+}
+
+#[test]
 fn else_colon_statement_then_more_lines() {
     check(
         "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    Else: x = 2\n        x = x + 5\n    End If\n    r = CStr(x)\nEnd Sub\n",

@@ -135,7 +135,9 @@ pub fn tokenize(source: &str) -> Vec<(SyntaxKind, &str)> {
         // ── &H hex / &O oct prefix ─────────────────────────
         if b == b'&' && i + 1 < bytes.len() {
             let next = bytes[i + 1].to_ascii_lowercase();
-            if next == b'h' {
+            // `&h`/`&o` need at least one digit, else `"x" &obj` is a concatenation.
+            let digit_follows = |from: usize, ok: fn(&u8) -> bool| bytes.get(from).is_some_and(ok);
+            if next == b'h' && digit_follows(i + 2, u8::is_ascii_hexdigit) {
                 i += 2;
                 while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                     i += 1;
@@ -160,7 +162,7 @@ pub fn tokenize(source: &str) -> Vec<(SyntaxKind, &str)> {
                 tokens.push((SyntaxKind::OctLiteral, &source[start..i]));
                 continue;
             }
-            if next == b'o' {
+            if next == b'o' && digit_follows(i + 2, |c| (b'0'..=b'7').contains(c)) {
                 i += 2;
                 while i < bytes.len() && (bytes[i] >= b'0' && bytes[i] <= b'7') {
                     i += 1;
@@ -333,6 +335,12 @@ fn last_is_operand(tokens: &[(SyntaxKind, &str)]) -> bool {
                     | RParen
                     | BracketedIdent
                     | TypeSuffix
+                    | KwTrue
+                    | KwFalse
+                    | KwMe
+                    | KwNothing
+                    | KwEmpty
+                    | KwNull
             )
         })
 }
@@ -420,9 +428,15 @@ fn looks_like_date(bytes: &[u8], i: usize) -> bool {
         if b.is_ascii_digit() {
             has_digit = true;
             k += 1;
-        } else if matches!(b, b'/' | b':' | b'-') {
+        } else if matches!(b, b'/' | b':')
+            || (b == b'-' && k > 0 && interior[k - 1].is_ascii_digit())
+        {
+            // `-` separates date parts (`1-1-2000`); after a comma or space it is a sign
+            // (`Print #1, -1#`).
             has_separator = true;
             k += 1;
+        } else if b == b'-' {
+            return false;
         } else if matches!(b, b'.' | b' ' | b'\t' | b',') {
             k += 1;
         } else if b.is_ascii_alphabetic() {
@@ -464,7 +478,9 @@ fn is_date_word(word: &[u8]) -> bool {
         b"november",
         b"december",
     ];
-    !w.is_empty() && MONTHS.iter().any(|m| m.starts_with(w))
+    // `Jan`, `Sept`, ...: at least three letters, so a variable like `a#` in
+    // `Print #1, a#` is not read as a month.
+    w.len() >= 3 && MONTHS.iter().any(|m| m.starts_with(w))
 }
 
 fn is_type_suffix(b: u8) -> bool {

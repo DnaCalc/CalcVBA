@@ -228,8 +228,8 @@ mod tests {
     #[test]
     fn currency_and_date_range_boundaries() {
         // Review row 49.
-        assert!(CurrencyValue::validate_from_f64(922_337_203_685_477.5808).is_err());
-        assert!(CurrencyValue::validate_from_f64(-922_337_203_685_477.5808).is_ok());
+        assert!(CurrencyValue::validate_from_f64(922_337_203_685_477.5).is_err());
+        assert!(CurrencyValue::validate_from_f64(-922_337_203_685_477.5).is_ok());
         assert!(validate_date_range(2_958_465.5).is_ok());
         assert!(validate_date_range(2_958_466.0).is_err());
         assert!(validate_date_range(-657_434.5).is_ok());

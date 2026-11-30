@@ -475,18 +475,28 @@ fn validate_signature(proc: &CoreProc, core: &calcvba_bundle::coreir::CoreProgra
     }
     Ok(())
 }
+/// A suffixed integer literal. The minimum of a type is not a literal (`32768%` overflows before
+/// the minus applies), so it is written as `-(max) - 1`.
+fn integer_literal(value: i64, min: i64, suffix: &str) -> String {
+    if value == min {
+        format!("({}{suffix} - 1{suffix})", min + 1)
+    } else {
+        format!("{value}{suffix}")
+    }
+}
+
 fn literal(value: &CoreConst) -> String {
     match value {
         CoreConst::Empty => "Empty".into(),
         CoreConst::Null => "Null".into(),
         CoreConst::Nothing => "Nothing".into(),
         CoreConst::Bool(v) => if *v { "True" } else { "False" }.into(),
-        CoreConst::I16(v) => format!("{v}%"),
-        CoreConst::I32(v) => format!("{v}&"),
-        CoreConst::I64(v) => format!("{v}^"),
+        CoreConst::I16(v) => integer_literal(i64::from(*v), i64::from(i16::MIN), "%"),
+        CoreConst::I32(v) => integer_literal(i64::from(*v), i64::from(i32::MIN), "&"),
+        CoreConst::I64(v) => integer_literal(*v, i64::MIN, "^"),
         CoreConst::F64(v) => format!("{}#", f64::from_bits(*v)),
         CoreConst::F32(v) => format!("{}!", f32::from_bits(*v)),
-        CoreConst::Currency(v) => format!("UdfCurrency({v}^)"),
+        CoreConst::Currency(v) => format!("UdfCurrency({})", integer_literal(*v, i64::MIN, "^")),
         CoreConst::Date(v) => format!("CDate({}#)", f64::from_bits(*v)),
         CoreConst::NullStr => "vbNullString".into(),
         // An omitted optional Variant: written as the Missing it carries.
@@ -609,4 +619,24 @@ fn argument(out: &mut String, i: usize, p: Option<&CoreParam>) -> Result<()> {
         _ => writeln!(out, "a{i}=UdfValue(p{i})")?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod literal_tests {
+    use super::*;
+
+    #[test]
+    fn the_minimum_of_each_integer_type_is_not_written_as_an_overflowing_literal() {
+        assert_eq!(literal(&CoreConst::I16(i16::MIN)), "(-32767% - 1%)");
+        assert_eq!(literal(&CoreConst::I32(i32::MIN)), "(-2147483647& - 1&)");
+        assert_eq!(
+            literal(&CoreConst::I64(i64::MIN)),
+            "(-9223372036854775807^ - 1^)"
+        );
+        assert_eq!(
+            literal(&CoreConst::Currency(i64::MIN)),
+            "UdfCurrency((-9223372036854775807^ - 1^))"
+        );
+        assert_eq!(literal(&CoreConst::I16(-5)), "-5%");
+    }
 }

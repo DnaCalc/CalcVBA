@@ -149,3 +149,17 @@ fn row20_private_member_is_not_visible_from_another_module() {
         );
     }
 }
+
+#[test]
+fn row123_integer_minimum_literal_forms() {
+    // The udf generator wrote -32768% / -2147483648& / -9223372036854775808^ for the minimum of
+    // each type; the form it writes now must bind and keep the type.
+    let ok = "Public r As Variant\nSub Main()\n    Dim a As Variant, b As Variant, c As Variant\n    a = (-32767% - 1%)\n    b = (-2147483647& - 1&)\n    c = (-9223372036854775807^ - 1^)\n    r = TypeName(a) & TypeName(b) & TypeName(c) & CStr(a) & CStr(b)\nEnd Sub\n";
+    expect(ok, "IntegerLongLongLong-32768-2147483648");
+    let overflowing = "Public r As Variant\nSub Main()\n    Dim a As Integer\n    a = -32768%\n    r = CStr(a)\nEnd Sub\n";
+    let outcome = run(Executor::Vm3, overflowing);
+    assert!(
+        outcome.unsupported.is_some() || outcome.result.is_err(),
+        "the literal -32768% should not bind in this compiler (the generator avoids it)"
+    );
+}

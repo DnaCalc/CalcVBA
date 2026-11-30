@@ -35,3 +35,27 @@ fn select_case_second_is_clause_is_kept() {
         "hit",
     );
 }
+
+#[test]
+fn else_colon_keeps_multiline_body() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    Else:\n        x = 2\n    End If\n    r = CStr(x)\nEnd Sub\n",
+        "2",
+    );
+}
+
+#[test]
+fn elseif_then_colon_keeps_multiline_body() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    ElseIf True Then:\n        x = 3\n    End If\n    r = CStr(x)\nEnd Sub\n",
+        "3",
+    );
+}
+
+#[test]
+fn else_colon_statement_then_more_lines() {
+    check(
+        "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    Else: x = 2\n        x = x + 5\n    End If\n    r = CStr(x)\nEnd Sub\n",
+        "7",
+    );
+}

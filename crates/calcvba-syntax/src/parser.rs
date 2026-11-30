@@ -2047,10 +2047,9 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
             self.eat_whitespace();
-            if self.at(SyntaxKind::Colon) {
-                self.parse_inline_statement_block(&[]);
-                self.eat_to_eol();
-            } else {
+            // `Else:` / `ElseIf c Then:` keep any statements on the same line in the
+            // clause body, which continues on the following lines.
+            if !self.at(SyntaxKind::Colon) {
                 self.eat_to_eol();
             }
 
@@ -2064,10 +2063,9 @@ impl<'a> Parser<'a> {
             self.eat_trivia();
             self.bump(); // Else
             self.eat_whitespace();
-            if self.at(SyntaxKind::Colon) {
-                self.parse_inline_statement_block(&[]);
-                self.eat_to_eol();
-            } else {
+            // `Else:` / `ElseIf c Then:` keep any statements on the same line in the
+            // clause body, which continues on the following lines.
+            if !self.at(SyntaxKind::Colon) {
                 self.eat_to_eol();
             }
 

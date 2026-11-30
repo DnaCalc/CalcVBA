@@ -73,6 +73,7 @@ pub(super) fn manifests(
     let sources: Vec<_> = order
         .iter()
         .map(|node| sym::ReferencedProjectManifest {
+            conditional_constants: Default::default(),
             project_name: node.project.name.clone(),
             conditional_compilation_target: None,
             project_kind: sym::ProjectKind::Library,

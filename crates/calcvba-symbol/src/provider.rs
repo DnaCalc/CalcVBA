@@ -1727,7 +1727,10 @@ pub fn build_resolution_environment_with_project_surfaces(
         let referenced_target = referenced
             .conditional_compilation_target
             .unwrap_or(active_target);
-        let referenced_cc = cond_comp::predefined_cc_constants_for_target(referenced_target);
+        let referenced_cc = cond_comp::base_cc_constants_for_target(
+            &referenced.conditional_constants,
+            referenced_target,
+        );
         let mut scans: Vec<ModuleScan> = Vec::new();
         for module in &referenced.modules {
             let source = cond_comp::preprocess(&module.source, &referenced_cc)

@@ -318,6 +318,7 @@ fn referenced_project_resolves_through_its_export_surface() {
         source: "Public Function GetValue() As Long\nGetValue = 1\nEnd Function\n".into(),
     };
     let lib = ReferencedProjectManifest {
+        conditional_constants: Default::default(),
         project_name: "Lib".into(),
         conditional_compilation_target: None,
         project_kind: ProjectKind::Library,
@@ -584,6 +585,7 @@ fn referenced_project_enum_member_consts_fold_through_export_surface() {
          Public Enum Color\n  Red = 1\n  Green\nEnd Enum\n",
     );
     let lib = ReferencedProjectManifest {
+        conditional_constants: Default::default(),
         project_name: "Lib".into(),
         conditional_compilation_target: None,
         project_kind: ProjectKind::Library,
@@ -641,6 +643,7 @@ fn referenced_option_private_enum_member_consts_do_not_leak() {
     use crate::manifest::{ProjectReference, ReferencedProjectManifest};
 
     let lib = ReferencedProjectManifest {
+        conditional_constants: Default::default(),
         project_name: "Lib".into(),
         conditional_compilation_target: None,
         project_kind: ProjectKind::Library,
@@ -2821,6 +2824,7 @@ fn optional_defaults_fold_referenced_project_consts() {
     use crate::manifest::{ProjectReference, ReferencedProjectManifest};
 
     let lib = ReferencedProjectManifest {
+        conditional_constants: Default::default(),
         project_name: "Lib".into(),
         conditional_compilation_target: None,
         project_kind: ProjectKind::Library,
@@ -3984,6 +3988,7 @@ fn enum_initializers_fold_referenced_project_constants() {
     use crate::manifest::{ProjectReference, ReferencedProjectManifest};
 
     let lib = ReferencedProjectManifest {
+        conditional_constants: Default::default(),
         project_name: "Lib".into(),
         conditional_compilation_target: None,
         project_kind: ProjectKind::Library,

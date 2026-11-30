@@ -119,6 +119,7 @@ fn referenced_project_uses_runtime_target_predefines_without_active_project_cons
             referenced_project_name: "LibProj".to_string(),
         }],
         reference_projects: vec![sym::ReferencedProjectManifest {
+            conditional_constants: Default::default(),
             project_name: "LibProj".to_string(),
             conditional_compilation_target: None,
             project_kind: sym::ProjectKind::Library,
@@ -140,4 +141,60 @@ fn referenced_project_uses_runtime_target_predefines_without_active_project_cons
         .execute_project_closure_with_variant_snapshot(&[lib_manifest, manifest])
         .unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(snapshot[0].as_i32(), Some(11));
+}
+
+#[test]
+fn referenced_project_applies_its_own_define_constants() {
+    use calcvba_symbol::manifest as sym;
+
+    let lib_source = "#If Feature Then\n\
+         Public Function LibPick() As Long\n\
+             LibPick = 33\n\
+         End Function\n\
+         #End If\n";
+    let constants = || std::collections::BTreeMap::from([("Feature".to_string(), 1)]);
+    let lib_module = || sym::ModuleUnit {
+        module_name: "LibMod".to_string(),
+        module_kind: sym::ModuleKind::Procedural,
+        attributes: sym::ModuleAttributes::named("LibMod"),
+        source: lib_source.to_string(),
+    };
+    let lib_manifest = sym::SymbolProjectManifest {
+        project_name: "LibProj".to_string(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![lib_module()],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: constants(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Main".to_string(),
+        project_kind: sym::ProjectKind::Source,
+        modules: vec![sym::ModuleUnit {
+            module_name: "Main".to_string(),
+            module_kind: sym::ModuleKind::Procedural,
+            attributes: sym::ModuleAttributes::named("Main"),
+            source: "Public r As Long\nSub Main()\nr = LibPick()\nEnd Sub\n".to_string(),
+        }],
+        references: vec![sym::ProjectReference::Project {
+            referenced_project_name: "LibProj".to_string(),
+        }],
+        reference_projects: vec![sym::ReferencedProjectManifest {
+            project_name: "LibProj".to_string(),
+            project_kind: sym::ProjectKind::Library,
+            modules: vec![lib_module()],
+            conditional_constants: constants(),
+            conditional_compilation_target: None,
+        }],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let engine = Engine::new(HostConfig::vm3());
+    let snapshot = engine
+        .execute_project_closure_with_variant_snapshot(&[lib_manifest, manifest])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(snapshot[0].as_i32(), Some(33));
 }

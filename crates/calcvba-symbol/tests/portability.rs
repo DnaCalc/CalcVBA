@@ -141,6 +141,7 @@ fn shadowing_across_modules_enums_projects_and_qualifiers_suppresses_false_libra
             referenced_project_name: "HelperLib".into(),
         }],
         reference_projects: vec![ReferencedProjectManifest {
+            conditional_constants: Default::default(),
             project_name: helper_project.project_name.clone(),
             project_kind: helper_project.project_kind,
             modules: helper_project.modules.clone(),

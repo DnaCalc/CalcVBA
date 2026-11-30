@@ -119,6 +119,8 @@ pub struct ReferencedProjectManifest {
     pub project_name: String,
     pub project_kind: ProjectKind,
     pub modules: Vec<ModuleUnit>,
+    /// The referenced project's own `DefineConstants`; a referrer's constants never apply to it.
+    pub conditional_constants: BTreeMap<String, i32>,
     /// The reference inherits the active target when the caller supplies no target.
     pub conditional_compilation_target: Option<crate::cond_comp::ConditionalCompilationTarget>,
 }

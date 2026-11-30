@@ -160,6 +160,7 @@ fn source_closure(executor: Executor) {
         vec![module("Main", ModuleKind::Procedural, MAIN)],
         lib_reference(),
         vec![ReferencedProjectManifest {
+            conditional_constants: Default::default(),
             project_name: "Lib".to_string(),
             conditional_compilation_target: None,
             project_kind: ProjectKind::Source,

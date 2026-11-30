@@ -44,13 +44,11 @@ fn run(config: HostConfig, main: &str) -> i32 {
 // Excel's behaviour is open (RUN-ON-WINDOWS row 62), so only vm3 is asserted until it is known.
 #[test]
 fn vm3_does_not_instantiate_an_as_new_variable_passed_byref_to_an_unused_parameter() {
-    for (name, config) in [("vm3", HostConfig::vm3())] {
-        assert_eq!(
-            run(config, "Dim c As New Counter\nNoOp c"),
-            0,
-            "{name}: NoOp"
-        );
-    }
+    assert_eq!(
+        run(HostConfig::vm3(), "Dim c As New Counter\nNoOp c"),
+        0,
+        "vm3: NoOp"
+    );
 }
 
 #[test]

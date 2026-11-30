@@ -14,12 +14,13 @@ unsafe fn element_pointer(
     indices: *const i32,
 ) -> Result<*mut core::ffi::c_void, i32> {
     let mut element = std::ptr::null_mut();
-    // SAFETY: a live one-dimensional descriptor and one index, retained by the active frame.
     #[cfg(windows)]
+    // SAFETY: a live one-dimensional descriptor and one index, retained by the active frame.
     unsafe {
         super::values::status(SafeArrayPtrOfIndex(array, indices, &mut element))?;
     }
     #[cfg(not(windows))]
+    // SAFETY: a live one-dimensional descriptor and one index, retained by the active frame.
     unsafe {
         super::execution::automation_status(calcvba_automation::oleaut::safe_array_ptr_of_index(
             array,
@@ -33,12 +34,13 @@ unsafe fn element_pointer(
 /// The lower bound of dimension 1.
 unsafe fn lower_bound(array: *mut SAFEARRAY) -> Result<i32, i32> {
     let mut lower = 0;
-    // SAFETY: a live descriptor retained by the active frame.
     #[cfg(windows)]
+    // SAFETY: a live descriptor retained by the active frame.
     unsafe {
         super::values::status(SafeArrayGetLBound(array, 1, &mut lower))?;
     }
     #[cfg(not(windows))]
+    // SAFETY: a live descriptor retained by the active frame.
     unsafe {
         super::execution::automation_status(calcvba_automation::oleaut::safe_array_get_lbound(
             array, 1, &mut lower,

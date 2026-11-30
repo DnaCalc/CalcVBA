@@ -63,6 +63,7 @@ pub fn load_project_closure_with_entry(
                 project_name: dep.project_name.clone(),
                 project_kind: sym::ProjectKind::Library,
                 modules: public_modules(&dep.modules),
+                conditional_constants: dep.conditional_constants.clone(),
                 conditional_compilation_target: Some(dep.conditional_compilation_target),
             })
             .collect();

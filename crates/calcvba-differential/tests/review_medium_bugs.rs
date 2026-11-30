@@ -58,7 +58,6 @@ fn row20_same_module_qualified_private_access() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn row26_trailing_decimal_float() {
     expect(
         "Public r As Variant\nSub Main()\n    Dim x As Double\n    x = 1.\n    r = CStr(x + 2.)\nEnd Sub\n",

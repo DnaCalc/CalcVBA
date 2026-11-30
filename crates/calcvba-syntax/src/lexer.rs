@@ -526,17 +526,27 @@ fn is_numeric_type_suffix(b: u8) -> bool {
 
 fn lex_number(source: &str, bytes: &[u8], i: &mut usize) {
     // Integer part
+    let int_start = *i;
     while *i < bytes.len() && bytes[*i].is_ascii_digit() {
         *i += 1;
     }
     // Decimal part
     if *i < bytes.len() && bytes[*i] == b'.' {
-        // Check it's not a member access (e.g., `1.ToString`)
-        if *i + 1 < bytes.len() && bytes[*i + 1].is_ascii_digit() {
+        let next = bytes.get(*i + 1).copied();
+        if next.is_some_and(|b| b.is_ascii_digit()) {
             *i += 1; // consume .
             while *i < bytes.len() && bytes[*i].is_ascii_digit() {
                 *i += 1;
             }
+        } else if *i > int_start
+            && !next.is_some_and(|b| {
+                // A letter after the dot is a member access (`1.ToString`), except an exponent
+                // (`1.E5`, `1.D+2`).
+                b.is_ascii_alphabetic() && !matches!(b, b'e' | b'E' | b'd' | b'D') || b == b'_'
+            })
+        {
+            // A trailing decimal point: `1.` is the Double 1 (`x = 1.`, `2.#`).
+            *i += 1;
         }
     }
     // Exponent part

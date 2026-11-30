@@ -42,3 +42,11 @@ fn ampersand_digits_after_keyword_operand_is_concatenation() {
     assert!(!has_kind("s = True &17", SyntaxKind::OctLiteral));
     assert!(!has_kind("s = Me &17", SyntaxKind::OctLiteral));
 }
+
+#[test]
+fn trailing_decimal_point_is_a_float() {
+    for src in ["x = 1.", "x = 2. + 3", "x = (4.)", "x = 5.#", "x = 1.E2"] {
+        assert!(has_kind(src, SyntaxKind::FloatLiteral), "{src}");
+    }
+    assert!(!has_kind("x = 1", SyntaxKind::FloatLiteral));
+}

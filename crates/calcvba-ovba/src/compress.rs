@@ -48,7 +48,11 @@ pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError
             if end - at != 4096 {
                 return Err(Invalid("raw chunk size"));
             }
-            if output.len() + 4096 > limit {
+            if output
+                .len()
+                .checked_add(4096)
+                .is_none_or(|total| total > limit)
+            {
                 return Err(Limit);
             }
             output.extend_from_slice(&input[at..end]);
@@ -84,7 +88,11 @@ pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError
                     if distance > size || size + length > 4096 {
                         return Err(Invalid("copy distance or expanded chunk size"));
                     }
-                    if output.len() + length > limit {
+                    if output
+                        .len()
+                        .checked_add(length)
+                        .is_none_or(|total| total > limit)
+                    {
                         return Err(Limit);
                     }
                     for _ in 0..length {

@@ -236,3 +236,15 @@ fn row22_get_into_a_fixed_size_byte_array() {
         "{values:?}"
     );
 }
+
+#[test]
+fn row23_missing_required_argument_is_refused_in_a_value_context() {
+    let src = "Public r As Variant\nSub Main()\n    Dim c As New Collection\n    Dim x As Variant\n    x = c.Add\n    r = \"compiled\"\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, src);
+        assert!(
+            outcome.unsupported.is_some() || outcome.result.is_err(),
+            "{executor:?} compiled x = c.Add (Item is required)"
+        );
+    }
+}

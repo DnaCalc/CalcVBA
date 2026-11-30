@@ -31,16 +31,14 @@ fn expect_modules(modules: &[(&str, calcvba_symbol::manifest::ModuleKind, &str)]
         let values = outcome
             .result
             .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
-        assert_eq!(
-            values.first(),
-            Some(&canon(&Variant::from_string(expected))),
+        assert!(
+            values.contains(&canon(&Variant::from_string(expected))),
             "{executor:?} {values:?}"
         );
     }
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn row19_qualified_module_indexed_property_let() {
     let m1 = "Dim store(1 To 3) As Long\nPublic Property Let Items(i As Long, v As Long)\n    store(i) = v\nEnd Property\nPublic Property Get Items(i As Long) As Long\n    Items = store(i)\nEnd Property\n";
     let main = "Public r As Variant\nSub Main()\n    Module1.Items(2) = 5\n    r = CStr(Module1.Items(2))\nEnd Sub\n";

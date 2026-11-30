@@ -1910,6 +1910,18 @@ impl<'a> ProcLower<'a> {
         ) {
             return Ok(None); // not a property (e.g. an array → place store)
         }
+        self.bind_project_property_put(name, &binding, target, kind, rhs)
+    }
+
+    /// The accessor call for `Prop(index…) = rhs` once `binding` is known to be a project property.
+    fn bind_project_property_put(
+        &mut self,
+        name: &str,
+        binding: &Binding,
+        target: SyntaxNode<'_>,
+        kind: ProjectMemberKind,
+        rhs: &CoreValue,
+    ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let Some(sym) = binding.symbol else {
             return Ok(None);
         };
@@ -1965,6 +1977,19 @@ impl<'a> ProcLower<'a> {
         // `Module.Arr(i) = v` assigns the element place.
         if self.is_qualified_module_variable(base) {
             return Ok(None);
+        }
+        // `Module1.Items(i) = v`: an indexed Property Let/Set of a standard module.
+        if let Some(binding) = self.qualified_namespace_member_binding(base, member)
+            && matches!(
+                binding.route,
+                DispatchRoute::ProjectMember {
+                    kind: ProjectMemberKind::PropertyGet
+                        | ProjectMemberKind::PropertyLet
+                        | ProjectMemberKind::PropertySet
+                }
+            )
+        {
+            return self.bind_project_property_put(member, &binding, target, kind, rhs);
         }
         let recv = self.member_receiver_bound(base)?;
         let recv = self.document_member_receiver(recv, member, Some(kind));

@@ -4430,7 +4430,10 @@ impl<'h> Vm3<'h> {
         // Proc epilogue: release the callee frame (and its held objects) and then
         // run any parked `Class_Terminate`s — vm2's epilogue drain timing.
         self.recycle_frame(callee);
-        if !self.param_array_aliases.is_empty() || !self.as_new_slots.is_empty() {
+        if !self.param_array_aliases.is_empty()
+            || !self.as_new_slots.is_empty()
+            || !self.for_each.is_empty()
+        {
             self.prune_param_array_aliases_from_depth(self.frames.len());
         }
         if self.exec.object_owner.has_pending() {
@@ -6161,6 +6164,11 @@ impl<'h> Vm3<'h> {
         }
         if !self.as_new_slots.is_empty() {
             self.as_new_slots
+                .retain(|loc, _| loc.frame_index().is_none_or(|frame| frame < depth));
+        }
+        // A For Each left by Exit/GoTo/an error never reaches ForEachEnd.
+        if !self.for_each.is_empty() {
+            self.for_each
                 .retain(|loc, _| loc.frame_index().is_none_or(|frame| frame < depth));
         }
     }

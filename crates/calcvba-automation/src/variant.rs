@@ -1068,7 +1068,7 @@ impl Variant {
                 // SAFETY: guaranteed by this unsafe fn's caller.
                 let object = unsafe { ObjectRef::from_raw_iunknown_addref(ptr) };
                 Ok(match object {
-                    Some(value) => Self::from_object_ref(value),
+                    Some(value) => Self::from_object_ref_with_vt(value, core.raw_vt()),
                     None => Self::from_core(VariantCore::from_bytes(VarType::Object, [0; 8])),
                 })
             }
@@ -1501,6 +1501,17 @@ impl Variant {
         Self::from_core(VariantCore::from_pointer(VarType::Object as u16, raw))
     }
 
+    /// An object cell keeping `vt` (`VT_DISPATCH` 9, or `VT_UNKNOWN` 13 for an interface that was
+    /// never queried for `IDispatch`).
+    pub(crate) fn from_object_ref_with_vt(value: ObjectRef, vt: u16) -> Self {
+        let vt = if vt == 0x000D {
+            0x000D
+        } else {
+            VarType::Object as u16
+        };
+        Self::from_core(VariantCore::from_pointer(vt, value.into_raw_iunknown()))
+    }
+
     pub fn nothing() -> Self {
         Self::from_core(VariantCore::from_bytes(VarType::Object, [0; 8]))
     }
@@ -1595,7 +1606,7 @@ impl Variant {
                 0x09 | 0x0D => {
                     let raw = ptr.cast::<*mut RawRuntimeIUnknown>().read_unaligned();
                     match ObjectRef::from_raw_iunknown_addref(raw) {
-                        Some(object) => Self::from_object_ref(object),
+                        Some(object) => Self::from_object_ref_with_vt(object, vt),
                         None => Self::nothing(),
                     }
                 }
@@ -2403,7 +2414,7 @@ impl Variant {
             VarType::Object => {
                 crate::vba_record::owning_boundary("variant-object-clone")?;
                 Ok(match self.as_object_ref() {
-                    Some(object) => Self::from_object_ref(object),
+                    Some(object) => Self::from_object_ref_with_vt(object, self.core.raw_vt()),
                     None => Self::from_core(self.core),
                 })
             }

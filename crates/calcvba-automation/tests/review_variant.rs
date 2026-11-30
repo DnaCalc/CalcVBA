@@ -63,3 +63,81 @@ fn record_field_refuses_an_array_of_a_different_udt() {
         "an array of UDT B was stored in an array-of-A field"
     );
 }
+
+#[test]
+fn a_null_vt_unknown_cell_keeps_its_vt_through_clone() {
+    // SAFETY: a null interface pointer owns nothing.
+    let cell = unsafe { Variant::adopt_automation(wire(13, 0)) }.expect("VT_UNKNOWN adopts");
+    assert_eq!(cell.raw_vt(), 13);
+    assert_eq!(
+        cell.clone().raw_vt(),
+        13,
+        "clone must not turn VT_UNKNOWN into VT_DISPATCH"
+    );
+}
+
+mod fake_unknown {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    #[repr(C)]
+    pub struct Vtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+    #[repr(C)]
+    pub struct Object {
+        vtbl: *const Vtbl,
+        pub refs: AtomicI32,
+    }
+    unsafe extern "system" fn qi(_: *mut c_void, _: *const c_void, out: *mut *mut c_void) -> i32 {
+        // SAFETY: the caller passes a writable out pointer.
+        unsafe { *out = std::ptr::null_mut() };
+        0x8000_4002u32 as i32
+    }
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is an `Object`.
+        (unsafe { &*this.cast::<Object>() }
+            .refs
+            .fetch_add(1, Ordering::SeqCst)
+            + 1) as u32
+    }
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is an `Object`.
+        (unsafe { &*this.cast::<Object>() }
+            .refs
+            .fetch_sub(1, Ordering::SeqCst)
+            - 1) as u32
+    }
+    static VTBL: Vtbl = Vtbl {
+        query_interface: qi,
+        add_ref,
+        release,
+    };
+    pub fn new() -> Box<Object> {
+        Box::new(Object {
+            vtbl: &VTBL,
+            refs: AtomicI32::new(1),
+        })
+    }
+}
+
+#[test]
+fn a_live_vt_unknown_cell_keeps_its_vt_through_clone() {
+    let object = fake_unknown::new();
+    let pointer = &*object as *const fake_unknown::Object as u64;
+    // SAFETY: the cell owns the one reference the fake object starts with.
+    let cell = unsafe { Variant::adopt_automation(wire(13, pointer)) }.expect("VT_UNKNOWN adopts");
+    assert_eq!(cell.raw_vt(), 13);
+    let copy = cell.clone();
+    assert_eq!(
+        copy.raw_vt(),
+        13,
+        "clone must not turn VT_UNKNOWN into VT_DISPATCH"
+    );
+    drop(copy);
+    drop(cell);
+    assert_eq!(object.refs.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

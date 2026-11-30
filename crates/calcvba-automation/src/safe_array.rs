@@ -1190,7 +1190,14 @@ unsafe fn decode_element_variant(
             match unsafe {
                 ObjectRef::from_raw_iunknown_addref(*ptr.cast::<*mut RawRuntimeIUnknown>())
             } {
-                Some(object) => Variant::from_object_ref(object),
+                Some(object) => Variant::from_object_ref_with_vt(
+                    object,
+                    if kind == SafeArrayElementKind::Unknown {
+                        0x000D
+                    } else {
+                        9
+                    },
+                ),
                 None => Variant::nothing(),
             }
         }

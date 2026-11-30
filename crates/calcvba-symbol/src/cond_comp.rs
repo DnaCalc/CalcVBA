@@ -180,6 +180,7 @@ struct Frame {
     parent_active: bool,
     taken: bool,
     branch_active: bool,
+    seen_else: bool,
 }
 
 /// Whether the current point emits code (all enclosing branches active).
@@ -217,6 +218,9 @@ fn process_logical(
     if directive_at(&lower, "#elseif") {
         let condition = directive_condition(&text["#elseif".len()..]);
         match stack.last_mut() {
+            Some(frame) if frame.seen_else => {
+                return Err("conditional compilation: `#ElseIf` after `#Else`".to_string());
+            }
             Some(frame) => {
                 let active =
                     frame.parent_active && !frame.taken && truthy(&evaluate(condition, cc))?;
@@ -229,15 +233,19 @@ fn process_logical(
     }
     if directive_at(&lower, "#else") {
         match stack.last_mut() {
+            Some(frame) if frame.seen_else => {
+                return Err("conditional compilation: duplicate `#Else`".to_string());
+            }
             Some(frame) => {
                 frame.branch_active = frame.parent_active && !frame.taken;
                 frame.taken = true;
+                frame.seen_else = true;
             }
             None => return Err("conditional compilation: `#Else` without `#If`".to_string()),
         }
         return Ok(true);
     }
-    if (directive_at(&lower, "#end") && lower["#end".len()..].trim_start().starts_with("if"))
+    if (directive_at(&lower, "#end") && is_end_if_tail(lower["#end".len()..].trim_start()))
         || directive_at(&lower, "#endif")
     {
         if stack.pop().is_none() {
@@ -253,6 +261,7 @@ fn process_logical(
             parent_active,
             taken: active,
             branch_active: active,
+            seen_else: false,
         });
         return Ok(true);
     }
@@ -262,6 +271,13 @@ fn process_logical(
 /// True if `lower` (already lowercased + left-trimmed) starts the directive `kw`
 /// followed by a boundary (whitespace, `(`, `=`, or end) — so `#ifx`/`#consts`
 /// don't match.
+/// The text after `#End` is exactly `If`, optionally followed by whitespace or a comment.
+fn is_end_if_tail(rest: &str) -> bool {
+    rest.strip_prefix("if").is_some_and(|tail| {
+        tail.is_empty() || tail.starts_with(|c: char| c.is_whitespace() || c == '\'')
+    })
+}
+
 fn directive_at(lower: &str, kw: &str) -> bool {
     lower.strip_prefix(kw).is_some_and(|rest| {
         rest.is_empty()
@@ -450,6 +466,19 @@ mod tests {
             out.len(),
             "#If Win64 Then\r\nDim p As LongLong\r\n#Else\r\nDim p As Long\r\n#End If\r\n".len()
         );
+    }
+
+    #[test]
+    fn else_branches_after_else_and_end_ifx_are_errors() {
+        // Review row 29.
+        for src in [
+            "#If True Then\n#Else\n#ElseIf True Then\n#End If\n",
+            "#If True Then\n#Else\n#Else\n#End If\n",
+            "#If True Then\n#End Ifx\n",
+        ] {
+            assert!(preprocess(src, &cc()).is_err(), "{src:?}");
+        }
+        assert!(preprocess("#If True Then\n#End If ' done\n", &cc()).is_ok());
     }
 
     #[test]

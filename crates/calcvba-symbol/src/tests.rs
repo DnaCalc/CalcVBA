@@ -2514,6 +2514,18 @@ fn property_accessor_index_passing_modes_must_agree() {
 }
 
 #[test]
+fn commented_user_mem_id_attribute_is_not_a_default_member() {
+    // Review row 29: a comment mentioning the attribute must not mark the member.
+    let src = "Property Get Value() As Long\r\n    \' Attribute Value.VB_UserMemId = 0\r\n    Value = 1\r\nEnd Property\r\n";
+    let m = manifest("Proj", vec![module("Widget", src)]);
+    let env = build_resolution_environment(&m, &NullTypeLibs).expect("env");
+    assert!(
+        env.resolve_default_member(&VarTypeRef::Object("Widget".to_string()))
+            .is_none()
+    );
+}
+
+#[test]
 fn exported_member_attribute_marks_project_default_member() {
     let src = "Property Get Value(ByVal i As Long) As Long\r\n    Value = i\r\nEnd Property\r\n\
                Attribute Value.VB_UserMemId = 0\r\n";

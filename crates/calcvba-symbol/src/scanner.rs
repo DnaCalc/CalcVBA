@@ -1814,7 +1814,10 @@ fn line_has_user_mem_id(line: &str, id: i32) -> bool {
     let Some((_, value)) = line.split_once('=') else {
         return false;
     };
-    line.to_ascii_lowercase().contains("vb_usermemid") && parse_user_mem_id_value(value) == Some(id)
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.starts_with("attribute ")
+        && lower.contains("vb_usermemid")
+        && parse_user_mem_id_value(value) == Some(id)
 }
 
 fn parse_user_mem_id_value(value: &str) -> Option<i32> {

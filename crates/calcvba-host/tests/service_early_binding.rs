@@ -956,3 +956,53 @@ End Function
         assert_eq!(byref_val.as_i32(), Some(60), "{backend:?} byref");
     }
 }
+
+#[test]
+fn typed_interface_slot_accepts_a_document_module() {
+    // Excel allows `Dim ws As Excel.Worksheet: Set ws = Sheet1` (a document module is the
+    // worksheet's own coclass), and the typed host entry must not raise Type mismatch for it.
+    let mut project = api::Project::module(
+        "Api",
+        "Public Function DocName() As String\n    Dim d As AlphaLib.SheetDoc\n    Set d = Doc1\n    DocName = d.Name\nEnd Function\nPublic Function Pick() As Object\n    Set Pick = Doc1\nEnd Function\nPublic Function ViaObject() As String\n    Dim d As AlphaLib.SheetDoc\n    Set d = Pick()\n    ViaObject = d.Name\nEnd Function\nPublic Function ViaParam(ByVal d As AlphaLib.SheetDoc) As String\n    ViaParam = d.Name\nEnd Function\nPublic Function ViaVariant() As String\n    Dim v As Variant\n    Dim d As AlphaLib.SheetDoc\n    Set v = Doc1\n    Set d = v\n    ViaVariant = d.Name\nEnd Function\n",
+    );
+    project.modules.push(api::SourceModule {
+        name: "Doc1".into(),
+        source: "Public Marker As Long\n".into(),
+    });
+    project.references = vec![
+        api::TypeLibraryReference::named("AlphaLib"),
+        api::TypeLibraryReference::named("BetaLib"),
+    ];
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let world = Rc::new(World::default());
+        let root_obj = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root_obj.object_ref()))),
+        });
+        let module = Provider::with_host(host)
+            .with_type_libraries(Rc::new(TwoLibResolver))
+            .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+            .compile(&project)
+            .unwrap();
+        let session = module.into_session(backend).unwrap();
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        for name in ["DocName", "ViaObject", "ViaVariant"] {
+            let proc = session.bind("Api", name, ProcedureKind::Function).unwrap();
+            let mut budget = api::TypedContext {
+                remaining_blocks: 100_000,
+            };
+            let value = session
+                .call_values(&proc, &[], &mut budget)
+                .unwrap_or_else(|e| panic!("{backend:?} {name}: {e:?}"));
+            let api::Value::String(text) = value else {
+                panic!("{backend:?} {name}: expected String, got {value:?}");
+            };
+            assert_eq!(text.as_str(), "Main", "{backend:?} {name}");
+        }
+    }
+}

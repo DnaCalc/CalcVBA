@@ -1035,6 +1035,12 @@ pub unsafe fn write_owned(
     let value = if let Some(&iid) = layout.slot_iids.get(&index) {
         match value {
             Value::Object(Some(object)) => Value::Object(Some(object.resolve_interface(iid)?)),
+            // A document module is its host object's own coclass: `Set ws = Sheet1`.
+            Value::RuntimeObject(reference) => Value::Object(Some(
+                super::member::host_view(&reference)
+                    .ok_or(13)?
+                    .resolve_interface(iid)?,
+            )),
             Value::Object(None) => Value::Object(None),
             _ => return Err(13),
         }

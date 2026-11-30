@@ -3587,6 +3587,33 @@ fn run_multi_main_local0(modules: &[(&str, ModuleKind, &str)]) -> Option<f64> {
 }
 
 #[test]
+fn builtin_dictionary_object_keys_survive_remove_and_key_rename() {
+    // Review row 25: Remove shifts object keys and `Key(old) = new` stores an object
+    // key with Set, not Let.
+    let main = "Sub Main()\n\
+        Dim r As Long\n\
+        Dim d As Object\n\
+        Set d = CreateObject(\"Scripting.Dictionary\")\n\
+        Dim a As Object, b As Object, c As Object\n\
+        Set a = New Plain\n\
+        Set b = New Plain\n\
+        Set c = New Plain\n\
+        d.Add a, 1\n\
+        d.Add b, 2\n\
+        d.Remove a\n\
+        d.Key(b) = c\n\
+        r = d.Count * 10 + IIf(d.Exists(c), 1, 0)\n\
+        End Sub\n";
+    assert_eq!(
+        run_multi_main_local0(&[
+            ("Main", ModuleKind::Procedural, main),
+            ("Plain", ModuleKind::Class, "Public N As Long\n"),
+        ]),
+        Some(11.0)
+    );
+}
+
+#[test]
 fn module_private_fixed_array_global_in_non_entry_module_is_allocated() {
     let main = "Sub Main()\n    Dim r As Long\n    AddTopic 7\n    r = TopicTotal()\nEnd Sub\n";
     let helper = "Private gTopicIds(1 To 2) As Long\nPrivate gTopicCount As Long\n\n\

@@ -116,7 +116,11 @@ Public Property Let Key(ByVal OldKey As Variant, ByVal NewKey As Variant)
     ElseIf VBA.VarType(NewKey) <> VBA.vbString Then
         pHasOtherKeys = True
     End If
-    pKeys(i) = NewKey
+    If VBA.IsObject(NewKey) Then
+        Set pKeys(i) = NewKey
+    Else
+        pKeys(i) = NewKey
+    End If
 End Property
 
 Public Sub Add(ByVal Key As Variant, ByVal Item As Variant)
@@ -176,7 +180,11 @@ Public Sub Remove(ByVal Key As Variant)
     pBucketMask = 0
     last = pCount - 1
     Do While i < last
-        pKeys(i) = pKeys(i + 1)
+        If IsObject(pKeys(i + 1)) Then
+            Set pKeys(i) = pKeys(i + 1)
+        Else
+            pKeys(i) = pKeys(i + 1)
+        End If
         If IsObject(pItems(i + 1)) Then
             Set pItems(i) = pItems(i + 1)
         Else
@@ -474,7 +482,9 @@ pub fn with_builtin_scripting(
     }
     // The Scripting library is then needed only if something else of it is still used.
     let still_used = out.modules.iter().any(|m| {
-        m.module_name != CLASS_NAME && m.source.to_ascii_lowercase().contains("scripting.")
+        m.module_name != CLASS_NAME
+            && (m.source.to_ascii_lowercase().contains("scripting.")
+                || uses_other_scripting_type(&m.source))
     });
     if !still_used {
         out.references.retain(|reference| {
@@ -482,6 +492,37 @@ pub fn with_builtin_scripting(
         });
     }
     Cow::Owned(out)
+}
+
+/// Whether the source names a Scripting library type other than Dictionary unqualified.
+fn uses_other_scripting_type(source: &str) -> bool {
+    const TYPES: [&str; 8] = [
+        "filesystemobject",
+        "textstream",
+        "folder",
+        "folders",
+        "file",
+        "files",
+        "drive",
+        "drives",
+    ];
+    let mut previous = String::new();
+    for (kind, text) in calcvba_syntax::lexer::tokenize(source) {
+        if kind != calcvba_syntax::SyntaxKind::Ident {
+            if !text.trim().is_empty() && kind != calcvba_syntax::SyntaxKind::Whitespace {
+                previous.clear();
+            }
+            continue;
+        }
+        let word = text.to_ascii_lowercase();
+        if word == "filesystemobject"
+            || (TYPES.contains(&word.as_str()) && matches!(previous.as_str(), "as" | "new"))
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
 }
 
 fn is_ident(c: char) -> bool {
@@ -548,7 +589,12 @@ fn rewrite_line(line: &str, bare: bool, creation_shadowed: bool) -> String {
         let boundary = i == 0 || !is_ident(chars[i - 1]);
         if boundary && is_ident(c) {
             let after_dot = out.trim_end_matches([' ', '\t']).ends_with('.');
-            let after_vba = out.to_ascii_lowercase().ends_with("vba.");
+            let lowered_out = out.to_ascii_lowercase();
+            let after_vba = lowered_out.ends_with("vba.")
+                && !lowered_out[..lowered_out.len() - 4]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_ident);
             if !after_dot || after_vba {
                 if starts_with_ci(&chars, i, "Rem")
                     && chars.get(i + 3).is_none_or(|n| !is_ident(*n))
@@ -687,6 +733,50 @@ mod tests {
         assert_eq!(
             out,
             "Dim d As DnaScriptingDictionary\nSet d = DnaScripting.NewDictionary()\nx = \"Scripting.Dictionary\" ' CreateObject(\"Scripting.Dictionary\")\nSet e = DnaScripting.NewDictionary()\n"
+        );
+    }
+
+    #[test]
+    fn create_object_after_a_name_ending_in_vba_is_not_the_vba_library_call() {
+        // Review row 25: `MyVBA.CreateObject` is another object's member.
+        let src = "Set e = MyVBA.CreateObject(\"Scripting.Dictionary\")\n";
+        assert_eq!(rewrite_source(src, false, false), src);
+    }
+
+    #[test]
+    fn scripting_reference_stays_when_other_scripting_types_are_used() {
+        // Review row 25: an unqualified FileSystemObject still needs the library.
+        let module = |source: &str| ModuleUnit {
+            module_name: "Main".into(),
+            module_kind: ModuleKind::Procedural,
+            attributes: ModuleAttributes::named("Main"),
+            source: source.into(),
+        };
+        let mut manifest = SymbolProjectManifest {
+            project_name: "P".into(),
+            project_kind: crate::manifest::ProjectKind::Source,
+            modules: Vec::new(),
+            references: Vec::new(),
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        manifest.references.push(ProjectReference::TypeLibrary {
+            name: "Scripting".into(),
+            guid: Some(SCRIPTING_LIBID.into()),
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: None,
+            import_lib: None,
+        });
+        manifest.modules.push(module(
+            "Sub M()\nDim d As New Scripting.Dictionary\nDim f As New FileSystemObject\nEnd Sub\n",
+        ));
+        let out = with_builtin_scripting(&manifest, crate::DictionarySource::Engine);
+        assert!(
+            !out.references.is_empty(),
+            "Scripting reference was dropped"
         );
     }
 

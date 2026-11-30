@@ -987,7 +987,11 @@ fn parse_col(letters: &str) -> Result<i32, String> {
         if !up.is_ascii_uppercase() {
             return Err(format!("invalid column `{letters}`"));
         }
-        col = col * 26 + i32::from(up - b'A' + 1);
+        col = col
+            .checked_mul(26)
+            .and_then(|col| col.checked_add(i32::from(up - b'A' + 1)))
+            .filter(|col| *col <= MAX_COLS)
+            .ok_or_else(|| format!("column out of range: `{letters}`"))?;
     }
     if !(1..=MAX_COLS).contains(&col) {
         return Err(format!("column out of range: `{letters}`"));
@@ -1769,7 +1773,8 @@ impl ExcelRangeObject {
         let rows = first.rows() as u32;
         let cols = first.cols() as u32;
         // SafeArray stores the first dimension (row) fastest (column-major).
-        let mut values = Vec::with_capacity((rows * cols) as usize);
+        let mut values =
+            Vec::with_capacity((rows as usize).saturating_mul(cols as usize).min(1 << 20));
         for c in first.c1..=first.c2 {
             for r in first.r1..=first.r2 {
                 let v = sheet
@@ -1882,7 +1887,8 @@ impl ExcelRangeObject {
         }
         let rows = first.rows() as u32;
         let cols = first.cols() as u32;
-        let mut values = Vec::with_capacity((rows * cols) as usize);
+        let mut values =
+            Vec::with_capacity((rows as usize).saturating_mul(cols as usize).min(1 << 20));
         for c in first.c1..=first.c2 {
             for r in first.r1..=first.r2 {
                 let s = sheet
@@ -2619,5 +2625,19 @@ impl PortableDispatch for ExcelWorksheetFunctionObject {
             .into_iter()
             .map(|m| m.name)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_col;
+
+    #[test]
+    fn long_column_names_are_out_of_range_not_an_overflow() {
+        // Review row 128: seven letters overflowed i32 in debug builds.
+        assert_eq!(parse_col("XFD"), Ok(16_384));
+        assert!(parse_col("XFE").is_err());
+        assert!(parse_col("AAAAAAA").is_err());
+        assert!(parse_col("ZZZZZZZZZZZZ").is_err());
     }
 }

@@ -9,6 +9,8 @@ pub const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const FAT_SECTOR: u32 = 0xFFFF_FFFD;
 const DIFAT_SECTOR: u32 = 0xFFFF_FFFC;
 const MAX_REGULAR: u32 = 0xFFFF_FFFA;
+/// Most storage levels below the root the reader follows (Office files nest a few).
+const MAX_DEPTH: usize = 64;
 
 /// Why a compound file cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,8 +199,8 @@ impl<'a> Compound<'a> {
         }];
         let mut seen = vec![false; count];
         seen[0] = true;
-        let mut stack: Vec<(u32, String)> = vec![(raw[0].child, String::new())];
-        while let Some((id, parent)) = stack.pop() {
+        let mut stack: Vec<(u32, String, usize)> = vec![(raw[0].child, String::new(), 0)];
+        while let Some((id, parent, depth)) = stack.pop() {
             if id as usize >= count {
                 continue;
             }
@@ -213,15 +215,19 @@ impl<'a> Compound<'a> {
             } else {
                 format!("{parent}/{}", r.name)
             };
-            stack.push((r.left, parent.clone()));
-            stack.push((r.right, parent));
+            stack.push((r.left, parent.clone(), depth));
+            stack.push((r.right, parent, depth));
             let kind = match r.kind {
                 1 => EntryKind::Storage,
                 2 => EntryKind::Stream,
                 _ => continue,
             };
             if kind == EntryKind::Storage {
-                stack.push((r.child, path.clone()));
+                // Paths and the recursion that rebuilds a storage grow with the depth.
+                if depth >= MAX_DEPTH {
+                    return bad("storages nest deeper than the reader follows");
+                }
+                stack.push((r.child, path.clone(), depth + 1));
             }
             entries.push(Entry {
                 path,

@@ -212,3 +212,27 @@ fn row39_cdec_accepts_the_numeric_strings_cdbl_accepts() {
         .collect();
     assert!(mismatched.is_empty(), "CDbl and CDec disagree: {text}");
 }
+
+#[test]
+fn row22_get_into_a_fixed_size_byte_array() {
+    let dir = std::env::temp_dir().join(format!("calcvba-get-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("f.bin");
+    std::fs::write(&file, [1u8, 2, 3, 4]).unwrap();
+    let src = format!(
+        "Public r As Variant\nSub Main()\n    Dim fixedBuf(1 To 4) As Byte\n    Dim dynBuf() As Byte\n    ReDim dynBuf(1 To 4)\n    Open \"{0}\" For Binary As #1\n    Get #1, , fixedBuf\n    Seek #1, 1\n    Get #1, , dynBuf\n    Close #1\n    r = CStr(fixedBuf(1)) & CStr(fixedBuf(4)) & \"/\" & CStr(dynBuf(1)) & CStr(dynBuf(4))\nEnd Sub\n",
+        file.display()
+    );
+    let outcome = calcvba_differential::run_with_engine_setup(Executor::Vm3, &src, &|engine| {
+        engine.set_hal_profile(calcvba_hal::HalProfileId::Linux);
+        engine.set_host_policy(calcvba_hal::model::HostPolicy::native());
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(outcome.unsupported.is_none(), "{:?}", outcome.unsupported);
+    let values = outcome.result.unwrap_or_else(|e| panic!("run failed: {e}"));
+    assert_eq!(
+        values.first(),
+        Some(&canon(&Variant::from_string("14/14"))),
+        "{values:?}"
+    );
+}

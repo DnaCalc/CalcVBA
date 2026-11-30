@@ -2162,7 +2162,8 @@ impl<'a> ProcLower<'a> {
         // array target reads as many elements as it holds: its type code is
         // `VT_ARRAY | element` and the array itself rides in the length slot.
         let array_element = match &target_ty {
-            calcvba_symbol::signature::VarTypeRef::Array(element) => {
+            calcvba_symbol::signature::VarTypeRef::Array(element)
+            | calcvba_symbol::signature::VarTypeRef::FixedArray { element, .. } => {
                 Some(record_type_code(self.g.type_ctx, element))
             }
             _ => None,
@@ -2194,6 +2195,7 @@ impl<'a> ProcLower<'a> {
                 }
             }
             calcvba_symbol::signature::VarTypeRef::Array(_)
+            | calcvba_symbol::signature::VarTypeRef::FixedArray { .. }
             | calcvba_symbol::signature::VarTypeRef::Udt(_) => self.bind_expr(*target_node)?.value,
             _ => CoreValue::Const(CoreConst::I32(0)),
         };

@@ -104,6 +104,20 @@ fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
 
 /// The compound file holding `root`'s children, or `None` if its sector IDs cannot be represented.
 pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
+    // A directory entry name holds at most 31 UTF-16 units; a longer one would be
+    // truncated after the siblings were ordered by their full names.
+    fn names_fit(children: &[(String, Node)]) -> bool {
+        children.iter().all(|(name, node)| {
+            name.encode_utf16().count() <= 31
+                && match node {
+                    Node::Storage(kids) => names_fit(kids),
+                    Node::Stream(_) => true,
+                }
+        })
+    }
+    if !names_fit(&root) {
+        return None;
+    }
     let mut entries = vec![Entry {
         name: "Root Entry".to_owned(),
         kind: 5,
@@ -302,6 +316,14 @@ pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
 mod tests {
     use super::{Node, write};
     use crate::cfb::Compound;
+
+    #[test]
+    fn entry_names_over_31_units_are_refused() {
+        // Review row 112: truncation after sorting would break the tree order.
+        let long = "a".repeat(32);
+        assert!(write(vec![(long, Node::Stream(vec![1]))]).is_none());
+        assert!(write(vec![("a".repeat(31), Node::Stream(vec![1]))]).is_some());
+    }
 
     #[test]
     fn difat_chain_retains_streams() {

@@ -206,3 +206,33 @@ fn image_session_rejects_an_unknown_class() {
         );
     }
 }
+
+#[test]
+fn image_session_refuses_an_entry_that_is_not_the_last_program() {
+    // The runtime links the entry project last; an image naming another entry must not be run
+    // against the wrong project.
+    let manifest = SymbolProjectManifest {
+        project_name: "Entry".into(),
+        project_kind: ProjectKind::Library,
+        modules: vec![class_module("Widget", "Option Explicit\n")],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let typelibs = calcvba_symbol::CatalogTypeLibResolver;
+    let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind project");
+    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate to OxIR");
+    for backend in BACKENDS {
+        let mut image = OxImage::new(vec![oxp.clone(), oxp.clone()]);
+        image.entry = 0;
+        let mut engine = Engine::new(HostConfig { backend });
+        engine.set_host_policy(HostPolicy::native());
+        let err = engine
+            .prepare_image_session(image)
+            .err()
+            .unwrap_or_else(|| panic!("{backend:?} accepted entry 0 of 2"));
+        assert!(err.to_string().contains("entry"), "{backend:?}: {err}");
+    }
+}

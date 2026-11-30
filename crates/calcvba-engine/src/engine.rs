@@ -1268,6 +1268,17 @@ impl Engine {
                 err.to_string(),
             ))
         })?;
+        if image.entry + 1 != image.programs.len() {
+            return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                "VM3-E-IMAGE",
+                OxDiagnosticPhase::Host,
+                format!(
+                    "image entry {} is not the last of {} programs; the runtime links the entry project last",
+                    image.entry,
+                    image.programs.len()
+                ),
+            )));
+        }
         self.check_image_portability(&image)?;
         let object_owner = calcvba_runtime::object_owner::RuntimeObjectOwner::fresh()
             .unwrap_or_else(calcvba_runtime::object_owner::RuntimeObjectOwner::current);

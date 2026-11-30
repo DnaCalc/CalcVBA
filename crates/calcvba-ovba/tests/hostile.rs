@@ -381,13 +381,11 @@ mod variants {
             read_project(b"nope"),
             Err(ReadError::NotCompound(_))
         ));
-        // A code page no decoder exists for.
+        // A code page no decoder exists for still reads; only decoding source text reports it
+        // (tests/ovba.rs an_unmappable_code_page_still_lists_the_modules).
         let mut dir = record(0x03, &1u16.to_le_bytes());
         dir.extend(record(0x04, b"P"));
-        assert_eq!(
-            read_project(&project_with_dir(&dir)).err(),
-            Some(ReadError::Codepage(1))
-        );
+        assert!(read_project(&project_with_dir(&dir)).is_ok());
         // A record that runs past the stream.
         let mut dir = record(0x04, b"P");
         dir.extend(&0x19u16.to_le_bytes());

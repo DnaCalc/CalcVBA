@@ -252,3 +252,101 @@ fn the_total_expansion_budget_stops_measuring_lengths() {
         "source is still available"
     );
 }
+
+/// `bytes` with the PROJECTCODEPAGE record of its `dir` stream set to `code_page`.
+fn with_code_page(bytes: &[u8], code_page: u16) -> Vec<u8> {
+    use calcvba_ovba::cfb::{Compound, EntryKind};
+    use calcvba_ovba::cfb_write::{Node, write};
+    let compound = Compound::open(bytes).unwrap();
+    let mut root: Vec<(String, Node)> = Vec::new();
+    for entry in compound.entries() {
+        let mut data = match entry.kind {
+            EntryKind::Stream => compound.read_entry(entry).unwrap(),
+            _ => {
+                if entry.kind == EntryKind::Storage {
+                    insert(&mut root, &entry.path, Node::Storage(Vec::new()));
+                }
+                continue;
+            }
+        };
+        if entry.path == "VBA/dir" {
+            let mut dir = decompress(&data, usize::MAX).unwrap();
+            let mut at = 0;
+            while at + 6 <= dir.len() {
+                let id = u16::from_le_bytes([dir[at], dir[at + 1]]);
+                let size = u32::from_le_bytes(dir[at + 2..at + 6].try_into().unwrap()) as usize;
+                if id == 3 {
+                    dir[at + 6..at + 8].copy_from_slice(&code_page.to_le_bytes());
+                    break;
+                }
+                at += 6 + size;
+            }
+            data = compress(&dir).unwrap();
+        }
+        insert(&mut root, &entry.path, Node::Stream(data));
+    }
+    fn insert(level: &mut Vec<(String, Node)>, path: &str, node: Node) {
+        match path.split_once('/') {
+            None => level.push((path.to_owned(), node)),
+            Some((head, rest)) => {
+                let at = level.iter().position(|(n, _)| n == head).unwrap();
+                let Node::Storage(kids) = &mut level[at].1 else {
+                    panic!("not a storage")
+                };
+                insert(kids, rest, node);
+            }
+        }
+    }
+    write(root).unwrap()
+}
+
+fn two_modules() -> Vec<u8> {
+    let modules = [
+        SourceModule {
+            name: "Module1",
+            kind: SourceModuleKind::Standard,
+            source: "Sub A()\nEnd Sub\n",
+        },
+        SourceModule {
+            name: "Counter",
+            kind: SourceModuleKind::Class,
+            source: "Public Value As Long\n",
+        },
+    ];
+    write_project(&modules).unwrap()
+}
+
+/// A code page the decoder cannot map does not reject the project: modules are listed and
+/// their source bytes read; only the text decode reports the code page.
+#[test]
+fn an_unmappable_code_page_still_lists_the_modules() {
+    let blob = two_modules();
+    for code_page in [437u16, 850, 0, 12345] {
+        let patched = with_code_page(&blob, code_page);
+        let project = read_project(&patched).unwrap_or_else(|e| panic!("{code_page}: {e}"));
+        let listed: Vec<_> = project
+            .modules()
+            .iter()
+            .map(|m| (m.name.as_str(), m.kind))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Module1", ModuleKind::Standard),
+                ("Counter", ModuleKind::Class)
+            ],
+            "{code_page}"
+        );
+        let first = &project.modules()[0];
+        assert!(
+            project
+                .source_bytes(first)
+                .unwrap()
+                .starts_with(b"Attribute VB_Name")
+        );
+        assert_eq!(
+            project.source(first).err(),
+            Some(ReadError::Codepage(code_page))
+        );
+    }
+}

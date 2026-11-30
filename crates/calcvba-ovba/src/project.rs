@@ -175,6 +175,12 @@ fn decode(bytes: &[u8], code_page: u16) -> Result<String, ReadError> {
     Ok(encoding.decode_without_bom_handling(bytes).0.into_owned())
 }
 
+/// Names in the `dir` and `PROJECT` streams: a code page this crate cannot map (437, 850, 0)
+/// reads the bytes as Latin-1, which keeps the ASCII names a project is listed by.
+fn decode_lossy(bytes: &[u8], code_page: u16) -> String {
+    decode(bytes, code_page).unwrap_or_else(|_| bytes.iter().map(|&b| char::from(b)).collect())
+}
+
 fn utf16(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
@@ -204,7 +210,7 @@ pub fn read_project_with_limits(bytes: &[u8], limits: Limits) -> Result<Project<
     let dir = decompress(&packed, limits.max_dir_bytes)?;
     let parsed = parse_dir(&dir, limits.max_modules)?;
     let layout = match compound.read("PROJECT") {
-        Ok(Some(text)) => parse_project_stream(&decode(&text, parsed.code_page)?),
+        Ok(Some(text)) => parse_project_stream(&decode_lossy(&text, parsed.code_page)),
         _ => Vec::new(),
     };
     let signed = compound.entries().iter().any(|e| {
@@ -325,13 +331,13 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
                         .map_err(|_| invalid("code page record has the wrong size"))?,
                 );
             }
-            0x04 => out.name = decode(data, out.code_page)?,
+            0x04 => out.name = decode_lossy(data, out.code_page),
             // A REFERENCECONTROL (0x2F) embeds a second name record (the extended name
             // of the same reference) before its 0x30 record; only the first names it.
             0x2f => in_control = true,
             0x30 => in_control = false,
             0x16 if in_control => {}
-            0x16 => out.references.push(decode(data, out.code_page)?),
+            0x16 => out.references.push(decode_lossy(data, out.code_page)),
             // The Unicode form of the name that precedes it.
             0x3e if !in_control && !data.is_empty() => {
                 if let Some(last) = out.references.last_mut() {
@@ -347,7 +353,7 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
                     max_modules,
                 )?;
                 current = Some(RawModule {
-                    name: decode(data, out.code_page)?,
+                    name: decode_lossy(data, out.code_page),
                     stream_name: String::new(),
                     procedural: false,
                     read_only: false,
@@ -358,7 +364,7 @@ fn parse_dir(dir: &[u8], max_modules: usize) -> Result<Dir, ReadError> {
             0x47 if current.is_some() && !data.is_empty() => unicode_name = Some(utf16(data)),
             0x1a if current.is_some() => {
                 if let Some(m) = current.as_mut() {
-                    m.stream_name = decode(data, out.code_page)?;
+                    m.stream_name = decode_lossy(data, out.code_page);
                 }
             }
             0x32 if current.is_some() && !data.is_empty() => unicode_stream = Some(utf16(data)),

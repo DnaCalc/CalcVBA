@@ -15,6 +15,10 @@ pub(super) struct Prepared {
     server: NativeComServer,
     pub receiver_exports: HashSet<String>,
 }
+/// The generated helpers every ComExe entry relies on. `CvbComIsMissing` reads the
+/// Automation Missing marker through an Optional Variant, so `CVErr(448)` stays a value.
+const HELPER_SOURCE: &str = "Option Explicit\nPublic Sub CvbComRelease(ByRef instance As Object)\nSet instance = Nothing\nEnd Sub\nPrivate Function CvbComIsMissing(Optional ByVal v As Variant) As Boolean\nCvbComIsMissing = IsMissing(v)\nEnd Function\n";
+
 fn error(message: impl ToString) -> BuildError {
     BuildError::NativeExport(message.to_string())
 }
@@ -85,9 +89,7 @@ pub(super) fn prepare(
         return Err(error(format!("reserved ComExe module {MODULE}")));
     }
     let descriptor = crate::build_com_descriptor(root)?;
-    let mut source = String::from(
-        "Option Explicit\nPublic Sub CvbComRelease(ByRef instance As Object)\nSet instance = Nothing\nEnd Sub\nPrivate Function CvbComIsMissing(ByVal v As Variant) As Boolean\nIf IsError(v) Then CvbComIsMissing = (CStr(v) = \"Error 448\")\nEnd Function\n",
-    );
+    let mut source = String::from(HELPER_SOURCE);
     loaded.native_exports.push(export("CvbComRelease".into()));
     let mut server = NativeComServer {
         classes: Vec::new(),
@@ -339,4 +341,24 @@ pub(super) fn write(directory: &Path, name: &str, prepared: &Prepared) -> Result
     return Err(error("ComExe type-library output requires Windows"));
     #[cfg(windows)]
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HELPER_SOURCE;
+    use calcvba_engine::{Engine, HostConfig, Vm3Snapshot};
+
+    #[test]
+    fn missing_marker_is_not_confused_with_cverr_448() {
+        let source = format!(
+            "{HELPER_SOURCE}Public R1 As Long\nPublic R2 As Long\nPublic R3 As Long\nSub Main()\nR1 = Probe()\nR2 = Probe(CVErr(448))\nR3 = Probe(99)\nEnd Sub\nFunction Probe(Optional x As Variant) As Long\nIf CvbComIsMissing(x) Then Probe = 1 Else Probe = 2\nEnd Function\n"
+        );
+        match Engine::new(HostConfig::vm3()).execute_source_with_variant_snapshot_vm3(&source) {
+            Vm3Snapshot::Ran(values) => {
+                let got: Vec<_> = values.iter().map(|v| v.as_i32()).collect();
+                assert_eq!(got, [Some(1), Some(2), Some(2)]);
+            }
+            other => panic!("helper source did not run: {other:?}"),
+        }
+    }
 }

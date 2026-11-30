@@ -259,10 +259,13 @@ impl<'a> Compound<'a> {
             if steps > self.fat.len() + 1 {
                 return bad("a sector chain loops");
             }
-            let begin = (at as usize + 1) * self.sector_size;
-            if begin >= self.data.len() {
+            let Some(begin) = (at as usize)
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(self.sector_size))
+                .filter(|begin| *begin < self.data.len())
+            else {
                 return bad("a sector chain leaves the file");
-            }
+            };
             let end = (begin + self.sector_size).min(self.data.len());
             out.extend_from_slice(&self.data[begin..end]);
             if let Some(size) = size
@@ -279,7 +282,7 @@ impl<'a> Compound<'a> {
             }
         }
         if let Some(size) = size {
-            out.truncate(size as usize);
+            out.truncate(usize::try_from(size).unwrap_or(usize::MAX));
         }
         Ok(out)
     }
@@ -293,10 +296,12 @@ impl<'a> Compound<'a> {
             if steps > self.mini_fat.len() + 1 {
                 return bad("a mini sector chain loops");
             }
-            let begin = at as usize * self.mini_size;
-            if begin >= self.mini_stream.len() {
+            let Some(begin) = (at as usize)
+                .checked_mul(self.mini_size)
+                .filter(|begin| *begin < self.mini_stream.len())
+            else {
                 return bad("a mini sector chain leaves the mini stream");
-            }
+            };
             let end = (begin + self.mini_size).min(self.mini_stream.len());
             out.extend_from_slice(&self.mini_stream[begin..end]);
             at = match self.mini_fat.get(at as usize) {
@@ -304,7 +309,7 @@ impl<'a> Compound<'a> {
                 None => return bad("a mini sector chain leaves the mini FAT"),
             };
         }
-        out.truncate(size as usize);
+        out.truncate(usize::try_from(size).unwrap_or(usize::MAX));
         Ok(out)
     }
 

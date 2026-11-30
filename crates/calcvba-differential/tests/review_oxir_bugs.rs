@@ -38,7 +38,6 @@ fn double_assignment_of_variant_string_plus_string_concatenates() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn fixed_string_compares_as_text_with_a_variant() {
     check(
         "Public r As Variant\nSub Main()\n    Dim s As String * 2, v As Variant\n    s = \"10\"\n    v = \"2\"\n    r = CStr(s < v)\nEnd Sub\n",

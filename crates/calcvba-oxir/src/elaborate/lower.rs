@@ -2836,7 +2836,9 @@ impl<'a> Lowerer<'a> {
                     coercion: if l_ty == OxTy::Variant && r_ty == OxTy::Variant {
                         calcvba_bundle::ComparisonCoercion::Variant
                     } else if l_ty == OxTy::Variant || r_ty == OxTy::Variant {
-                        if l_ty == OxTy::Str || r_ty == OxTy::Str {
+                        if matches!(l_ty, OxTy::Str | OxTy::FixedStr(_))
+                            || matches!(r_ty, OxTy::Str | OxTy::FixedStr(_))
+                        {
                             calcvba_bundle::ComparisonCoercion::String
                         } else {
                             calcvba_bundle::ComparisonCoercion::Numeric

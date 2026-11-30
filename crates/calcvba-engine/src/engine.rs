@@ -1694,6 +1694,8 @@ impl Engine {
         &self,
         manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
     ) -> SnapshotOutcome {
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
         let _policy = self.host_services.enter_com_policy();
         let program = match calcvba_bind::bind_program_with_portability(
@@ -1783,6 +1785,8 @@ impl Engine {
         manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
         globals_only: bool,
     ) -> SnapshotOutcome {
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
         let _policy = self.host_services.enter_com_policy();
         let program = match calcvba_bind::bind_program_with_portability(
@@ -1883,6 +1887,38 @@ mod tests {
         engine
             .prepare_image_session(OxImage::new(vec![oxp]))
             .expect("prepare image session")
+    }
+
+    #[test]
+    fn manifest_snapshots_run_under_the_project_codepage() {
+        let manifest = SymbolProjectManifest {
+            project_name: "Cp".into(),
+            project_kind: ProjectKind::Source,
+            modules: vec![ModuleUnit {
+                module_name: "M".into(),
+                module_kind: ModuleKind::Procedural,
+                attributes: ModuleAttributes::named("M"),
+                source: "Public g As Long\nPublic Sub Main()\ng = Asc(ChrW(&H3042))\nEnd Sub\n"
+                    .into(),
+            }],
+            references: Vec::new(),
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: Some(932),
+        };
+        for config in [HostConfig::vm3(), HostConfig::jit()] {
+            let engine = Engine::new(config);
+            for outcome in [
+                engine.execute_manifest_snapshot_with_err_vm3(&manifest),
+                engine.execute_manifest_snapshot_with_err_jit(&manifest),
+            ] {
+                let super::SnapshotOutcome::Completed { values, .. } = outcome else {
+                    panic!("snapshot did not complete");
+                };
+                assert_eq!(values[0].as_i32(), Some(-32096));
+            }
+        }
     }
 
     #[test]

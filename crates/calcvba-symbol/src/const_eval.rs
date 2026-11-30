@@ -279,7 +279,7 @@ impl OptionalDefaultFoldContext<'_> {
                     .find_in_scope(self.module_scope, SymbolNamespace::Procedure, name.text)
             && let Some(param_list) = node.param_list()
         {
-            let proc_scope = proc_scope_under(self.symbols, self.module_scope, name.text);
+            let proc_scope = proc_scope_of_decl(self.symbols, self.module_scope, node, name.text);
             let signature_id = node_signature_id(self.symbols, proc_sym, node);
             for (i, param) in param_list.params().iter().enumerate() {
                 if let Some(def) = param.param_default().and_then(|d| d.first_expr_child()) {
@@ -387,11 +387,36 @@ fn collect_consts<'a>(
         let child_scope = match child.kind() {
             SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl => child
                 .proc_name_token()
-                .and_then(|t| proc_scope_under(symbols, scope, t.text))
+                .and_then(|t| proc_scope_of_decl(symbols, scope, child, t.text))
                 .unwrap_or(scope),
             _ => scope,
         };
         collect_consts(symbols, child_scope, child, pending, const_syms);
+    }
+}
+
+/// The `Procedure` scope of the declaration `node` under `module_scope`. A Property accessor's
+/// scope is named `"{name} {Get|Let|Set}"` by the scanner, so each accessor has its own.
+fn proc_scope_of_decl(
+    symbols: &SymbolTable,
+    module_scope: ScopeId,
+    node: SyntaxNode<'_>,
+    name: &str,
+) -> Option<ScopeId> {
+    match property_accessor_kind(node) {
+        Some(kind) => {
+            let label = match kind {
+                ProjectMemberKind::PropertyLet => "Let",
+                ProjectMemberKind::PropertySet => "Set",
+                _ => "Get",
+            };
+            proc_scope_under(
+                symbols,
+                module_scope,
+                &format!("{} {label}", normalize_identifier_text(name)),
+            )
+        }
+        None => proc_scope_under(symbols, module_scope, name),
     }
 }
 

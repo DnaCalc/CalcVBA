@@ -2939,7 +2939,13 @@ fn round_decimal_digits(digits: &mut Vec<u8>, discard: usize) {
     if discard == 0 {
         return;
     }
-    let keep_len = digits.len().saturating_sub(discard);
+    if discard > digits.len() {
+        // Every digit lies below the first dropped position (which is a zero): the value is
+        // under half a unit in the last kept place, so it rounds to zero.
+        digits.clear();
+        return;
+    }
+    let keep_len = digits.len() - discard;
     let first_dropped = digits.get(keep_len).copied().unwrap_or(0);
     let rest_nonzero = digits.iter().skip(keep_len + 1).any(|d| *d != 0);
     digits.truncate(keep_len);

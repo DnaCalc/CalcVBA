@@ -421,6 +421,14 @@ impl Decimal96 {
         let m: u128 = digits_text.parse().unwrap_or(0);
         let shift = exponent - (digits as i32 - 1);
         let negative = value < 0.0;
+        // Outside 1e-30..1e29 the result is plain Overflow or zero, and the exact wide
+        // arithmetic below only has room for about 115 decimal digits.
+        if exponent > 28 {
+            return Err(DecimalError::Overflow);
+        }
+        if exponent < -30 {
+            return Ok(Self::default());
+        }
         let out = if shift >= 0 {
             finish(Wide::from_u128(m).mul_pow10(shift as u32), 0, negative)?
         } else {

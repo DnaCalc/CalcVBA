@@ -122,7 +122,6 @@ fn row38_cdec_of_a_tiny_number() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn row40_decimal_arithmetic_with_a_huge_double_does_not_panic() {
     let src = "Public r As Variant\nSub Main()\n    On Error Resume Next\n    Dim d As Variant\n    d = CDec(1) + 1E+120\n    r = CStr(Err.Number)\nEnd Sub\n";
     for executor in [Executor::Vm3, Executor::Jit] {
@@ -132,4 +131,11 @@ fn row40_decimal_arithmetic_with_a_huge_double_does_not_panic() {
             .result
             .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
     }
+}
+
+#[test]
+fn row38_cdec_of_tiny_numbers_rounds_to_the_nearest_decimal() {
+    // 9E-30 is below half of the smallest Decimal step (5E-29): it rounds to 0; 9E-29 to 1E-28.
+    let src = "Public r As Variant\nSub Main()\n    r = CStr(CDec(9E-30)) & \",\" & CStr(CDec(9E-29)) & \",\" & CStr(CDec(9E-300))\nEnd Sub\n";
+    expect(src, "0,0.0000000000000000000000000001,0");
 }

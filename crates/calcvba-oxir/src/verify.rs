@@ -43,6 +43,13 @@ pub enum VerifyError {
         funcs: usize,
     },
     /// The program's `global_initializer` `FuncId` is out of range.
+    /// An export names a procedure or class the program does not have.
+    BadExportTarget {
+        export: usize,
+        class: bool,
+        target: usize,
+        limit: usize,
+    },
     BadGlobalInitializer {
         initializer: usize,
         funcs: usize,
@@ -370,6 +377,16 @@ impl std::fmt::Display for VerifyError {
             VerifyError::BadProgramEntry { entry, funcs } => {
                 write!(f, "program entry func {entry} out of range ({funcs} funcs)")
             }
+            VerifyError::BadExportTarget {
+                export,
+                class,
+                target,
+                limit,
+            } => write!(
+                f,
+                "export {export} targets {} {target} out of range ({limit} available)",
+                if *class { "class" } else { "func" }
+            ),
             VerifyError::BadGlobalInitializer { initializer, funcs } => write!(
                 f,
                 "program global_initializer func {initializer} out of range ({funcs} funcs)"
@@ -748,6 +765,20 @@ pub fn verify_program(program: &OxProgram) -> Result<(), Vec<VerifyError>> {
             initializer: initializer.0,
             funcs,
         });
+    }
+    for (export, item) in program.exports.iter().enumerate() {
+        let (class, target, limit) = match item.target {
+            calcvba_bundle::ExportTarget::Proc(target) => (false, target, funcs),
+            calcvba_bundle::ExportTarget::Class(target) => (true, target, program.classes.len()),
+        };
+        if target >= limit {
+            errors.push(VerifyError::BadExportTarget {
+                export,
+                class,
+                target,
+                limit,
+            });
+        }
     }
     verify_classes(program, &mut errors);
     verify_event_routes(program, &mut errors);
@@ -1857,10 +1888,14 @@ fn check_call_arg(
     errors: &mut Vec<VerifyError>,
 ) {
     match arg {
-        OxCallArg::Operand(value)
-        | OxCallArg::ByValOverride(value)
-        | OxCallArg::Named { value, .. } => {
+        OxCallArg::Operand(value) | OxCallArg::ByValOverride(value) => {
             check_operand(fi, bi, site, value, locals, globals, temps, errors)
+        }
+        OxCallArg::Named { value, by_ref, .. } => {
+            check_operand(fi, bi, site, value, locals, globals, temps, errors);
+            if let Some(place) = by_ref {
+                check_place(fi, bi, site, place, locals, globals, temps, errors);
+            }
         }
         OxCallArg::ByRef(place) => check_place(fi, bi, site, place, locals, globals, temps, errors),
         OxCallArg::Omitted | OxCallArg::Const(_) => {}

@@ -201,7 +201,7 @@ impl OxImage {
     }
 }
 
-/// Every `Record` type of a program's locals, temps and globals names one of its layouts.
+/// Every `Record` type of a program's locals, temps, globals and class fields names one of its layouts.
 fn check_record_layout_refs(index: usize, program: &OxProgram) -> Result<(), OxImageError> {
     fn layout_of(ty: &crate::ty::OxTy) -> Option<usize> {
         match ty {
@@ -211,17 +211,22 @@ fn check_record_layout_refs(index: usize, program: &OxProgram) -> Result<(), OxI
         }
     }
     let layouts = program.record_layouts.len();
-    let types =
-        program
-            .globals
-            .iter()
-            .map(|global| &global.ty)
-            .chain(program.funcs.iter().flat_map(|func| {
-                func.locals
-                    .iter()
-                    .map(|local| &local.ty)
-                    .chain(func.temps.iter())
-            }));
+    let types = program
+        .globals
+        .iter()
+        .map(|global| &global.ty)
+        .chain(program.funcs.iter().flat_map(|func| {
+            func.locals
+                .iter()
+                .map(|local| &local.ty)
+                .chain(func.temps.iter())
+        }))
+        .chain(
+            program
+                .classes
+                .iter()
+                .flat_map(|class| class.fields.iter().map(|field| &field.ty)),
+        );
     for ty in types {
         if let Some(layout) = layout_of(ty).filter(|layout| *layout >= layouts) {
             return Err(OxImageError::BadRecordLayout {
@@ -292,6 +297,95 @@ mod tests {
                 layouts: 1
             })
         ));
+    }
+
+    fn func_with_block(inst: Option<crate::inst::OxInst>) -> crate::program::OxFunc {
+        let mut block =
+            crate::inst::OxBlock::new(crate::ids::BlockId(0), crate::inst::OxTerminator::Return);
+        block.fault_target = Some(crate::ids::BlockId(0));
+        block.instrs.extend(inst);
+        crate::program::OxFunc {
+            name: "f".into(),
+            kind: calcvba_bundle::ProcedureKind::Sub,
+            locals: Vec::new(),
+            temps: Vec::new(),
+            param_count: 0,
+            return_local: None,
+            blocks: vec![block],
+            entry: crate::ids::BlockId(0),
+        }
+    }
+
+    fn rejected(program: OxProgram) -> bool {
+        let bytes = OxImage::new(vec![program]).to_bytes().expect("serialize");
+        matches!(
+            OxImage::from_bytes(&bytes),
+            Err(OxImageError::VerificationFailed { .. } | OxImageError::BadRecordLayout { .. })
+        )
+    }
+
+    #[test]
+    fn decoding_rejects_a_named_by_ref_place_out_of_range() {
+        let mut program = OxProgram::default();
+        program
+            .funcs
+            .push(func_with_block(Some(crate::inst::OxInst::CallNative {
+                dst: None,
+                callee: crate::value::OxNativeCallee::Builtin(calcvba_bundle::NativeImplId::Len),
+                args: vec![crate::value::OxCallArg::Named {
+                    name: "x".into(),
+                    value: crate::value::OxOperand::Const(crate::value::OxConst::Empty),
+                    by_ref: Some(crate::value::OxPlace::Local(crate::ids::LocalId(999))),
+                }],
+            })));
+        assert!(rejected(program));
+    }
+
+    #[test]
+    fn decoding_rejects_an_export_target_out_of_range() {
+        for target in [
+            calcvba_bundle::ExportTarget::Proc(999),
+            calcvba_bundle::ExportTarget::Class(999),
+        ] {
+            let mut program = OxProgram::default();
+            program.exports.push(calcvba_bundle::BundleExport {
+                token: calcvba_bundle::ExportToken::ModuleFunc {
+                    module: "M".into(),
+                    member: "F".into(),
+                    kind: calcvba_bundle::ProjectMemberKind::Method,
+                },
+                target,
+            });
+            assert!(rejected(program), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn decoding_rejects_a_class_field_record_without_its_layout() {
+        let mut program = OxProgram::default();
+        program.classes.push(crate::program::OxClass {
+            name: "C".into(),
+            runtime_type_name: None,
+            predeclared: false,
+            initialize: None,
+            terminate: None,
+            fields: vec![crate::program::OxClassField {
+                externally_visible: false,
+                name: "f".into(),
+                token: 1,
+                ty: crate::ty::OxTy::Record(crate::ty::RecordLayoutId(7)),
+                array_element: None,
+                dispid: None,
+                get_vtable_slot: None,
+                put_vtable_slot: None,
+                putref_vtable_slot: None,
+            }],
+            methods: Vec::new(),
+            events: Vec::new(),
+            as_new_fields: Vec::new(),
+            implements: Vec::new(),
+        });
+        assert!(rejected(program));
     }
 
     #[test]

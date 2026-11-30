@@ -1417,6 +1417,8 @@ pub(crate) fn negate_const(c: CoreConst) -> Option<CoreConst> {
         CoreConst::F32(bits) => CoreConst::F32((-f32::from_bits(bits)).to_bits()),
         CoreConst::Currency(scaled) => CoreConst::Currency(scaled.checked_neg()?),
         CoreConst::Date(bits) => CoreConst::Date((-f64::from_bits(bits)).to_bits()),
+        // `-True` is the Integer 1 (True is -1), `-False` is 0.
+        CoreConst::Bool(b) => CoreConst::I16(i16::from(b)),
         _ => return None,
     })
 }
@@ -1694,6 +1696,10 @@ pub(crate) fn fold_const_binary(
             const_to_string(lhs)? + &const_to_string(rhs)?,
         ));
     }
+    // `+` on two strings concatenates, as `&` does.
+    if let (Add, CoreConst::Str(ls), CoreConst::Str(rs)) = (op, lhs, rhs) {
+        return Some(CoreConst::Str(format!("{ls}{rs}")));
+    }
     // String relational / `Like`: when both operands are strings, compare them under
     // the module's `Option Compare` (Text → case-insensitive) rather than numerically.
     if let (CoreConst::Str(ls), CoreConst::Str(rs)) = (lhs, rhs)
@@ -1746,9 +1752,19 @@ pub(crate) fn fold_const_binary(
         Add if both_int => int_const(li.checked_add(ri)?),
         Sub if both_int => int_const(li.checked_sub(ri)?),
         Mul if both_int => int_const(li.checked_mul(ri)?),
-        Add => f64_const(lf + rf),
-        Sub => f64_const(lf - rf),
-        Mul => f64_const(lf * rf),
+        // A float result that overflows to Infinity is not a constant (VBA: Overflow).
+        Add | Sub | Mul => {
+            let v = match op {
+                Add => lf + rf,
+                Sub => lf - rf,
+                _ => lf * rf,
+            };
+            if v.is_finite() {
+                f64_const(v)
+            } else {
+                return None;
+            }
+        }
         // Division / exponentiation that is not finite (e.g. `1# / 0#` → ±Inf,
         // an overflowing `Pow`) is not a resolvable constant — drop it rather
         // than fold to Infinity, matching the typed-Double coercion path.

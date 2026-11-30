@@ -65,7 +65,6 @@ fn public_const_from_sibling_module_folds() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn const_string_plus_string_folds() {
     check_str(
         &main_mod("Const S As String = \"a\" + \"b\"\nSub Main()\n    r = S\nEnd Sub\n"),
@@ -74,7 +73,6 @@ fn const_string_plus_string_folds() {
 }
 
 #[test]
-#[ignore = "dc-a7niy pending"]
 fn const_negated_true_folds() {
     check_str(
         &main_mod("Const N As Integer = -True\nSub Main()\n    r = CStr(N)\nEnd Sub\n"),
@@ -137,6 +135,19 @@ fn private_const_from_sibling_module_does_not_fold() {
         assert!(
             outcome.unsupported.is_some() || outcome.result.is_err(),
             "{executor:?} folded a private sibling Const"
+        );
+    }
+}
+
+#[test]
+fn const_float_overflow_is_not_folded_to_infinity() {
+    let source = "Public r As Variant\nConst X As Double = 1E308 * 10\nSub Main()\n    r = CStr(X)\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(
+            outcome.unsupported.is_some() || outcome.result.is_err(),
+            "{executor:?} folded an overflowing Const: {:?}",
+            outcome.result
         );
     }
 }

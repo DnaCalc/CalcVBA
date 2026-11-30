@@ -401,7 +401,7 @@ pub fn value_slot_signature(parameters: &[ValueType], result: ValueType) -> Opti
     }
     let mut signature = 0x8000_0000 | result.native_code() | ((parameters.len() as u32) << 4);
     for (i, ty) in parameters.iter().enumerate() {
-        signature |= ty.native_code() << (8 + i * 3);
+        signature |= ty.native_code() << (8 + i * 4);
     }
     Some(signature)
 }

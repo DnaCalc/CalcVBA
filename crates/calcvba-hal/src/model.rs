@@ -368,9 +368,14 @@ impl Default for HostPolicy {
 }
 
 pub fn host_backed_profile_matches_host(profile: HalProfileId) -> bool {
+    profile_matches_os(profile, std::env::consts::OS)
+}
+
+fn profile_matches_os(profile: HalProfileId, os: &str) -> bool {
     match profile {
-        HalProfileId::Windows => cfg!(target_os = "windows"),
-        HalProfileId::Linux => cfg!(target_os = "linux"),
+        HalProfileId::Windows => os == "windows",
+        HalProfileId::Linux => os == "linux",
+        HalProfileId::MacOs => os == "macos",
         _ => false,
     }
 }
@@ -398,7 +403,17 @@ mod tests {
     use super::{
         ComInvocationStrategy, HalProfileId, HostPolicy, UiVirtualizationMode,
         UnsupportedFeatureMode, WasmRuntimeClass, host_backed_profile_matches_host,
+        profile_matches_os,
     };
+    #[test]
+    fn host_backed_profile_matches_its_own_os() {
+        // Review row 101: macOS was missing.
+        assert!(profile_matches_os(HalProfileId::MacOs, "macos"));
+        assert!(!profile_matches_os(HalProfileId::MacOs, "linux"));
+        assert!(profile_matches_os(HalProfileId::Linux, "linux"));
+        assert!(profile_matches_os(HalProfileId::Windows, "windows"));
+    }
+
     #[test]
     fn native_host_allows_platform_operations() {
         let policy = HostPolicy::native();

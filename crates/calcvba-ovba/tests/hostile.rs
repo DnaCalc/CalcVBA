@@ -559,3 +559,41 @@ mod variants {
         }
     }
 }
+
+#[test]
+fn a_thousand_modules_on_one_big_stream_cost_a_bounded_amount() {
+    use calcvba_ovba::cfb_write::{Node, write};
+    use calcvba_ovba::compress::compress;
+    let record = |id: u16, data: &[u8]| {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    };
+    let mut dir = record(0x04, b"P");
+    for k in 0..1024 {
+        dir.extend(record(0x19, format!("M{k}").as_bytes()));
+        dir.extend(record(0x1a, b"Big"));
+        // Past the end of the stream, so each module fails after its stream is fetched.
+        dir.extend(record(0x31, &0x7FFF_FFF0u32.to_le_bytes()));
+        dir.extend(record(0x2b, b""));
+    }
+    let big = compress(&vec![b' '; 3 << 20]).unwrap();
+    let blob = write(vec![(
+        "VBA".to_owned(),
+        Node::Storage(vec![
+            ("dir".to_owned(), Node::Stream(compress(&dir).unwrap())),
+            ("Big".to_owned(), Node::Stream(big)),
+        ]),
+    )])
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (project, peak) = peak_of(|| calcvba_ovba::read_project(&blob));
+    assert!(project.is_ok());
+    assert!(
+        started.elapsed().as_secs() < 3 && peak < 16 << 20,
+        "{:?}, {peak} bytes for {} bytes",
+        started.elapsed(),
+        blob.len()
+    );
+}

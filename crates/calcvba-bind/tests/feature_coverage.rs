@@ -1025,6 +1025,24 @@ fn lenb_reports_scalar_storage_widths() {
 }
 
 #[test]
+fn lenb_fixed_string_above_integer_range_is_not_clamped() {
+    // Review row 21: LenB(String * 20000) is 40000, not i16::MAX.
+    let snap = run("Public n As Long\nSub Main()\nDim s As String * 20000\nn = LenB(s)\nEnd Sub");
+    assert_eq!(snap[0], Variant::from_i32(40000));
+}
+
+#[test]
+fn len_longptr_follows_win32_target_width() {
+    // Review row 21: Len(LongPtr) is 4 on a 32-bit target.
+    let snap = run_result_with_target(
+        "Public n As Long\nSub Main()\nDim p As LongPtr\nn = Len(p)\nEnd Sub",
+        ConditionalCompilationTarget::windows_32_vba7(),
+    )
+    .expect("Len(LongPtr) should run");
+    assert_eq!(snap[0], Variant::from_i32(4));
+}
+
+#[test]
 fn nested_scalar_udt_fields_are_recursively_materialized() {
     // A UDT field that is itself a UDT (`Outer.Item As Inner`) is recursively
     // default-initialized as a record, so `o.Item.N` is a live nested-record

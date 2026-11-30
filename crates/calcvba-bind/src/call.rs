@@ -554,20 +554,27 @@ impl<'a> ProcLower<'a> {
             return Ok(None);
         };
         let operand = self.bind_expr(expr)?;
+        let longptr_size = if self.g.type_ctx.longptr_is_64() {
+            8
+        } else {
+            4
+        };
         let size: i16 = match operand.ty {
             VarTypeRef::Builtin(BuiltinType::Byte) => 1,
             VarTypeRef::Builtin(BuiltinType::Boolean | BuiltinType::Integer) => 2,
             VarTypeRef::Builtin(BuiltinType::Long | BuiltinType::Single) => 4,
+            VarTypeRef::Builtin(BuiltinType::LongPtr) => longptr_size,
             VarTypeRef::Builtin(
                 BuiltinType::LongLong
-                | BuiltinType::LongPtr
                 | BuiltinType::Double
                 | BuiltinType::Currency
                 | BuiltinType::Date,
             ) => 8,
-            VarTypeRef::FixedString(n) if bytes => {
-                i16::try_from(n.saturating_mul(2)).unwrap_or(i16::MAX)
-            }
+            // A byte length above the Integer range is left to the library call.
+            VarTypeRef::FixedString(n) if bytes => match i16::try_from(n.saturating_mul(2)) {
+                Ok(size) => size,
+                Err(_) => return Ok(None),
+            },
             _ => return Ok(None),
         };
         Ok(Some(value_bound(

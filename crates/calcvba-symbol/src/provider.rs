@@ -1807,6 +1807,7 @@ pub fn build_resolution_environment_with_project_surfaces(
         .collect();
     let external_const_projects: Vec<ExternalConstProject> = preliminary_referenced_surfaces
         .iter()
+        .chain(external_project_surfaces.iter())
         .map(|surface| ExternalConstProject {
             visible_from_project: project_scope,
             project_name: surface.project_name.clone(),

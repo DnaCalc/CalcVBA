@@ -45,5 +45,6 @@ jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundl
 [dev-dependencies]
 proptest.workspace = true
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }
+calcvba-runtime = { workspace = true, features = ["live-counters"] }
 [lints]
 workspace = true

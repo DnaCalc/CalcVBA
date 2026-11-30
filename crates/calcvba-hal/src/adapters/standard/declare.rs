@@ -452,12 +452,30 @@ fn string_units(value: &Variant) -> (Vec<u16>, bool) {
     )
 }
 
+/// A boxed ANSI BSTR temporary. It frees what it still holds when dropped, so an early
+/// return between marshalling and the copy-backs does not leak it.
+struct AnsiCell(Box<*mut u16>);
+
+impl AnsiCell {
+    /// The BSTR now held (the callee may have replaced it), leaving the cell empty.
+    fn take(&mut self) -> *mut u16 {
+        core::mem::replace(&mut *self.0, core::ptr::null_mut())
+    }
+}
+
+impl Drop for AnsiCell {
+    fn drop(&mut self) {
+        // SAFETY: the cell holds null or a BSTR this call owns; freed once.
+        unsafe { free_bstr(self.take()) };
+    }
+}
+
 /// What happens to one argument after the call.
 enum After<'a> {
     /// An ANSI BSTR temporary (boxed, so `&*cell` is the `BSTR*` a ByRef String passes),
     /// converted back into `target` when there is one, then freed.
     Ansi {
-        cell: Box<*mut u16>,
+        cell: AnsiCell,
         target: Option<&'a Variant>,
     },
     /// A temporary cell of the parameter's type, written back through `target`; `before` is
@@ -589,7 +607,7 @@ fn marshal<'a>(
             bstr.expose_provenance() as u64
         };
         after.push(After::Ansi {
-            cell,
+            cell: AnsiCell(cell),
             target: reference,
         });
         return Ok(MarshalledSlot::Word(word));
@@ -603,7 +621,14 @@ fn marshal<'a>(
                 after.push(After::Keep(cell));
                 Ok(MarshalledSlot::ByValVariant(ptr))
             }
-            "Any" | "Array" => Ok(MarshalledSlot::Word(byval_any(value))),
+            "Any" | "Array" => {
+                // The pointer refers into this copy (an array descriptor), which must
+                // outlive the call.
+                let cell = Box::new(value);
+                let word = byval_any(&cell);
+                after.push(After::Keep(cell));
+                Ok(MarshalledSlot::Word(word))
+            }
             _ => {
                 let vt = param_vt(param_type).unwrap_or(VT_I4);
                 Ok(MarshalledSlot::Word(payload_word(&coerce(
@@ -736,7 +761,7 @@ fn marshal<'a>(
 
 /// A ByVal `As Any` (or ByVal array) argument: a pointer value, an object's interface pointer,
 /// or a scalar's payload.
-fn byval_any(value: Variant) -> u64 {
+fn byval_any(value: &Variant) -> u64 {
     match value.vtype() {
         VarType::Object => {
             let Some(object) = value.as_object_ref() else {
@@ -747,10 +772,10 @@ fn byval_any(value: Variant) -> u64 {
             }
             // Project objects carry their own ClassDualVtbl (`&primary`), so every object
             // crosses as its own COM interface pointer with no wrapper.
-            payload_word(&value)
+            payload_word(value)
         }
         VarType::ArrayVariant => value.raw_safearray_ptr().expose_provenance() as u64,
-        _ => payload_word(&value),
+        _ => payload_word(value),
     }
 }
 
@@ -973,8 +998,8 @@ pub(super) fn invoke(
     let mut watched = std::collections::HashSet::new();
     for step in after {
         let outcome = match step {
-            After::Ansi { cell, target } => {
-                let bstr = *cell;
+            After::Ansi { mut cell, target } => {
+                let bstr = cell.take();
                 // SAFETY: the temporary (possibly replaced by the callee) is ours.
                 let unicode = unsafe { unicode_from_ansi(bstr) };
                 // SAFETY: as above; freed once.
@@ -1058,7 +1083,46 @@ impl std::fmt::Debug for DeclarePlan {
 
 #[cfg(test)]
 mod tests {
-    use super::permits_faithful_native_declare;
+    use super::{
+        After, AnsiCell, ComArgValue, MarshalledSlot, ansi_bstr, byval_any, marshal,
+        permits_faithful_native_declare,
+    };
+    use crate::adapters::standard::StandardHostServices;
+    use calcvba_runtime::{Variant, safe_array::SafeArray};
+
+    #[test]
+    fn byval_any_array_pointer_stays_alive_for_the_call() {
+        // Review row 82: the copy behind the SAFEARRAY* was freed before the call.
+        let host = StandardHostServices::new(Linux, crate::HostPolicy::native());
+        let array = Variant::from_safearray(SafeArray::from_variants(vec![
+            Variant::from_i32(1),
+            Variant::from_i32(2),
+        ]));
+        let mut after = Vec::new();
+        let slot = marshal(&host, "Any", false, ComArgValue::Value(&array), &mut after)
+            .unwrap_or_else(|_| panic!("marshal"));
+        let MarshalledSlot::Word(word) = slot else {
+            panic!("a word slot");
+        };
+        assert_ne!(word, 0);
+        let kept = after
+            .iter()
+            .any(|step| matches!(step, After::Keep(cell) if byval_any(cell) == word));
+        assert!(kept, "the array copy behind {word:#x} was not kept alive");
+    }
+
+    #[test]
+    fn unconsumed_ansi_cell_frees_its_bstr() {
+        // Review row 87: an early return before the copy-backs leaked the BSTR.
+        let before = calcvba_runtime::live_counters::current_thread_live_handle_counts();
+        let cell = AnsiCell(Box::new(ansi_bstr(&[104, 105]).expect("bstr")));
+        let held = calcvba_runtime::live_counters::current_thread_live_handle_counts();
+        assert_eq!(before.balance_to(held).bstrs, 1, "live-counters not active");
+        drop(cell);
+        let after = calcvba_runtime::live_counters::current_thread_live_handle_counts();
+        assert!(before.balance_to(after).is_zero());
+    }
+
     use crate::model::HalProfileId::{Linux, MacOs, Wasm, Windows};
 
     #[test]

@@ -86,7 +86,10 @@ unsafe extern "C" fn get_temp_path_wide(
 ) -> u32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    // Excel 20625 reads ERROR_MOD_NOT_FOUND after every call, whatever the error was before.
+    // Excel 20625 (ww28, fresh distinct TEMP/TMP, six reads incl. a prior error of 2) reads
+    // ERROR_MOD_NOT_FOUND (126) from Err.LastDllError after every GetTempPathW call. That is
+    // measured Excel behaviour, not derived from the API. The Windows host captures the real
+    // last error instead and still reads 0 (dc-8svfs.7 keeps that capture).
     host.last_dll_error.set(126);
     let (mut path, separator) = match host.windows_temp_dir() {
         Some(path) => (path, '\\'),

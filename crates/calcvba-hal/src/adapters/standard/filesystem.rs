@@ -2248,6 +2248,23 @@ impl FileSystemHal for StandardHostServices {
             return Err(self.unsupported(capability, "getattr"));
         }
         if self.file_storage_enabled() {
+            // Excel 20625 on NTFS: GetAttr of the NUL device name raises 5, where CON raises 53.
+            if self.uses_windows_paths()
+                && path.as_bstr().is_some_and(|text| {
+                    text.as_str()
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("NUL"))
+                })
+            {
+                return Err(HalError::adapter_fault(
+                    self.profile,
+                    capability,
+                    "getattr",
+                    "reserved device name NUL",
+                )
+                .with_host_error_code(5));
+            }
             let p = self.variant_to_path(&path, capability, "getattr", "path", false)?;
             let bits = self.file_attributes(&p).map_err(|err| {
                 HalError::adapter_fault(

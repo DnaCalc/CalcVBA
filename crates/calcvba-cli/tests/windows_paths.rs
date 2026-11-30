@@ -215,3 +215,41 @@ fn run_mapped_path_probe(path: &std::path::Path, backend: &str) -> std::process:
         .output()
         .unwrap()
 }
+
+#[test]
+fn mapped_getattr_matches_excel_nul_and_literal_prefix_errors() {
+    // Excel 20625 on NTFS (ww28): GetAttr of a directory's NUL raises 5, of CON raises 53,
+    // and a \\?\ literal-prefix path raises 52.
+    let root = std::env::temp_dir().join(format!("calcvba-attr-dev-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let entry = root.join("entry.bas");
+    fs::write(
+        &entry,
+        r#"
+Sub Main()
+    Open "C:\Fresh.Txt" For Output As #1
+    Close #1
+    On Error Resume Next
+    GetAttr "C:\NUL"
+    Debug.Print Err.Number
+    Err.Clear
+    GetAttr "C:\CON"
+    Debug.Print Err.Number
+    Err.Clear
+    GetAttr "\\?\C:\Fresh.Txt"
+    Debug.Print Err.Number
+End Sub
+"#,
+    )
+    .unwrap();
+    let runs = ["vm3", "jit"].map(|backend| run_mapped_path_probe(&entry, backend));
+    fs::remove_dir_all(root).unwrap();
+    for output in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["5", "53", "52"]
+        );
+    }
+}

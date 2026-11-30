@@ -192,3 +192,23 @@ fn row98_name_onto_an_existing_file_raises_58() {
     );
     assert_eq!(kept, "B", "the destination was overwritten");
 }
+
+#[test]
+fn row39_cdec_accepts_the_numeric_strings_cdbl_accepts() {
+    let src = "Public r As Variant\nSub Main()\n    Dim s As Variant, out As String\n    For Each s In Array(\"1D5\", \"(5)\", \"5-\", \"- 5\", \"1E2\", \" 7 \")\n        On Error Resume Next\n        Dim a As String, b As String\n        a = \"x\": b = \"y\"\n        Err.Clear\n        a = CStr(CDbl(s))\n        If Err.Number <> 0 Then a = \"err\" & Err.Number\n        Err.Clear\n        b = CStr(CDec(s))\n        If Err.Number <> 0 Then b = \"err\" & Err.Number\n        out = out & s & \"=\" & a & \"/\" & b & \";\"\n    Next s\n    r = out\nEnd Sub\n";
+    let outcome = run(Executor::Vm3, src);
+    let values = outcome.result.unwrap();
+    let Some(Canon::Str(text)) = values.first() else {
+        panic!("{values:?}");
+    };
+    let mismatched: Vec<_> = text
+        .split(';')
+        .filter(|row| !row.is_empty())
+        .filter(|row| {
+            let (_, answers) = row.split_once('=').unwrap();
+            let (a, b) = answers.split_once('/').unwrap();
+            a != b
+        })
+        .collect();
+    assert!(mismatched.is_empty(), "CDbl and CDec disagree: {text}");
+}

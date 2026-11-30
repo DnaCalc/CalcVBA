@@ -3008,7 +3008,41 @@ fn decimal96_from_digits(
     Some(decimal96_from_magnitude(magnitude, scale as u8, negative))
 }
 
+/// Rewrites the numeric spellings VBA's string conversions accept and the exact decimal parser
+/// does not (`1D5`, `(5)`, `5-`, `- 5`) into plain `[-]digits[.digits][E[+-]digits]`.
+fn canonical_decimal_text(t: &str) -> Option<String> {
+    let (negative, body) =
+        if let Some(inner) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            (true, inner.trim())
+        } else if let Some(rest) = t.strip_suffix('-') {
+            (true, rest.trim())
+        } else if let Some(rest) = t.strip_suffix('+') {
+            (false, rest.trim())
+        } else if let Some(rest) = t.strip_prefix('-') {
+            (true, rest.trim())
+        } else if let Some(rest) = t.strip_prefix('+') {
+            (false, rest.trim())
+        } else {
+            (false, t)
+        };
+    let body = body.replace(['d', 'D'], "E");
+    let text = format!("{}{body}", if negative { "-" } else { "" });
+    (text != t).then_some(text)
+}
+
 fn parse_decimal96_text(text: &str) -> Option<Decimal96> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    parse_decimal96_plain(t).or_else(|| {
+        // Only strings the other conversions accept are rewritten.
+        parse_vba_numeric_string(t)?;
+        parse_decimal96_plain(&canonical_decimal_text(t)?)
+    })
+}
+
+fn parse_decimal96_plain(text: &str) -> Option<Decimal96> {
     let t = text.trim();
     if t.is_empty() {
         return None;

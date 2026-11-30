@@ -3226,7 +3226,19 @@ impl<'a> Parser<'a> {
                         | SyntaxKind::StringLiteral
                         | SyntaxKind::KwTrue
                         | SyntaxKind::KwFalse
-                );
+                        | SyntaxKind::KwNot
+                        | SyntaxKind::KwEmpty
+                        | SyntaxKind::KwNull
+                        | SyntaxKind::KwNothing
+                        | SyntaxKind::KwByVal
+                        | SyntaxKind::KwByRef
+                        | SyntaxKind::DateLiteral
+                        | SyntaxKind::Dot
+                ) || (matches!(k, SyntaxKind::Minus | SyntaxKind::Plus)
+                    && !matches!(
+                        self.tokens.get(j + 1).map(|t| t.0),
+                        Some(SyntaxKind::Whitespace | SyntaxKind::LineContinuation)
+                    ));
                 let value_end = matches!(
                     previous,
                     SyntaxKind::Ident

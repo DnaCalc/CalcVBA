@@ -61,6 +61,30 @@ fn for_counter_with_type_suffix() {
 }
 
 #[test]
+fn bare_call_with_not_argument() {
+    check(
+        "Public r As Variant\nSub Check(b As Boolean)\n    r = CStr(b)\nEnd Sub\nSub Main()\n    Dim x As Long\n    x = 2\n    Check Not x = 1\nEnd Sub\n",
+        "True",
+    );
+}
+
+#[test]
+fn bare_call_with_negative_argument() {
+    check(
+        "Public r As Variant\nSub Check(b As Boolean)\n    r = CStr(b)\nEnd Sub\nSub Main()\n    Dim x As Long\n    x = -1\n    Check -1 = x\nEnd Sub\n",
+        "True",
+    );
+}
+
+#[test]
+fn bare_call_with_empty_argument() {
+    check(
+        "Public r As Variant\nSub Check(b As Boolean)\n    r = CStr(b)\nEnd Sub\nSub Main()\n    Dim x As Variant\n    Check Empty = x\nEnd Sub\n",
+        "True",
+    );
+}
+
+#[test]
 fn else_colon_statement_then_more_lines() {
     check(
         "Public r As Variant\nSub Main()\n    Dim x As Long\n    If False Then\n        x = 1\n    Else: x = 2\n        x = x + 5\n    End If\n    r = CStr(x)\nEnd Sub\n",

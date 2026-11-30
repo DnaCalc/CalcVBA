@@ -1,0 +1,18 @@
+[package]
+name = "calcvba-ovba"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Portable reader and writer for Office VBA project containers (vbaProject.bin: MS-CFB, MS-OVBA)"
+keywords = ["vba", "ovba", "office", "macros"]
+
+# Host-neutral by design: no file or process access, no threads. It builds for
+# wasm32-unknown-unknown and is shared by Word, Excel and PowerPoint hosts.
+[dependencies]
+codepage = "0.1.3"
+encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

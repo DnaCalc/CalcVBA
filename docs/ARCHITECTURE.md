@@ -6,6 +6,8 @@ executable tests describe what works; the implementation is not complete VBA.
 Runtime execution and callbacks belong on one owning VBA thread. The compiler
 may use parallel work internally.
 
+`calcvba-ovba` is the host-neutral project container: compound file reader and
+writer, MS-OVBA compression, the `dir` stream and a source-only project writer.
 `calcvba-office` owns portable CFB/MS-OVBA and workbook-container I/O. Its
 reader produces compiler manifests without VBOM or an Office installation;
 UTF-8 `.basproj` folders retain VBE attributes and `.frm`/`.frx` resources.

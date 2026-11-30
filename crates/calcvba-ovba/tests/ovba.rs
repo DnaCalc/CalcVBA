@@ -1,0 +1,189 @@
+use calcvba_ovba::compress::{compress, decompress};
+use calcvba_ovba::{
+    Limits, ModuleKind, ReadError, SourceModule, SourceModuleKind, WriteError, read_project,
+    read_project_with_limits, write_project,
+};
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// Native Excel saves (the same workbook twice): document, standard and form modules.
+#[test]
+fn reads_the_modules_of_a_project_excel_saved() {
+    for file in [
+        "FormsWorkbook.vbaProject.bin",
+        "MetadataWorkbook.vbaProject.bin",
+    ] {
+        let bytes = fixture(file);
+        let project = read_project(&bytes).unwrap();
+        assert_eq!(project.name(), "VBAProject");
+        assert_eq!(project.code_page(), 1252);
+        assert!(!project.signed());
+        assert_eq!(
+            project.references(),
+            ["stdole", "Office", "MSForms", "MSForms"]
+        );
+        let listed: Vec<_> = project
+            .modules()
+            .iter()
+            .map(|m| (m.name.as_str(), m.kind, m.private, m.source_len))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("ThisWorkbook", ModuleKind::Document, false, 305),
+                ("Sheet1", ModuleKind::Document, false, 299),
+                ("Api", ModuleKind::Standard, false, 502),
+                ("ExampleForm", ModuleKind::Designer, true, 408),
+            ]
+        );
+        let form = &project.modules()[3];
+        let source = project.source(form).unwrap();
+        assert!(source.starts_with("Attribute VB_Name = \"ExampleForm\"\r\n"));
+        assert!(
+            source.ends_with(
+                "Public Function Answer() As Long\r\n Answer = 42\r\nEnd Function\r\n\r\n"
+            )
+        );
+        assert_eq!(project.source_bytes(form).unwrap().len(), form.source_len);
+    }
+}
+
+#[test]
+fn a_written_project_reads_back_with_its_kinds_and_source() {
+    let class = format!("' €\n{}Public Value As Long\n", "' padding\n".repeat(500));
+    let input = [
+        SourceModule {
+            name: "ThisWorkbook",
+            kind: SourceModuleKind::Workbook,
+            source: "",
+        },
+        SourceModule {
+            name: "Module1",
+            kind: SourceModuleKind::Standard,
+            source: "Sub A()\nEnd Sub\n",
+        },
+        SourceModule {
+            name: "Counter",
+            kind: SourceModuleKind::Class,
+            source: &class,
+        },
+    ];
+    let blob = write_project(&input).unwrap();
+    assert_eq!(blob, write_project(&input).unwrap(), "deterministic");
+    let project = read_project(&blob).unwrap();
+    let kinds: Vec<_> = project
+        .modules()
+        .iter()
+        .map(|m| (m.name.as_str(), m.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("ThisWorkbook", ModuleKind::Document),
+            ("Module1", ModuleKind::Standard),
+            ("Counter", ModuleKind::Class)
+        ]
+    );
+    let counter = &project.modules()[2];
+    assert_eq!(counter.source_offset, 0);
+    assert!(
+        project
+            .source(counter)
+            .unwrap()
+            .ends_with(&class.replace('\n', "\r\n"))
+    );
+}
+
+#[test]
+fn writer_refuses_bad_names_and_attributes() {
+    let module = |name, source| SourceModule {
+        name,
+        kind: SourceModuleKind::Standard,
+        source,
+    };
+    assert_eq!(
+        write_project(&[module("1bad", "")]),
+        Err(WriteError::ModuleName("1bad".into()))
+    );
+    assert_eq!(
+        write_project(&[module("A", ""), module("a", "")]),
+        Err(WriteError::ModuleName("a".into()))
+    );
+    assert_eq!(
+        write_project(&[module("A", "Attribute VB_Name = \"x\"")]),
+        Err(WriteError::Source("A".into()))
+    );
+}
+
+#[test]
+fn compression_round_trips_and_refuses_what_expands_past_the_limit() {
+    let text: Vec<u8> = (0..20_000u32)
+        .map(|i| b"abcabcabd\r\n"[(i % 11) as usize])
+        .collect();
+    let packed = compress(&text).unwrap();
+    assert!(packed.len() < text.len());
+    assert_eq!(decompress(&packed, usize::MAX).unwrap(), text);
+    assert!(decompress(&packed, 100).is_err());
+    assert!(decompress(&[2, 0, 0], 100).is_err());
+}
+
+#[test]
+fn a_limit_stops_a_project_whose_module_expands_too_far() {
+    let bytes = fixture("FormsWorkbook.vbaProject.bin");
+    let tight = Limits {
+        max_module_bytes: 100,
+        ..Limits::default()
+    };
+    assert_eq!(
+        read_project_with_limits(&bytes, tight).err(),
+        Some(ReadError::Limit("decompressed bytes"))
+    );
+    let few = Limits {
+        max_modules: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        read_project_with_limits(&bytes, few).err(),
+        Some(ReadError::Limit("module count"))
+    );
+}
+
+#[test]
+fn not_a_project_is_refused_without_panicking() {
+    assert!(matches!(
+        read_project(b"PK\x03\x04"),
+        Err(ReadError::NotCompound(_))
+    ));
+    // A compound file with no VBA storage.
+    let plain = calcvba_ovba::cfb_write::write(vec![(
+        "Workbook".into(),
+        calcvba_ovba::cfb_write::Node::Stream(vec![1, 2, 3]),
+    )])
+    .unwrap();
+    assert_eq!(read_project(&plain).err(), Some(ReadError::NoProject));
+    // Every truncation and a byte flip at stride positions of a real project: an error or a
+    // project, never a panic.
+    let bytes = fixture("MetadataWorkbook.vbaProject.bin");
+    for len in (0..bytes.len()).step_by(37) {
+        let _ = read_project(&bytes[..len]).map(|p| {
+            p.modules().iter().for_each(|m| {
+                let _ = p.source(m);
+            })
+        });
+    }
+    for at in (0..bytes.len()).step_by(61) {
+        let mut flipped = bytes.clone();
+        flipped[at] ^= 0xff;
+        let _ = read_project(&flipped).map(|p| {
+            p.modules().iter().for_each(|m| {
+                let _ = p.source(m);
+            })
+        });
+    }
+}

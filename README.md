@@ -253,6 +253,31 @@ VBE form import. Pass a new `-Directory`, the built `xlsm_projects` test
 executable as `-RuntimeTestExecutable`, and the built CLI as `-CliPath`.
 The complete batch reuses one recorded, owned Excel process.
 
+## Using CalcVBA crates in another application
+
+The crates are MIT and are not on crates.io; depend on them through git at a
+commit you pin, or through a path in a checkout:
+
+```toml
+[dependencies]
+calcvba-ovba = { git = "https://github.com/DnaCalc/CalcVBA.git", rev = "<commit>" }
+```
+
+Pick the smallest crate that does the job:
+
+- `calcvba-ovba` reads and writes the VBA project container (`vbaProject.bin`
+  in `.docm`, `.xlsm` and `.pptm`): the compound file, MS-OVBA compression, the
+  `dir` stream and module source. It has no file, process or thread access, two
+  small dependencies (`encoding_rs`, `codepage`) and builds for
+  `wasm32-unknown-unknown`. `read_project` lists modules (name, kind, source
+  offset, source length) and decodes a module's source on request; nothing is
+  compiled or run. `write_project` authors a project from source.
+- `calcvba-office` adds Office packages (zip), source folders and write-back,
+  for tools that open files on disk.
+- The compiler and runtime crates (`calcvba-syntax`, `calcvba-bind`,
+  `calcvba-oxir`, `calcvba-host`) are for hosts that run VBA. Run VBA only on
+  the thread that owns the project; compilation may use other threads.
+
 ## License
 
-[MIT](LICENSE.md).
+[MIT](LICENSE).

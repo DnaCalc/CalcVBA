@@ -1602,8 +1602,22 @@ impl Variant {
                 0x0A => Self::from_scode(ptr.cast::<i32>().read_unaligned()),
                 0x0B => Self::from_bool(ptr.cast::<i16>().read_unaligned() != 0),
                 0x0C => (*ptr.cast::<Variant>()).try_clone()?,
+                0x0E => {
+                    // DECIMAL: wReserved(2) scale+sign(2) Hi32(4) Lo32(4) Mid32(4).
+                    let scale_sign = ptr.add(2).cast::<u16>().read_unaligned();
+                    let hi = ptr.add(4).cast::<u32>().read_unaligned();
+                    let lo = ptr.add(8).cast::<u32>().read_unaligned();
+                    let mid = ptr.add(12).cast::<u32>().read_unaligned();
+                    Self::from_decimal96(Decimal96::from_scale_sign(lo, mid, hi, scale_sign))
+                }
+                0x10 => Self::from_i8(ptr.cast::<i8>().read_unaligned()),
                 0x11 => Self::from_u8(ptr.read()),
+                0x12 => Self::from_u16(ptr.cast::<u16>().read_unaligned()),
+                0x13 => Self::from_u32(ptr.cast::<u32>().read_unaligned()),
                 0x14 => Self::from_i64(ptr.cast::<i64>().read_unaligned()),
+                0x15 => Self::from_u64(ptr.cast::<u64>().read_unaligned()),
+                0x16 => Self::from_int(ptr.cast::<i32>().read_unaligned()),
+                0x17 => Self::from_uint(ptr.cast::<u32>().read_unaligned()),
                 other => return Err(format!("unsupported VT_BYREF target type {other:#06X}")),
             })
         }
@@ -1654,6 +1668,14 @@ impl Variant {
                         .map_or(core::ptr::null_mut(), ObjectRef::into_raw_iunknown);
                     let previous = ptr.cast::<*mut RawRuntimeIUnknown>().replace(raw);
                     drop(ObjectRef::from_raw_iunknown_owned(previous));
+                }
+                0x0E => {
+                    let decimal = value.as_decimal96().ok_or_else(mismatch)?;
+                    // Only the 12 payload bytes after wReserved are the target's.
+                    ptr.add(2).cast::<u16>().write_unaligned(decimal.scale_sign);
+                    ptr.add(4).cast::<u32>().write_unaligned(decimal.hi);
+                    ptr.add(8).cast::<u32>().write_unaligned(decimal.lo);
+                    ptr.add(12).cast::<u32>().write_unaligned(decimal.mid);
                 }
                 _ => {
                     let target = Self::from_core(VariantCore::from_raw_parts(vt, 0, 0, 0, [0; 8]));
@@ -3149,6 +3171,26 @@ mod tests {
         let b = Variant::from_decimal96(Decimal96::from_parts(1, 0, 0, 2, false));
         assert_ne!(a, b);
         assert_ne!(a.value_reserved(), b.value_reserved());
+    }
+
+    #[test]
+    fn byref_decimal_and_extended_integers_read_and_write_through() {
+        // Review row 45: VT_BYREF|VT_DECIMAL cloned (panicked) and wrote only 8 bytes at 0.
+        let decimal = Decimal96::from_parts(123_450, 7, 0x0002_0001, 3, true);
+        let mut cell = [0u8; 16];
+        cell[0] = 0xAA; // wReserved is not part of the value
+        let first = Variant::from_decimal96(decimal);
+        // SAFETY: `cell` outlives the reference cells below and is 16 bytes of DECIMAL.
+        let byref = unsafe { Variant::by_ref(0x0E, cell.as_mut_ptr()) };
+        // SAFETY: the target is live and not otherwise borrowed.
+        unsafe { byref.write_through(first.clone()) }.expect("write");
+        assert_eq!(cell[0], 0xAA, "wReserved overwritten");
+        assert_eq!(byref.clone().as_decimal96(), Some(decimal));
+
+        let mut wide = 0xFFFF_FFFF_FFFF_FFFFu64;
+        // SAFETY: `wide` is live u64 storage.
+        let byref = unsafe { Variant::by_ref(0x15, (&raw mut wide).cast()) };
+        assert_eq!(byref.clone().as_u64(), Some(u64::MAX));
     }
 
     #[test]

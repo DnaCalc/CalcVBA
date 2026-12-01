@@ -301,6 +301,15 @@ fn io_error_code(err: &std::io::Error, not_found: i32, other: i32) -> i32 {
     }
 }
 
+/// Opening a path for writing: a directory is Path/File access error (75) whatever the host's
+/// error for it is (Windows says access denied, which is 70 for a real read-only file).
+fn write_open_error_code(err: &std::io::Error, path: &Path, files: &LocalFileSystem) -> i32 {
+    if files.is_dir(path) {
+        return 75;
+    }
+    io_error_code(err, 53, 75)
+}
+
 /// The path-reading functions distinguish a missing file from a missing parent.
 fn metadata_error_code(
     err: &std::io::Error,
@@ -987,7 +996,9 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
-                                .with_host_error_code(io_error_code(&err, 53, 75))
+                                .with_host_error_code(
+                                    write_open_error_code(&err, host_path, &self.files),
+                                )
                             })?;
                         (Vec::new(), 0, 0)
                     }
@@ -1004,7 +1015,9 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
-                                .with_host_error_code(io_error_code(&err, 53, 75))
+                                .with_host_error_code(
+                                    write_open_error_code(&err, host_path, &self.files),
+                                )
                             })?;
                         let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);
@@ -1027,7 +1040,9 @@ impl FileSystemHal for StandardHostServices {
                                         host_path.display()
                                     ),
                                 )
-                                .with_host_error_code(io_error_code(&err, 53, 75))
+                                .with_host_error_code(
+                                    write_open_error_code(&err, host_path, &self.files),
+                                )
                             })?;
                         let data = self.files.read(host_path).unwrap_or_default();
                         let len = clamp_u64_to_i32(data.len() as u64);

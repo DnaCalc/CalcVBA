@@ -413,7 +413,7 @@ fn write_input_roundtrips_date_and_null_fields() {
          \u{20}   Open \"{file}\" For Input As #f\n\
          \u{20}   Input #f, d, n\n\
          \u{20}   Close #f\n\
-         \u{20}   gotDateText = CStr(d)\n\
+         \u{20}   gotDateText = Year(d) & \"-\" & Month(d) & \"-\" & Day(d) & \" \" & Hour(d) & \":\" & Minute(d) & \":\" & Second(d) & \"|\" & Trim(Str(CDbl(d)))\n\
          \u{20}   gotNull = IsNull(n)\n\
          End Sub\n",
         file = vba_literal(&file),
@@ -425,7 +425,7 @@ fn write_input_roundtrips_date_and_null_fields() {
     let snap = snap.unwrap_or_else(|d| panic!("{:?}: {}", d.phase(), d.message()));
     assert_eq!(
         snap[0].as_bstr().map(|s| s.as_str().to_string()),
-        Some("1/15/2020 1:30:05 PM".to_string()),
+        Some("2020-1-15 13:30:5|43845.5625578704".to_string()),
         "Input # should parse Write # date literals: {snap:?}"
     );
     assert_eq!(

@@ -234,6 +234,23 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The end of an assignment or call statement: anything but white space before the next
+    /// statement boundary (`s = "x" &hello` lexes `&he` as a hex literal, then `llo`) is a syntax
+    /// error in Excel's compiler ("Expected: end of statement"); the rest of the statement is
+    /// still consumed so parsing resumes at the boundary.
+    fn expect_statement_end(&mut self) {
+        self.eat_whitespace();
+        if !self.at_eof()
+            && !self.at(SyntaxKind::Newline)
+            && !self.at(SyntaxKind::Comment)
+            && !self.at(SyntaxKind::Colon)
+            && !self.at(SyntaxKind::KwElse)
+        {
+            self.error("expected end of statement".into());
+        }
+        self.eat_to_statement_end();
+    }
+
     fn eat_to_statement_end(&mut self) {
         while !self.at_eof()
             && !self.at(SyntaxKind::Newline)
@@ -3166,7 +3183,7 @@ impl<'a> Parser<'a> {
                 self.eat_whitespace();
                 self.parse_required_expr("expected expression after `=`");
             }
-            self.eat_to_statement_end();
+            self.expect_statement_end();
         } else {
             self.start_node(SyntaxKind::CallStmt);
             self.eat_trivia();
@@ -3186,7 +3203,7 @@ impl<'a> Parser<'a> {
             if self.at_bare_arg_list_start() {
                 self.parse_bare_arg_list(false);
             }
-            self.eat_to_statement_end();
+            self.expect_statement_end();
         }
 
         self.finish_node();

@@ -50,3 +50,32 @@ fn trailing_decimal_point_is_a_float() {
     }
     assert!(!has_kind("x = 1", SyntaxKind::FloatLiteral));
 }
+
+/// dc-a7niy review row 6, Excel 16.0.20625.20142 (VBE Debug > Compile, 2026-12-01): after an
+/// operand `&h` followed by a hex digit is a hex literal, so `s = "x" &hello` and `s = "x" &h10`
+/// leave tokens after a complete expression, which the compiler refuses (the line is selected and
+/// Compile stays enabled; Application.Run cannot run the project). `&hz` and a lone `&h` are a
+/// concatenation with the variable and compile.
+#[test]
+fn hex_literal_after_an_operand_leaves_tokens_that_are_a_syntax_error() {
+    for src in [
+        "Sub M()\n s = \"x\" &hello\nEnd Sub\n",
+        "Sub M()\n s = \"x\" &h10\nEnd Sub\n",
+        "Sub M()\n s = \"x\" 14\nEnd Sub\n",
+    ] {
+        let parsed = calcvba_syntax::parse(src);
+        assert!(
+            parsed
+                .errors()
+                .iter()
+                .any(|e| e.message == "expected end of statement"),
+            "{src}"
+        );
+    }
+    for src in [
+        "Sub M()\n s = \"x\" &hz\nEnd Sub\n",
+        "Sub M()\n s = \"x\" &h\nEnd Sub\n",
+    ] {
+        assert!(calcvba_syntax::parse(src).errors().is_empty(), "{src}");
+    }
+}

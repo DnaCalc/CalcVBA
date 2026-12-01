@@ -1018,8 +1018,10 @@ struct DateParts {
 
 fn decompose(serial: f64, calendar: Calendar) -> DateParts {
     let (year, month, day) = serial_to_ymd(serial);
-    let frac = serial - serial.floor();
-    let total = ((frac * 86_400.0).round() as i64).rem_euclid(86_400);
+    // The time of day of a negative serial is that of its magnitude's fraction, as Excel formats it
+    // (16.0.20625.20142, 2026-12-01): Format(-1.25, "hh:nn") is 06:00 and Format(-0.75, "hh:nn:ss")
+    // is 18:00:00, the time CStr and Hour give, where floor() made them 18:00 and 06:00:00.
+    let (hour, minute, second) = calcvba_runtime::vba_date::serial_to_hms(serial);
     let dow = day_of_week(year as i32, month as u32, day as u32).rem_euclid(7) as usize;
     let (year, month, day) = if calendar == Calendar::Hijri {
         calendar.parts(serial)
@@ -1030,9 +1032,9 @@ fn decompose(serial: f64, calendar: Calendar) -> DateParts {
         year,
         month,
         day,
-        hour: total / 3600,
-        minute: (total % 3600) / 60,
-        second: total % 60,
+        hour,
+        minute,
+        second,
         dow,
     }
 }

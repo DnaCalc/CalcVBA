@@ -4,6 +4,17 @@ use calcvba_differential::{Canon, Executor, canon, run, run_modules};
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::ModuleKind::Procedural;
 
+/// The HAL profile whose adapter really touches this machine.
+fn native_profile() -> calcvba_hal::HalProfileId {
+    if cfg!(target_os = "windows") {
+        calcvba_hal::HalProfileId::Windows
+    } else if cfg!(target_os = "macos") {
+        calcvba_hal::HalProfileId::MacOs
+    } else {
+        calcvba_hal::HalProfileId::Linux
+    }
+}
+
 fn expect(source: &str, expected: &str) {
     for executor in [Executor::Vm3, Executor::Jit] {
         let outcome = run(executor, source);
@@ -178,7 +189,7 @@ fn row98_name_onto_an_existing_file_raises_58() {
         b.display()
     );
     let outcome = calcvba_differential::run_with_engine_setup(Executor::Vm3, &src, &|engine| {
-        engine.set_hal_profile(calcvba_hal::HalProfileId::Linux);
+        engine.set_hal_profile(native_profile());
         engine.set_host_policy(calcvba_hal::model::HostPolicy::native());
     });
     let kept = std::fs::read_to_string(&b).unwrap_or_default();
@@ -224,7 +235,7 @@ fn row22_get_into_a_fixed_size_byte_array() {
         file.display()
     );
     let outcome = calcvba_differential::run_with_engine_setup(Executor::Vm3, &src, &|engine| {
-        engine.set_hal_profile(calcvba_hal::HalProfileId::Linux);
+        engine.set_hal_profile(native_profile());
         engine.set_host_policy(calcvba_hal::model::HostPolicy::native());
     });
     let _ = std::fs::remove_dir_all(&dir);

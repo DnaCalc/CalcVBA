@@ -6,11 +6,12 @@ use std::ptr::NonNull;
 type StateAccess<'h, T> = for<'a> fn(&'a mut T) -> &'a mut ExecState<'h>;
 
 /// Drain queued Class_Terminate procedures and their releases on this session's
-/// owning thread. The engine supplies its procedure entry and short state borrows.
+/// owning thread. The engine supplies its procedure entry (true when the procedure ended in an
+/// unhandled error) and short state borrows.
 pub fn drain_terminations<'h, T>(
     context: &mut T,
     state: StateAccess<'h, T>,
-    mut invoke: impl FnMut(&mut T, usize, FuncId, Variant),
+    mut invoke: impl FnMut(&mut T, usize, FuncId, Variant) -> bool,
 ) {
     let exec = state(context);
     if exec.draining || !exec.object_owner.has_pending() {
@@ -26,8 +27,13 @@ pub fn drain_terminations<'h, T>(
         for work in resolve_termination_batch(state(guard.context), pending) {
             if let (Some(proc), Some(object)) = (work.terminate, work.object) {
                 let saved_err = (*state(guard.context).err_engine).clone();
-                invoke(guard.context, work.bundle, proc, object);
-                *state(guard.context).err_engine = saved_err;
+                // Excel does not save and restore Err around Class_Terminate: when the procedure ends
+                // normally, Err holds what it left (dc-a7niy row 70, Excel 16.0.20625.20142). An error it
+                // leaves unhandled is swallowed here and the caller's Err stays as it was.
+                let faulted = invoke(guard.context, work.bundle, proc, object);
+                if faulted {
+                    *state(guard.context).err_engine = saved_err;
+                }
             }
             calcvba_runtime::finish_pending_termination(work.instance_id);
             cleanup_terminated_owner(guard.context, state, work.instance_id);
@@ -135,7 +141,8 @@ pub(super) unsafe fn maybe_drain_with_bridge(state: *mut RawExecState) -> Result
     drain_terminations(&mut state, BridgeState::exec, |_, bundle, proc, object| {
         // SAFETY: the bridge and owned receiver remain live for this call, and
         // the drain holds no typed state borrow while the engine can re-enter.
-        let _ = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
+        let status = unsafe { invoke(ctx, bundle, proc.0, &object, 1) };
+        status != crate::ST_OK
     });
     Ok(())
 }

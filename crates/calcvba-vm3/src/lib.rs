@@ -7033,9 +7033,7 @@ impl<'h> Vm3<'h> {
         calcvba_rt_abi::drain_terminations(
             self,
             |vm| &mut vm.exec,
-            |vm, bundle, proc, me| {
-                let _ = vm.run_proc_with_me(bundle, proc, me, &[]);
-            },
+            |vm, bundle, proc, me| vm.run_proc_with_me(bundle, proc, me, &[]).is_err(),
         );
     }
 

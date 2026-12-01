@@ -124,3 +124,47 @@ fn format_of_a_negative_serial_uses_the_time_of_its_magnitude() {
     let program = "Sub Main()\n    result = Format(CDate(-1.25), \"hh:nn\") & \"|\" & Format(#12/29/1899 6:00:00 PM#, \"hh:nn\") & \"|\" & Format(-0.75, \"hh:nn:ss\") & \"|\" & CDbl(#12/29/1899 6:00:00 PM#)\nEnd Sub\n";
     assert_eq!(result_of(program), "06:00|18:00|18:00:00|-1.75");
 }
+
+/// A module `Main` (with `Public result As String`) and a class `Thing` run on both executors.
+fn class_result(main: &str, thing: &str) -> String {
+    use calcvba_differential::run_modules;
+    use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
+    let mut seen = Vec::new();
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run_modules(
+            executor,
+            &[("Main", Procedural, main), ("Thing", Class, thing)],
+            "VBAProject",
+        );
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?}: {:?}",
+            outcome.unsupported
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|err| panic!("{executor:?}: {err}"));
+        match values.iter().find_map(|v| match v {
+            Canon::Str(text) => Some(text.clone()),
+            _ => None,
+        }) {
+            Some(text) => seen.push(text),
+            None => panic!("{executor:?}: no string in {values:?}"),
+        }
+    }
+    assert_eq!(seen[0], seen[1], "VM3 and the JIT differ");
+    seen.remove(0)
+}
+
+#[test]
+fn class_terminate_errors_are_the_one_global_err_object() {
+    // Row 70. Excel 16.0.20625.20142 (ww31/vba/cases r4a, r4b): Err is not saved and restored
+    // around Class_Terminate. After `Set x = Nothing` Err holds what Terminate left: 0 when it
+    // ended with Err.Clear, 77 when it did not (not the 123 raised before).
+    let main = "Public result As String\nSub Main()\n    Dim x As Thing\n    Set x = New Thing\n    On Error Resume Next\n    Err.Raise 123\n    Set x = Nothing\n    result = CStr(Err.Number)\nEnd Sub\n";
+    let cleared = "Private Sub Class_Terminate()\n    On Error Resume Next\n    Err.Raise 77\n    Err.Clear\nEnd Sub\n";
+    let left =
+        "Private Sub Class_Terminate()\n    On Error Resume Next\n    Err.Raise 77\nEnd Sub\n";
+    assert_eq!(class_result(main, cleared), "0");
+    assert_eq!(class_result(main, left), "77");
+}

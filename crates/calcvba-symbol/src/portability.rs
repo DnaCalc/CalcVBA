@@ -214,6 +214,7 @@ fn host_support(row: &Feature, host: Host, browser: BrowserServices) -> Support 
     if host == Host::Browser
         && ((!browser.files
             && (row.area == "FileSystem"
+                || row.name == "Environ/$"
                 || matches!(
                     row.name,
                     "Open / Close / Get / Put"
@@ -223,7 +224,6 @@ fn host_support(row: &Feature, host: Host, browser: BrowserServices) -> Support 
                         | "InputB/$"
                         | "Width"
                 )))
-            || (!browser.files && row.name == "Environ/$")
             || (!browser.settings
                 && matches!(
                     row.name,

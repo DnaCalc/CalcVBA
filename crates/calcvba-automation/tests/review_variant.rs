@@ -185,8 +185,6 @@ fn concurrent_safearray_lock_and_unlock_do_not_lose_counts() {
     // SAFETY: releases the one lock taken above.
     unsafe { unlock_raw(raw as *mut _) };
     // SAFETY: still live.
-    assert!(
-        !unsafe { is_locked_raw(raw as *mut _) },
-        "racing lock/unlock lost an update"
-    );
+    let locked = unsafe { is_locked_raw(raw as *mut _) };
+    assert!(!locked, "racing lock/unlock lost an update");
 }

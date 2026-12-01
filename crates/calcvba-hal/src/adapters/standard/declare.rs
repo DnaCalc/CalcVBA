@@ -333,8 +333,9 @@ fn runtime_export(library: &str, entry: &str) -> Option<usize> {
 }
 
 /// The address a runtime export (`VarPtr`) gets for a ByRef UDT array: the variable's own
-/// `SAFEARRAY*` slot, as VBA passes it, Strings and all (probe variant-layout: Excel reports the
-/// original array's `fFeatures` through `VarPtrArray(fa)`). A DLL gets an Automation-layout copy
+/// `SAFEARRAY*` slot, as VBA passes it, Strings and all (the former variant-layout probe of Excel's
+/// `fFeatures` through a VBE7 `VarPtr` Declare was removed as clean-room-forbidden, dc-y9xxo;
+/// this behaviour now rests on the Declare-cells tests only). A DLL gets an Automation-layout copy
 /// instead, which lives only for the call; the identity export needs no conversion, and its
 /// result must stay valid while the variable does. `None` for anything else (marshalled as for
 /// any `Declare`).

@@ -88,5 +88,3 @@ UDTMEM.DynArrayField=Len=10 LenB=24 b=16
 UDTMEM.DynArrayFieldHoldsPtr=True
 UDTMEM.FixedArrayOrder=Len=25 LenB=28 f00=4 f10=8 f01=12
 UDTMEM.FixedString=Len=9 LenB=12 b=7 l=8 bytes=00780079007A0000
-UDTMEM.DynUdtArray=fFeatures=&H0 cbElements=16 vtPrefix=&H0 recInfo=False stride=16
-UDTMEM.FixedUdtArray=fFeatures=&H12 cbElements=16 vtPrefix=&H0 recInfo=False

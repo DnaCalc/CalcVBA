@@ -288,14 +288,18 @@ impl OptionalDefaultFoldContext<'_> {
                     let parameter = parameter_name_token(*param)
                         .map(|t| t.text.to_string())
                         .unwrap_or_else(|| format!("arg{}", i + 1));
-                    let default = match eval_const_expr(
-                        self.symbols,
-                        self.module_scope,
-                        def,
-                        self.values,
-                        self.external_projects,
-                        self.mode,
-                    ) {
+                    let evaluated = match optional_keyword_default(def) {
+                        Some(keyword) => ConstEval::Value(keyword),
+                        None => eval_const_expr(
+                            self.symbols,
+                            self.module_scope,
+                            def,
+                            self.values,
+                            self.external_projects,
+                            self.mode,
+                        ),
+                    };
+                    let default = match evaluated {
                         ConstEval::Value(c) => coerce_param_default_value(
                             self.symbols,
                             proc_scope,
@@ -334,6 +338,21 @@ impl OptionalDefaultFoldContext<'_> {
             self.collect(child, out)?;
         }
         Ok(())
+    }
+}
+
+/// `Empty` and `Null` as an Optional default. Excel 16.0.20625.20142 (VBE Debug > Compile, then
+/// Application.Run, 2026-12-01) compiles `Optional v As Variant = Empty` and `= Null` (an omitted
+/// argument then has TypeName "Empty" / "Null") and `Optional n As Long = Empty` (an omitted
+/// argument is 0). They are not constants elsewhere, so only an Optional default folds them.
+fn optional_keyword_default(node: SyntaxNode<'_>) -> Option<CoreConst> {
+    if node.kind() != SyntaxKind::LiteralExpr {
+        return None;
+    }
+    match node.first_significant_token()?.kind {
+        SyntaxKind::KwEmpty => Some(CoreConst::Empty),
+        SyntaxKind::KwNull => Some(CoreConst::Null),
+        _ => None,
     }
 }
 
@@ -484,6 +503,16 @@ fn coerce_declared_param_default_value(
             &VarTypeRef::Builtin(BuiltinType::Long),
             target,
         );
+    }
+    // `Empty` converts to the declared type's zero value (0, False, "", Nothing).
+    if value == CoreConst::Empty && *ty != VarTypeRef::Variant {
+        let zero = match ty {
+            VarTypeRef::FixedString(_) | VarTypeRef::Builtin(BuiltinType::String) => {
+                CoreConst::Str(String::new())
+            }
+            _ => CoreConst::I32(0),
+        };
+        return coerce_const_to_declared_type(zero, ty, target);
     }
     coerce_const_to_declared_type(value, ty, target)
 }

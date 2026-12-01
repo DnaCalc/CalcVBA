@@ -826,7 +826,7 @@ impl ScanCtx<'_> {
             if redim_is_preserve(redim) {
                 continue;
             }
-            for token in simple_redim_target_tokens(redim) {
+            for (token, element) in simple_redim_target_tokens(redim) {
                 let name = normalize_identifier_token(token.text);
                 if self.source_name_exists(proc_scope, name)? {
                     continue;
@@ -841,7 +841,11 @@ impl ScanCtx<'_> {
                     },
                     name,
                     provenance(self.module_name, token),
-                    SymbolImpl::DeclaredType(VarTypeRef::Array(Box::new(VarTypeRef::Variant))),
+                    // `ReDim a(1 To 5) As Long` on an undeclared name declares a `Long()` array
+                    // (Excel 16.0.20625.20142: TypeName "Long()", with and without Option Explicit).
+                    SymbolImpl::DeclaredType(VarTypeRef::Array(Box::new(
+                        element.unwrap_or(VarTypeRef::Variant),
+                    ))),
                 )?;
             }
         }
@@ -1964,8 +1968,10 @@ fn redim_is_preserve(node: SyntaxNode<'_>) -> bool {
         .any(|token| token.kind == SyntaxKind::KwPreserve)
 }
 
-fn simple_redim_target_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
-    let mut targets = Vec::new();
+/// The simple-name targets of a `ReDim`, each with the element type of its `As` clause.
+fn simple_redim_target_tokens(node: SyntaxNode<'_>) -> Vec<(SyntaxToken<'_>, Option<VarTypeRef>)> {
+    let mut targets: Vec<(SyntaxToken<'_>, Option<VarTypeRef>)> = Vec::new();
+    let mut last_simple = false;
     let mut segments: Vec<SyntaxToken<'_>> = Vec::new();
     for element in node.children() {
         match element {
@@ -1988,10 +1994,16 @@ fn simple_redim_target_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
                 segments.clear();
             }
             SyntaxElement::Node(child) if child.kind() == SyntaxKind::ArrayBounds => {
-                if segments.len() == 1 {
-                    targets.push(segments[0]);
+                last_simple = segments.len() == 1;
+                if last_simple {
+                    targets.push((segments[0], None));
                 }
                 segments.clear();
+            }
+            SyntaxElement::Node(child) if child.kind() == SyntaxKind::TypeRef && last_simple => {
+                if let Some(last) = targets.last_mut() {
+                    last.1 = Some(type_ref_node(child));
+                }
             }
             _ => {}
         }

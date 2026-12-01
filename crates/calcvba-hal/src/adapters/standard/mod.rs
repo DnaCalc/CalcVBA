@@ -4254,6 +4254,56 @@ mod tests {
         assert_eq!(expect_i32(value), 203_014);
     }
 
+    /// dc-a7niy row 103: one variable passed twice ByRef is one storage location for the callee
+    /// (`Swap x, x`), as in COM. The fixture's RefPair writes 111 through its first argument, returns
+    /// what its second argument then holds, and writes 222 through the second.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_native_dynamic_call_passes_one_variable_twice_byref_as_one_location() {
+        let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::native());
+        let object = host
+            .create_object_test(TEST_DISPATCH_PROG_ID_NAME)
+            .expect("create_object should return the native object");
+        let slot = calcvba_runtime::call_frame::RuntimeByRefSlot::new(7, None);
+        let other = calcvba_runtime::call_frame::RuntimeByRefSlot::new(8, None);
+        let request = |second: calcvba_runtime::call_frame::RuntimeByRefSlot| {
+            calcvba_com::DynamicCallRequest {
+                object: object.clone(),
+                member: calcvba_com::DynamicMemberSelector::Name("RefPair".to_string()),
+                args: vec![
+                    calcvba_com::DynamicCallArg {
+                        value: Some(Variant::from_i32(5).into()),
+                        name: None,
+                        by_ref: Some(slot),
+                    },
+                    calcvba_com::DynamicCallArg {
+                        value: Some(Variant::from_i32(5).into()),
+                        name: None,
+                        by_ref: Some(second),
+                    },
+                ],
+                call_kind_hint: Some(calcvba_com::DynamicCallKind::Method),
+            }
+        };
+        // Two different variables: the second still holds 5 when the callee reads it.
+        let (value, writebacks) = host
+            .dispatch_invoke_dynamic_variant_with_writebacks(&request(other))
+            .expect("RefPair on two variables");
+        assert_eq!(expect_i32(value), 5);
+        assert_eq!(
+            writebacks,
+            vec![Some(Variant::from_i32(111)), Some(Variant::from_i32(222))]
+        );
+        // The same variable twice: the callee's read of the second sees the write through the first.
+        let (value, writebacks) = host
+            .dispatch_invoke_dynamic_variant_with_writebacks(&request(slot))
+            .expect("RefPair on one variable twice");
+        assert_eq!(expect_i32(value), 111);
+        assert_eq!(
+            writebacks,
+            vec![Some(Variant::from_i32(222)), Some(Variant::from_i32(222))]
+        );
+    }
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_native_dictionary_named_default_member_passes_through_for_runtime_resolution_v2() {

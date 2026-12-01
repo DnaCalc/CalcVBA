@@ -155,6 +155,9 @@ pub const TEST_DISPID_RETURN_SET_INDEXED_VALUE_MEMBER_NAME: i32 = 83;
 pub const TEST_DISPID_RETURN_SET_INDEXED_VALUE_REF_MEMBER_NAME: i32 = 84;
 pub const TEST_DISPID_RETURN_VALUE_MEMBER_NAME: i32 = 85;
 pub const TEST_DISPID_RETURN_DEFAULT_MEMBER_NAME: i32 = 86;
+/// `RefPair(ByRef a, ByRef b)`: writes 111 through `a`, reads `b` (the result), then writes 222 through `b`.
+/// When both arguments are the same caller variable the read sees 111.
+pub const TEST_DISPID_REF_PAIR: i32 = 89;
 pub const TEST_NAMED_DISPID_LHS: i32 = 101;
 
 static mut TEST_BYREF_I32_RESULT: i32 = 321;
@@ -1986,6 +1989,7 @@ unsafe extern "system" fn calcvba_test_get_ids_of_names(
             "setvalueref" => TEST_DISPID_SET_VALUE_REF,
             "value" if index > 0 => TEST_NAMED_DISPID_VALUE,
             "value" => TEST_DISPID_VALUE,
+            "refpair" => TEST_DISPID_REF_PAIR,
             "sumpair" => TEST_DISPID_SUM_PAIR,
             "lookuppair" => TEST_DISPID_LOOKUP_PAIR,
             "setindexedvalue" => TEST_DISPID_SET_INDEXED_VALUE,
@@ -2207,6 +2211,34 @@ unsafe extern "system" fn calcvba_test_invoke(
                 }
             };
             set_variant_i32(value.saturating_add(1_000), pvarresult);
+            COM_S_OK
+        }
+        TEST_DISPID_REF_PAIR => {
+            if (wflags & DISPATCH_METHOD) == 0 || cargs != 2 || rgvarg.is_null() {
+                return COM_DISP_E_BADPARAMCOUNT;
+            }
+            // Arguments arrive last-first; each is VT_BYREF | VT_VARIANT over the caller's storage.
+            let first = rgvarg.add(1);
+            let second = rgvarg;
+            let by_ref_variant = |arg: *mut VARIANT| -> *mut VARIANT {
+                if (*arg).Anonymous.Anonymous.vt == (VT_BYREF | VT_VARIANT) {
+                    (*arg).Anonymous.Anonymous.Anonymous.pvarVal
+                } else {
+                    core::ptr::null_mut()
+                }
+            };
+            let (a, b) = (by_ref_variant(first), by_ref_variant(second));
+            if a.is_null() || b.is_null() {
+                return COM_DISP_E_TYPEMISMATCH;
+            }
+            set_variant_i32(111, a);
+            let seen = if (*b).Anonymous.Anonymous.vt == VT_I4 {
+                (*b).Anonymous.Anonymous.Anonymous.lVal
+            } else {
+                -1
+            };
+            set_variant_i32(222, b);
+            set_variant_i32(seen, pvarresult);
             COM_S_OK
         }
         TEST_DISPID_SUM_PAIR => {

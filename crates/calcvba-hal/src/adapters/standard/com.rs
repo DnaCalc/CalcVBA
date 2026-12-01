@@ -269,21 +269,34 @@ fn invoke_foreign_request<'a>(
     object: &ObjectRef,
     member: calcvba_com::call::ComMember<'_>,
     kind: calcvba_com::call::ComCallKind,
-    args: impl Iterator<Item = (Option<&'a Variant>, Option<&'a str>, bool)>,
+    args: impl Iterator<Item = (Option<&'a Variant>, Option<&'a str>, Option<u32>)>,
 ) -> HalResult<(Variant, Vec<Option<Variant>>)> {
     use calcvba_com::call::{ComArg, ComArgValue};
     let args: Vec<_> = args.collect();
+    // Arguments passed ByRef from one caller variable (the same slot) share one cell, so the callee
+    // sees one storage location, as it does through COM (`Swap x, x`). `owner[i]` is the index of the
+    // first argument with the same slot, or `i` itself.
+    let owner: Vec<usize> = (0..args.len())
+        .map(|index| {
+            args[index].2.map_or(index, |slot| {
+                args.iter()
+                    .position(|(value, _, other)| value.is_some() && *other == Some(slot))
+                    .filter(|first| args[index].0.is_some() && *first <= index)
+                    .unwrap_or(index)
+            })
+        })
+        .collect();
     let cells: Vec<Variant> = args
         .iter()
         .map(|(value, _, _)| value.map_or_else(Variant::empty, Variant::clone))
         .collect();
     let references: Vec<Option<Variant>> = args
         .iter()
-        .zip(&cells)
-        .map(|((value, _, by_ref), cell)| {
-            (*by_ref && value.is_some()).then(|| {
+        .enumerate()
+        .map(|(index, (value, _, by_ref))| {
+            (by_ref.is_some() && value.is_some()).then(|| {
                 // SAFETY: the cell outlives the call and is not otherwise borrowed during it.
-                unsafe { Variant::by_ref(0x0C, cell.as_variant_cell_ptr().cast()) }
+                unsafe { Variant::by_ref(0x0C, cells[owner[index]].as_variant_cell_ptr().cast()) }
             })
         })
         .collect();
@@ -303,8 +316,8 @@ fn invoke_foreign_request<'a>(
     drop(call_args);
     let writebacks = references
         .iter()
-        .zip(&cells)
-        .map(|(reference, cell)| reference.as_ref().map(|_| cell.clone()))
+        .enumerate()
+        .map(|(index, reference)| reference.as_ref().map(|_| cells[owner[index]].clone()))
         .collect();
     Ok((value, writebacks))
 }
@@ -342,7 +355,7 @@ fn invoke_foreign_dynamic(
             (
                 arg.value.as_ref().map(|value| value.variant()),
                 arg.name.as_deref(),
-                arg.by_ref.is_some(),
+                arg.by_ref.map(|slot| slot.id),
             )
         }),
     )
@@ -1205,7 +1218,7 @@ impl ComHal for StandardHostServices {
                     (
                         arg.value.as_ref().map(|value| value.variant()),
                         arg.name.as_deref(),
-                        false,
+                        None,
                     )
                 }),
             )

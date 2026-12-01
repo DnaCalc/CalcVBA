@@ -3206,7 +3206,17 @@ impl ErrEngine {
     pub fn set_error_handler(&mut self, handler: &ErrorHandler) {
         self.clear_err();
         match handler {
-            ErrorHandler::GotoMinus1 => self.active_error = None,
+            // Excel 16.0.20625.20142 (2026-12-01): after `On Error GoTo -1` in a handler, a new error
+            // raised there enters the same handler again (6 entries before the test's guard stopped
+            // it), where without it the error propagates to the caller. Entering the handler had
+            // switched the mode to None; leaving the error state arms the handler that ran.
+            ErrorHandler::GotoMinus1 => {
+                if let Some(active) = self.active_error.take()
+                    && self.error_mode == ErrorMode::None
+                {
+                    self.error_mode = active.handler;
+                }
+            }
             ErrorHandler::ResumeNext => self.error_mode = ErrorMode::ResumeNext,
             ErrorHandler::Goto0 => self.error_mode = ErrorMode::None,
             ErrorHandler::GotoLabel(block) => self.error_mode = ErrorMode::Goto(*block),

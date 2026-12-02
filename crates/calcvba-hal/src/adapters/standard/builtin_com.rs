@@ -1,4 +1,5 @@
 mod ado_stream;
+mod fso;
 mod text_stream;
 mod wsh_shell;
 mod xml;
@@ -107,6 +108,14 @@ impl BuiltinObject {
     ) -> HalResult<Variant> {
         use DynamicCallKind::{PropertyLet, PropertySet};
         let put = matches!(kind, Some(PropertyLet | PropertySet));
+        if matches!(self, Self::FileSystem) && !put {
+            if let Some(value) = fso::path_text(host, member, args)? {
+                return Ok(value);
+            }
+            if let Some(value) = fso::file_operation(host, member, args)? {
+                return Ok(value);
+            }
+        }
         match self {
             Self::FileSystem if member == "createtextfile" && !put => {
                 TextStream::create(host, args)

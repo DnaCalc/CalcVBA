@@ -96,6 +96,15 @@ fn faithful_file_system_path_helpers_use_windows_text_without_a_file() {
 }
 
 #[test]
+fn faithful_file_system_object_builds_paths_and_copies_moves_deletes_files() {
+    assert_probe(
+        "fso-files",
+        include_str!("fixtures/portable-fso-files.bas"),
+        "C:\\Data\\a.txt|C:\\Data\\a.txt|Missing.tar|NoExt|C:\\Data|C:\\||c:\nTrue|False|True|False|53|58",
+    );
+}
+
+#[test]
 fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
     assert_probe(
         "fso-stream",

@@ -1,0 +1,176 @@
+//! Scripting.FileSystemObject path text helpers and file copy/move/delete.
+
+use std::fs;
+use std::io;
+
+use calcvba_com::DynamicCallArg;
+use calcvba_runtime::{Variant, variant_to_vba_string};
+
+use super::{com_file_error, com_file_path, fault, ordered_arguments, windows_file_name};
+use crate::HalResult;
+use crate::adapters::standard::StandardHostServices;
+
+const BACKSLASH: u16 = b'\\' as u16;
+const SLASH: u16 = b'/' as u16;
+const DOT: u16 = b'.' as u16;
+const COLON: u16 = b':' as u16;
+
+fn is_separator(unit: u16) -> bool {
+    unit == BACKSLASH || unit == SLASH
+}
+
+fn has_drive(path: &[u16]) -> bool {
+    matches!(path, [drive, COLON, ..]
+        if u8::try_from(*drive).is_ok_and(|letter| letter.is_ascii_alphabetic()))
+}
+
+fn text(host: &StandardHostServices, value: Option<&Variant>) -> HalResult<Vec<u16>> {
+    let value = value.ok_or_else(|| fault(host, 449))?;
+    Ok(variant_to_vba_string(value)
+        .map_err(|_| fault(host, 13))?
+        .payload_units()
+        .to_vec())
+}
+
+pub(super) fn path_text(
+    host: &StandardHostServices,
+    member: &str,
+    args: &[DynamicCallArg],
+) -> HalResult<Option<Variant>> {
+    let result: Vec<u16> = match member {
+        "buildpath" => {
+            let [path, name] = ordered_arguments(host, args, ["path", "name"])?;
+            let mut path = text(host, path)?;
+            let name = text(host, name)?;
+            if !path.is_empty() && !path.last().copied().is_some_and(is_separator) {
+                path.push(BACKSLASH);
+            }
+            path.extend(name);
+            path
+        }
+        "getbasename" => {
+            let [path] = ordered_arguments(host, args, ["path"])?;
+            let path = text(host, path)?;
+            let name = windows_file_name(&path);
+            let end = name
+                .iter()
+                .rposition(|&unit| unit == DOT)
+                .unwrap_or(name.len());
+            name[..end].to_vec()
+        }
+        "getparentfoldername" => {
+            let [path] = ordered_arguments(host, args, ["path"])?;
+            let path = text(host, path)?;
+            match path.iter().rposition(|&unit| is_separator(unit)) {
+                None => Vec::new(),
+                Some(index) => {
+                    let parent = &path[..index];
+                    if has_drive(&path) && path.len() == 3 {
+                        Vec::new()
+                    } else if parent.len() == 2 && has_drive(parent) {
+                        let mut root = parent.to_vec();
+                        root.push(BACKSLASH);
+                        root
+                    } else {
+                        parent.to_vec()
+                    }
+                }
+            }
+        }
+        "getdrivename" => {
+            let [path] = ordered_arguments(host, args, ["path"])?;
+            let path = text(host, path)?;
+            if has_drive(&path) {
+                path[..2].to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+pub(super) fn file_operation(
+    host: &StandardHostServices,
+    member: &str,
+    args: &[DynamicCallArg],
+) -> HalResult<Option<Variant>> {
+    match member {
+        "copyfile" | "movefile" => {
+            let copy = member == "copyfile";
+            let op = if copy {
+                "fso_copy_file"
+            } else {
+                "fso_move_file"
+            };
+            let [source, destination, overwrite] =
+                ordered_arguments(host, args, ["source", "destination", "overwrite_or_unused"])?;
+            let overwrite = match overwrite {
+                Some(value) if copy => {
+                    calcvba_runtime::coerce::coerce_to(value, calcvba_runtime::VarType::Boolean)
+                        .map_err(|_| fault(host, 13))?
+                        .as_bool()
+                        .unwrap_or(true)
+                }
+                _ => true,
+            };
+            let from = com_file_path(host, source, op, copy)?;
+            let mut to = com_file_path(host, destination, op, true)?;
+            let dest_text = text(host, destination)?;
+            if dest_text.last().copied().is_some_and(is_separator) || to.is_dir() {
+                to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
+            }
+            if !from.is_file() {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &from,
+                    io::ErrorKind::NotFound.into(),
+                ));
+            }
+            if !overwrite && to.exists() || (!copy && to.exists()) {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &to,
+                    io::ErrorKind::AlreadyExists.into(),
+                ));
+            }
+            let done = if copy {
+                fs::copy(&from, &to).map(|_| ())
+            } else {
+                fs::rename(&from, &to)
+            };
+            done.map_err(|error| com_file_error(host, op, &to, error))?;
+        }
+        "deletefile" | "deletefolder" => {
+            let file = member == "deletefile";
+            let op = if file {
+                "fso_delete_file"
+            } else {
+                "fso_delete_folder"
+            };
+            let [spec, _force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let path = com_file_path(host, spec, op, true)?;
+            let result = if file {
+                if path.is_dir() {
+                    return Err(fault(host, 53));
+                }
+                fs::remove_file(&path)
+            } else if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &path,
+                    io::ErrorKind::NotADirectory.into(),
+                ));
+            };
+            result.map_err(|error| com_file_error(host, op, &path, error))?;
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(Variant::empty()))
+}

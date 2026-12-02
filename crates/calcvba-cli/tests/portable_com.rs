@@ -105,6 +105,15 @@ fn faithful_file_system_object_builds_paths_and_copies_moves_deletes_files() {
 }
 
 #[test]
+fn faithful_file_system_object_creates_and_gets_folders_and_files() {
+    assert_probe(
+        "fso-objects",
+        include_str!("fixtures/portable-fso-objects.bas"),
+        "C:\\Data\\Made|Made|True|Data|Folder|Note.txt|8|C:\\Data\\Note.txt|File|58|53|76|False",
+    );
+}
+
+#[test]
 fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
     assert_probe(
         "fso-stream",

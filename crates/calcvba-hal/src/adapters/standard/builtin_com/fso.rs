@@ -6,7 +6,9 @@ use std::io;
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::{Variant, variant_to_vba_string};
 
-use super::{com_file_error, com_file_path, fault, ordered_arguments, windows_file_name};
+use super::{
+    BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
+};
 use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
 
@@ -173,4 +175,75 @@ pub(super) fn file_operation(
         _ => return Ok(None),
     }
     Ok(Some(Variant::empty()))
+}
+
+pub(super) fn entry(
+    host: &StandardHostServices,
+    member: &str,
+    args: &[DynamicCallArg],
+) -> HalResult<Option<Variant>> {
+    let (op, parameter) = match member {
+        "createfolder" => ("fso_create_folder", "path"),
+        "getfolder" => ("fso_get_folder", "folderpath"),
+        "getfile" => ("fso_get_file", "filepath"),
+        _ => return Ok(None),
+    };
+    let [spec] = ordered_arguments(host, args, [parameter])?;
+    let path = com_file_path(host, spec, op, member == "createfolder")?;
+    let mut shown = text(host, spec)?;
+    while shown.len() > 3 && shown.last().copied().is_some_and(is_separator) {
+        shown.pop();
+    }
+    let folder = member != "getfile";
+    match member {
+        "createfolder" => {
+            if path.exists() {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &path,
+                    io::ErrorKind::AlreadyExists.into(),
+                ));
+            }
+            fs::create_dir(&path).map_err(|error| com_file_error(host, op, &path, error))?;
+        }
+        "getfolder" if !path.is_dir() => return Err(fault(host, 76)),
+        "getfile" if !path.is_file() => return Err(fault(host, 53)),
+        _ => {}
+    }
+    BuiltinObject::Entry {
+        folder,
+        path: shown,
+    }
+    .retain(host)
+    .map(Some)
+}
+
+pub(super) fn entry_property(
+    host: &StandardHostServices,
+    folder: bool,
+    path: &[u16],
+    member: &str,
+    args: &[DynamicCallArg],
+) -> HalResult<Option<Variant>> {
+    if !args.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(match member {
+        "path" => Variant::from_utf16_units(path),
+        "name" => Variant::from_utf16_units(windows_file_name(path)),
+        "size" if !folder => {
+            let mapped = com_file_path(
+                host,
+                Some(&Variant::from_utf16_units(path)),
+                "fso_file_size",
+                false,
+            )?;
+            let length = fs::metadata(&mapped)
+                .map_err(|error| com_file_error(host, "fso_file_size", &mapped, error))?
+                .len();
+            Variant::from_i32(i32::try_from(length).map_err(|_| fault(host, 6))?)
+        }
+        _ => return Ok(None),
+    }))
 }

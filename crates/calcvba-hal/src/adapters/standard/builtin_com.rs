@@ -23,6 +23,7 @@ use xml::XmlElement;
 
 pub(super) enum BuiltinObject {
     FileSystem,
+    Entry { folder: bool, path: Vec<u16> },
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
@@ -39,6 +40,8 @@ impl BuiltinObject {
     fn name(&self) -> &'static str {
         match self {
             Self::FileSystem => "FileSystemObject",
+            Self::Entry { folder: true, .. } => "Folder",
+            Self::Entry { folder: false, .. } => "File",
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
@@ -115,6 +118,15 @@ impl BuiltinObject {
             if let Some(value) = fso::file_operation(host, member, args)? {
                 return Ok(value);
             }
+            if let Some(value) = fso::entry(host, member, args)? {
+                return Ok(value);
+            }
+        }
+        if let Self::Entry { folder, path } = self
+            && !put
+            && let Some(value) = fso::entry_property(host, *folder, path, member, args)?
+        {
+            return Ok(value);
         }
         match self {
             Self::FileSystem if member == "createtextfile" && !put => {

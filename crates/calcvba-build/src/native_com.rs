@@ -17,7 +17,14 @@ pub(super) struct Prepared {
 }
 /// The generated helpers every ComExe entry relies on. `CvbComIsMissing` reads the
 /// Automation Missing marker through an Optional Variant, so `CVErr(448)` stays a value.
-const HELPER_SOURCE: &str = "Option Explicit\nPublic Sub CvbComRelease(ByRef instance As Object)\nSet instance = Nothing\nEnd Sub\nPrivate Function CvbComIsMissing(Optional ByVal v As Variant) As Boolean\nCvbComIsMissing = IsMissing(v)\nEnd Function\n";
+const HELPER_SOURCE: &str = "Option Explicit\nPublic Sub CvbComRelease(ByRef instance As Object)\nSet instance = Nothing\nEnd Sub\nPublic Sub CvbComAssign(ByRef dst As Variant, ByRef src As Variant)
+If IsObject(src) Then
+Set dst = src
+Else
+dst = src
+End If
+End Sub
+Private Function CvbComIsMissing(Optional ByVal v As Variant) As Boolean\nCvbComIsMissing = IsMissing(v)\nEnd Function\n";
 
 fn error(message: impl ToString) -> BuildError {
     BuildError::NativeExport(message.to_string())
@@ -158,6 +165,10 @@ pub(super) fn prepare(
                 }
                 None => false,
             };
+            let variant_result = match function {
+                Some(ty) => declaration(ty)?.1 == "Variant",
+                None => false,
+            };
             // One statement per combination of omitted optional arguments.
             let statement = |omitted: &[usize]| -> Result<String, BuildError> {
                 let mut args: Vec<String> = (0..member.parameter_types.len())
@@ -204,8 +215,13 @@ pub(super) fn prepare(
                 };
                 Ok(if function.is_some() {
                     // An Object result is assigned with Set; Let into an Object never completes.
-                    let set = if object_result { "Set " } else { "" };
-                    format!("{set}{name} = {call}")
+                    if variant_result {
+                        // A Variant result may hold an Object: Let would extract its default member.
+                        format!("CvbComAssign {name}, {call}")
+                    } else {
+                        let set = if object_result { "Set " } else { "" };
+                        format!("{set}{name} = {call}")
+                    }
                 } else if member.invoke_kind == ComInvokeKind::Method {
                     format!("Call {call}")
                 } else {
@@ -347,6 +363,31 @@ pub(super) fn write(directory: &Path, name: &str, prepared: &Prepared) -> Result
 mod tests {
     use super::HELPER_SOURCE;
     use calcvba_engine::{Engine, HostConfig, Vm3Snapshot};
+
+    #[test]
+    fn variant_result_keeps_an_object_reference() {
+        let source = format!(
+            "{HELPER_SOURCE}Public R1 As Long
+Public R2 As Long
+Sub Main()
+Dim c As Object
+Set c = New Collection
+c.Add 7
+Dim v As Variant
+CvbComAssign v, c
+R1 = IIf(IsObject(v), 1, 0)
+R2 = v.Count
+End Sub
+"
+        );
+        match Engine::new(HostConfig::vm3()).execute_source_with_variant_snapshot_vm3(&source) {
+            Vm3Snapshot::Ran(values) => {
+                let got: Vec<_> = values.iter().map(|v| v.as_i32()).collect();
+                assert_eq!(got[..2], [Some(1), Some(1)]);
+            }
+            other => panic!("helper source did not run: {other:?}"),
+        }
+    }
 
     #[test]
     fn missing_marker_is_not_confused_with_cverr_448() {

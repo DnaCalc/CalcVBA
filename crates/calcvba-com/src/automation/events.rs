@@ -147,7 +147,10 @@ unsafe extern "system" fn sink_invoke(
         let params = unsafe { &*params };
         let total = params.cArgs as usize;
         let named = params.cNamedArgs as usize;
-        if named > total || (named > 0 && params.rgdispidNamedArgs.is_null()) {
+        if named > total
+            || (named > 0 && params.rgdispidNamedArgs.is_null())
+            || (total > 0 && params.rgvarg.is_null())
+        {
             return DISP_E_PARAMNOTFOUND;
         }
         // Source order. Named arguments come first in rgvarg, each at the position its DISPID
@@ -297,4 +300,40 @@ pub fn advise_events(
         return Err(unsupported());
     }
     Ok(EventConnection { point, cookie })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server (or a bug in one) can pass cArgs > 0 with a null rgvarg: the sink refuses the call, it does not read through null.
+    #[test]
+    fn a_dispparams_with_arguments_and_no_array_is_refused_not_dereferenced() {
+        let mut sink = EventSink {
+            vtbl: &SINK_VTBL,
+            references: AtomicU32::new(1),
+            source: GUID::from_u128(0),
+            key: 0,
+        };
+        let mut params = DISPPARAMS {
+            rgvarg: core::ptr::null_mut(),
+            rgdispidNamedArgs: core::ptr::null_mut(),
+            cArgs: 1,
+            cNamedArgs: 0,
+        };
+        let status = unsafe {
+            sink_invoke(
+                core::ptr::from_mut(&mut sink).cast(),
+                1,
+                core::ptr::null(),
+                0,
+                0,
+                &mut params,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, DISP_E_PARAMNOTFOUND);
+    }
 }

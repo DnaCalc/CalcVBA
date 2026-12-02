@@ -1,0 +1,2 @@
+<Project Sdk="CalcVBA.Sdk/0.1.0"><PropertyGroup><OutputType>NativeLibrary</OutputType><ProjectName>NativeAggregateAbi</ProjectName></PropertyGroup><ItemGroup><Module Include="Aggregate.bas"/>
+<NativeExport Include="GetVar"><Module>Aggregate</Module><Procedure>GetVar</Procedure></NativeExport></ItemGroup></Project>

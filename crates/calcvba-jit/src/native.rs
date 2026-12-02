@@ -1977,9 +1977,16 @@ pub fn compile_native_wrapper(
                 i64::from(calcvba_rt_abi::native_export::E_WRONG_THREAD),
             );
             b.ins().return_(&[error]);
-        } else if system_v && hidden {
-            let out = caller_out.expect("implicit System V result pointer");
+        } else if hidden {
+            // Both x64 ABIs pass a hidden result pointer and return it; a NULL pointer is not written.
+            let out = caller_out.expect("implicit hidden result pointer");
+            let store = b.create_block();
+            let returned = b.create_block();
+            b.ins().brif(out, store, &[], returned, &[]);
+            b.switch_to_block(store);
             store_aggregate_result(&mut b, out, body.result_size(), None);
+            b.ins().jump(returned, &[]);
+            b.switch_to_block(returned);
             b.ins().return_(&[out]);
         } else if !record_registers.is_empty() {
             let zeros: Vec<_> = record_registers

@@ -496,3 +496,43 @@ fn variant_is_compares_the_objects_in_native_vm3_and_jit() {
         }
     }
 }
+
+/// dc-a7niy row 54, Windows x64 C ABI (row 73, an owning UDT in RAX, is the documented design: owning UDT results use the hidden pointer, NATIVE_EXPORT_PE_TEMPLATE_V1.md). Native-only: loads the built DLL into the test process.
+/// A Variant result is 16 bytes: hidden result pointer in RCX, returned in RAX, also when the call comes
+/// from a thread other than the one the library bound to (the foreign-thread refusal path).
+#[cfg(windows)]
+#[test]
+fn windows_x64_aggregate_results_follow_the_c_abi() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let temp = Directory::new();
+    let output = build_native_library(&NativeLibraryBuildOptions {
+        project_path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support/native_aggregate_abi/NativeAggregateAbi.basproj"),
+        out_dir: temp.0.clone(),
+        template_path: None,
+    })
+    .unwrap();
+    let wide: Vec<u16> = output.dll_path.to_str().unwrap().encode_utf16().chain([0]).collect();
+    // SAFETY: loading the DLL this test just built.
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    assert!(!module.is_null());
+    // SAFETY: exported names exist in the built library.
+    let get_var = unsafe { GetProcAddress(module, c"GetVar".as_ptr().cast()) }.expect("GetVar") as usize;
+    type Aggregate = unsafe extern "system" fn(*mut [u64; 3]) -> *mut [u64; 3];
+    let get_var: Aggregate = unsafe { std::mem::transmute(get_var) };
+    // Thread 1 binds the library.
+    let mut first = [0xAAAA_AAAA_AAAA_AAAAu64; 3];
+    let returned = unsafe { get_var(&mut first) };
+    assert_eq!(returned, &mut first as *mut _, "bound thread returns the result pointer");
+    assert_eq!(first[0] & 0xFFFF, 3, "VT_I4");
+    // Thread 2 is foreign: the call is refused with a zeroed result, still through RAX.
+    let slot = std::thread::spawn(move || {
+        let mut other = [0xAAAA_AAAA_AAAA_AAAAu64; 3];
+        let returned = unsafe { get_var(&mut other) };
+        (returned == &mut other as *mut _, other)
+    })
+    .join()
+    .unwrap();
+    assert!(slot.0, "foreign thread returns the caller's result pointer, not NULL");
+    assert_eq!(slot.1[0] & 0xFFFF, 0, "foreign thread result is an empty Variant: {:x?}", slot.1);
+}

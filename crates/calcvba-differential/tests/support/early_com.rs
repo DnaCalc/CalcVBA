@@ -330,6 +330,28 @@ End Sub
 }
 
 #[test]
+fn discarded_double_result_of_an_early_call_runs_on_both_backends() {
+    // dc-a7niy row 52: a statement-position call whose Double result is dropped (ComCallEarly with no dst).
+    let result = compare(
+        r#"
+Public after As Long
+Sub Main()
+    Dim obj As EarlyHost.Calculator
+    Set obj = CreateObject("OxVba.Run5Fixture")
+    obj.DoubleValue
+    Call obj.DoubleValue
+    obj.DoubleValue()
+    after = 5
+    Set obj = Nothing
+End Sub
+"#,
+        false,
+    );
+    assert!(!result.raised, "{result:?}");
+    assert_eq!(&result.values[..1], &[canon(&Variant::from_i32(5))]);
+}
+
+#[test]
 fn early_vtable_hresult_preserves_rich_error_without_retry() {
     let result = compare(
         r#"

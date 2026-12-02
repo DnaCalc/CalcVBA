@@ -22,6 +22,8 @@ pub const HELPER_ABI: u64 = abi_hash(CONTRACT.as_bytes());
 const LEGACY_HELPER_ABI: u64 = 0x9284eb403a199f65;
 const ANSI_HELPER_ABI: u64 = 0x3f9f7e0d379e5b48;
 const ARRAY_HELPER_ABI: u64 = 0x69c8ecefc8b7ec2f;
+// Before For Each, GoSub, Erase, Is, fixed-length strings and Variant indexing.
+const PARAMARRAY_HELPER_ABI: u64 = 0x0ccb0dbd4b6227f7;
 const ENTRIES: &[u8; 16] = b"CVBEXE_ENTRY_V1!";
 type File<'a> = ElfFile64<'a, LittleEndian>;
 type Header = FileHeader64<LittleEndian>;
@@ -346,7 +348,11 @@ impl<'a> Template<'a> {
         let manifest = Manifest::decode(data)?;
         if !matches!(
             manifest.abi,
-            HELPER_ABI | LEGACY_HELPER_ABI | ANSI_HELPER_ABI | ARRAY_HELPER_ABI
+            HELPER_ABI
+                | LEGACY_HELPER_ABI
+                | ANSI_HELPER_ABI
+                | ARRAY_HELPER_ABI
+                | PARAMARRAY_HELPER_ABI
         ) || manifest
             .helpers
             .iter()

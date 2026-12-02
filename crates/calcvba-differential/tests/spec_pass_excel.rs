@@ -217,7 +217,11 @@ fn compare(executor: Executor) -> (Vec<String>, Vec<String>) {
 }
 
 fn check(executor: Executor) {
-    let (wrong, fixed) = compare(executor);
+    // The Excel answers were measured under en-ZA regional settings (yyyy/MM/dd short date).
+    let (wrong, fixed) = calcvba_runtime::regional::with_settings(
+        calcvba_runtime::regional::RegionalSettings::en_za(),
+        || compare(executor),
+    );
     assert!(
         wrong.is_empty() && fixed.is_empty(),
         "{executor:?} against Excel ({} wrong, {} fixed but still in known-differences.txt):\n{}\n\

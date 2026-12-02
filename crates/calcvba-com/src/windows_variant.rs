@@ -1751,11 +1751,9 @@ unsafe fn put_typed_safe_array_element(
             // across the call — an extra AddRef leaked one COM reference per
             // element (W1-com-003; mirrors the VT_UNKNOWN arm below).
             let dispatch = resolve_object(object)?;
-            SafeArrayPutElement(
-                psa.cast_const(),
-                indices.as_ptr(),
-                (&dispatch as *const *mut core::ffi::c_void).cast(),
-            )
+            // pv is the interface pointer itself: SafeArrayPutElement documents VT_DISPATCH,
+            // VT_UNKNOWN and VT_BSTR elements as pointers needing no further indirection.
+            SafeArrayPutElement(psa.cast_const(), indices.as_ptr(), dispatch.cast_const())
         }
         VT_UNKNOWN_VALUE => {
             let object = value
@@ -1765,11 +1763,7 @@ unsafe fn put_typed_safe_array_element(
                 .query_iunknown()
                 .raw_iunknown()
                 .cast::<core::ffi::c_void>();
-            SafeArrayPutElement(
-                psa.cast_const(),
-                indices.as_ptr(),
-                (&unknown as *const *mut core::ffi::c_void).cast(),
-            )
+            SafeArrayPutElement(psa.cast_const(), indices.as_ptr(), unknown.cast_const())
         }
         VT_DECIMAL_VALUE => {
             let decimal = value
@@ -3768,6 +3762,53 @@ mod tests {
                 ]))
             );
             let _ = VariantClear(&mut variant);
+        }
+    }
+
+    /// An Object() or IUnknown() array holds the interface pointers themselves (SafeArrayPutElement takes
+    /// them without another level of indirection): reading an element back gives the object that went in.
+    #[test]
+    fn object_and_unknown_arrays_hold_the_interface_pointer_not_its_address() {
+        use super::set_typed_array_arg;
+        use calcvba_runtime::{
+            ObjectRef, safe_array::VT_DISPATCH_VALUE, safe_array::VT_UNKNOWN_VALUE,
+        };
+        use windows_sys::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement};
+        for element_vt in [VT_DISPATCH_VALUE, VT_UNKNOWN_VALUE] {
+            unsafe {
+                let raw = create_calcvba_test_enum_unknown();
+                let object =
+                    ObjectRef::from_raw_iunknown_addref(raw.cast()).expect("a live test object");
+                let array = SafeArray::from_typed_variants(
+                    element_vt,
+                    vec![Variant::from_object_ref(object)],
+                )
+                .expect("a one-element object array");
+                let mut variant: VARIANT = std::mem::zeroed();
+                let mut resolve =
+                    |_object: ObjectRef| -> Result<*mut c_void, String> { Ok(raw.cast()) };
+                let values = vec![Variant::from_object_ref(
+                    ObjectRef::from_raw_iunknown_addref(raw.cast()).expect("a live test object"),
+                )];
+                set_typed_array_arg(&mut variant, &array, &values, &mut resolve)
+                    .expect("the array is built");
+                let psa = variant.Anonymous.Anonymous.Anonymous.parray;
+                let mut element: *mut c_void = std::ptr::null_mut();
+                let index = [0i32];
+                assert_eq!(
+                    SafeArrayGetElement(
+                        psa,
+                        index.as_ptr(),
+                        (&mut element as *mut *mut c_void).cast()
+                    ),
+                    0
+                );
+                assert_eq!(element, raw.cast::<c_void>(), "vt 0x{element_vt:04X}");
+                // GetElement AddRef'd it for us.
+                let unknown = element.cast::<crate::RawIUnknown>();
+                ((*(*unknown).vtbl).release)(element);
+                SafeArrayDestroy(psa);
+            }
         }
     }
 }

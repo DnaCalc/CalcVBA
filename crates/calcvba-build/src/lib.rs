@@ -1316,6 +1316,7 @@ End Sub
     fn write(path: &Path, text: &str) {
         // VBE exports carry class attributes in source, not in .basproj XML.
         let text = if path.extension().is_some_and(|ext| ext == "cls")
+            && !text.contains("Attribute VB_Name")
             && path
                 .file_stem()
                 .and_then(|name| name.to_str())

@@ -512,18 +512,28 @@ fn windows_x64_aggregate_results_follow_the_c_abi() {
         template_path: None,
     })
     .unwrap();
-    let wide: Vec<u16> = output.dll_path.to_str().unwrap().encode_utf16().chain([0]).collect();
+    let wide: Vec<u16> = output
+        .dll_path
+        .to_str()
+        .unwrap()
+        .encode_utf16()
+        .chain([0])
+        .collect();
     // SAFETY: loading the DLL this test just built.
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };
     assert!(!module.is_null());
     // SAFETY: exported names exist in the built library.
-    let get_var = unsafe { GetProcAddress(module, c"GetVar".as_ptr().cast()) }.expect("GetVar") as usize;
+    let get_var =
+        unsafe { GetProcAddress(module, c"GetVar".as_ptr().cast()) }.expect("GetVar") as usize;
     type Aggregate = unsafe extern "system" fn(*mut [u64; 3]) -> *mut [u64; 3];
     let get_var: Aggregate = unsafe { std::mem::transmute(get_var) };
     // Thread 1 binds the library.
     let mut first = [0xAAAA_AAAA_AAAA_AAAAu64; 3];
     let returned = unsafe { get_var(&mut first) };
-    assert_eq!(returned, &mut first as *mut _, "bound thread returns the result pointer");
+    assert_eq!(
+        returned, &mut first as *mut _,
+        "bound thread returns the result pointer"
+    );
     assert_eq!(first[0] & 0xFFFF, 3, "VT_I4");
     // Thread 2 is foreign: the call is refused with a zeroed result, still through RAX.
     let slot = std::thread::spawn(move || {
@@ -533,6 +543,14 @@ fn windows_x64_aggregate_results_follow_the_c_abi() {
     })
     .join()
     .unwrap();
-    assert!(slot.0, "foreign thread returns the caller's result pointer, not NULL");
-    assert_eq!(slot.1[0] & 0xFFFF, 0, "foreign thread result is an empty Variant: {:x?}", slot.1);
+    assert!(
+        slot.0,
+        "foreign thread returns the caller's result pointer, not NULL"
+    );
+    assert_eq!(
+        slot.1[0] & 0xFFFF,
+        0,
+        "foreign thread result is an empty Variant: {:x?}",
+        slot.1
+    );
 }

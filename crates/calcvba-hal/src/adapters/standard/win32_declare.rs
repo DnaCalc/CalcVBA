@@ -6,6 +6,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
     let address = match entry {
         Win32Declare::Sleep => sleep as *const (),
         Win32Declare::GetCurrentProcessId => process_id as *const (),
+        Win32Declare::GetCurrentThreadId => thread_id as *const (),
         Win32Declare::GetTickCount => tick_count as *const (),
         Win32Declare::GetTickCount64 => tick_count64 as *const (),
         Win32Declare::QueryPerformanceCounter => performance_counter as *const (),
@@ -44,6 +45,19 @@ extern "C" fn sleep(milliseconds: u32) {
 
 extern "C" fn process_id() -> u32 {
     std::process::id()
+}
+
+extern "C" fn thread_id() -> u32 {
+    // SAFETY: gettid takes no arguments and cannot fail.
+    #[cfg(target_os = "linux")]
+    return unsafe { libc::gettid() } as u32;
+    #[cfg(target_os = "macos")]
+    return {
+        let mut id = 0u64;
+        // SAFETY: a null thread means the calling thread; id is valid output storage.
+        unsafe { libc::pthread_threadid_np(0, &mut id) };
+        id as u32
+    };
 }
 
 extern "C" fn tick_count() -> u32 {

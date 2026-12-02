@@ -697,3 +697,30 @@ End Sub
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-thread-id.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(stderr.trim(), "True", "{backend}");
+    }
+}

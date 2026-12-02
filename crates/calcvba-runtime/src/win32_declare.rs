@@ -4,6 +4,7 @@
 pub enum Win32Declare {
     Sleep,
     GetCurrentProcessId,
+    GetCurrentThreadId,
     GetTickCount,
     GetTickCount64,
     QueryPerformanceCounter,
@@ -52,6 +53,7 @@ impl Win32Declare {
         match (entry, params, result) {
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
+            ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),
             ("GetTickCount", [], Some("Long")) => Some(Self::GetTickCount),
             ("GetTickCount64", [], Some("LongLong")) => Some(Self::GetTickCount64),
             (

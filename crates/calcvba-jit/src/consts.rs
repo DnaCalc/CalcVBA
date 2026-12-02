@@ -8,7 +8,7 @@ pub const JIT_NOT_IMPLEMENTED_MESSAGE: &str =
 pub(crate) const AREA_GLOBAL: u32 = 0;
 pub(crate) const AREA_LOCAL: u32 = 1;
 pub(crate) const AREA_TEMP: u32 = 2;
-pub(crate) const MAX_JIT_FRAMES: usize = 50_000;
+pub(crate) const MAX_JIT_FRAMES: usize = 2_600;
 
 /// Whether one more JIT frame must raise error 28: the frame limit is reached, or the thread's
 /// native stack is nearly used up (a small thread stack overflows before 50 000 frames).

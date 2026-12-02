@@ -8480,7 +8480,7 @@ impl<'h> Vm3<'h> {
     /// space") as a fault, not a panic. The dispatch loop holds frames on the heap (no
     /// native recursion), so the same ceiling vm2 uses is reachable without overflow.
     fn guard_call_depth(&self) -> Result<(), Vm3Error> {
-        const MAX_FRAMES: usize = 50_000;
+        const MAX_FRAMES: usize = 2_600;
         if self.frames.len() >= MAX_FRAMES {
             return Err(Vm3Error::Fault(Fault {
                 code: 28,

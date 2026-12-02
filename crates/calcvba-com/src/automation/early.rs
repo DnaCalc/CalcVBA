@@ -580,6 +580,9 @@ unsafe fn call_vtable(
     let mut direct_byref_variants: Vec<&Variant> = Vec::new();
     // Cells borrowed for the call (project objects' IDispatch, coerced values).
     let mut kept: Vec<Variant> = Vec::new();
+    // Copies of ByVal arguments read from variables: their wire cells point into the copy's BSTR,
+    // SAFEARRAY or record storage, so a copy lives until the call has returned.
+    let mut reads: Vec<Variant> = Vec::new();
     let mut slots: Vec<Slot> = Vec::with_capacity(count + 1);
     let param_array = matches!(
         member.parameter_optional_defaults.last(),
@@ -720,12 +723,11 @@ unsafe fn call_vtable(
             continue;
         }
         // ByVal.
-        let read;
         let value: &Variant = match value {
             ArgValue::Value(value) | ArgValue::ByValOverride(value) => value,
             ArgValue::Reference(reference) => {
-                read = reference.clone();
-                &read
+                reads.push(reference.clone());
+                &reads[reads.len() - 1]
             }
             ArgValue::Missing => unreachable!("missing arguments were handled above"),
         };
@@ -861,6 +863,7 @@ unsafe fn call_vtable(
         )
     };
     drop(kept);
+    drop(reads);
     // The method's HRESULT, in the VT_ERROR result.
     // SAFETY: the VARIANT layout is the runtime cell's.
     let returned = unsafe { core::mem::transmute::<VARIANT, [u8; WIRE_SIZE]>(returned) };

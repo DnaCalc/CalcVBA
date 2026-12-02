@@ -35,7 +35,8 @@ const XLTYPE_INT: u32 = 0x0800;
 const XL_SPECIAL: i32 = 0x4000;
 const XL_FREE: i32 = XL_SPECIAL;
 const XL_GET_NAME: i32 = 9 | XL_SPECIAL;
-const XL_GET_HWND: i32 = 10 | XL_SPECIAL;
+const XL_GET_HWND: i32 = 8 | XL_SPECIAL;
+const XLTYPE_ERR: u32 = 0x0010;
 const XLF_REGISTER: i32 = 149;
 const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
@@ -101,6 +102,9 @@ unsafe fn oper_text(oper: *const Xloper12) -> String {
             return String::new();
         }
         let text = (*oper).val[0] as *const u16;
+        if text.is_null() {
+            return String::new();
+        }
         let len = usize::from(*text);
         String::from_utf16_lossy(std::slice::from_raw_parts(text.add(1), len))
     }
@@ -122,6 +126,11 @@ unsafe fn oper_number(oper: *const Xloper12) -> Option<f64> {
             _ => None,
         }
     }
+}
+
+/// Whether an `xlfRegister` result is a register id: a call can return xlretSuccess with an `xltypeErr` result.
+fn register_succeeded(result: &Xloper12) -> bool {
+    result.xltype & 0x0FFF != XLTYPE_ERR
 }
 
 /// Registers `CALCVBA.RUN`.
@@ -156,10 +165,14 @@ pub extern "system" fn xlAutoOpen() -> i32 {
             &mut arguments,
             &mut kind,
         ],
-    )
-    .is_some();
+    );
+    let succeeded = registered.as_ref().is_some_and(register_succeeded);
+    if let Some(mut result) = registered {
+        // xlfRegister's result (a register id or an error) is Excel's to free.
+        let _ = excel(XL_FREE, &mut [&mut result]);
+    }
     let _ = excel(XL_FREE, &mut [&mut name]);
-    i32::from(registered)
+    i32::from(succeeded)
 }
 
 /// Releases nothing the add-in keeps: every `CALCVBA.RUN` closes its project.
@@ -379,4 +392,43 @@ fn run_source(
         .as_bstr()
         .map(|text| text.to_string())
         .unwrap_or_else(|| format!("{value:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hwnd_request_is_xl_get_hwnd_not_xl_enable_xl_msgs() {
+        // xlcall.h: xlGetHwnd is 8 | xlSpecial, xlEnableXLMsgs is 10 | xlSpecial.
+        assert_eq!(XL_GET_HWND, 0x4008);
+        assert_eq!(XL_GET_NAME, 0x4009);
+    }
+
+    #[test]
+    fn a_registration_error_result_is_a_failure() {
+        let id = Xloper12 {
+            val: [3f64.to_bits(), 0, 0],
+            xltype: XLTYPE_NUM,
+        };
+        let error = Xloper12 {
+            val: [42, 0, 0],
+            xltype: XLTYPE_ERR,
+        };
+        assert!(register_succeeded(&id));
+        assert!(!register_succeeded(&error));
+    }
+
+    #[test]
+    fn a_string_oper_without_a_buffer_reads_as_empty() {
+        let null_string = Xloper12 {
+            val: [0; 3],
+            xltype: XLTYPE_STR,
+        };
+        assert_eq!(unsafe { oper_text(&null_string) }, "");
+        assert_eq!(unsafe { oper_text(core::ptr::null()) }, "");
+        let mut text = XlString::new("abc");
+        let oper = text.oper();
+        assert_eq!(unsafe { oper_text(&oper) }, "abc");
+    }
 }

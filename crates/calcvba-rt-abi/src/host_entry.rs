@@ -1149,7 +1149,23 @@ impl ScalarLayout {
                                         ) | (
                                             calcvba_bundle::ProjectMemberKind::PropertyGet,
                                             calcvba_com::TypeLibMemberInvokeKind::PropertyGet
-                                        ) | (
+                                        )
+                                    )
+                                    // A late-bound read (`v = o.Keys`) invokes with
+                                    // DISPATCH_METHOD Or DISPATCH_PROPERTYGET: it reaches a
+                                    // Function as well as a Property Get.
+                                    || (matches!(
+                                        (m.kind, invoke_kind),
+                                        (
+                                            calcvba_bundle::ProjectMemberKind::Method,
+                                            calcvba_com::TypeLibMemberInvokeKind::PropertyGet
+                                        )
+                                    ) && functions
+                                        .get(m.proc.0)
+                                        .is_some_and(|func| func.return_local.is_some()))
+                                    || matches!(
+                                        (m.kind, invoke_kind),
+                                        (
                                             calcvba_bundle::ProjectMemberKind::PropertyLet,
                                             calcvba_com::TypeLibMemberInvokeKind::PropertyPut
                                         ) | (

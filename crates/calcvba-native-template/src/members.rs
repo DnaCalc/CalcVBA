@@ -297,6 +297,53 @@ pub unsafe extern "C" fn cvb_variant_index(
     }
 }
 
+/// Index the array a project object holds in field `field`, in place.
+///
+/// # Safety
+/// Object is a retained project instance or null; the remaining arguments are those of
+/// `cvb_variant_index`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // Explicit native cell/vector ABI.
+pub unsafe extern "C" fn cvb_class_field_index(
+    context: *mut Context,
+    object: *mut calcvba_runtime::object_ref::RawRuntimeIUnknown,
+    field: i32,
+    kinds: *const u32,
+    indices: *const *const u8,
+    rank: u32,
+    cell: *mut u8,
+    kind: u32,
+    store: u32,
+) -> i32 {
+    // SAFETY: the retained object keeps its field storage alive for this call. The
+    // array element paths of cvb_variant_index run no VBA code while the field is borrowed.
+    unsafe {
+        let located = match ObjectRef::from_raw_iunknown_addref(object) {
+            None => Err(91),
+            Some(object) if !object.is_project_instance() => Err(13),
+            Some(object) => object
+                .project_field_cell(field)
+                .map(|field| (object, field))
+                .ok_or(438),
+        };
+        match located {
+            Ok((_object, field)) => cvb_variant_index(
+                context,
+                field.cast(),
+                kinds,
+                indices,
+                rank,
+                cell,
+                kind,
+                store,
+            ),
+            Err(number) => super::execution::typed_fault(context, fault(number))
+                .err()
+                .unwrap_or(5),
+        }
+    }
+}
+
 /// # Safety
 /// Receiver has its declared native kind and out is a writable class index.
 #[unsafe(no_mangle)]

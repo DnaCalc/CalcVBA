@@ -556,12 +556,24 @@ pub fn compile_native_scalars(
                             return Err(problem(func, format!("Variant array receiver {inst:?}")));
                         }
                     }
-                    OxInst::ArrayRedim { dst: array, .. } => {
+                    OxInst::ArrayRedim {
+                        dst: array,
+                        element,
+                        ..
+                    } => {
                         let slot = layout.slot(*array).map_err(|e| problem(func, e))?;
-                        if layout.slots[slot] != ScalarType::Array {
+                        let admitted = match layout.slots[slot] {
+                            ScalarType::Array => true,
+                            ScalarType::Variant => values::variant_redim_kind(element).is_some(),
+                            _ => false,
+                        };
+                        if !admitted {
                             return Err(problem(func, format!("Variant array receiver {inst:?}")));
                         }
                     }
+                    OxInst::FieldArrayGet { indices, .. }
+                    | OxInst::FieldArraySet { indices, .. }
+                        if !indices.is_empty() => {}
                     OxInst::ArrayLiteral { .. }
                     | OxInst::ForEachInit { .. }
                     | OxInst::ForEachNext { .. }

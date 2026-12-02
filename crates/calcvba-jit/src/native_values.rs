@@ -78,6 +78,31 @@ pub(super) const HELPERS: &[(&str, &[ir::Type])] = &[
         "cvb_variant_array_bound",
         &[types::I64, types::I32, types::I32, types::I64],
     ),
+    (
+        "cvb_class_field_index",
+        &[
+            types::I64,
+            types::I64,
+            types::I32,
+            types::I64,
+            types::I64,
+            types::I32,
+            types::I64,
+            types::I32,
+            types::I32,
+        ],
+    ),
+    (
+        "cvb_variant_redim",
+        &[
+            types::I64,
+            types::I32,
+            types::I32,
+            types::I64,
+            types::I32,
+            types::I64,
+        ],
+    ),
     ("cvb_paramarray_literal", &[types::I64; 5]),
     (
         "cvb_paramarray_set",
@@ -1474,6 +1499,71 @@ impl Values<'_> {
                 );
                 return true;
             }
+            OxInst::FieldArrayGet {
+                dst,
+                object,
+                field,
+                indices,
+            } => {
+                let object = self.operand(module, b, object, ScalarType::HostObject);
+                let (kinds, vector) = self.variant_indices(module, b, indices);
+                let dst = layout.slot(*dst).unwrap();
+                let out = self.address(b, dst);
+                let field = b.ins().iconst(types::I32, i64::from(*field));
+                let rank = b.ins().iconst(types::I32, indices.len() as i64);
+                let to = b.ins().iconst(types::I32, i64::from(self.slot_kind(dst)));
+                let store = b.ins().iconst(types::I32, 0);
+                self.call(
+                    module,
+                    b,
+                    "cvb_class_field_index",
+                    &[
+                        self.lower.runtime,
+                        object,
+                        field,
+                        kinds,
+                        vector,
+                        rank,
+                        out,
+                        to,
+                        store,
+                    ],
+                );
+                return true;
+            }
+            OxInst::FieldArraySet {
+                object,
+                field,
+                indices,
+                value,
+            } => {
+                let object = self.operand(module, b, object, ScalarType::HostObject);
+                let (kinds, vector) = self.variant_indices(module, b, indices);
+                let input = self.cell(module, b, value);
+                let field = b.ins().iconst(types::I32, i64::from(*field));
+                let rank = b.ins().iconst(types::I32, indices.len() as i64);
+                let from = b
+                    .ins()
+                    .iconst(types::I32, i64::from(kind_of_operand(layout, value)));
+                let store = b.ins().iconst(types::I32, 1);
+                self.call(
+                    module,
+                    b,
+                    "cvb_class_field_index",
+                    &[
+                        self.lower.runtime,
+                        object,
+                        field,
+                        kinds,
+                        vector,
+                        rank,
+                        input,
+                        from,
+                        store,
+                    ],
+                );
+                return true;
+            }
             OxInst::ArrayErase { array, .. } => {
                 let slot = layout.slot(*array).unwrap();
                 let cell = self.address(b, slot);
@@ -1650,6 +1740,7 @@ impl Values<'_> {
                 lower_bounds,
                 preserve,
                 fixed,
+                element,
                 ..
             } => {
                 let slot = layout.slot(*dst).unwrap();
@@ -1670,11 +1761,24 @@ impl Values<'_> {
                     b.ins().stack_store(upper, bounds, (i * 8 + 4) as i32);
                 }
                 let bounds = b.ins().stack_addr(types::I64, bounds, 0);
+                let rank = b.ins().iconst(types::I32, upper_bounds.len() as i64);
+                let preserve = b.ins().iconst(types::I32, i64::from(*preserve));
+                if layout.slots[slot] == ScalarType::Variant {
+                    let kind = b.ins().iconst(
+                        types::I32,
+                        i64::from(variant_redim_kind(element).expect("admitted element")),
+                    );
+                    self.call(
+                        module,
+                        b,
+                        "cvb_variant_redim",
+                        &[array, kind, rank, bounds, preserve, self.lower.runtime],
+                    );
+                    return true;
+                }
                 let kind = b
                     .ins()
                     .iconst(types::I32, i64::from(layout.array_slots[&slot]));
-                let rank = b.ins().iconst(types::I32, upper_bounds.len() as i64);
-                let preserve = b.ins().iconst(types::I32, i64::from(*preserve));
                 let fixed = b.ins().iconst(types::I32, i64::from(*fixed));
                 if let Some((id, record)) = layout.array_record_slots.get(&slot) {
                     let mut descriptor = record_descriptor(record).expect("admitted array record");
@@ -2367,6 +2471,26 @@ pub(super) fn validate_declare(
         }
     }
     Ok(())
+}
+
+/// The element VARTYPE `ReDim` gives the array it stores in a Variant.
+pub(super) fn variant_redim_kind(element: &calcvba_bundle::ArrayElementType) -> Option<u32> {
+    use calcvba_bundle::ArrayElementType as E;
+    Some(match element {
+        E::Variant => 12,
+        E::Integer => 2,
+        E::Long => 3,
+        E::LongLong => 20,
+        E::Byte => 17,
+        E::Single => 4,
+        E::Double => 5,
+        E::Currency => 6,
+        E::Date => 7,
+        E::String => 8,
+        E::Boolean => 11,
+        E::Object => 9,
+        _ => return None,
+    })
 }
 
 pub(super) fn kind_of_operand(layout: &ScalarLayout, operand: &OxOperand) -> u32 {

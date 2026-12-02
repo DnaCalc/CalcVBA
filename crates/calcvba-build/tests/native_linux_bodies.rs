@@ -168,3 +168,23 @@ fn let_of_an_unset_object_raises_object_variable_not_set() {
         "91;True",
     );
 }
+
+#[test]
+fn redim_gives_a_variant_an_array_and_preserve_keeps_it() {
+    agrees(
+        "variant-redim",
+        "",
+        "Dim v As Variant, i As Long\nv = 5\nReDim v(1 To 2)\nv(1) = \"a\": v(2) = 2\nReDim Preserve v(1 To 3)\nv(3) = 3.5\nFor i = 1 To 3\nobserved = observed & CStr(v(i)) & \";\"\nNext\nReDim v(0 To 1, 0 To 1)\nobserved = observed & CStr(IsEmpty(v(1, 1))) & CStr(UBound(v, 2)) & TypeName(v)",
+        "a;2;3.5;True1Variant()",
+    );
+}
+
+#[test]
+fn scripting_dictionary_runs_in_the_executable() {
+    agrees(
+        "dictionary",
+        "",
+        "Dim d As Object, k As Variant\nSet d = CreateObject(\"Scripting.Dictionary\")\nd.Add \"one\", 1\nd.Add \"two\", 2\nd(\"three\") = 3\nd(\"one\") = d(\"one\") + 10\nFor Each k In d.Keys\nobserved = observed & k & \"=\" & CStr(d(k)) & \";\"\nNext\nd.Remove \"two\"\nobserved = observed & CStr(d.Count) & CStr(d.Exists(\"two\")) & CStr(d.Exists(\"three\"))",
+        "one=11;two=2;three=3;2FalseTrue",
+    );
+}

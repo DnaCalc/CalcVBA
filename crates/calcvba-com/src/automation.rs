@@ -27,7 +27,7 @@ use std::sync::Arc;
 use windows_sys::Win32::System::{Com::*, Variant::*};
 
 /// The locale VBA passes to `GetIDsOfNames` and `Invoke` (`LOCALE_USER_DEFAULT`).
-pub const LOCALE_USER_DEFAULT: u32 = 0x0400;
+pub const LOCALE_USER_DEFAULT: u32 = crate::early_args::LOCALE_USER_DEFAULT;
 const DISPID_PROPERTYPUT: i32 = -3;
 const DISPID_NEWENUM: i32 = -4;
 const DISP_E_PARAMNOTFOUND: i32 = 0x8002_0004u32 as i32;

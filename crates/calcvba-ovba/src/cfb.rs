@@ -3,6 +3,9 @@
 //! allows it (a short last sector, a stream size past its chain) and refuses what it cannot
 //! follow (a chain that loops or leaves the file), never panicking on a malformed file.
 
+use crate::cfb_write::{Node, Storage, V3_SECTOR_SIZE};
+use std::collections::HashMap;
+
 /// The signature every compound file starts with.
 pub const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
@@ -54,6 +57,8 @@ pub struct Compound<'a> {
     mini_cutoff: u64,
     mini_stream: Vec<u8>,
     entries: Vec<Entry>,
+    // The directory CLSID, state bits and timestamps, indexed by the original path.
+    metadata: HashMap<String, [u8; 36]>,
 }
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
@@ -68,6 +73,22 @@ fn u64_at(data: &[u8], at: usize) -> u64 {
     let mut a = [0u8; 8];
     a.copy_from_slice(&data[at..at + 8]);
     u64::from_le_bytes(a)
+}
+
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
+    if left.eq_ignore_ascii_case(right) {
+        return true;
+    }
+    if left.is_ascii() && right.is_ascii() {
+        return false;
+    }
+    let mut right = right.split('/');
+    left.split('/').all(|left| {
+        right.next().is_some_and(|right| {
+            left.encode_utf16().count() == right.encode_utf16().count()
+                && left.to_uppercase() == right.to_uppercase()
+        })
+    }) && right.next().is_none()
 }
 
 /// Whether `data` starts with the compound file signature.
@@ -156,6 +177,7 @@ impl<'a> Compound<'a> {
             mini_cutoff,
             mini_stream: Vec::new(),
             entries: Vec::new(),
+            metadata: HashMap::new(),
         };
         let directory = compound.chain(dir_start, None)?;
         // The directory: 128-byte entries forming a tree by sibling ids.
@@ -171,6 +193,7 @@ impl<'a> Compound<'a> {
             child: u32,
             start: u32,
             size: u64,
+            metadata: [u8; 36],
         }
         let mut raw: Vec<Raw> = Vec::with_capacity(count);
         for k in 0..count {
@@ -194,6 +217,7 @@ impl<'a> Compound<'a> {
                 child: u32_at(e, 0x4C),
                 start: u32_at(e, 0x74),
                 size,
+                metadata: e[0x50..0x74].try_into().unwrap(),
             });
         }
         if raw[0].kind != 5 {
@@ -205,6 +229,7 @@ impl<'a> Compound<'a> {
             start: raw[0].start,
             size: raw[0].size,
         }];
+        compound.metadata.insert(String::new(), raw[0].metadata);
         let mut seen = vec![false; count];
         seen[0] = true;
         let mut stack: Vec<(u32, String, usize)> = vec![(raw[0].child, String::new(), 0)];
@@ -236,6 +261,9 @@ impl<'a> Compound<'a> {
                     return bad("storages nest deeper than the reader follows");
                 }
                 stack.push((r.child, path.clone(), depth + 1));
+            }
+            if r.metadata != [0; 36] {
+                compound.metadata.insert(path.clone(), r.metadata);
             }
             entries.push(Entry {
                 path,
@@ -344,15 +372,39 @@ impl<'a> Compound<'a> {
     /// The storage at `path` and everything under it as a compound file of its own (the children
     /// of the storage become the root's), or `None` when there is no such storage.
     pub fn extract_storage(&self, path: &str) -> Result<Option<Vec<u8>>, CfbError> {
-        use crate::cfb_write::Node;
-        let prefix = format!("{}/", path.to_ascii_uppercase());
-        if !self
-            .entries()
-            .iter()
-            .any(|e| e.kind == EntryKind::Storage && e.path.eq_ignore_ascii_case(path))
-        {
+        if path.is_empty() {
             return Ok(None);
         }
+        self.collect_storage(path, false)?
+            .map(Storage::into_bytes)
+            .transpose()
+    }
+
+    /// Read an editable storage. A slash selects the root and keeps the compound file version.
+    pub fn edit_storage(&self, path: &str) -> Result<Option<Storage>, CfbError> {
+        self.collect_storage(path.trim_matches('/'), true)
+    }
+
+    fn collect_storage(
+        &self,
+        path: &str,
+        exact_streams: bool,
+    ) -> Result<Option<Storage>, CfbError> {
+        let storage = if path.is_empty() {
+            self.entries.first()
+        } else {
+            self.entries()
+                .iter()
+                .find(|e| e.kind == EntryKind::Storage && same_path(&e.path, path))
+        };
+        let Some(storage) = storage else {
+            return Ok(None);
+        };
+        let prefix = if storage.path.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", storage.path.to_ascii_uppercase())
+        };
         // Build the tree of what lies under the storage.
         fn insert(nodes: &mut Vec<(String, Node)>, parts: &[&str], node: Node) {
             let Some((first, rest)) = parts.split_first() else {
@@ -406,24 +458,49 @@ impl<'a> Compound<'a> {
         for entry in under.iter().filter(|e| e.kind == EntryKind::Stream) {
             let relative: Vec<&str> = entry.path[prefix.len()..].split('/').collect();
             let data = self.read_entry(entry)?;
+            if exact_streams && data.len() as u64 != entry.size {
+                return bad(format!("short stream {}", entry.path));
+            }
             // Streams never share sectors, so what they hold cannot exceed the file; entries
             // that all claim one chain would otherwise copy it once each.
-            total += data.len();
-            if total > self.data.len() {
-                return bad("the streams of the storage hold more bytes than the file");
-            }
+            total = total
+                .checked_add(data.len())
+                .filter(|&bytes| bytes <= self.data.len())
+                .ok_or_else(|| {
+                    CfbError("the streams of the storage hold more bytes than the file".into())
+                })?;
             insert(&mut root, &relative, Node::Stream(data));
         }
-        crate::cfb_write::write(root).map(Some).ok_or_else(|| {
-            CfbError("the extracted compound storage exceeds the sector writer limit".to_owned())
-        })
+        let mut metadata = HashMap::new();
+        if let Some(value) = self.metadata.get(&storage.path) {
+            let mut value = *value;
+            if !path.is_empty() {
+                // A nested storage becomes a root directory entry.
+                value[20..].fill(0);
+            }
+            metadata.insert(String::new(), value);
+        }
+        for entry in under {
+            if let Some(value) = self.metadata.get(&entry.path) {
+                metadata.insert(entry.path[prefix.len()..].to_owned(), *value);
+            }
+        }
+        Ok(Some(Storage {
+            children: root,
+            metadata,
+            sector_size: if path.is_empty() {
+                self.sector_size
+            } else {
+                V3_SECTOR_SIZE
+            },
+        }))
     }
 
-    /// The stream at `path`, compared without regard to ASCII case.
+    /// The stream at `path`, compared without regard to case.
     pub fn find(&self, path: &str) -> Option<&Entry> {
         self.entries()
             .iter()
-            .find(|e| e.kind == EntryKind::Stream && e.path.eq_ignore_ascii_case(path))
+            .find(|e| e.kind == EntryKind::Stream && same_path(&e.path, path))
     }
 
     /// The bytes of the stream at `path`, `None` when there is none.

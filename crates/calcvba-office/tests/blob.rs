@@ -132,6 +132,22 @@ fn stream(blob: &[u8], path: &str) -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn compressed_module_source_keeps_its_final_zero_byte() {
+    let blob = part("dictionary");
+    let project = Project::read_bin(&blob).unwrap();
+    let module = project.modules.iter().find(|m| m.name == "Api").unwrap();
+    let source = "Attribute VB_Name = \"Api\"\r\n' preserved bytes\r\n\0";
+    let path = format!("/VBA/{}", module.stream_name);
+    let mut replacement = stream(&blob, &path);
+    replacement.truncate(module.text_offset() as usize);
+    replacement.extend(compression::compress(source.as_bytes()).unwrap());
+
+    let project = Project::read_bin(&with_stream(&blob, &path, &replacement)).unwrap();
+    let module = project.modules.iter().find(|m| m.name == "Api").unwrap();
+    assert_eq!(module.source, source);
+}
+
 // Ported from DNA Calc's calc-doc reader (removed when calc-doc began handing over the part as
 // a blob): a truncated or padded directory and an unknown code page are errors, never panics.
 #[test]
@@ -218,4 +234,53 @@ fn project_declarations_that_conflict_with_the_directory_are_refused() {
         );
         assert!(Project::read_bin(&changed).is_err(), "{replacement}");
     }
+}
+
+#[test]
+fn writing_a_binary_workbook_keeps_the_outer_streams_and_discards_cache_bytes() {
+    let part = part("dictionary");
+    let mut project = cfb::CompoundFile::open(Cursor::new(part)).unwrap();
+    let mut book =
+        cfb::CompoundFile::create_with_version(cfb::Version::V4, Cursor::new(Vec::new())).unwrap();
+    for entry in project
+        .walk()
+        .filter(|entry| entry.path() != std::path::Path::new("/"))
+        .collect::<Vec<_>>()
+    {
+        let path = std::path::Path::new("/Macros").join(entry.path().strip_prefix("/").unwrap());
+        if entry.is_storage() {
+            book.create_storage_all(path).unwrap();
+        } else {
+            let mut bytes = Vec::new();
+            project
+                .open_stream(entry.path())
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            book.create_storage_all(path.parent().unwrap()).unwrap();
+            book.create_stream(path).unwrap().write_all(&bytes).unwrap();
+        }
+    }
+    let outside = b"workbook stream stays byte-exact";
+    book.create_stream("/Workbook")
+        .unwrap()
+        .write_all(outside)
+        .unwrap();
+    let pattern = b"obsolete cache payload for the CFB write-back test";
+    book.create_stream("/Macros/VBA/__SRP_Test")
+        .unwrap()
+        .write_all(&pattern.repeat(2048))
+        .unwrap();
+    let input = book.into_inner().into_inner();
+
+    let file = OfficeFile::read(&input, &Default::default()).unwrap();
+    let changed = file.to_bytes().unwrap();
+    assert_eq!(&changed[0x1a..0x1c], &4u16.to_le_bytes());
+    assert_eq!(stream(&changed, "/Workbook"), outside);
+    assert!(!changed.windows(pattern.len()).any(|bytes| bytes == pattern));
+    let written = OfficeFile::read(&changed, &Default::default()).unwrap();
+    assert_eq!(
+        written.project.to_manifest().unwrap(),
+        file.project.to_manifest().unwrap()
+    );
 }

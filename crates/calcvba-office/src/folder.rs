@@ -4,7 +4,6 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
-    io::Cursor,
     path::{Path, PathBuf},
 };
 
@@ -523,9 +522,8 @@ impl Project {
             }
         }
         crate::storage::check_protection(&project_stream)?;
-        let mut cfb =
-            cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
-        cfb.create_storage("/VBA")?;
+        let mut cfb = calcvba_ovba::cfb_write::Storage::default();
+        cfb.set_storage("/VBA", calcvba_ovba::cfb_write::Storage::default())?;
         for (name, frm, frx) in forms {
             crate::storage::import_form(&mut cfb, &name, &frm, &frx, properties.codepage)?;
         }
@@ -535,7 +533,7 @@ impl Project {
             modules,
             project_stream,
             root: "/".into(),
-            original: cfb.into_inner().into_inner(),
+            original: cfb.into_bytes()?,
         };
         project.validate()?;
         Ok(project)

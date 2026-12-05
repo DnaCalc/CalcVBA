@@ -40,40 +40,28 @@ pub(crate) fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Invalid(message.to_string())
 }
 
-pub(crate) fn decode(bytes: &[u8], cp: u16) -> Result<String> {
-    codepage::to_encoding(cp)
-        .ok_or(Error::Codepage(cp))?
-        .decode_without_bom_handling_and_without_replacement(bytes)
-        .map(|s| s.into_owned())
-        .ok_or(Error::Encoding(cp))
-}
-pub(crate) fn encode(text: &str, cp: u16) -> Result<Vec<u8>> {
-    let encoding = codepage::to_encoding(cp).ok_or(Error::Codepage(cp))?;
-    let (bytes, _, errors) = encoding.encode(text);
-    // Some legacy encodings map several characters to the same byte sequence.
-    // Round-trip comparison also rejects those lossy mappings.
-    if errors || decode(&bytes, cp)? != text {
-        return Err(Error::Encoding(cp));
+impl From<calcvba_ovba::directory::Error> for Error {
+    fn from(error: calcvba_ovba::directory::Error) -> Self {
+        use calcvba_ovba::directory::Error as DirectoryError;
+        match error {
+            DirectoryError::Invalid(message) => Self::Invalid(message),
+            DirectoryError::Limit(what) => Self::Limit(what),
+            DirectoryError::Codepage(cp) => Self::Codepage(cp),
+            DirectoryError::Encoding(cp) => Self::Encoding(cp),
+            other => invalid(other),
+        }
     }
-    Ok(bytes.into_owned())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectProperties {
-    pub name: String,
-    pub codepage: u16,
-    pub sys_kind: u32,
-    pub compat_version: Option<u32>,
-    pub lcid: u32,
-    pub lcid_invoke: u32,
-    pub description: String,
-    pub help_file: String,
-    pub help_context: u32,
-    pub lib_flags: u32,
-    pub version_major: u32,
-    pub version_minor: u16,
-    pub constants: String,
+pub(crate) fn decode(bytes: &[u8], cp: u16) -> Result<String> {
+    Ok(calcvba_ovba::directory::decode(bytes, cp)?)
 }
+
+pub(crate) fn encode(text: &str, cp: u16) -> Result<Vec<u8>> {
+    Ok(calcvba_ovba::directory::encode(text, cp)?)
+}
+
+pub use calcvba_ovba::directory::{ProjectProperties, ReferenceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleKind {
@@ -187,26 +175,6 @@ impl Module {
 pub struct Reference {
     pub name: String,
     pub kind: ReferenceKind,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReferenceKind {
-    Registered {
-        libid: String,
-    },
-    Project {
-        absolute: String,
-        relative: String,
-        major: u32,
-        minor: u16,
-    },
-    Control {
-        original: Option<String>,
-        twiddled: String,
-        extended_name: Option<String>,
-        extended: String,
-        guid: [u8; 16],
-        cookie: u32,
-    },
 }
 impl Reference {
     pub fn compiler_reference(&self) -> Result<sym::ProjectReference> {

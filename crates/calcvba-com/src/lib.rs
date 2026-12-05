@@ -16,6 +16,11 @@ pub mod compat;
 pub mod cycle_gc;
 pub mod dispatch;
 pub mod dynamic_object;
+#[cfg(any(
+    target_os = "windows",
+    all(target_os = "linux", target_arch = "x86_64")
+))]
+mod early_args;
 #[cfg(any(test, feature = "fixture-typelibs"))]
 #[path = "fixtures/typelib_catalog.rs"]
 mod fixture_typelib_catalog;
@@ -27,6 +32,8 @@ pub mod platform;
 pub mod refcount;
 pub mod runtime_state;
 pub mod stub_bridge;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod sysv;
 pub mod typed_slots;
 pub mod typelib;
 pub mod typelib_cache;

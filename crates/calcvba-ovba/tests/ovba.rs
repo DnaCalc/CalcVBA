@@ -12,6 +12,68 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+#[test]
+fn directory_codec_retains_metadata_from_a_saved_excel_project() {
+    use calcvba_ovba::{cfb::Compound, directory};
+
+    let blob = fixture("MetadataWorkbook.vbaProject.bin");
+    let compound = Compound::open(&blob).unwrap();
+    let packed = compound.read("VBA/dir").unwrap().unwrap();
+    let bytes = decompress(&packed, Limits::default().max_dir_bytes).unwrap();
+    let dir = directory::read(&bytes, 16).unwrap();
+    assert_eq!(dir.properties.description, "Café \"project\"");
+    assert_eq!(dir.properties.constants, "Enabled = -1 : Number = 255");
+    assert_eq!(dir.properties.help_context, 1873);
+    assert_eq!(
+        dir.references
+            .iter()
+            .map(|reference| reference.name.as_str())
+            .collect::<Vec<_>>(),
+        ["stdole", "Office", "MSForms"]
+    );
+    assert!(matches!(
+        dir.references[2].kind,
+        directory::ReferenceKind::Control { .. }
+    ));
+    assert!(
+        dir.modules
+            .iter()
+            .any(|module| module.name == "ExampleForm" && module.private)
+    );
+}
+
+#[test]
+fn extracted_storage_retains_its_class_id_and_state_bits() {
+    use calcvba_ovba::cfb::Compound;
+    use calcvba_ovba::cfb_write::{Node, write};
+
+    fn directory_entry_offset(bytes: &[u8], index: usize) -> usize {
+        let directory = u32::from_le_bytes(bytes[0x30..0x34].try_into().unwrap()) as usize;
+        (directory + 1) * 512 + index * 128
+    }
+
+    let mut bytes = write(vec![(
+        "Project".into(),
+        Node::Storage(vec![("Dáta".into(), Node::Stream(vec![42]))]),
+    )])
+    .unwrap();
+    let storage = directory_entry_offset(&bytes, 1);
+    let class_id = [0x23; 16];
+    let state_bits = 0x1020u32.to_le_bytes();
+    bytes[storage + 0x50..storage + 0x60].copy_from_slice(&class_id);
+    bytes[storage + 0x60..storage + 0x64].copy_from_slice(&state_bits);
+
+    let compound = Compound::open(&bytes).unwrap();
+    let extracted = compound.extract_storage("Project").unwrap().unwrap();
+    let root = directory_entry_offset(&extracted, 0);
+    assert_eq!(&extracted[root + 0x50..root + 0x60], &class_id);
+    assert_eq!(&extracted[root + 0x60..root + 0x64], &state_bits);
+    assert_eq!(
+        Compound::open(&extracted).unwrap().read("DÁTA").unwrap(),
+        Some(vec![42])
+    );
+}
+
 /// Native Excel saves (the same workbook twice): document, standard and form modules.
 #[test]
 fn reads_the_modules_of_a_project_excel_saved() {

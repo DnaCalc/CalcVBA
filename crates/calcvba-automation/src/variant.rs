@@ -1501,15 +1501,19 @@ impl Variant {
         Self::from_core(VariantCore::from_pointer(VarType::Object as u16, raw))
     }
 
+    /// Takes ownership of an interface reference as an Automation VT_UNKNOWN value.
+    pub fn from_unknown_ref(value: ObjectRef) -> Self {
+        Self::from_core(VariantCore::from_pointer(0x000D, value.into_raw_iunknown()))
+    }
+
     /// An object cell keeping `vt` (`VT_DISPATCH` 9, or `VT_UNKNOWN` 13 for an interface that was
     /// never queried for `IDispatch`).
     pub(crate) fn from_object_ref_with_vt(value: ObjectRef, vt: u16) -> Self {
-        let vt = if vt == 0x000D {
-            0x000D
+        if vt == 0x000D {
+            Self::from_unknown_ref(value)
         } else {
-            VarType::Object as u16
-        };
-        Self::from_core(VariantCore::from_pointer(vt, value.into_raw_iunknown()))
+            Self::from_object_ref(value)
+        }
     }
 
     /// A null interface cell keeping `VT_UNKNOWN` (13); any other `vt` is `Nothing`.

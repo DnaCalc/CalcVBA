@@ -1,7 +1,7 @@
 //! Calls on the owning runtime's ErrObject, shared by VM3 and compiled code.
 use crate::{ExecState, Fault};
 use calcvba_bundle::ProjectMemberKind;
-use calcvba_oxir::value::ErrField;
+use calcvba_ir::value::ErrField;
 use calcvba_runtime::{ObjectRef, Variant, variant::VarType};
 
 /// Built-in object dispatch. This uses the active runtime's error state directly;

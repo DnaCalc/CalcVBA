@@ -1,6 +1,6 @@
-//! The OxIR instruction set, terminators, and basic blocks.
+//! The CalcVBA IR instruction set, terminators, and basic blocks.
 //!
-//! OxIR reuses ~90% of the proven `calcvba_bundle::isa::Op` vocabulary, but **typed,
+//! CalcVBA IR reuses ~90% of the proven `calcvba_bundle::isa::Op` vocabulary, but **typed,
 //! block-structured, and with effects made explicit**. A block holds a list of
 //! straight-line instructions plus a single control [`OxTerminator`]; fallible
 //! instructions transfer to the block's `fault_target` landing pad on a raised
@@ -14,7 +14,7 @@
 //!
 //! Also not yet modelled (added when a consumer needs them): host-injected object
 //! handles (`isa::Op::LoadProjectObjectRef`) and the peephole
-//! `AddConstI32`/`SubConstI32`/`IncSlot` ops (OxIR favours a general [`OxInst::Arith`]
+//! `AddConstI32`/`SubConstI32`/`IncSlot` ops (CalcVBA IR favours a general [`OxInst::Arith`]
 //! and lets the optimizer introduce strength-reduced forms later).
 
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ pub enum ErrorHandler {
     GotoLabel(BlockId),
 }
 
-/// One straight-line OxIR instruction. Whether an instruction can raise (and so
+/// One straight-line CalcVBA IR instruction. Whether an instruction can raise (and so
 /// transfers to its block's `fault_target`) is given by [`OxInst::is_fallible`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CalcInst {

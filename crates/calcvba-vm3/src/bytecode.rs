@@ -13,12 +13,12 @@ use calcvba_bundle::{
     ComparisonCoercion, NativeImplId, NumericCoerceTarget, NumericMode, StringCompareMode,
 };
 use calcvba_com::TypeLibMemberInvokeKind;
-use calcvba_oxir::com::ComMethodRef;
-use calcvba_oxir::value::{
+use calcvba_ir::com::ComMethodRef;
+use calcvba_ir::value::{
     ArithOp, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace, CmpOp,
     LogicalOp,
 };
-use calcvba_oxir::{CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId};
+use calcvba_ir::{CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId};
 use calcvba_rt_abi::ox_const_variant;
 use calcvba_runtime::Variant;
 use calcvba_runtime::object_ref::RuntimeMemberDescriptor;
@@ -63,9 +63,9 @@ impl PackedPlace {
     #[inline]
     pub(crate) fn to_ox(self, num_locals: usize) -> CalcPlace {
         match self.tag() {
-            TAG_TEMP => CalcPlace::Temp(calcvba_oxir::TempId(self.index() - num_locals)),
-            TAG_LOCAL => CalcPlace::Local(calcvba_oxir::LocalId(self.index())),
-            _ => CalcPlace::Global(calcvba_oxir::GlobalId(self.index())),
+            TAG_TEMP => CalcPlace::Temp(calcvba_ir::TempId(self.index() - num_locals)),
+            TAG_LOCAL => CalcPlace::Local(calcvba_ir::LocalId(self.index())),
+            _ => CalcPlace::Global(calcvba_ir::GlobalId(self.index())),
         }
     }
 }
@@ -841,13 +841,13 @@ impl TempUsage {
             }
             | CalcInst::MakeRef { dst, base, path } => {
                 match base {
-                    calcvba_oxir::value::CalcAddrBase::Place(p) => self.escape_place(p),
-                    calcvba_oxir::value::CalcAddrBase::ObjectField { object, .. } => {
+                    calcvba_ir::value::CalcAddrBase::Place(p) => self.escape_place(p),
+                    calcvba_ir::value::CalcAddrBase::ObjectField { object, .. } => {
                         self.read_op(object);
                     }
                 }
                 for step in path {
-                    if let calcvba_oxir::value::CalcAddrStep::Index(indices) = step {
+                    if let calcvba_ir::value::CalcAddrStep::Index(indices) = step {
                         for idx in indices {
                             self.read_op(idx);
                         }
@@ -989,7 +989,7 @@ fn operand_is_project_typed_receiver(
     matches!(
         ty,
         Some(CalcTy::Object(
-            calcvba_oxir::ObjClass::Class(_) | calcvba_oxir::ObjClass::Iface(_)
+            calcvba_ir::ObjClass::Class(_) | calcvba_ir::ObjClass::Iface(_)
         ))
     )
 }

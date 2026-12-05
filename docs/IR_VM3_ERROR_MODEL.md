@@ -1,6 +1,6 @@
 # VBA error handling
 
-OxIR retains a fault edge for each fallible statement. Its FaultDispatch
+CalcVBA IR retains a fault edge for each fallible statement. Its FaultDispatch
 terminator names the faulting statement and the next statement, so VM3 and
 the JIT can apply On Error and Resume without reconstructing source text.
 The runtime tests cover the supported Err/handler behaviour.
@@ -24,7 +24,7 @@ error (MS-VBAL §5.4.4 ll. 2793–2794: each invocation has its own policy, born
 
 ---
 
-## 3. The OxIR contract (what the elaboration emits)
+## 3. The CalcVBA IR contract (what the elaboration emits)
 
 | Construct | Form | Notes |
 |---|---|---|
@@ -150,7 +150,7 @@ the unwound callee.
 - `call_proc`/`do_return`/`propagate_fault`: save/restore `active_error` (R3) +
   per-frame `gosub_stack`.
 
-Elaboration (`crates/calcvba-oxir`): `Raise`/`RaiseValue` fault edge (done, `478df517`);
+Elaboration (`crates/calcvba-ir`): `Raise`/`RaiseValue` fault edge (done, `478df517`);
 `Exit` path emits a `ClearErr` (R10); `On Error GoTo -1` → `ErrorHandler::ClearActiveError`
 (R13, M2-c-4).
 

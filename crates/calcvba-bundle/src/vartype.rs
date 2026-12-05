@@ -4,7 +4,7 @@
 //! This is the binder's type lattice, but it lives here (the lowest crate the binder,
 //! the symbol model, and the typed IR all depend on) so it is the **one** type truth:
 //! `calcvba-symbol` resolves into it, the binder records it on the Core IR bindings it
-//! produces ([`crate::coreir::CoreLocal`] etc.), and `calcvba-oxir` resolves it into its
+//! produces ([`crate::coreir::CoreLocal`] etc.), and `calcvba-ir` resolves it into its
 //! `OxTy` lattice. It is name-based (objects/UDTs by folded name, not by id), so it
 //! carries no symbol-model references and keeps this crate front-end-free — the same
 //! discipline as the rest of the Core IR.

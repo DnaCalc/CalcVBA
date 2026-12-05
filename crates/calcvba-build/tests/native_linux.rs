@@ -80,7 +80,7 @@ End Function"#,
     assert!(file.section_by_name(".eh_frame_hdr").is_some());
     let image = file.section_by_name(".cvbimg").unwrap().data().unwrap();
     assert_eq!(
-        calcvba_oxir::CalcImage::from_bytes(image)
+        calcvba_ir::CalcImage::from_bytes(image)
             .unwrap()
             .programs
             .len(),

@@ -1,4 +1,4 @@
-//! Shared OxIR analyses used by both verification and backends.
+//! Shared CalcVBA IR analyses used by both verification and backends.
 
 use crate::inst::CalcInst;
 use crate::program::CalcFunc;

@@ -153,6 +153,6 @@ fn chibiex_class_binds_and_elaborates() {
     // lowering handles via the same materialize-and-write-back as a compound
     // `ReDim`. (Full execution still needs Windows-native WinRT OCR plus a PDF;
     // this is the front-end ceiling.)
-    calcvba_oxir::elaborate::elaborate(&cp)
+    calcvba_ir::elaborate::elaborate(&cp)
         .unwrap_or_else(|e| panic!("ChibiEx failed to elaborate to OxIR: {e:?}"));
 }

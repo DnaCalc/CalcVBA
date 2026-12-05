@@ -1,4 +1,4 @@
-//! A structural verifier for OxIR.
+//! A structural verifier for CalcVBA IR.
 //!
 //! It checks CFG well-formedness — block-id consistency, in-range terminator /
 //! fault-target / label targets, a fault landing pad for every block that contains a

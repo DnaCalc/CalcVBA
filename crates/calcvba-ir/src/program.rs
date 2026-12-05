@@ -2,8 +2,8 @@
 //! whole compilation unit ([`OxProgram`]).
 //!
 //! Cross-bundle, event, declare, and COM-export metadata are reused verbatim from
-//! `calcvba_bundle`/`calcvba_com` — these are stable contracts OxIR does not re-model. The
-//! *typed COM interface table* ([`crate::com`]) is the one organizing structure OxIR
+//! `calcvba_bundle`/`calcvba_com` — these are stable contracts CalcVBA IR does not re-model. The
+//! *typed COM interface table* ([`crate::com`]) is the one organizing structure CalcVBA IR
 //! adds, carried here as [`OxProgram::com_interfaces`].
 
 use serde::{Deserialize, Serialize};
@@ -192,7 +192,7 @@ impl CalcClass {
     }
 }
 
-/// A complete compilation unit in OxIR — the typed, CFG-structured program shape.
+/// A complete compilation unit in CalcVBA IR — the typed, CFG-structured program shape.
 /// vm3 interprets it; the Cranelift backend lowers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CalcProgram {

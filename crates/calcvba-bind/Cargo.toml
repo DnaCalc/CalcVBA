@@ -14,7 +14,7 @@ calcvba-symbol.workspace = true
 calcvba-bundle.workspace = true
 calcvba-runtime.workspace = true
 calcvba-com.workspace = true
-calcvba-oxir.workspace = true
+calcvba-ir.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

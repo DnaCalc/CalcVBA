@@ -1,7 +1,7 @@
 //! `calcvba-cli` — command-line driver for the clean execution stack.
 //!
 //! The run subcommands execute VBA through `calcvba_bind` →
-//! `calcvba_oxir::elaborate` → `calcvba_vm3`:
+//! `calcvba_ir::elaborate` → `calcvba_vm3`:
 //!   * `run <source.bas>` — execute a single source module.
 //!   * `run-project [path] [--entry M.P]` — load a `.basproj`/`.vbp` (and its
 //!     transitive project-reference graph) into a closure and execute it.

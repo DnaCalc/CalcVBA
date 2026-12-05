@@ -1,4 +1,4 @@
-//! Canonical OxIR normalization passes.
+//! Canonical CalcVBA IR normalization passes.
 
 use calcvba_bundle::NumericCoerceTarget;
 

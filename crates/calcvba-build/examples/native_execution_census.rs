@@ -4,7 +4,7 @@
 use calcvba_build::{NativeLibraryBuildOptions, build_native_library, build_oximage};
 use calcvba_bundle::{VarTypeRef, coreir::CoreProc};
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_oxir::{CalcImage, CalcInst, CalcNativeCallee};
+use calcvba_ir::{CalcImage, CalcInst, CalcNativeCallee};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -567,9 +567,9 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
     let programs: Vec<_> = cores
         .iter()
         .map(|core| {
-            calcvba_oxir::elaborate::elaborate_with(
+            calcvba_ir::elaborate::elaborate_with(
                 core,
-                &calcvba_oxir::elaborate::ElaborateOptions {
+                &calcvba_ir::elaborate::ElaborateOptions {
                     byref_references: false,
                 },
             )
@@ -577,7 +577,7 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     let refusal = if let [program] = programs.as_slice() {
-        let roots: Vec<_> = (0..program.funcs.len()).map(calcvba_oxir::FuncId).collect();
+        let roots: Vec<_> = (0..program.funcs.len()).map(calcvba_ir::FuncId).collect();
         calcvba_build::check_native_program(program, &roots)
     } else {
         calcvba_build::check_native_image(&programs)
@@ -728,7 +728,7 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
                 CalcImage::from_bytes(&std::fs::read(image_path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             let program = &mut image.programs[image.entry];
-            program.entry = Some(calcvba_oxir::FuncId(
+            program.entry = Some(calcvba_ir::FuncId(
                 program
                     .funcs
                     .iter()

@@ -432,7 +432,7 @@ fn host_injected_application_run_and_ontime_execute_through_portable_host_root()
     let manifest = application_host_manifest();
 
     let program = calcvba_bind::bind_program(&manifest, &ApplicationTypeLibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let vm = calcvba_vm3::Vm3::run(&oxp, &*host).expect("run");
 
     assert_eq!(vm.slot(0), Some(Variant::from_i32(1)));

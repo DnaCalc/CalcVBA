@@ -9,7 +9,7 @@ description = "vm3: the typed-CFG interpreter of OxIR — the IR's executable sp
 
 [dependencies]
 calcvba-host-api.workspace = true
-calcvba-oxir.workspace = true
+calcvba-ir.workspace = true
 calcvba-bundle.workspace = true
 calcvba-com.workspace = true
 calcvba-runtime.workspace = true

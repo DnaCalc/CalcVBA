@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use calcvba_bundle::ProcedureKind;
 use calcvba_engine::{Engine, HostConfig, RuntimeProfileId};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_runtime::live_handle_counts;
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest as sym;
@@ -341,7 +341,7 @@ fn compile_bundle_reference_projects(
             });
         surfaces.push(synthesize_export_surface_from_core_program(&core));
         programs.push(
-            calcvba_oxir::elaborate::elaborate(&core).unwrap_or_else(|err| {
+            calcvba_ir::elaborate::elaborate(&core).unwrap_or_else(|err| {
                 panic!(
                     "{}:{}: reference elaborate failed: {err}",
                     fixture.name, project.name
@@ -369,7 +369,7 @@ fn compile_fixture(fixture: &Fixture) -> Vec<CalcProgram> {
                     panic!("{}: source reference bind failed: {err}", fixture.name)
                 });
             programs.push(
-                calcvba_oxir::elaborate::elaborate(&core).unwrap_or_else(|err| {
+                calcvba_ir::elaborate::elaborate(&core).unwrap_or_else(|err| {
                     panic!("{}: source reference elaborate failed: {err}", fixture.name)
                 }),
             );
@@ -386,7 +386,7 @@ fn compile_fixture(fixture: &Fixture) -> Vec<CalcProgram> {
             )
         });
         programs.push(
-            calcvba_oxir::elaborate::elaborate(&core)
+            calcvba_ir::elaborate::elaborate(&core)
                 .unwrap_or_else(|err| panic!("{}: elaborate failed: {err}", fixture.name)),
         );
         return programs;
@@ -403,7 +403,7 @@ fn compile_fixture(fixture: &Fixture) -> Vec<CalcProgram> {
     programs
         .iter()
         .map(|program| {
-            calcvba_oxir::elaborate::elaborate(program)
+            calcvba_ir::elaborate::elaborate(program)
                 .unwrap_or_else(|err| panic!("{}: elaborate failed: {err}", fixture.name))
         })
         .collect()

@@ -181,15 +181,15 @@ fn run(source: &str, jit: bool, fault: DescriptorFault) -> Observation {
         };
         let core = calcvba_bind::bind_program(&manifest, &FixtureTypes { fault })
             .expect("bind typed host");
-        let program = calcvba_oxir::elaborate::elaborate(&core).expect("elaborate typed host");
-        calcvba_oxir::verify::verify_program(&program).expect("verify typed host");
+        let program = calcvba_ir::elaborate::elaborate(&core).expect("elaborate typed host");
+        calcvba_ir::verify::verify_program(&program).expect("verify typed host");
         assert!(
             program
                 .funcs
                 .iter()
                 .flat_map(|f| &f.blocks)
                 .flat_map(|b| &b.instrs)
-                .any(|i| matches!(i, calcvba_oxir::CalcInst::ComCallEarly { .. }))
+                .any(|i| matches!(i, calcvba_ir::CalcInst::ComCallEarly { .. }))
         );
         let mut observation = if jit {
             let code = JitEngine

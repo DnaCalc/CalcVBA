@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use calcvba_bundle::NativeImplId;
 use calcvba_hal::Capability;
-use calcvba_oxir::CalcProgram;
-use calcvba_oxir::inst::{CalcAsNew, CalcInst};
-use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
+use calcvba_ir::CalcProgram;
+use calcvba_ir::inst::{CalcAsNew, CalcInst};
+use calcvba_ir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
 
 /// The capabilities one built-in needs. `FileOpen` can be either, until its mode is known.
 pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {

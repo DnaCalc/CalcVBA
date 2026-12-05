@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use calcvba_bundle::NativeImplId;
-use calcvba_oxir::CalcProgram;
-use calcvba_oxir::analysis::{EscapeFacts, escape_facts};
-use calcvba_oxir::ids::FuncId;
-use calcvba_oxir::inst::CalcInst;
-use calcvba_oxir::program::CalcFunc;
-use calcvba_oxir::value::{CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace};
+use calcvba_ir::CalcProgram;
+use calcvba_ir::analysis::{EscapeFacts, escape_facts};
+use calcvba_ir::ids::FuncId;
+use calcvba_ir::inst::CalcInst;
+use calcvba_ir::program::CalcFunc;
+use calcvba_ir::value::{CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace};
 
 use super::{builtin_call, effects};
 
@@ -143,7 +143,7 @@ impl<'a> Flow<'a> {
         if matches!(
             inst,
             CalcInst::CallNative {
-                callee: calcvba_oxir::value::CalcNativeCallee::Declare { .. },
+                callee: calcvba_ir::value::CalcNativeCallee::Declare { .. },
                 ..
             }
         ) {

@@ -433,13 +433,13 @@ impl<'a> Activation<'a> {
     }
     pub fn read(
         &mut self,
-        operand: &calcvba_oxir::CalcOperand,
+        operand: &calcvba_ir::CalcOperand,
         to: ScalarType,
     ) -> Result<ScalarBits, i32> {
         // SAFETY: this method uniquely owns the admitted frame during the read.
         unsafe { super::value::read_operand(&mut self.raw, &self.layout, operand, to) }
     }
-    pub fn write_value(&mut self, dst: calcvba_oxir::CalcPlace, value: &Value) -> Result<(), i32> {
+    pub fn write_value(&mut self, dst: calcvba_ir::CalcPlace, value: &Value) -> Result<(), i32> {
         let index = self.layout.slot(dst).map_err(|_| 5)?;
         if self.layout.slots[index] != value.ty() {
             return Err(13);
@@ -450,7 +450,7 @@ impl<'a> Activation<'a> {
     }
     pub fn write_owned_value(
         &mut self,
-        dst: calcvba_oxir::CalcPlace,
+        dst: calcvba_ir::CalcPlace,
         value: Value,
     ) -> Result<(), i32> {
         let index = self.layout.slot(dst).map_err(|_| 5)?;
@@ -462,7 +462,7 @@ impl<'a> Activation<'a> {
     /// live factory tables retained through this synchronous assignment.
     pub unsafe fn write(
         &mut self,
-        dst: calcvba_oxir::CalcPlace,
+        dst: calcvba_ir::CalcPlace,
         value: ScalarBits,
     ) -> Result<(), i32> {
         let index = self.layout.slot(dst).expect("admitted destination");
@@ -547,7 +547,7 @@ impl<'a> Activation<'a> {
     pub unsafe fn child(
         parent: &mut Activation<'_>,
         layout: &ScalarLayout,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         entry_pc: u32,
     ) -> Result<Activation<'static>, i32> {
         // SAFETY: share the parent's leased unit store for an internal call.
@@ -568,12 +568,12 @@ impl<'a> Activation<'a> {
     pub unsafe fn child_with_globals(
         parent: &mut Activation<'_>,
         layout: &ScalarLayout,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         entry_pc: u32,
         globals: *mut Variant,
         global_len: usize,
     ) -> Result<Activation<'static>, i32> {
-        use calcvba_oxir::{CalcArg, CalcOperand};
+        use calcvba_ir::{CalcArg, CalcOperand};
         if args.len() > layout.parameters.len() {
             return Err(13);
         }
@@ -1493,7 +1493,7 @@ pub unsafe extern "C" fn constant_variant(
     // 0 Empty, 1 Null, 2 Missing (DISP_E_PARAMNOTFOUND).
     let value = match null {
         0 => Variant::empty(),
-        2 => crate::ox_const_variant(&calcvba_oxir::CalcConst::Missing),
+        2 => crate::ox_const_variant(&calcvba_ir::CalcConst::Missing),
         _ => Variant::null(),
     };
     // SAFETY: frame owns the actual inline Variant until instruction completion.

@@ -47,7 +47,7 @@ cargo run -p calcvba-cli -- run hello.bas --backend jit
 cargo run -p calcvba-cli -- run-project project.basproj --backend vm3
 ```
 
-Both backends consume typed OxIR. The JIT compiles with Cranelift and refuses
+Both backends consume typed CalcVBA IR. The JIT compiles with Cranelift and refuses
 unsupported programs before execution; it never silently falls back to VM3.
 Use `--help` for current CLI options and `--diagnostic-format json` for tools.
 
@@ -275,7 +275,7 @@ Pick the smallest crate that does the job:
 - `calcvba-office` adds Office packages (zip), source folders and write-back,
   for tools that open files on disk.
 - The compiler and runtime crates (`calcvba-syntax`, `calcvba-bind`,
-  `calcvba-oxir`, `calcvba-host`) are for hosts that run VBA. Run VBA only on
+  `calcvba-ir`, `calcvba-host`) are for hosts that run VBA. Run VBA only on
   the thread that owns the project; compilation may use other threads.
 
 ## License

@@ -331,7 +331,7 @@ impl Provider {
     }
 }
 fn retain_interfaces(
-    program: &mut calcvba_oxir::CalcProgram,
+    program: &mut calcvba_ir::CalcProgram,
     libraries: &[api::TypedObjectLibrary],
     resolver: &dyn TypeLibResolver,
 ) -> Result<(), api::Error> {
@@ -340,7 +340,7 @@ fn retain_interfaces(
             let iid = com_iid(interface.iid);
             if program.com_interfaces.iter().any(|i| {
                 matches!(i,
-                    calcvba_oxir::ComInterface::Com(meta) if meta.iid == Some(iid))
+                    calcvba_ir::ComInterface::Com(meta) if meta.iid == Some(iid))
             }) {
                 continue;
             }
@@ -356,7 +356,7 @@ fn retain_interfaces(
             let blob = resolver
                 .resolve(&request)
                 .ok_or_else(|| api::Error::Compile("host interface metadata unavailable".into()))?;
-            program.com_interfaces.push(calcvba_oxir::ComInterface::Com(
+            program.com_interfaces.push(calcvba_ir::ComInterface::Com(
                 calcvba_com::TypeLibInterfaceMetadata {
                     name: format!("{}.{}", library.name, interface.name),
                     iid: Some(iid),
@@ -787,8 +787,8 @@ fn catalogue(session: &OwnedSession) -> Vec<api::Procedure> {
         })
         .collect()
 }
-fn ty(value: &calcvba_oxir::CalcTy, session: &OwnedSession) -> api::Type {
-    use {api::Type as T, calcvba_oxir::CalcTy as O};
+fn ty(value: &calcvba_ir::CalcTy, session: &OwnedSession) -> api::Type {
+    use {api::Type as T, calcvba_ir::CalcTy as O};
     match value {
         O::Variant => T::Variant,
         O::Bool => T::Boolean,
@@ -804,12 +804,12 @@ fn ty(value: &calcvba_oxir::CalcTy, session: &OwnedSession) -> api::Type {
         O::Str => T::String,
         O::FixedStr(n) => T::FixedString(*n),
         O::ProcRef => T::Procedure,
-        O::Object(calcvba_oxir::ObjClass::ComIface(i) | calcvba_oxir::ObjClass::Iface(i)) => {
+        O::Object(calcvba_ir::ObjClass::ComIface(i) | calcvba_ir::ObjClass::Iface(i)) => {
             let interface = session.com_interfaces().get(i.0);
             T::Object {
                 name: interface.map(|i| i.name().to_owned()),
                 iid: interface.and_then(|i| match i {
-                    calcvba_oxir::ComInterface::Com(meta) => meta.iid.map(interface_id),
+                    calcvba_ir::ComInterface::Com(meta) => meta.iid.map(interface_id),
                     _ => None,
                 }),
             }
@@ -822,8 +822,8 @@ fn ty(value: &calcvba_oxir::CalcTy, session: &OwnedSession) -> api::Type {
         O::Array(element, shape) => T::Array {
             element: Box::new(ty(element, session)),
             rank: match shape {
-                calcvba_oxir::ArrayShape::Dynamic => None,
-                calcvba_oxir::ArrayShape::Fixed { rank } => Some(*rank as usize),
+                calcvba_ir::ArrayShape::Dynamic => None,
+                calcvba_ir::ArrayShape::Fixed { rank } => Some(*rank as usize),
             },
         },
     }

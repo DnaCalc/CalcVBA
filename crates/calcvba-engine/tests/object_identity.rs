@@ -305,7 +305,7 @@ End Sub
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn foreign_aggregate_slot_calls_match_excel() {
-    use calcvba_oxir::CalcImage;
+    use calcvba_ir::CalcImage;
     use calcvba_runtime::bstr::BStr;
     use calcvba_runtime::safe_array::{SafeArray, SafeArrayBound};
     use calcvba_runtime::{Decimal96, Variant};
@@ -361,7 +361,7 @@ End Function
     };
     let bound =
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
-    let program = calcvba_oxir::elaborate::elaborate(&bound).unwrap();
+    let program = calcvba_ir::elaborate::elaborate(&bound).unwrap();
     for backend in BACKENDS {
         let engine = Engine::new(HostConfig { backend });
         let mut session = engine
@@ -451,7 +451,7 @@ End Function
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn vtable_slots_and_idispatch_marshal_nominal_record_safearrays_on_windows() {
-    use calcvba_oxir::CalcImage;
+    use calcvba_ir::CalcImage;
     use calcvba_runtime::automation_record::{
         AutomationVariant, automation_safearray_to_vba_record_array, create_record_info_for_layout,
         record_info_get_guid, record_info_get_name, record_info_get_size,
@@ -530,7 +530,7 @@ End Function
     };
     let bound =
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
-    let program = calcvba_oxir::elaborate::elaborate(&bound).unwrap();
+    let program = calcvba_ir::elaborate::elaborate(&bound).unwrap();
 
     let pair_guid = default_record_type_guid("WinRecordArrayProbe", "SlotPair");
     let other_guid = default_record_type_guid("WinRecordArrayProbe", "OtherPair");

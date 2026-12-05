@@ -10,7 +10,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn compile(source: &str) -> calcvba_oxir::CalcProgram {
+fn compile(source: &str) -> calcvba_ir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,
@@ -28,7 +28,7 @@ fn compile(source: &str) -> calcvba_oxir::CalcProgram {
     };
     let core = calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver)
         .expect("bind the fixture");
-    calcvba_oxir::elaborate::elaborate(&core).expect("elaborate the fixture")
+    calcvba_ir::elaborate::elaborate(&core).expect("elaborate the fixture")
 }
 
 fn assert_jit_matches_vm3(source: &str) {

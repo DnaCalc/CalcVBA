@@ -21,7 +21,7 @@ use calcvba_com::platform::portable::{
 };
 use calcvba_engine::{Engine, ExecBackend, HostConfig, RuntimeProfileId};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::CalcImage;
+use calcvba_ir::CalcImage;
 use calcvba_runtime::bstr::BStr;
 use calcvba_runtime::com::{
     DISP_E_EXCEPTION, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT,
@@ -546,7 +546,7 @@ End Function
     };
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
 
     for backend in BACKENDS {
         let mut engine = Engine::new(HostConfig { backend });
@@ -837,7 +837,7 @@ End Sub
     };
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
 
     // Mirrors `calcvba-comhost`: a session holder installs a weak between-runs `MemberInvoker`
     // on the session's `RuntimeObjectOwner` so every project object (created via factory OR via
@@ -1411,7 +1411,7 @@ End Function
     };
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
 
     let expected_w2 = "\
 type W2 kind=TKIND_DISPATCH flags=0x1C2 funcs=3 vars=0 impl=1 vtbl=80
@@ -1744,7 +1744,7 @@ End Sub
 
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let core = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&core).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&core).expect("elaborate");
 
     let shape_iid = default_class_interface_iid("Dc27Proj", "IShape");
     let square_iid = default_class_interface_iid("Dc27Proj", "Square");
@@ -2347,7 +2347,7 @@ End Sub
     };
     let bound =
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
-    let program = calcvba_oxir::elaborate::elaborate(&bound).unwrap();
+    let program = calcvba_ir::elaborate::elaborate(&bound).unwrap();
 
     let pair_guid = default_record_type_guid("UdtArrayProbe", "SlotPair");
     let other_guid = default_record_type_guid("UdtArrayProbe", "OtherPair");

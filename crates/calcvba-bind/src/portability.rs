@@ -10,10 +10,10 @@ use std::collections::HashMap;
 
 use calcvba_bundle::{DeclareParamType, ExportTarget, ExportToken, NativeImplId};
 use calcvba_diagnostics::Diagnostic;
-use calcvba_oxir::com::ComInterface;
-use calcvba_oxir::inst::{CalcAsNew, CalcInst};
-use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
-use calcvba_oxir::{CalcImage, CalcProgram, CalcTerminator};
+use calcvba_ir::com::ComInterface;
+use calcvba_ir::inst::{CalcAsNew, CalcInst};
+use calcvba_ir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
+use calcvba_ir::{CalcImage, CalcProgram, CalcTerminator};
 use calcvba_symbol::portability::{
     BrowserServices, FeatureClass, Finding, Host, Mode, PortabilityEffect, Report, Support,
     com_activation_support, declare_support, enforce_report, looks_like_windows_path,
@@ -69,7 +69,7 @@ pub fn check_source_projects(
         && let Ok(units) = crate::bind_projects_with_source_procedures(projects, &SourceTypes)
         && let Ok(programs) = units
             .iter()
-            .map(|unit| calcvba_oxir::elaborate::elaborate(&unit.core))
+            .map(|unit| calcvba_ir::elaborate::elaborate(&unit.core))
             .collect::<Result<Vec<_>, _>>()
     {
         let programs: Vec<_> = programs.iter().collect();
@@ -1340,11 +1340,11 @@ mod tests {
     fn excel_run_target_and_workbook_path_follow_bound_values() {
         use calcvba_bundle::{BundleExport, ProcedureKind, ProjectMemberKind};
         use calcvba_com::TypeLibMemberInvokeKind;
-        use calcvba_oxir::ids::{BlockId, TempId};
-        use calcvba_oxir::inst::CalcBlock;
-        use calcvba_oxir::program::CalcFunc;
-        use calcvba_oxir::ty::CalcTy;
-        use calcvba_oxir::value::CalcPlace;
+        use calcvba_ir::ids::{BlockId, TempId};
+        use calcvba_ir::inst::CalcBlock;
+        use calcvba_ir::program::CalcFunc;
+        use calcvba_ir::ty::CalcTy;
+        use calcvba_ir::value::CalcPlace;
         use calcvba_symbol::portability::EntryStatus;
 
         let temp = |id| CalcPlace::Temp(TempId(id));

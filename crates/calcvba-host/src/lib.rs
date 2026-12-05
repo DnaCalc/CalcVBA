@@ -2,7 +2,7 @@
 //! Spreadsheet glue belongs to the host (DNA Calc's `calc-vba`), not to this engine.
 use calcvba_bundle::{ArrayElementType, coreir::CoreConst};
 use calcvba_hal::{HostServices, adapters::builder::HostBuilder};
-use calcvba_oxir::{CalcProgram, CalcTy, FuncId};
+use calcvba_ir::{CalcProgram, CalcTy, FuncId};
 use calcvba_rt_abi::host_entry::LinkedTarget;
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
@@ -176,9 +176,9 @@ impl Module {
         // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
         // VARIANT-layout programme moves it onto the shared session): elements and fields passed
         // ByRef keep copy-in and copy-out here, as in native builds.
-        let mut program = calcvba_oxir::elaborate::elaborate_with(
+        let mut program = calcvba_ir::elaborate::elaborate_with(
             &core,
-            &calcvba_oxir::elaborate::ElaborateOptions {
+            &calcvba_ir::elaborate::ElaborateOptions {
                 byref_references: false,
             },
         )
@@ -187,7 +187,7 @@ impl Module {
         // program run entry or diagnostic entry-local snapshot. Initialization
         // remains the separate compiler-owned global initializer.
         program.entry = None;
-        calcvba_oxir::verify_program(&program).map_err(|e| {
+        calcvba_ir::verify_program(&program).map_err(|e| {
             // Name the procedures the verifier points at by index.
             let text = format!("{e:?}");
             let named: Vec<String> = program
@@ -216,7 +216,7 @@ impl Module {
         if program.funcs.iter().any(|f| {
             f.blocks
                 .iter()
-                .any(|b| matches!(b.terminator, calcvba_oxir::CalcTerminator::Halt))
+                .any(|b| matches!(b.terminator, calcvba_ir::CalcTerminator::Halt))
         }) {
             return Err(Error::UnsupportedSignature(
                 "End requires whole-project reset semantics".into(),
@@ -344,7 +344,7 @@ impl Module {
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
         self.procedures.iter()
     }
-    pub fn com_interfaces(&self) -> &[calcvba_oxir::ComInterface] {
+    pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         &self.program.com_interfaces
     }
     pub fn event_routes(&self) -> &[calcvba_bundle::EventRoute] {
@@ -610,7 +610,7 @@ impl<'a> Session<'a> {
     pub fn procedures(&self) -> impl ExactSizeIterator<Item = &Procedure> {
         self.module.procedures()
     }
-    pub fn com_interfaces(&self) -> &[calcvba_oxir::ComInterface] {
+    pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         self.module.com_interfaces()
     }
     pub fn bind(
@@ -891,10 +891,10 @@ impl<'a> Session<'a> {
                 .return_type
                 .as_ref()
                 .and_then(|ty| {
-                    let CalcTy::Object(calcvba_oxir::ObjClass::ComIface(id)) = ty else {
+                    let CalcTy::Object(calcvba_ir::ObjClass::ComIface(id)) = ty else {
                         return None;
                     };
-                    let calcvba_oxir::ComInterface::Com(meta) =
+                    let calcvba_ir::ComInterface::Com(meta) =
                         self.module.program.com_interfaces.get(id.0)?
                     else {
                         return None;

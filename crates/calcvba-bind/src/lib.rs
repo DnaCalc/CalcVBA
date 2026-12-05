@@ -3,7 +3,7 @@
 //! A single typed pass that walks the resolved `calcvba-syntax` CST, asks the
 //! `calcvba-symbol` resolution environment what each name means, infers types,
 //! inserts coercions, and emits the symbol-free `calcvba_bundle::coreir` Core IR
-//! that `calcvba-oxir::elaborate` turns into typed OxIR for VM3 and the JIT. This
+//! that `calcvba-ir::elaborate` turns into typed OxIR for VM3 and the JIT. This
 //! ties the clean path together: source → preprocessing/CST → symbol resolution
 //! → Core IR → OxIR/OxImage → VM3/JIT.
 

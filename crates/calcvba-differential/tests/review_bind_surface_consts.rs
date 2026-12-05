@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use calcvba_bundle::coreir::CoreConst;
 use calcvba_differential::{Canon, Executor, run_ox_programs};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -75,7 +75,7 @@ fn compiled_lib() -> (ProjectExportSurface, CalcProgram) {
             enum_name,
         });
     }
-    let ox = calcvba_oxir::elaborate::elaborate(&core).expect("Lib elaborates");
+    let ox = calcvba_ir::elaborate::elaborate(&core).expect("Lib elaborates");
     let bytes = CalcImage::new(vec![ox])
         .to_bytes()
         .expect("image serializes");
@@ -96,7 +96,7 @@ fn run(executor: Executor) {
         std::slice::from_ref(&surface),
     )
     .expect("App binds against the Lib surface");
-    let app_program = calcvba_oxir::elaborate::elaborate(&core).expect("App elaborates");
+    let app_program = calcvba_ir::elaborate::elaborate(&core).expect("App elaborates");
     let outcome = run_ox_programs(executor, &[lib_program, app_program]);
     let values = outcome
         .result

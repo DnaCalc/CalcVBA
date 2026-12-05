@@ -5,13 +5,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "OxIR: the typed, backend-neutral mid-level IR (typed basic-block CFG) for OxVBA."
+description = "Compatibility exports for calcvba-ir"
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-calcvba-bundle.workspace = true
-calcvba-com.workspace = true
+calcvba-ir.workspace = true
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 //! The Core IR — a desugared, **fully resolved** tree (the contract's §5 form).
 //!
 //! This is the structured, in-memory shape of a program: the front-end (`calcvba-bind`) builds it,
-//! and the vm3 path (`calcvba-oxir::elaborate`) lowers it to typed OxIR. It has nested values and
+//! and the vm3 path (`calcvba-ir::elaborate`) lowers it to typed OxIR. It has nested values and
 //! structured control flow.
 //!
 //! Invariant: the Core IR carries **no symbol references**. Names are already

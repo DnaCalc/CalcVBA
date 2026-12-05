@@ -98,7 +98,7 @@ impl OwnedSession {
             .borrow_owner()
             .procedures()
     }
-    pub fn com_interfaces(&self) -> &[calcvba_oxir::ComInterface] {
+    pub fn com_interfaces(&self) -> &[calcvba_ir::ComInterface] {
         self.cell
             .borrow_owner()
             .prepared

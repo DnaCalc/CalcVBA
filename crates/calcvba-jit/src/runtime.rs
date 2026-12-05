@@ -1526,7 +1526,7 @@ pub(crate) unsafe fn variant_operand_value(
         JIT_VARIANT_OPERAND_NOTHING => Some(Variant::nothing()),
         JIT_VARIANT_OPERAND_NULL_STR => Some(Variant::null_string()),
         JIT_VARIANT_OPERAND_MISSING => Some(calcvba_rt_abi::ox_const_variant(
-            &calcvba_oxir::CalcConst::Missing,
+            &calcvba_ir::CalcConst::Missing,
         )),
         JIT_VARIANT_OPERAND_STR_UTF8 => {
             let len = usize::try_from(operand.index).ok()?;
@@ -2096,7 +2096,7 @@ pub(crate) unsafe fn seed_omitted_argument(
     state: *mut RawExecState,
     frame: &mut JitFrame,
     index: usize,
-    param: &calcvba_oxir::CalcLocal,
+    param: &calcvba_ir::CalcLocal,
 ) -> i32 {
     let Some(info) = param
         .param
@@ -2129,7 +2129,7 @@ unsafe fn seed_omitted_param_default(
     state: *mut RawExecState,
     frame: &mut JitFrame,
     param_index: usize,
-    param: &calcvba_oxir::CalcLocal,
+    param: &calcvba_ir::CalcLocal,
 ) -> i32 {
     let Some(default) = param.param.as_ref().and_then(|info| info.default.as_ref()) else {
         return ST_FAULT;

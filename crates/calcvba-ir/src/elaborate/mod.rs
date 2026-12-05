@@ -1,8 +1,8 @@
-//! The elaboration pass: lowering the binder's resolved Core IR tree into OxIR's
+//! The elaboration pass: lowering the binder's resolved Core IR tree into CalcVBA IR's
 //! typed basic-block CFG.
 //!
 //! This is where the type information the binder recorded on the Core IR bindings
-//! (`ty: VarTypeRef`) is recovered into OxIR's [`OxTy`] lattice, structured control
+//! (`ty: VarTypeRef`) is recovered into CalcVBA IR's [`OxTy`] lattice, structured control
 //! flow is lowered to basic blocks, and explicit effects / box-unbox / coercions are
 //! inserted.
 //!

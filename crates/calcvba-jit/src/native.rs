@@ -23,7 +23,7 @@ pub fn value_helper_version(name: &str) -> u16 {
 }
 use crate::typed::{PhysicalSlots, ScalarLower, machine_type};
 use calcvba_automation::abi::{PAYLOAD_OFFSET, VARIANT_SIZE};
-use calcvba_oxir::CalcArg;
+use calcvba_ir::CalcArg;
 use calcvba_rt_abi::host_entry::{LinkedTarget, ScalarLayout, ScalarType};
 use calcvba_rt_abi::native_export::Context as NativeContext;
 use cranelift_module::DataId;
@@ -130,7 +130,7 @@ pub fn compile_native_scalars(
     value_helpers: &HashMap<&'static str, ClifFuncId>,
     foreign_states: &HashMap<NativeCallSite, DataId>,
 ) -> Result<Vec<NativeScalar>, JitError> {
-    calcvba_oxir::verify_program(program)
+    calcvba_ir::verify_program(program)
         .map_err(|e| JitError::unsupported(format!("invalid native OxIR: {e:?}")))?;
     let mut pending = roots.to_vec();
     pending.extend(program.global_initializer);
@@ -222,7 +222,7 @@ pub fn compile_native_scalars(
                 }
                 match inst {
                     CalcInst::AsNew {
-                        binding: calcvba_oxir::inst::CalcAsNew::ProjectClass { class },
+                        binding: calcvba_ir::inst::CalcAsNew::ProjectClass { class },
                         ..
                     }
                     | CalcInst::NewObject { class, .. } => {
@@ -245,11 +245,11 @@ pub fn compile_native_scalars(
                     }
                     CalcInst::NewExtern { import, .. } if layout.library_news.contains(import) => {}
                     CalcInst::AsNew {
-                        binding: calcvba_oxir::inst::CalcAsNew::ExternClass { import },
+                        binding: calcvba_ir::inst::CalcAsNew::ExternClass { import },
                         ..
                     } if layout.library_news.contains(import) => {}
                     CalcInst::AsNew {
-                        binding: calcvba_oxir::inst::CalcAsNew::ComClass { .. },
+                        binding: calcvba_ir::inst::CalcAsNew::ComClass { .. },
                         ..
                     } => {}
                     CalcInst::ComCallEarly { .. }
@@ -394,7 +394,7 @@ pub fn compile_native_scalars(
                         dst,
                         src,
                         target:
-                            calcvba_oxir::CalcCoerceTarget::Numeric(
+                            calcvba_ir::CalcCoerceTarget::Numeric(
                                 calcvba_bundle::NumericCoerceTarget::Long
                                 | calcvba_bundle::NumericCoerceTarget::Double
                                 | calcvba_bundle::NumericCoerceTarget::Boolean,
@@ -457,21 +457,21 @@ pub fn compile_native_scalars(
                     CalcInst::AddrOf {
                         base, path, kind, ..
                     } => {
-                        let calcvba_oxir::CalcAddrBase::Place(place) = base else {
+                        let calcvba_ir::CalcAddrBase::Place(place) = base else {
                             return Err(problem(
                                 func,
                                 "native pointer intrinsic over a class field is not supported",
                             ));
                         };
                         let element =
-                            matches!(path.as_slice(), [calcvba_oxir::CalcAddrStep::Index(_)])
+                            matches!(path.as_slice(), [calcvba_ir::CalcAddrStep::Index(_)])
                                 && layout.operand_type(&CalcOperand::Use(*place))
                                     == Ok(ScalarType::Array)
                                 && matches!(
                                     kind,
-                                    calcvba_oxir::PtrKind::Var
-                                        | calcvba_oxir::PtrKind::VarString
-                                        | calcvba_oxir::PtrKind::VarVariant
+                                    calcvba_ir::PtrKind::Var
+                                        | calcvba_ir::PtrKind::VarString
+                                        | calcvba_ir::PtrKind::VarVariant
                                 );
                         if !path.is_empty() && !element {
                             return Err(problem(
@@ -482,7 +482,7 @@ pub fn compile_native_scalars(
                         if path.is_empty()
                             && layout.operand_type(&CalcOperand::Use(*place))
                                 == Ok(ScalarType::Array)
-                            && !matches!(kind, calcvba_oxir::PtrKind::Var)
+                            && !matches!(kind, calcvba_ir::PtrKind::Var)
                         {
                             return Err(problem(
                                 func,
@@ -911,8 +911,8 @@ pub fn compile_native_scalars(
                             dst: *dst,
                             value: CalcOperand::Const(match i16::try_from(length) {
                                 // Excel's `Len(udt)` is an Integer unless the size overflows it.
-                                Ok(small) => calcvba_oxir::CalcConst::I16(small),
-                                Err(_) => calcvba_oxir::CalcConst::I32(length),
+                                Ok(small) => calcvba_ir::CalcConst::I16(small),
+                                Err(_) => calcvba_ir::CalcConst::I32(length),
                             }),
                         };
                         values.instruction(module, &mut b, &constant, foreign_state);
@@ -1272,7 +1272,7 @@ pub fn compile_native_scalars(
                             } else {
                                 let result = lower.operand(
                                     &mut b,
-                                    &CalcOperand::Use(CalcPlace::Local(calcvba_oxir::LocalId(
+                                    &CalcOperand::Use(CalcPlace::Local(calcvba_ir::LocalId(
                                         plan.layout.return_slot,
                                     ))),
                                     plan.layout.result,
@@ -2498,7 +2498,7 @@ fn emit_error_transfer(
     module: &mut impl Module,
     b: &mut FunctionBuilder<'_>,
     values: &values::Values<'_>,
-    blocks: &HashMap<calcvba_oxir::BlockId, ir::Block>,
+    blocks: &HashMap<calcvba_ir::BlockId, ir::Block>,
     func: &CalcFunc,
     helper: &str,
     operands: (u32, u32),
@@ -2513,7 +2513,7 @@ fn emit_error_transfer(
                     .iter()
                     .flat_map(|block| &block.instrs)
                     .filter_map(|instruction| {
-                        if let CalcInst::SetErrorHandler(calcvba_oxir::ErrorHandler::GotoLabel(
+                        if let CalcInst::SetErrorHandler(calcvba_ir::ErrorHandler::GotoLabel(
                             label,
                         )) = instruction
                         {
@@ -2558,7 +2558,7 @@ fn emit_error_transfer(
     let invalid = b.create_block();
     let mut switch = cranelift_frontend::Switch::new();
     for id in candidates {
-        switch.set_entry(id as u128, blocks[&calcvba_oxir::BlockId(id)]);
+        switch.set_entry(id as u128, blocks[&calcvba_ir::BlockId(id)]);
     }
     switch.emit(b, target, invalid);
     b.switch_to_block(invalid);
@@ -2570,7 +2570,7 @@ fn emit_error_transfer(
 /// the record's memory size), so the native lane needs no record descriptor for the call.
 fn record_length_call(
     layout: &ScalarLayout,
-    import: calcvba_oxir::ImportId,
+    import: calcvba_ir::ImportId,
     args: &[CalcArg],
 ) -> Option<i32> {
     let LinkedTarget::Builtin(native) = layout.extern_calls.get(&import)?.target else {

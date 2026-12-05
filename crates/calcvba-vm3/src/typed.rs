@@ -1,5 +1,5 @@
 //! Typed execution of the original OxFunc with unboxed owning physical slots.
-use calcvba_oxir::{ArithOp, CalcFunc, CalcInst, CalcOperand, CalcTerminator, CmpOp};
+use calcvba_ir::{ArithOp, CalcFunc, CalcInst, CalcOperand, CalcTerminator, CmpOp};
 use calcvba_rt_abi::host_entry::{
     ScalarBits, ScalarLayout, ScalarType, TypedContext,
     activation::{Activation, CONTROL, FINISHED_PC, SUSPENDED},
@@ -8,7 +8,7 @@ use calcvba_rt_abi::host_entry::{
 pub struct TypedInterpreter<'p> {
     func: &'p CalcFunc,
     layout: ScalarLayout,
-    blocks: Vec<(calcvba_oxir::BlockId, usize, u32)>,
+    blocks: Vec<(calcvba_ir::BlockId, usize, u32)>,
 }
 impl<'p> TypedInterpreter<'p> {
     pub fn bind(func: &'p CalcFunc) -> Result<Self, String> {
@@ -16,20 +16,20 @@ impl<'p> TypedInterpreter<'p> {
     }
     pub fn bind_with_interfaces(
         func: &'p CalcFunc,
-        interfaces: &[calcvba_oxir::ComInterface],
+        interfaces: &[calcvba_ir::ComInterface],
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_interfaces(func, interfaces)?)
     }
     pub fn bind_with_program(
         func: &'p CalcFunc,
-        program: &calcvba_oxir::CalcProgram,
+        program: &calcvba_ir::CalcProgram,
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_program(func, program)?)
     }
     pub fn bind_with_programs(
         func: &'p CalcFunc,
-        program: &calcvba_oxir::CalcProgram,
-        programs: &[&calcvba_oxir::CalcProgram],
+        program: &calcvba_ir::CalcProgram,
+        programs: &[&calcvba_ir::CalcProgram],
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_programs(func, program, programs)?)
     }
@@ -62,7 +62,7 @@ impl<'p> TypedInterpreter<'p> {
     pub fn entry_pc(&self) -> u32 {
         self.target(self.func.entry)
     }
-    fn target(&self, block: calcvba_oxir::BlockId) -> u32 {
+    fn target(&self, block: calcvba_ir::BlockId) -> u32 {
         self.blocks
             .iter()
             .find(|(id, _, _)| *id == block)
@@ -248,11 +248,11 @@ impl<'p> TypedInterpreter<'p> {
                 let mut values = [ScalarBits::ZERO; calcvba_host_api::MAX_TYPED_ARGS];
                 for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
                     values[i] = match arg {
-                        calcvba_oxir::CalcCallArg::Operand(op) => frame.read(op, ty.carrier())?,
-                        calcvba_oxir::CalcCallArg::ByRef(place) => {
+                        calcvba_ir::CalcCallArg::Operand(op) => frame.read(op, ty.carrier())?,
+                        calcvba_ir::CalcCallArg::ByRef(place) => {
                             frame.read(&CalcOperand::Use(*place), ty.carrier())?
                         }
-                        calcvba_oxir::CalcCallArg::Const(value) => ScalarBits::long(*value),
+                        calcvba_ir::CalcCallArg::Const(value) => ScalarBits::long(*value),
                         _ => unreachable!("admitted argument"),
                     };
                 }
@@ -405,11 +405,11 @@ impl<'p> TypedInterpreter<'p> {
                 let a = frame.read(lhs, left)?.as_long();
                 let b = frame.read(rhs, right)?.as_long();
                 let value = match op {
-                    calcvba_oxir::LogicalOp::And => a & b,
-                    calcvba_oxir::LogicalOp::Or => a | b,
-                    calcvba_oxir::LogicalOp::Xor => a ^ b,
-                    calcvba_oxir::LogicalOp::Eqv => !(a ^ b),
-                    calcvba_oxir::LogicalOp::Imp => !a | b,
+                    calcvba_ir::LogicalOp::And => a & b,
+                    calcvba_ir::LogicalOp::Or => a | b,
+                    calcvba_ir::LogicalOp::Xor => a ^ b,
+                    calcvba_ir::LogicalOp::Eqv => !(a ^ b),
+                    calcvba_ir::LogicalOp::Imp => !a | b,
                 };
                 (*dst, ScalarBits::long(value))
             }

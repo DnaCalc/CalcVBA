@@ -1,6 +1,6 @@
 //! Serialized source-free execution must preserve the artifact's entry and faults.
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -23,7 +23,7 @@ fn program(name: &str, source: &str) -> CalcProgram {
     };
     let core =
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
-    calcvba_oxir::elaborate::elaborate(&core).unwrap()
+    calcvba_ir::elaborate::elaborate(&core).unwrap()
 }
 
 #[test]

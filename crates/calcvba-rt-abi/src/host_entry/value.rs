@@ -5,7 +5,7 @@ use super::activation::{RawActivation, pin_value, read_slot, write_slot};
 use super::{ScalarBits, ScalarLayout, ScalarType};
 use calcvba_eval::arith;
 use calcvba_host_api::{Value, value};
-use calcvba_oxir::{CalcConst, CalcInst, CalcOperand, CalcPlace};
+use calcvba_ir::{CalcConst, CalcInst, CalcOperand, CalcPlace};
 use calcvba_runtime::{VarType, Variant};
 
 pub fn to_variant(value: Value) -> Variant {
@@ -180,7 +180,7 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
         }),
         CalcInst::CallNative {
             callee:
-                calcvba_oxir::CalcNativeCallee::Builtin(
+                calcvba_ir::CalcNativeCallee::Builtin(
                     calcvba_bundle::NativeImplId::IsMissing | calcvba_bundle::NativeImplId::IsArray,
                 ),
             ..
@@ -198,7 +198,7 @@ pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
         CalcInst::Coerce { dst, src, target } => layout.operand_type(src).is_ok_and(|from| {
             layout.slot(*dst).is_ok_and(|i| {
                 (layout.slots[i] == ScalarType::Variant
-                    && matches!(target, calcvba_oxir::CalcCoerceTarget::Numeric(_)))
+                    && matches!(target, calcvba_ir::CalcCoerceTarget::Numeric(_)))
                     || (from != layout.slots[i]
                         && !(from == ScalarType::Long && layout.slots[i] == ScalarType::Double))
             })
@@ -322,15 +322,15 @@ pub unsafe extern "C" fn evaluate(
                 CalcInst::CallNative {
                     dst: Some(dst),
                     callee:
-                        calcvba_oxir::CalcNativeCallee::Builtin(
+                        calcvba_ir::CalcNativeCallee::Builtin(
                             native @ (calcvba_bundle::NativeImplId::IsMissing
                             | calcvba_bundle::NativeImplId::IsArray),
                         ),
                     args,
                 } => {
                     let operand = match &args[0] {
-                        calcvba_oxir::CalcCallArg::Operand(op) => op.clone(),
-                        calcvba_oxir::CalcCallArg::ByRef(p) => CalcOperand::Use(*p),
+                        calcvba_ir::CalcCallArg::Operand(op) => op.clone(),
+                        calcvba_ir::CalcCallArg::ByRef(p) => CalcOperand::Use(*p),
                         _ => return Err(5),
                     };
                     let value = read(&operand)?;
@@ -346,7 +346,7 @@ pub unsafe extern "C" fn evaluate(
                 }
                 CalcInst::Box { dst, src, from: ty } => {
                     let value = read(src)?;
-                    let value = if *ty == calcvba_oxir::CalcTy::Integer {
+                    let value = if *ty == calcvba_ir::CalcTy::Integer {
                         arith::coerce_numeric(&value, calcvba_bundle::NumericCoerceTarget::Integer)
                             .map_err(|e| e.code)?
                     } else {
@@ -425,17 +425,17 @@ pub unsafe extern "C" fn evaluate(
                     (*dst, result)
                 }
                 CalcInst::Coerce { dst, src, target } => {
-                    let src = if matches!(target, calcvba_oxir::CalcCoerceTarget::ImplicitVariant) {
+                    let src = if matches!(target, calcvba_ir::CalcCoerceTarget::ImplicitVariant) {
                         read(src)?
                     } else {
                         read_value(src)?
                     };
                     let result = match target {
-                        calcvba_oxir::CalcCoerceTarget::Numeric(target) => {
+                        calcvba_ir::CalcCoerceTarget::Numeric(target) => {
                             arith::coerce_numeric(&src, *target)
                         }
-                        calcvba_oxir::CalcCoerceTarget::Str => arith::coerce_string(&src),
-                        calcvba_oxir::CalcCoerceTarget::ImplicitVariant => Ok(src),
+                        calcvba_ir::CalcCoerceTarget::Str => arith::coerce_string(&src),
+                        calcvba_ir::CalcCoerceTarget::ImplicitVariant => Ok(src),
                         _ => return Err(5),
                     }
                     .map_err(|e| e.code)?;
@@ -451,9 +451,9 @@ pub unsafe extern "C" fn evaluate(
                     let lhs = read_value(lhs)?;
                     let rhs = read_value(rhs)?;
                     let result = match op {
-                        calcvba_oxir::ArithOp::Add => arith::add(&lhs, &rhs, *mode),
-                        calcvba_oxir::ArithOp::Sub => arith::sub(&lhs, &rhs, *mode),
-                        calcvba_oxir::ArithOp::Mul => arith::mul(&lhs, &rhs, *mode),
+                        calcvba_ir::ArithOp::Add => arith::add(&lhs, &rhs, *mode),
+                        calcvba_ir::ArithOp::Sub => arith::sub(&lhs, &rhs, *mode),
+                        calcvba_ir::ArithOp::Mul => arith::mul(&lhs, &rhs, *mode),
                         _ => return Err(5),
                     }
                     .map_err(|e| e.code)?;
@@ -474,11 +474,11 @@ pub unsafe extern "C" fn evaluate(
                     let lhs = read_value(lhs)?;
                     let rhs = read_value(rhs)?;
                     let result = match op {
-                        calcvba_oxir::LogicalOp::And => arith::and(&lhs, &rhs),
-                        calcvba_oxir::LogicalOp::Or => arith::or(&lhs, &rhs),
-                        calcvba_oxir::LogicalOp::Xor => arith::xor(&lhs, &rhs),
-                        calcvba_oxir::LogicalOp::Eqv => arith::eqv(&lhs, &rhs),
-                        calcvba_oxir::LogicalOp::Imp => arith::imp(&lhs, &rhs),
+                        calcvba_ir::LogicalOp::And => arith::and(&lhs, &rhs),
+                        calcvba_ir::LogicalOp::Or => arith::or(&lhs, &rhs),
+                        calcvba_ir::LogicalOp::Xor => arith::xor(&lhs, &rhs),
+                        calcvba_ir::LogicalOp::Eqv => arith::eqv(&lhs, &rhs),
+                        calcvba_ir::LogicalOp::Imp => arith::imp(&lhs, &rhs),
                     }
                     .map_err(|e| e.code)?;
                     (*dst, result)
@@ -500,12 +500,12 @@ pub unsafe extern "C" fn evaluate(
                     coercion,
                 } => {
                     let op = match op {
-                        calcvba_oxir::CmpOp::Eq => arith::CmpOp::Eq,
-                        calcvba_oxir::CmpOp::Ne => arith::CmpOp::Ne,
-                        calcvba_oxir::CmpOp::Lt => arith::CmpOp::Lt,
-                        calcvba_oxir::CmpOp::Le => arith::CmpOp::Le,
-                        calcvba_oxir::CmpOp::Gt => arith::CmpOp::Gt,
-                        calcvba_oxir::CmpOp::Ge => arith::CmpOp::Ge,
+                        calcvba_ir::CmpOp::Eq => arith::CmpOp::Eq,
+                        calcvba_ir::CmpOp::Ne => arith::CmpOp::Ne,
+                        calcvba_ir::CmpOp::Lt => arith::CmpOp::Lt,
+                        calcvba_ir::CmpOp::Le => arith::CmpOp::Le,
+                        calcvba_ir::CmpOp::Gt => arith::CmpOp::Gt,
+                        calcvba_ir::CmpOp::Ge => arith::CmpOp::Ge,
                     };
                     (
                         *dst,

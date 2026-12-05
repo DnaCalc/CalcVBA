@@ -6,7 +6,7 @@ use calcvba_bundle::{
 };
 use calcvba_hal::HostPolicy;
 use calcvba_hal::adapters::null::NullHostServices;
-use calcvba_oxir::{
+use calcvba_ir::{
     CalcBlock, CalcClass, CalcClassField, CalcGlobal, CalcInst, CalcLocal, CalcParamInfo, ClassId,
     GlobalId, ImportId, LocalId, ObjClass, RecordLayoutId, TempId, verify_program,
 };
@@ -1189,7 +1189,7 @@ fn paramarray_no_alias_call_program() -> CalcProgram {
         locals: vec![local(
             "items",
             packed_array_ty.clone(),
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: true,
@@ -1292,7 +1292,7 @@ fn paramarray_bounds_call_program(values: Vec<CalcOperand>) -> CalcProgram {
         locals: vec![local(
             "items",
             packed_array_ty,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: true,
@@ -3353,7 +3353,7 @@ fn numeric_logical_program() -> CalcProgram {
     }
 }
 
-fn local(name: &str, ty: CalcTy, param: Option<calcvba_oxir::CalcParamInfo>) -> CalcLocal {
+fn local(name: &str, ty: CalcTy, param: Option<calcvba_ir::CalcParamInfo>) -> CalcLocal {
     CalcLocal {
         name: name.to_string(),
         ty,
@@ -3363,7 +3363,7 @@ fn local(name: &str, ty: CalcTy, param: Option<calcvba_oxir::CalcParamInfo>) -> 
     }
 }
 
-fn escaped_local(name: &str, ty: CalcTy, param: Option<calcvba_oxir::CalcParamInfo>) -> CalcLocal {
+fn escaped_local(name: &str, ty: CalcTy, param: Option<calcvba_ir::CalcParamInfo>) -> CalcLocal {
     let mut local = local(name, ty, param);
     local.escaped = true;
     local
@@ -4151,7 +4151,7 @@ fn proc_ref_program() -> CalcProgram {
                     CalcInst::CallProcRef {
                         dst: Some(CalcPlace::Local(LocalId(2))),
                         target: CalcOperand::local(LocalId(1)),
-                        args: vec![calcvba_oxir::CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
+                        args: vec![calcvba_ir::CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
@@ -4182,7 +4182,7 @@ fn proc_ref_program() -> CalcProgram {
             local(
                 "x",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4290,7 +4290,7 @@ fn proc_ref_two_arg_program() -> CalcProgram {
             local(
                 "a",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4300,7 +4300,7 @@ fn proc_ref_two_arg_program() -> CalcProgram {
             local(
                 "b",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4410,7 +4410,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
             local(
                 "a",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4420,7 +4420,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
             local(
                 "b",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4430,7 +4430,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
             local(
                 "c",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4440,7 +4440,7 @@ fn proc_ref_four_arg_program() -> CalcProgram {
             local(
                 "d",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4565,7 +4565,7 @@ fn proc_ref_five_arg_program() -> CalcProgram {
         locals.push(local(
             name,
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -4698,7 +4698,7 @@ fn proc_ref_double_return_program() -> CalcProgram {
             local(
                 "x",
                 CalcTy::Double,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4903,7 +4903,7 @@ fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
             local(
                 "x",
                 CalcTy::Double,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4950,7 +4950,7 @@ fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
             local(
                 "x",
                 CalcTy::Double,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -5057,7 +5057,7 @@ fn proc_ref_currency_byref_program() -> CalcProgram {
         locals: vec![local(
             "x",
             CalcTy::Currency,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -5158,7 +5158,7 @@ fn proc_ref_string_return_program() -> CalcProgram {
             local(
                 "value",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -5399,7 +5399,7 @@ fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgra
             local(
                 "value",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -5446,7 +5446,7 @@ fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgra
             local(
                 "value",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -5713,7 +5713,7 @@ fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> Cal
             local(
                 "text",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -5855,7 +5855,7 @@ fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgr
             local(
                 "text",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -6001,7 +6001,7 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) ->
             local(
                 "first",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -6011,7 +6011,7 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) ->
             local(
                 "second",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -6316,7 +6316,7 @@ fn proc_ref_unknown_signature_string_byval_sub_program() -> CalcProgram {
         locals: vec![local(
             "text",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -6564,7 +6564,7 @@ fn proc_ref_unknown_signature_string_byref_sub_program() -> CalcProgram {
     program.funcs[2].locals = vec![local(
         "text",
         CalcTy::Str,
-        Some(calcvba_oxir::CalcParamInfo {
+        Some(calcvba_ir::CalcParamInfo {
             optional: false,
             by_ref: true,
             variadic: false,
@@ -6605,7 +6605,7 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         local(
             "text",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -6615,7 +6615,7 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -6928,7 +6928,7 @@ fn proc_ref_unknown_signature_string_byref_return_program(dst_ty: CalcTy) -> Cal
         local(
             "text",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -6967,7 +6967,7 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_progr
         local(
             "text",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -6977,7 +6977,7 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_progr
         local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -7192,7 +7192,7 @@ fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> CalcPro
         local(
             "text",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -7202,7 +7202,7 @@ fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> CalcPro
         local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -7625,7 +7625,7 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
             local(
                 "first",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -7635,7 +7635,7 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
             local(
                 "second",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -8777,7 +8777,7 @@ fn proc_ref_unknown_signature_long_sub_program() -> CalcProgram {
         locals: vec![local(
             "value",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8955,7 +8955,7 @@ fn proc_ref_unknown_signature_two_long_sub_program() -> CalcProgram {
         local(
             "left",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8965,7 +8965,7 @@ fn proc_ref_unknown_signature_two_long_sub_program() -> CalcProgram {
         local(
             "right",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8999,7 +8999,7 @@ fn proc_ref_unknown_signature_long_function_statement_program() -> CalcProgram {
         local(
             "value",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -9125,7 +9125,7 @@ fn proc_ref_unknown_signature_long_byref_sub_program() -> CalcProgram {
         locals: vec![local(
             "value",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -9198,7 +9198,7 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> CalcProgram {
         local(
             "value",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -9208,7 +9208,7 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> CalcProgram {
         local(
             "delta",
             CalcTy::Long,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -9313,7 +9313,7 @@ fn proc_ref_unknown_signature_long_return_program(dst_ty: CalcTy) -> CalcProgram
             local(
                 "value",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -9488,7 +9488,7 @@ fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
             local(
                 "value",
                 CalcTy::Long,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -10100,7 +10100,7 @@ fn proc_ref_string_return_to_variant_program() -> CalcProgram {
             local(
                 "value",
                 CalcTy::Str,
-                Some(calcvba_oxir::CalcParamInfo {
+                Some(calcvba_ir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -10204,7 +10204,7 @@ fn proc_ref_string_byref_program() -> CalcProgram {
         locals: vec![local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -10310,7 +10310,7 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
         locals: vec![local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -10354,7 +10354,7 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
         locals: vec![local(
             "value",
             CalcTy::Str,
-            Some(calcvba_oxir::CalcParamInfo {
+            Some(calcvba_ir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,

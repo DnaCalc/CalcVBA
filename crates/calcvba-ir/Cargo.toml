@@ -1,0 +1,17 @@
+[package]
+name = "calcvba-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "The typed, backend-neutral intermediate representation for CalcVBA."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+calcvba-bundle.workspace = true
+calcvba-com.workspace = true
+
+[lints]
+workspace = true

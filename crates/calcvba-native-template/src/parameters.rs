@@ -1,6 +1,6 @@
 //! Native ParamArray aliases are attached to hidden caller array cells. Ordinary
 //! array assignment copies values, so these borrowed caller addresses cannot escape.
-use calcvba_oxir::CalcTy;
+use calcvba_ir::CalcTy;
 use calcvba_rt_abi::native_export::Context;
 use std::collections::HashMap;
 #[cfg(not(windows))]

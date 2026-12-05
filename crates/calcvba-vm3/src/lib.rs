@@ -41,13 +41,13 @@ use calcvba_eval::collection::{CollectionMethod, add_collection_item, dispatch_c
 use calcvba_hal::HostServices;
 use calcvba_hal::traits::DynLinkDescriptorView;
 #[cfg(test)]
-use calcvba_oxir::CalcBlock;
-use calcvba_oxir::inst::CalcAsNew;
-use calcvba_oxir::value::{
+use calcvba_ir::CalcBlock;
+use calcvba_ir::inst::CalcAsNew;
+use calcvba_ir::value::{
     ArithOp, BoundWhich, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget,
     CalcConst, CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, ErrField, LogicalOp, PtrKind,
 };
-use calcvba_oxir::{
+use calcvba_ir::{
     BlockId, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
 };
 use calcvba_rt_abi::{
@@ -441,7 +441,7 @@ impl<'h> Vm3<'h> {
         matches!(
             ty,
             Some(CalcTy::Object(
-                calcvba_oxir::ObjClass::Class(_) | calcvba_oxir::ObjClass::Iface(_)
+                calcvba_ir::ObjClass::Class(_) | calcvba_ir::ObjClass::Iface(_)
             ))
         )
     }
@@ -484,7 +484,7 @@ impl<'h> Vm3<'h> {
                 .map(|global| &global.ty),
             _ => None,
         };
-        matches!(ty, Some(CalcTy::Object(calcvba_oxir::ObjClass::Untyped)))
+        matches!(ty, Some(CalcTy::Object(calcvba_ir::ObjClass::Untyped)))
     }
 
     /// Initial slot value for a statically typed VBA variable. Dynamic array variables are
@@ -9402,7 +9402,7 @@ fn try_parse_ascii_int_f64(units: &[u16]) -> Option<f64> {
 #[inline]
 fn write_fast_coerced_project_scalar(
     src: &Variant,
-    formal: &calcvba_oxir::CalcLocal,
+    formal: &calcvba_ir::CalcLocal,
     dst: &mut Variant,
 ) -> bool {
     let vt = src.raw_vt();
@@ -9436,7 +9436,7 @@ fn write_fast_coerced_project_scalar(
 #[inline]
 fn fast_coerce_project_arg(
     value: Variant,
-    formal: &calcvba_oxir::CalcLocal,
+    formal: &calcvba_ir::CalcLocal,
 ) -> Result<Variant, Vm3Error> {
     let vt = value.raw_vt();
     match (&formal.ty, vt) {
@@ -9616,7 +9616,7 @@ fn variant_to_object(value: &Variant) -> Result<ObjectRef, Vm3Error> {
 /// Missing for a Variant, else its type's zero (`Optional n As Long` is 0, as a declared local
 /// is). `None` for a parameter that is not optional (or a `ParamArray`), and for an optional
 /// object, record or array, which keep their slot's initial value.
-pub fn omitted_param_value(local: &calcvba_oxir::CalcLocal) -> Option<Result<Variant, Vm3Error>> {
+pub fn omitted_param_value(local: &calcvba_ir::CalcLocal) -> Option<Result<Variant, Vm3Error>> {
     let info = local.param.as_ref()?;
     if !info.optional || info.variadic {
         return None;
@@ -9638,7 +9638,7 @@ fn param_default_value(default: &CalcConst, ty: &CalcTy) -> Result<Variant, Vm3E
     match ty {
         CalcTy::Str => arith::coerce_string(&value),
         CalcTy::FixedStr(len) => arith::coerce_fixed_string(&value, *len as usize),
-        ty => match calcvba_oxir::passes::numeric_target(ty) {
+        ty => match calcvba_ir::passes::numeric_target(ty) {
             Some(target) => arith::coerce_numeric(&value, target),
             None => Ok(value),
         },
@@ -9754,8 +9754,8 @@ mod tests {
         ProcessEnvHal, TimeLocaleHal, TypeLibCacheScope, TypeLibMetadataBlob,
         TypeLibResolveRequest, TypeLibResolvedIdentity, UiInteractionHal,
     };
-    use calcvba_oxir::program::{CalcFunc, CalcLocal, CalcParamInfo};
-    use calcvba_oxir::ty::CalcTy;
+    use calcvba_ir::program::{CalcFunc, CalcLocal, CalcParamInfo};
+    use calcvba_ir::ty::CalcTy;
     use calcvba_runtime::DynLinkSymbol;
     use calcvba_runtime::object_ref::{
         Guid, IUnknownVtbl, RUNTIME_E_NOINTERFACE, RawRuntimeIUnknown,
@@ -9810,7 +9810,7 @@ mod tests {
     fn run_core(prog: &CoreProgram) -> Vm3<'_> {
         // Leak the elaborated program so the returned VM can borrow it for the test.
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -10019,7 +10019,7 @@ mod tests {
             ..Default::default()
         };
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -10373,7 +10373,7 @@ mod tests {
             vec![assign(lc(0), CoreValue::Const(CoreConst::I32(42)))],
         );
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -10438,7 +10438,7 @@ mod tests {
             ..Default::default()
         };
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -10625,7 +10625,7 @@ mod tests {
             ..Default::default()
         };
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -10901,7 +10901,7 @@ mod tests {
             ..Default::default()
         };
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -11000,7 +11000,7 @@ mod tests {
         );
         let prog = procs_program(vec![main, add]);
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -11324,7 +11324,7 @@ mod tests {
                 ),
             ],
         );
-        let oxp = calcvba_oxir::elaborate::elaborate(&procs_program(vec![main]))
+        let oxp = calcvba_ir::elaborate::elaborate(&procs_program(vec![main]))
             .expect("elaborate DoEvents probe");
         let host = QueuedDoEventsHost::new();
         let vm = Vm3::run(&oxp, &host).expect("VM3 DoEvents probe");
@@ -11667,7 +11667,7 @@ mod tests {
     /// Elaborate a hand-built `CoreProgram` and run it on vm3 with a chosen host.
     fn run_core_with_host<'h>(prog: &CoreProgram, host: &'h dyn HostServices) -> Vm3<'h> {
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         Vm3::run(oxp, host).expect("vm3 run")
     }
@@ -11979,7 +11979,7 @@ mod tests {
             })],
         );
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(&procs_program(vec![spin])).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(&procs_program(vec![spin])).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
@@ -11995,7 +11995,7 @@ mod tests {
     /// Run a single-proc program and expect it to end with an uncaught fault of `code`.
     fn run_expecting_fault(prog: &CoreProgram, code: i32) {
         let oxp: &'static CalcProgram = Box::leak(Box::new(
-            calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
+            calcvba_ir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));

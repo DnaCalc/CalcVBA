@@ -1,6 +1,6 @@
 //! Operands, places, constants, and the small operator enums.
 //!
-//! OxIR keeps a slot-like value model — simple **places** (locals/globals/temps)
+//! CalcVBA IR keeps a slot-like value model — simple **places** (locals/globals/temps)
 //! that ops read and write — exactly like the proven `calcvba_bundle::isa` machine,
 //! but typed. Complex/fallible accesses (a COM field, an array element, a record
 //! field) are *not* hidden inside an operand; they are explicit instructions
@@ -176,7 +176,7 @@ pub enum CalcAddrStep {
 // ── Small leaf enums — reused from `calcvba_bundle::coreir` (the one truth) ──────
 //
 // `BoundWhich` (`LBound`/`UBound`), `PtrKind` (`VarPtr`/`StrPtr`/…) and `ErrField`
-// (`Err.Number`/…) are defined once in `coreir` and reused here verbatim — OxIR does not
+// (`Err.Number`/…) are defined once in `coreir` and reused here verbatim — CalcVBA IR does not
 // re-model them. They carry `serde` (added on the canonical definitions), so they
 // serialize into the `.oxi` image directly.
 pub use calcvba_bundle::coreir::{BoundWhich, ErrField, PtrKind};

@@ -156,7 +156,7 @@ End Sub
         .com_interfaces()
         .iter()
         .find_map(|interface| match interface {
-            calcvba_oxir::ComInterface::Com(metadata)
+            calcvba_ir::ComInterface::Com(metadata)
                 if metadata.name.eq_ignore_ascii_case("Excel.Worksheet") =>
             {
                 metadata.iid
@@ -170,7 +170,7 @@ End Sub
                     .com_interfaces()
                     .iter()
                     .map(|i| match i {
-                        calcvba_oxir::ComInterface::Com(m) => m.name.as_str(),
+                        calcvba_ir::ComInterface::Com(m) => m.name.as_str(),
                         _ => "project",
                     })
                     .collect::<Vec<_>>()
@@ -283,7 +283,7 @@ End Function
         .com_interfaces()
         .iter()
         .filter_map(|i| match i {
-            calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+            calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -426,7 +426,7 @@ fn owned_excel_automatic_events() {
             .com_interfaces()
             .iter()
             .filter_map(|i| match i {
-                calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

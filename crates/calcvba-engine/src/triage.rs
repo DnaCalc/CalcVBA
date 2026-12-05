@@ -34,7 +34,7 @@ pub fn predict_project_closure(closure: &[SymbolProjectManifest]) -> ClosurePred
     };
     let mut merged: Option<Prediction> = None;
     for program in &programs {
-        let ox = match calcvba_oxir::elaborate::elaborate(program) {
+        let ox = match calcvba_ir::elaborate::elaborate(program) {
             Ok(ox) => ox,
             Err(err) => return lexical(format!("elaborate: {err}")),
         };

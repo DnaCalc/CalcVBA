@@ -12,7 +12,7 @@ calcvba-com.workspace = true
 calcvba-engine.workspace = true
 calcvba-hal.workspace = true
 calcvba-jit.workspace = true
-calcvba-oxir.workspace = true
+calcvba-ir.workspace = true
 calcvba-runtime = { workspace = true, features = ["live-counters"] }
 calcvba-symbol.workspace = true
 calcvba-vm3.workspace = true

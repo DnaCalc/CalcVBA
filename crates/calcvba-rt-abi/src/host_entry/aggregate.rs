@@ -4,7 +4,7 @@ use calcvba_host_api::{
     TypedContext, Value,
     object::{DynamicArgument, DynamicMemberCall, DynamicMemberKind},
 };
-use calcvba_oxir::{CalcInst, CalcOperand, CalcPlace};
+use calcvba_ir::{CalcInst, CalcOperand, CalcPlace};
 use calcvba_runtime::{
     ObjectRefExt, Variant,
     safe_array::{SafeArray, SafeArrayBound},
@@ -447,8 +447,8 @@ pub(super) unsafe fn evaluate(
                 .ok_or(9)?;
             let bound = bounds.get(dim).ok_or(9)?;
             let value = match which {
-                calcvba_oxir::BoundWhich::Lower => bound.lower,
-                calcvba_oxir::BoundWhich::Upper => {
+                calcvba_ir::BoundWhich::Lower => bound.lower,
+                calcvba_ir::BoundWhich::Upper => {
                     i32::try_from(i64::from(bound.lower) + i64::from(bound.count) - 1)
                         .map_err(|_| 6)?
                 }

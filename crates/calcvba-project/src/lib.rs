@@ -15,7 +15,7 @@
 //! .basproj graph
 //!     ↓  (load_project_closure)
 //! Vec<calcvba_symbol::manifest::SymbolProjectManifest>   ← leaf-first closure
-//!     ↓  (calcvba_bind::bind_projects → calcvba_oxir::elaborate → calcvba_vm3::Vm3::link)
+//!     ↓  (calcvba_bind::bind_projects → calcvba_ir::elaborate → calcvba_vm3::Vm3::link)
 //! ```
 //!
 //! [`manifest`] holds the loader's own project-manifest types (relocated from the

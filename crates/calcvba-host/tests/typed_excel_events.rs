@@ -189,7 +189,7 @@ fn owned_excel_events_reenter_and_cancel_before_native_return() {
             .com_interfaces()
             .iter()
             .filter_map(|i| match i {
-                calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

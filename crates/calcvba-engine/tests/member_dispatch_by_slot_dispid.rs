@@ -6,7 +6,7 @@
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_engine::{Engine, ExecBackend, HostConfig};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::CalcImage;
+use calcvba_ir::CalcImage;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
@@ -223,7 +223,7 @@ fn session_invoke_member_dispatches_methods_and_public_fields_on_vm3_and_jit() {
     };
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let program = calcvba_bind::bind_program(&project, &typelibs).expect("bind project");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate to OxIR");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate to OxIR");
 
     for backend in [ExecBackend::Vm3, ExecBackend::Jit] {
         let mut engine = Engine::new(HostConfig { backend });

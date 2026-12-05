@@ -1,5 +1,5 @@
 //! Wide VBA-semantics conformance for the **clean stack** (`calcvba-bind` →
-//! `calcvba-oxir::elaborate` → `calcvba-vm3`), re-pointed from the legacy
+//! `calcvba-ir::elaborate` → `calcvba-vm3`), re-pointed from the legacy
 //! `calcvba-vm/tests/vm_feature_coverage.rs`. Same VBA snippets + assertions; only the
 //! harness changed. Failures here = gaps in the clean stack vs the old compiler
 //! (catalog them in POST_CLEANUP.md). Touches the core shapes the VM must run: the
@@ -71,7 +71,7 @@ fn run_result_with_target(
 fn run_manifest_result(manifest: &SymbolProjectManifest) -> Result<Vec<Variant>, String> {
     let program = calcvba_bind::bind_program(manifest, &NullTypeLibs)
         .map_err(|e| format!("bind error: {e:?}"))?;
-    let oxp = calcvba_oxir::elaborate::elaborate(&program)
+    let oxp = calcvba_ir::elaborate::elaborate(&program)
         .map_err(|e| format!("elaborate error: {e:?}"))?;
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).map_err(|e| match e {

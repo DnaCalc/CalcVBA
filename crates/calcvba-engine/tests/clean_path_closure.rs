@@ -1,7 +1,7 @@
 //! End-to-end clean path from on-disk `.basproj` files: a two-project workspace
 //! (App → Lib) loaded with `calcvba_project::load_project_closure`, then run on the
 //! new pipeline via `Engine::execute_project_closure_with_variant_snapshot`
-//! (`bind_projects` → `calcvba_oxir::elaborate` → `calcvba_vm3::Vm3::link` → run). Proves the
+//! (`bind_projects` → `calcvba_ir::elaborate` → `calcvba_vm3::Vm3::link` → run). Proves the
 //! host runs a cross-project workspace straight from disk.
 
 use std::path::{Path, PathBuf};

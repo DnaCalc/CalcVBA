@@ -9,7 +9,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn compile_plain(source: &str) -> calcvba_oxir::CalcProgram {
+fn compile_plain(source: &str) -> calcvba_ir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,
@@ -27,10 +27,10 @@ fn compile_plain(source: &str) -> calcvba_oxir::CalcProgram {
     };
     let core = calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver)
         .expect("bind fixture");
-    calcvba_oxir::elaborate::elaborate(&core).expect("elaborate fixture")
+    calcvba_ir::elaborate::elaborate(&core).expect("elaborate fixture")
 }
 
-fn compile_excel(source: &str) -> calcvba_oxir::CalcProgram {
+fn compile_excel(source: &str) -> calcvba_ir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,
@@ -48,7 +48,7 @@ fn compile_excel(source: &str) -> calcvba_oxir::CalcProgram {
     };
     let core =
         calcvba_bind::bind_program(&manifest, &ExcelStubTypeLibs).expect("bind excel fixture");
-    calcvba_oxir::elaborate::elaborate(&core).expect("elaborate excel fixture")
+    calcvba_ir::elaborate::elaborate(&core).expect("elaborate excel fixture")
 }
 
 #[test]

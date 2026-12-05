@@ -1,7 +1,7 @@
 //! Resolve a source-project closure to one native address space. Calls and
 //! constructors become ordinary typed instructions before Cranelift sees them.
 use calcvba_bundle::ExportTarget;
-use calcvba_oxir::{inst::CalcAsNew, *};
+use calcvba_ir::{inst::CalcAsNew, *};
 
 #[derive(Clone, Copy, Default)]
 struct Base {
@@ -252,11 +252,11 @@ fn relocate_places(inst: &mut CalcInst, base: usize) {
         } => {
             place(dst, base);
             match address_base {
-                calcvba_oxir::CalcAddrBase::Place(p) => place(p, base),
-                calcvba_oxir::CalcAddrBase::ObjectField { object, .. } => operand(object, base),
+                calcvba_ir::CalcAddrBase::Place(p) => place(p, base),
+                calcvba_ir::CalcAddrBase::ObjectField { object, .. } => operand(object, base),
             }
             for step in path {
-                if let calcvba_oxir::CalcAddrStep::Index(indices) = step {
+                if let calcvba_ir::CalcAddrStep::Index(indices) = step {
                     for index in indices {
                         operand(index, base);
                     }
@@ -669,6 +669,6 @@ pub(super) fn link(programs: &[CalcProgram]) -> Result<CalcProgram, String> {
         });
         out.global_initializer = Some(id);
     }
-    calcvba_oxir::verify_program(&out).map_err(|e| format!("invalid linked native OxIR: {e:?}"))?;
+    calcvba_ir::verify_program(&out).map_err(|e| format!("invalid linked native OxIR: {e:?}"))?;
     Ok(out)
 }

@@ -24,7 +24,7 @@ source / .basproj / host project graph
   -> calcvba-symbol: conditional compilation, declarations, providers, references
   -> calcvba-syntax: lossless VBA CST
   -> calcvba-bind: typed CoreProgram
-  -> calcvba-oxir: typed CFG OxProgram / serialized OxImage (.oxi)
+  -> calcvba-ir: typed CFG CalcProgram / serialized CalcImage (.oxi)
        |-- calcvba-vm3: interpreter
        `-- calcvba-jit: Cranelift native code
 ```
@@ -37,8 +37,8 @@ source offsets. `calcvba-diagnostics` carries errors between layers.
 
 `calcvba-bundle` holds Core IR and synthetic VBA-library metadata. Remaining
 Bundle/Op types support that metadata; VM2 and .oxb are retired execution paths.
-VM3 and the JIT execute the same typed OxIR. The JIT has no interpreter fallback.
-OxImage stores a project closure; loading validates the image and its programs.
+VM3 and the JIT execute the same typed CalcVBA IR. The JIT has no interpreter fallback.
+`CalcImage` stores a project closure; loading validates the image and its programs.
 Validation is ordinary executable code, not a formal proof.
 
 ## Runtime values and language services
@@ -62,7 +62,7 @@ BSTR/VARIANT/SAFEARRAY/IUnknown-shaped carriers preserve VBA/Automation layout
 where implemented. Runtime ownership must survive calls, errors and teardown.
 Typed arrays retain bounds and element types, including materialized UDT fields.
 `On Error`, Err and Resume are runtime semantics shared by the execution paths;
-see [the error model](OXIR_VM3_ERROR_MODEL.md).
+see [the error model](IR_VM3_ERROR_MODEL.md).
 
 Put every new VBA semantic decision in a helper shared by VM3 and the JIT.
 Engine code supplies frames, procedure entry and control flow. Review changes
@@ -73,7 +73,7 @@ VM3 supplies the reference behavior where Excel observations agree.
 | --- | --- | --- |
 | Numeric conversions and Variant coercion | `calcvba-eval` implements arithmetic and conversion kernels. `calcvba-rt-abi` applies declared-slot conversions and follows object defaults in value contexts. | Each engine evaluates operands and invokes default members. JIT lowering selects scalar instructions and helper calls. |
 | Err and Resume | `ErrEngine` owns activation policy, explicit faults, Err field writes and resume transitions. `calcvba-runtime` maps standard error numbers to descriptions, including the shared array subscript fault. | VM3 and generated JIT code transfer control to their own handlers and restore activation state. |
-| ByRef and ParamArray | OxIR identifies argument modes. Shared helpers bind named actuals, coerce private argument cells, construct typed ByRef Variant views and prepare ParamArray copy-out for every alias. | VM3 `Loc` and JIT `SlotAlias` locate and retain aliases in their own frame layouts. Typed and native entries use physical slot layouts. |
+| ByRef and ParamArray | CalcVBA IR identifies argument modes. Shared helpers bind named actuals, coerce private argument cells, construct typed ByRef Variant views and prepare ParamArray copy-out for every alias. | VM3 `Loc` and JIT `SlotAlias` locate and retain aliases in their own frame layouts. Typed and native entries use physical slot layouts. |
 | Object lifetime | `object_owner` and `object_ref` own reference counts and queue final release on the owning thread. The shared drain runs queued finalizers through reentrant releases, restores Err and removes WithEvents subscriptions. | Each engine releases its frame values and supplies its Class_Initialize and Class_Terminate procedure entries. |
 | Late-bound calls | Shared helpers select the receiver route and default member, and the runtime dispatch plan cache resolves named project members. Shared COM marshalling and Collection dispatch implement host argument and member rules. | Each engine evaluates operands, resolves frame aliases, calls project members and provides its own host callback entry. |
 
@@ -112,7 +112,7 @@ conventions.
 | Numeric, logical, comparison and string instructions | The scalar paths admit specific operand and result lanes. Variant paths require operands that can be represented by the runtime helper descriptors. The lowering reports refused coercion, boxing, unboxing and operator shapes at the instruction. |
 | Direct and linked procedure calls | Static calls need argument metadata, the formal argument count and exact ByRef aliases. A raw omitted operand uses the declared Optional default, Missing for an Optional Variant without a default, or the initialized value for an Optional numeric, Boolean, Date or String parameter. Other parameter types require a declared default for a raw omission. A ParamArray must be last and use a ByVal Variant or dynamic Variant-array pack. Linked calls need the referenced unit and matching procedure export. |
 | Indirect procedure calls | The target must be a procedure-reference place. A statically known signature uses the supported direct-call carriers. The unknown-signature lowering has narrower Long and String call paths and limited result carriers. It needs an admitted signature candidate for other shapes. |
-| Classes, object tests and dispatch | Project class imports need a linked class export. The VBA-library `NewExtern` path has a Collection case. Other classes need a supported constructor instruction. A single-project `TypeOf` on an untyped receiver can be refused if the class or interface identity is unavailable. Project and COM calls have to fit the argument descriptors, which currently refuse an OxIR `Const` call argument on that path. |
+| Classes, object tests and dispatch | Project class imports need a linked class export. The VBA-library `NewExtern` path has a Collection case. Other classes need a supported constructor instruction. A single-project `TypeOf` on an untyped receiver can be refused if the class or interface identity is unavailable. Project and COM calls have to fit the argument descriptors, which currently refuse a typed IR `Const` call argument on that path. |
 | VBA library imports | Legacy VBA `CallExtern` accepts the explicit library argument and result shapes in the lowering. `CallNative` built-ins use the shared runtime library. |
 | Native host calls and target support | Native COM and Declare calls depend on the available host, platform and call descriptor. Linux x64 supports the tested native Declare and export signatures. Host failures can surface as VBA runtime errors after compilation. WebAssembly hosts use VM3. |
 | Internal representation | Unsupported instructions and terminators, metadata that exceeds the helper ABI and malformed internal places are diagnosed during compilation. A compiler defect and a VBA runtime error have distinct outcomes. |

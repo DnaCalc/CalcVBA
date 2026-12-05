@@ -889,7 +889,7 @@ impl ScalarLower<'_> {
         plan: &calcvba_rt_abi::host_entry::HostCallPlan,
         dst: Option<CalcPlace>,
         recv: &CalcOperand,
-        args: &[calcvba_oxir::CalcCallArg],
+        args: &[calcvba_ir::CalcCallArg],
     ) {
         use calcvba_host_api::object::{NativeSlot, ObjectHeader};
         let header = self.operand(b, recv, ScalarType::HostObject);
@@ -962,11 +962,11 @@ impl ScalarLower<'_> {
         ));
         for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
             let value = match arg {
-                calcvba_oxir::CalcCallArg::Operand(op) => self.operand(b, op, ty.carrier()),
-                calcvba_oxir::CalcCallArg::ByRef(place) => {
+                calcvba_ir::CalcCallArg::Operand(op) => self.operand(b, op, ty.carrier()),
+                calcvba_ir::CalcCallArg::ByRef(place) => {
                     self.operand(b, &CalcOperand::Use(*place), ty.carrier())
                 }
-                calcvba_oxir::CalcCallArg::Const(value) => {
+                calcvba_ir::CalcCallArg::Const(value) => {
                     b.ins().iconst(types::I32, i64::from(*value))
                 }
                 _ => unreachable!("admitted host argument"),
@@ -1173,13 +1173,13 @@ impl ScalarLower<'_> {
                 call_sig.params = vec![AbiParam::new(types::I64); 2];
                 if let Some(arg) = args.first() {
                     let value = match arg {
-                        calcvba_oxir::CalcCallArg::Operand(op) => {
+                        calcvba_ir::CalcCallArg::Operand(op) => {
                             self.operand(b, op, ScalarType::Long)
                         }
-                        calcvba_oxir::CalcCallArg::ByRef(place) => {
+                        calcvba_ir::CalcCallArg::ByRef(place) => {
                             self.operand(b, &CalcOperand::Use(*place), ScalarType::Long)
                         }
-                        calcvba_oxir::CalcCallArg::Const(value) => {
+                        calcvba_ir::CalcCallArg::Const(value) => {
                             b.ins().iconst(types::I32, i64::from(*value))
                         }
                         _ => unreachable!("admitted host argument"),
@@ -1365,14 +1365,14 @@ impl ScalarLower<'_> {
                 let a = self.operand(b, lhs, left);
                 let c = self.operand(b, rhs, right);
                 let value = match op {
-                    calcvba_oxir::LogicalOp::And => b.ins().band(a, c),
-                    calcvba_oxir::LogicalOp::Or => b.ins().bor(a, c),
-                    calcvba_oxir::LogicalOp::Xor => b.ins().bxor(a, c),
-                    calcvba_oxir::LogicalOp::Eqv => {
+                    calcvba_ir::LogicalOp::And => b.ins().band(a, c),
+                    calcvba_ir::LogicalOp::Or => b.ins().bor(a, c),
+                    calcvba_ir::LogicalOp::Xor => b.ins().bxor(a, c),
+                    calcvba_ir::LogicalOp::Eqv => {
                         let xor = b.ins().bxor(a, c);
                         b.ins().bnot(xor)
                     }
-                    calcvba_oxir::LogicalOp::Imp => {
+                    calcvba_ir::LogicalOp::Imp => {
                         let not = b.ins().bnot(a);
                         b.ins().bor(not, c)
                     }

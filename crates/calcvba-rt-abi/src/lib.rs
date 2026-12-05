@@ -31,9 +31,9 @@ use calcvba_bundle::{NativeImplId, NumericCoerceTarget, NumericMode, StringCompa
 use calcvba_eval::arith::{self, ArithError, CmpOp as EvalCmpOp};
 use calcvba_eval::typed;
 use calcvba_hal::HostServices;
+use calcvba_ir::value::{CalcArg, CalcCallArg, CalcConst, CalcOperand, CalcPlace, ErrField};
+use calcvba_ir::{BlockId, CalcProgram, CalcTy, ErrorHandler, FuncId};
 use calcvba_lib::LibContext;
-use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcOperand, CalcPlace, ErrField};
-use calcvba_oxir::{BlockId, CalcProgram, CalcTy, ErrorHandler, FuncId};
 use calcvba_runtime::object_ref::{ObjectRef, RuntimeClassDescriptor};
 use calcvba_runtime::{Utf16String, VarType, Variant};
 use std::collections::HashMap;
@@ -2345,7 +2345,7 @@ fn object_identity(value: &Variant) -> i32 {
 /// create default instances through this.
 pub fn attach_host_document(
     host: &dyn HostServices,
-    class: &calcvba_oxir::CalcClass,
+    class: &calcvba_ir::CalcClass,
     object: &ObjectRef,
 ) -> Result<(), Fault> {
     if !class
@@ -4526,7 +4526,7 @@ mod tests {
     ) -> CalcProgram {
         CalcProgram {
             unit_name: "LifecycleTest".to_string(),
-            classes: vec![calcvba_oxir::CalcClass {
+            classes: vec![calcvba_ir::CalcClass {
                 name: "Widget".to_string(),
                 runtime_type_name: None,
                 predeclared,

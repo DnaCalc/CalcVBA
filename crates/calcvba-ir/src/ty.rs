@@ -1,12 +1,12 @@
-//! The OxIR type lattice.
+//! The CalcVBA IR type lattice.
 //!
-//! Every OxIR local, place, temporary, parameter and value carries an [`OxTy`].
+//! Every CalcVBA IR local, place, temporary, parameter and value carries an [`OxTy`].
 //! This is the static type information the binder already computes (`VarTypeRef`)
 //! but the legacy `linearize` pass throws away — recovering it is the whole point
-//! of OxIR. A type here is a **permission to take a fast path**, never an
+//! of CalcVBA IR. A type here is a **permission to take a fast path**, never an
 //! obligation the runtime must satisfy: when in doubt the type is [`OxTy::Variant`]
 //! and the runtime computes the real value (this mirrors the binder's
-//! "safe over-approximation" rule and is what keeps OxIR faithful to the VM oracle).
+//! "safe over-approximation" rule and is what keeps CalcVBA IR faithful to the VM oracle).
 //!
 //! # Machine representation
 //!
@@ -80,7 +80,7 @@ pub enum ObjClass {
     ComIface(IfaceId),
 }
 
-/// The static type of an OxIR value, local, place, parameter or temporary.
+/// The static type of an CalcVBA IR value, local, place, parameter or temporary.
 ///
 /// `T <: Variant` for every `T`: [`OxTy::Variant`] is the dynamic top. There is no
 /// other subtyping except that a typed object is-a untyped object

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use calcvba_bundle::NumericMode;
-use calcvba_oxir::{CalcInst, CalcProgram};
+use calcvba_ir::{CalcInst, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest as sym;
 
@@ -97,7 +97,7 @@ fn count_manifest(manifest: &sym::SymbolProjectManifest) -> Result<Counts, Strin
     let program = calcvba_bind::bind_program(manifest, &CatalogTypeLibResolver)
         .map_err(|err| format!("bind: {err}"))?;
     let oxp =
-        calcvba_oxir::elaborate::elaborate(&program).map_err(|err| format!("elaborate: {err}"))?;
+        calcvba_ir::elaborate::elaborate(&program).map_err(|err| format!("elaborate: {err}"))?;
     let mut counts = Counts::default();
     counts.add_program(&oxp);
     Ok(counts)
@@ -153,7 +153,7 @@ fn count_project(path: &Path) -> Row {
             Ok(programs) => {
                 let mut status = "ok".to_string();
                 for program in &programs {
-                    match calcvba_oxir::elaborate::elaborate(program) {
+                    match calcvba_ir::elaborate::elaborate(program) {
                         Ok(oxp) => counts.add_program(&oxp),
                         Err(err) => {
                             counts.failed += 1;

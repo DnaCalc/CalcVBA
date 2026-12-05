@@ -1,4 +1,4 @@
-//! Index newtypes for OxIR structural references.
+//! Index newtypes for CalcVBA IR structural references.
 //!
 //! (The *type*-bearing ids — [`crate::ty::ClassId`], [`crate::ty::IfaceId`],
 //! [`crate::ty::RecordLayoutId`] — live in [`crate::ty`] because they appear inside

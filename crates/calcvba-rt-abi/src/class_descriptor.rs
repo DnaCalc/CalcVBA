@@ -10,7 +10,7 @@ use calcvba_com::{
     TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType,
 };
 use calcvba_eval::arith;
-use calcvba_oxir::{CalcProgram, CalcTy, ComInterface, inst::CalcAsNew, program::CalcClassMethod};
+use calcvba_ir::{CalcProgram, CalcTy, ComInterface, inst::CalcAsNew, program::CalcClassMethod};
 use calcvba_runtime::{
     Guid, RuntimeClassActivationSpec, RuntimeClassAsNewFieldSpec, RuntimeClassDescriptor,
     RuntimeClassFieldSpec, RuntimeClassLifecycleDescriptor, RuntimeClassSpec,
@@ -32,7 +32,7 @@ const NATIVE_METADATA_VERSION: u32 = 5;
 /// its nominal `(name, Guid)` identity when `program.record_name(id)` is recorded.
 pub fn vba_record_layout_for_program_record(
     program: &CalcProgram,
-    id: calcvba_oxir::RecordLayoutId,
+    id: calcvba_ir::RecordLayoutId,
 ) -> Result<std::sync::Arc<calcvba_runtime::VbaRecordLayout>, String> {
     let fields = program
         .record_layout(id)
@@ -371,7 +371,7 @@ pub fn runtime_class_spec_for_program(
 
     let mut project_records = Vec::new();
     for (index, fields) in program.record_layouts.iter().enumerate() {
-        let id = calcvba_oxir::RecordLayoutId(index);
+        let id = calcvba_ir::RecordLayoutId(index);
         if let Some(name) = program.record_name(id)
             && let Ok(layout) = calcvba_bundle::vba_record_layout_for_fields(fields)
         {
@@ -444,7 +444,7 @@ fn member_spec(
 fn implemented_interface_spec(
     program: &CalcProgram,
     unit_name: &str,
-    class: &calcvba_oxir::CalcClass,
+    class: &calcvba_ir::CalcClass,
     interface_name: &str,
 ) -> Option<RuntimeImplementedInterfaceSpec> {
     let bare_interface = interface_name.rsplit('.').next().unwrap_or(interface_name);
@@ -722,7 +722,7 @@ fn runtime_member_invoke_kind(kind: ProjectMemberKind) -> RuntimeMemberInvokeKin
     }
 }
 
-pub fn hidden_me_receiver_param_count(func: &calcvba_oxir::CalcFunc) -> usize {
+pub fn hidden_me_receiver_param_count(func: &calcvba_ir::CalcFunc) -> usize {
     usize::from(
         func.param_count > 0
             && func.locals.first().is_some_and(|local| {
@@ -731,7 +731,7 @@ pub fn hidden_me_receiver_param_count(func: &calcvba_oxir::CalcFunc) -> usize {
     )
 }
 
-pub fn runtime_member_params(func: &calcvba_oxir::CalcFunc) -> Vec<RuntimeParamSpec> {
+pub fn runtime_member_params(func: &calcvba_ir::CalcFunc) -> Vec<RuntimeParamSpec> {
     func.locals
         .iter()
         .take(func.param_count)
@@ -749,7 +749,7 @@ pub fn runtime_member_params(func: &calcvba_oxir::CalcFunc) -> Vec<RuntimeParamS
         .collect()
 }
 
-fn runtime_return_type(func: &calcvba_oxir::CalcFunc) -> Option<RuntimeValueType> {
+fn runtime_return_type(func: &calcvba_ir::CalcFunc) -> Option<RuntimeValueType> {
     func.return_local
         .and_then(|local| func.locals.get(local.0))
         .map(|local| runtime_value_type(&local.ty))
@@ -1485,7 +1485,7 @@ pub unsafe fn decode_native_class_metadata(
 mod tests {
     use super::*;
     use calcvba_bundle::ProcedureKind;
-    use calcvba_oxir::{
+    use calcvba_ir::{
         BlockId, CalcBlock, CalcClass, CalcClassField, CalcFunc, CalcLocal, CalcParamInfo,
         CalcTerminator, FuncId, LocalId,
     };
@@ -1624,7 +1624,7 @@ mod tests {
     #[test]
     fn native_class_metadata_v5_preserves_nominal_udt_array_members_and_project_records() {
         use calcvba_bundle::ArrayElementType;
-        use calcvba_oxir::{ArrayShape, RecordLayoutId};
+        use calcvba_ir::{ArrayShape, RecordLayoutId};
 
         let mut_proc = CalcFunc {
             name: "PairHost::Mutate".into(),

@@ -7,7 +7,7 @@
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_engine::{Engine, HostConfig, ProjectRuntimeSession};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::CalcImage;
+use calcvba_ir::CalcImage;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
@@ -38,7 +38,7 @@ fn package_session_for(modules: Vec<ModuleUnit>) -> ProjectRuntimeSession {
     };
     let typelibs = calcvba_symbol::CatalogTypeLibResolver;
     let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind package");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate package");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate package");
     let mut engine = Engine::new(HostConfig::default());
     engine.set_host_policy(HostPolicy::native());
     engine

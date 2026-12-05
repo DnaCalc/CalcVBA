@@ -2,7 +2,7 @@ use calcvba_differential::{
     Executor, RunOutcome, canon, run, run_manifest, run_modules, run_ox_programs,
     run_project_closure,
 };
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 use calcvba_symbol::manifest::{
@@ -116,7 +116,7 @@ fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface
     let core = calcvba_bind::bind_program(manifest, &calcvba_symbol::CatalogTypeLibResolver)
         .expect("reference bind");
     let surface = synthesize_export_surface_from_core_program(&core);
-    let ox = calcvba_oxir::elaborate::elaborate(&core).expect("reference elaborate");
+    let ox = calcvba_ir::elaborate::elaborate(&core).expect("reference elaborate");
     let bytes = CalcImage::new(vec![ox])
         .to_bytes()
         .expect("reference image serialize");
@@ -137,7 +137,7 @@ fn compile_bundle_only_app(
         surfaces,
     )
     .expect("app bind against compiled reference surface");
-    calcvba_oxir::elaborate::elaborate(&core).expect("app elaborate")
+    calcvba_ir::elaborate::elaborate(&core).expect("app elaborate")
 }
 
 fn referenced_class_fixture_manifest(

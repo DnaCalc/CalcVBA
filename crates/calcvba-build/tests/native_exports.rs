@@ -42,8 +42,7 @@ fn patched_numeric_exports_roundtrip_through_vm3_and_jit_declare() {
     assert!(file.section_by_name(".cvbtext").is_some());
     let image = file.section_by_name(".cvbimg").unwrap();
     let parsed =
-        calcvba_oxir::CalcImage::from_bytes(&image.data().unwrap()[..image.size() as usize])
-            .unwrap();
+        calcvba_ir::CalcImage::from_bytes(&image.data().unwrap()[..image.size() as usize]).unwrap();
     assert_eq!(parsed.programs.len(), 1);
     let source = include_str!("support/native_scalar_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());

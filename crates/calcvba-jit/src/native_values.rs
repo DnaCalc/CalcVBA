@@ -476,7 +476,7 @@ pub(super) struct Values<'a> {
     pub procedure: FuncId,
     pub iterator_slots: BTreeSet<usize>,
     pub class_entries: &'a HashMap<FuncId, ClifFuncId>,
-    pub as_new: HashMap<CalcPlace, calcvba_oxir::inst::CalcAsNew>,
+    pub as_new: HashMap<CalcPlace, calcvba_ir::inst::CalcAsNew>,
 }
 impl Values<'_> {
     pub fn member_call(
@@ -510,7 +510,7 @@ impl Values<'_> {
                         .com_interfaces
                         .iter()
                         .filter_map(|interface| {
-                            if let calcvba_oxir::ComInterface::Com(metadata) = interface {
+                            if let calcvba_ir::ComInterface::Com(metadata) = interface {
                                 Some(metadata.clone())
                             } else {
                                 None
@@ -657,7 +657,7 @@ impl Values<'_> {
         &self,
         module: &mut impl Module,
         b: &mut FunctionBuilder<'_>,
-        class: calcvba_oxir::ClassId,
+        class: calcvba_ir::ClassId,
         out: Value,
         ensure: bool,
     ) {
@@ -803,16 +803,16 @@ impl Values<'_> {
     ) -> Value {
         if let CalcOperand::Use(place) = operand {
             let cell = self.address(b, self.lower.layout.slot(*place).unwrap());
-            if let Some(calcvba_oxir::inst::CalcAsNew::ProjectClass { class }) =
+            if let Some(calcvba_ir::inst::CalcAsNew::ProjectClass { class }) =
                 self.as_new.get(place)
             {
                 self.class_new(module, b, *class, cell, true);
-            } else if let Some(calcvba_oxir::inst::CalcAsNew::ExternClass { import }) =
+            } else if let Some(calcvba_ir::inst::CalcAsNew::ExternClass { import }) =
                 self.as_new.get(place)
             {
                 assert!(self.lower.layout.library_news.contains(import));
                 self.call(module, b, "cvb_collection_ensure", &[cell]);
-            } else if let Some(calcvba_oxir::inst::CalcAsNew::ComClass { prog_id }) =
+            } else if let Some(calcvba_ir::inst::CalcAsNew::ComClass { prog_id }) =
                 self.as_new.get(place)
             {
                 let name = data(module, b, prog_id.as_bytes().to_vec(), 1);
@@ -1215,7 +1215,7 @@ impl Values<'_> {
             CalcInst::Coerce {
                 dst,
                 src,
-                target: calcvba_oxir::CalcCoerceTarget::FixedStr(len),
+                target: calcvba_ir::CalcCoerceTarget::FixedStr(len),
             } => {
                 let out = self.address(b, layout.slot(*dst).unwrap());
                 let source = self.cell(module, b, src);
@@ -1233,13 +1233,13 @@ impl Values<'_> {
             }
             CalcInst::AddrOf {
                 dst,
-                base: calcvba_oxir::CalcAddrBase::Place(place),
+                base: calcvba_ir::CalcAddrBase::Place(place),
                 path,
                 ..
             } if !path.is_empty() => {
                 // Admission allows one `Index` step on a typed array slot: the element's
                 // own address (`pvData` + offset), as VM3 and the JIT give it.
-                let calcvba_oxir::CalcAddrStep::Index(indices) = &path[0] else {
+                let calcvba_ir::CalcAddrStep::Index(indices) = &path[0] else {
                     unreachable!("admitted element path");
                 };
                 let array = self.cell(module, b, &CalcOperand::Use(*place));
@@ -1257,7 +1257,7 @@ impl Values<'_> {
             CalcInst::AddrOf {
                 dst,
                 kind,
-                base: calcvba_oxir::CalcAddrBase::Place(place),
+                base: calcvba_ir::CalcAddrBase::Place(place),
                 ..
             } => {
                 // Admission allows only a variable or temporary (no path). A Variant slot
@@ -1271,11 +1271,11 @@ impl Values<'_> {
                     0
                 };
                 let value = match kind {
-                    calcvba_oxir::PtrKind::Str | calcvba_oxir::PtrKind::Obj => {
+                    calcvba_ir::PtrKind::Str | calcvba_ir::PtrKind::Obj => {
                         b.ins()
                             .load(types::I64, ir::MemFlagsData::new(), address, payload)
                     }
-                    calcvba_oxir::PtrKind::VarVariant => address,
+                    calcvba_ir::PtrKind::VarVariant => address,
                     _ => b.ins().iadd_imm(address, i64::from(payload)),
                 };
                 self.lower
@@ -1482,10 +1482,10 @@ impl Values<'_> {
             | CalcInst::SetLineNumber { .. } => {
                 let (action, argument) = match inst {
                     CalcInst::SetErrorHandler(handler) => match handler {
-                        calcvba_oxir::ErrorHandler::Goto0 => (0, 0),
-                        calcvba_oxir::ErrorHandler::ResumeNext => (1, 0),
-                        calcvba_oxir::ErrorHandler::GotoLabel(block) => (2, block.0 as i64),
-                        calcvba_oxir::ErrorHandler::GotoMinus1 => (3, 0),
+                        calcvba_ir::ErrorHandler::Goto0 => (0, 0),
+                        calcvba_ir::ErrorHandler::ResumeNext => (1, 0),
+                        calcvba_ir::ErrorHandler::GotoLabel(block) => (2, block.0 as i64),
+                        calcvba_ir::ErrorHandler::GotoMinus1 => (3, 0),
                     },
                     CalcInst::ClearErr => (4, 0),
                     CalcInst::ClearErrOnExit => (7, 0),

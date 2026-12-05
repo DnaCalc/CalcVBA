@@ -1,5 +1,5 @@
 use crate::{ExecState, Fault, ProcInvokeBridge, RawExecState};
-use calcvba_oxir::FuncId;
+use calcvba_ir::FuncId;
 use calcvba_runtime::Variant;
 use std::ptr::NonNull;
 

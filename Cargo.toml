@@ -22,6 +22,7 @@ members = [
     "crates/calcvba-lib",
     "crates/calcvba-symbol",
     "crates/calcvba-bind",
+    "crates/calcvba-ir",
     "crates/calcvba-oxir",
     "crates/calcvba-rt-abi",
     "crates/calcvba-eval",
@@ -79,7 +80,7 @@ calcvba-bundle = { path = "crates/calcvba-bundle" }
 calcvba-lib = { path = "crates/calcvba-lib" }
 calcvba-symbol = { path = "crates/calcvba-symbol" }
 calcvba-bind = { path = "crates/calcvba-bind" }
-calcvba-oxir = { path = "crates/calcvba-oxir" }
+calcvba-ir = { path = "crates/calcvba-ir" }
 calcvba-rt-abi = { path = "crates/calcvba-rt-abi" }
 calcvba-eval = { path = "crates/calcvba-eval" }
 calcvba-vm3 = { path = "crates/calcvba-vm3" }

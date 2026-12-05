@@ -129,7 +129,7 @@ pub fn build_wrapped_com_server(
     let ox_image = build_artifacts(
         &closure,
         calcvba_symbol::DictionarySource::platform_default(),
-        &calcvba_oxir::elaborate::ElaborateOptions::default(),
+        &calcvba_ir::elaborate::ElaborateOptions::default(),
     )?;
     let oxi_path = options.out_dir.join(format!("{artifact_stem}.oxi"));
     write_bytes(
@@ -190,7 +190,7 @@ pub fn build_oximage(project_path: &Path, out_dir: &Path) -> Result<PathBuf, Bui
     let image = build_artifacts(
         &closure,
         calcvba_symbol::DictionarySource::platform_default(),
-        &calcvba_oxir::elaborate::ElaborateOptions::default(),
+        &calcvba_ir::elaborate::ElaborateOptions::default(),
     )?;
     let bytes = image
         .to_bytes()
@@ -237,16 +237,16 @@ fn validate_wrapped_com_server_project(
 fn build_artifacts(
     closure: &[calcvba_symbol::manifest::SymbolProjectManifest],
     dictionary: calcvba_symbol::DictionarySource,
-    options: &calcvba_oxir::elaborate::ElaborateOptions,
-) -> Result<calcvba_oxir::CalcImage, BuildError> {
+    options: &calcvba_ir::elaborate::ElaborateOptions,
+) -> Result<calcvba_ir::CalcImage, BuildError> {
     let typelibs = BuildTypes(dictionary);
     let programs = calcvba_bind::bind_projects(closure, &typelibs)?;
-    let ox_programs: Vec<calcvba_oxir::CalcProgram> = programs
+    let ox_programs: Vec<calcvba_ir::CalcProgram> = programs
         .iter()
-        .map(|program| calcvba_oxir::elaborate::elaborate_with(program, options))
+        .map(|program| calcvba_ir::elaborate::elaborate_with(program, options))
         .collect::<Result<_, _>>()
         .map_err(|err| BuildError::Elaborate(err.to_string()))?;
-    Ok(calcvba_oxir::CalcImage::new(ox_programs))
+    Ok(calcvba_ir::CalcImage::new(ox_programs))
 }
 
 fn build_com_descriptor(
@@ -801,7 +801,7 @@ End Function
         .expect("WrappedComServer build should emit artifacts");
 
         let image_bytes = std::fs::read(&output.oxi_path).expect("oxi should exist");
-        let image = calcvba_oxir::CalcImage::from_bytes(&image_bytes).expect("oxi should parse");
+        let image = calcvba_ir::CalcImage::from_bytes(&image_bytes).expect("oxi should parse");
         assert_eq!(image.programs.len(), 1);
         assert_eq!(image.entry, 0);
 

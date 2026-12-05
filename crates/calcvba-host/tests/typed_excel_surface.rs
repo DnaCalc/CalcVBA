@@ -121,7 +121,7 @@ fn owned_excel_surface_from_native_window_uses_prebound_calls() {
             .com_interfaces()
             .iter()
             .filter_map(|i| match i {
-                calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>();

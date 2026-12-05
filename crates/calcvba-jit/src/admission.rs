@@ -550,7 +550,7 @@ pub(crate) fn is_m4_4_for_each_source_ty(ty: &CalcTy) -> bool {
 
 pub(crate) fn is_m4_4_supported_paramarray_param(
     ty: &CalcTy,
-    param_info: &calcvba_oxir::CalcParamInfo,
+    param_info: &calcvba_ir::CalcParamInfo,
 ) -> bool {
     param_info.variadic
         && !param_info.by_ref

@@ -1,5 +1,5 @@
 //! End-to-end cross-VBA-project references: real source for *several* projects →
-//! `calcvba_bind::bind_projects` (one program per project) → `calcvba_oxir::elaborate`
+//! `calcvba_bind::bind_projects` (one program per project) → `calcvba_ir::elaborate`
 //! → `calcvba_vm3::Vm3::link` (the ".NET assembly" model) → run. Exercises every
 //! cross-bundle binding form: a hidden-module function call, `New` + method on a
 //! referenced coclass, a referenced `Const`/`Enum` value, cross-bundle `WithEvents`,
@@ -98,7 +98,7 @@ fn link_run_global0_i32(closure_leaf_first: &[SymbolProjectManifest]) -> Option<
     let programs = bind_projects(closure_leaf_first, &NullTypeLibs).expect("bind_projects");
     let oxps: Vec<_> = programs
         .iter()
-        .map(|p| calcvba_oxir::elaborate::elaborate(p).expect("elaborate"))
+        .map(|p| calcvba_ir::elaborate::elaborate(p).expect("elaborate"))
         .collect();
     let refs: Vec<&_> = oxps.iter().collect();
     let host = NullHostServices::new(HostPolicy::default());
@@ -111,7 +111,7 @@ fn link_run_fails(closure_leaf_first: &[SymbolProjectManifest]) {
     let programs = bind_projects(closure_leaf_first, &NullTypeLibs).expect("bind_projects");
     let oxps: Vec<_> = programs
         .iter()
-        .map(|p| calcvba_oxir::elaborate::elaborate(p).expect("elaborate"))
+        .map(|p| calcvba_ir::elaborate::elaborate(p).expect("elaborate"))
         .collect();
     let refs: Vec<&_> = oxps.iter().collect();
     let host = NullHostServices::new(HostPolicy::default());

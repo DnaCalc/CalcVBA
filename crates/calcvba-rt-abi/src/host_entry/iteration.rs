@@ -1,7 +1,7 @@
 //! Live For Each operations over host-owned enumerators, shared by VM3/JIT.
 use super::{ScalarLayout, ScalarType as T, activation::*, value::*};
 use calcvba_host_api::{TypedContext, Value};
-use calcvba_oxir::CalcInst;
+use calcvba_ir::CalcInst;
 
 pub(super) fn is_iteration(inst: &CalcInst) -> bool {
     matches!(

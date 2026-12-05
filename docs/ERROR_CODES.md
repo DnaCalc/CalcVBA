@@ -1,7 +1,7 @@
 # Error Codes
 
 Catalog of current OxVba error-code families. The clean pipeline is
-`calcvba-bind` → `calcvba-oxir` → VM3/JIT; structured diagnostics are carried
+`calcvba-bind` → `calcvba-ir` → VM3/JIT; structured diagnostics are carried
 through `calcvba-diagnostics`. This catalog does not itself prove that every
 producer supplies complete source locations or VBA-compatible timing.
 
@@ -19,7 +19,7 @@ prefix.
 | `SYN-E-*` | emitted | `crates/calcvba-syntax/src/parser.rs` (`ParseError::to_diagnostic`) | Syntax parse diagnostics with byte offsets and, when source text is available, line/column/snippet rendering. |
 | `SYM-E-*` | emitted | `crates/calcvba-symbol/src/model.rs` (`SymbolModelError::to_diagnostic`) | Symbol-model failures such as duplicate declarations, unknown internal scopes, and preprocessing failures. Parse failures preserved by the symbol layer keep their `SYN-E-PARSE` code. |
 | `BIND-E-*` | emitted | `crates/calcvba-bind/src/error.rs` (`BindError::to_diagnostic`) | Binder failures: unresolved names, invalid assignments, malformed CST shapes, unsupported lowered constructs, and symbol-model handoff failures. |
-| `ELAB-E-*` | emitted | `crates/calcvba-engine/src/engine.rs`, `crates/calcvba-oxir` | Core IR-to-OxIR elaboration/internal compiler failures. |
+| `ELAB-E-*` | emitted | `crates/calcvba-engine/src/engine.rs`, `crates/calcvba-ir` | Core IR-to-CalcVBA IR elaboration/internal compiler failures. |
 | `PROJ-E-*` | emitted | `crates/calcvba-project/src/error.rs` (`BasProjError::to_diagnostic`) | `.basproj`/`.vbp` project loading, discovery, entry-point, reference, export, and COM-server project failures. |
 | `RUN-E-*` | emitted | `crates/calcvba-engine/src/engine.rs`, `crates/calcvba-jit/src/lib.rs` | Backend admission, compile, unsupported, fault and runtime orchestration diagnostics. VBA runtime errors still carry numeric VBA error state structurally. |
 | `VM3-E-*` | emitted | `crates/calcvba-vm3`, `crates/calcvba-engine/src/engine.rs` | VM3 image, link, malformed, unimplemented and runtime/fault diagnostics. |

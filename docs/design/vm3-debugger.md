@@ -10,16 +10,16 @@ statement and retains the invocation, including the original host read view.
 ### Source locations and breakpoints
 
 The syntax tree exposes byte ranges, and conditional compilation preserves
-offsets in the active source. OxIR has procedure names, local names and types,
+offsets in the active source. CalcVBA IR has procedure names, local names and types,
 and `StmtBoundary` markers for temporary cleanup and event delivery. Its
 statement index comes from lowering a statement list. Numeric line labels
 feed `Erl`. A source debugger needs a map across these layers.
 [Syntax ranges](../../crates/calcvba-syntax/src/red.rs),
 [conditional compilation](../../crates/calcvba-symbol/src/cond_comp.rs),
-[statement lowering](../../crates/calcvba-oxir/src/elaborate/lower.rs)
+[statement lowering](../../crates/calcvba-ir/src/elaborate/lower.rs)
 
 Capture each executable statement's span before binding expands it into Core
-IR. Carry that source identity through elaboration to a breakable OxIR entry
+IR. Carry that source identity through elaboration to a breakable CalcVBA IR entry
 location (unit, procedure, block and instruction). Record the original module
 and source revision alongside the span. Use the same map for call sites and
 for source-visible locals, including `Static` storage and the function result.

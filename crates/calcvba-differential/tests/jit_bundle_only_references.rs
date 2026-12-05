@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use calcvba_differential::{Executor, run_ox_programs};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -58,7 +58,7 @@ fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface
     let core =
         calcvba_bind::bind_program(manifest, &CatalogTypeLibResolver).expect("reference bind");
     let surface = synthesize_export_surface_from_core_program(&core);
-    let ox = calcvba_oxir::elaborate::elaborate(&core).expect("reference elaborate");
+    let ox = calcvba_ir::elaborate::elaborate(&core).expect("reference elaborate");
     let bytes = CalcImage::new(vec![ox])
         .to_bytes()
         .expect("serialize ox image");
@@ -74,7 +74,7 @@ fn compile_bundle_only_app(
     let core =
         calcvba_bind::bind_program_with_project_surfaces(app, &CatalogTypeLibResolver, surfaces)
             .expect("app bind against compiled reference surfaces");
-    calcvba_oxir::elaborate::elaborate(&core).expect("app elaborate")
+    calcvba_ir::elaborate::elaborate(&core).expect("app elaborate")
 }
 
 fn assert_bundle_only_match(label: &str, programs: &[CalcProgram]) {

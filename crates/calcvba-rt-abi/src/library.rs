@@ -1,7 +1,7 @@
 //! Library identity shared by the JIT and direct native compiler.
 use calcvba_bundle::native::STRCONV_LIBRARY_ARGUMENTS;
 use calcvba_bundle::{ExportTarget, NativeBody, NativeImplId, vba_library_bundle};
-use calcvba_oxir::{CalcArg, CalcProgram, ImportId};
+use calcvba_ir::{CalcArg, CalcProgram, ImportId};
 use std::borrow::Cow;
 
 /// Mark exported StrConv calls without changing the encoding of existing Byte() assignments.

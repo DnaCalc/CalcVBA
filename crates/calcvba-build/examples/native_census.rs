@@ -156,9 +156,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cores
                 .iter()
                 .map(|core| {
-                    calcvba_oxir::elaborate::elaborate_with(
+                    calcvba_ir::elaborate::elaborate_with(
                         core,
-                        &calcvba_oxir::elaborate::ElaborateOptions {
+                        &calcvba_ir::elaborate::ElaborateOptions {
                             byref_references: false,
                         },
                     )
@@ -170,8 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(detail) => ("source-refused", "source diagnostic".into(), detail),
             Ok(programs) => {
                 let checked = if let [program] = programs.as_slice() {
-                    let roots: Vec<_> =
-                        (0..program.funcs.len()).map(calcvba_oxir::FuncId).collect();
+                    let roots: Vec<_> = (0..program.funcs.len()).map(calcvba_ir::FuncId).collect();
                     calcvba_build::check_native_program(program, &roots)
                 } else {
                     calcvba_build::check_native_image(&programs)

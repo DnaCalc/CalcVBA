@@ -19,9 +19,9 @@ use calcvba_eval::{
 };
 use calcvba_hal::HostServices;
 use calcvba_hal::traits::DynLinkDescriptorView;
-use calcvba_oxir::inst::CalcAsNew;
-use calcvba_oxir::ty::ClassId;
-use calcvba_oxir::{
+use calcvba_ir::inst::CalcAsNew;
+use calcvba_ir::ty::ClassId;
+use calcvba_ir::{
     ArithOp, ArrayShape, BlockId, BoundWhich, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst,
     CalcFunc, CalcInst, CalcLocal, CalcNativeCallee, CalcOperand, CalcPlace, CalcProgram,
     CalcTerminator, CalcTy, CmpOp, ErrField, ErrorHandler, FuncId, LogicalOp, ObjClass,

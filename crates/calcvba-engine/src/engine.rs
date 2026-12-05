@@ -1,7 +1,7 @@
 //! Engine: the host orchestration entry point for the clean execution stack.
 //!
 //! `Engine` configures host services (HAL profile / policy / callbacks) and runs
-//! VBA on the clean pipeline — `calcvba_bind` → `calcvba_oxir::elaborate` →
+//! VBA on the clean pipeline — `calcvba_bind` → `calcvba_ir::elaborate` →
 //! `calcvba_vm3` — for a single source module (optionally carrying typelib/native/host
 //! references, so an early-bound COM call reaches the resolver) or a `.basproj`
 //! project closure. vm3 is the sole runtime; the legacy `Op`-bundle interpreter
@@ -309,7 +309,7 @@ pub struct Engine {
 }
 
 /// A project runtime session: the in-process COM server's create-class / invoke-member /
-/// event-sink surface over a linked [`calcvba_oxir::OxImage`], on vm3 or the JIT (the
+/// event-sink surface over a linked [`calcvba_ir::OxImage`], on vm3 or the JIT (the
 /// engine's configured backend). Built by [`Engine::prepare_image_session`].
 pub struct ProjectRuntimeSession {
     backend: SessionBackend,
@@ -329,7 +329,7 @@ enum SessionBackend {
 
 /// A compiled image and its session, retained for the process as vm3's linked programs are.
 struct JitImageSession {
-    programs: &'static [calcvba_oxir::CalcProgram],
+    programs: &'static [calcvba_ir::CalcProgram],
     image: &'static calcvba_jit::CompiledImage<'static>,
     session: calcvba_jit::JitSession<'static>,
 }
@@ -444,7 +444,7 @@ impl JitImageSession {
         };
         match member.backing {
             RuntimeMemberBacking::Proc(proc) => {
-                let func = calcvba_oxir::FuncId(proc);
+                let func = calcvba_ir::FuncId(proc);
                 // A host passes an omitted argument as Missing; an Optional parameter then starts
                 // as a call that leaves it out starts it, exactly as vm3 binds it.
                 const MISSING: i32 = 0x8002_0004u32 as i32;
@@ -1104,7 +1104,7 @@ impl Engine {
 
     fn check_image_portability(
         &self,
-        image: &calcvba_oxir::CalcImage,
+        image: &calcvba_ir::CalcImage,
     ) -> Result<(), PhaseDiagnostic> {
         use calcvba_symbol::portability::{BrowserServices, Mode};
         let Some(mode) = self.portability_mode else {
@@ -1190,7 +1190,7 @@ impl Engine {
         &self,
         bytes: &[u8],
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
-        let image = calcvba_oxir::CalcImage::from_bytes(bytes).map_err(|err| {
+        let image = calcvba_ir::CalcImage::from_bytes(bytes).map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
                 "RUN-E-IMAGE",
                 OxDiagnosticPhase::Host,
@@ -1204,7 +1204,7 @@ impl Engine {
     /// linking and honor its entry index rather than assuming the last program.
     pub fn execute_image_with_variant_snapshot(
         &self,
-        image: &calcvba_oxir::CalcImage,
+        image: &calcvba_ir::CalcImage,
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
         image.validate().map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
@@ -1252,14 +1252,14 @@ impl Engine {
         }
     }
 
-    /// Prepare a vm3-backed runtime session from an [`calcvba_oxir::OxImage`] (the `.oxi`) — the
+    /// Prepare a vm3-backed runtime session from an [`calcvba_ir::OxImage`] (the `.oxi`) — the
     /// path the in-process COM server uses to run on vm3. The image's programs + the
     /// host-service `Arc` are promoted to `'static` (a loaded in-process COM server is
     /// process-lifetime), then linked via `Vm3::link` (entry = the last program, the COM-server
     /// project — the image's `entry`).
     pub fn prepare_image_session(
         &self,
-        image: calcvba_oxir::CalcImage,
+        image: calcvba_ir::CalcImage,
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
         image.validate().map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
@@ -1283,10 +1283,9 @@ impl Engine {
         let object_owner = calcvba_runtime::object_owner::RuntimeObjectOwner::fresh()
             .unwrap_or_else(calcvba_runtime::object_owner::RuntimeObjectOwner::current);
         let _owner_scope = object_owner.enter();
-        let leaked_programs: &'static [calcvba_oxir::CalcProgram] =
+        let leaked_programs: &'static [calcvba_ir::CalcProgram] =
             Box::leak(image.programs.into_boxed_slice());
-        let program_refs: Vec<&'static calcvba_oxir::CalcProgram> =
-            leaked_programs.iter().collect();
+        let program_refs: Vec<&'static calcvba_ir::CalcProgram> = leaked_programs.iter().collect();
         let leaked_host_services: &'static mut Arc<dyn HostServices> =
             Box::leak(Box::new(self.host_services.clone()));
         let host_services: &'static dyn HostServices = &**leaked_host_services;
@@ -1324,7 +1323,7 @@ impl Engine {
         &self,
         bytes: &[u8],
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
-        let image = calcvba_oxir::CalcImage::from_bytes(bytes).map_err(|err| {
+        let image = calcvba_ir::CalcImage::from_bytes(bytes).map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
                 "VM3-E-IMAGE",
                 OxDiagnosticPhase::Host,
@@ -1336,7 +1335,7 @@ impl Engine {
 
     /// Execute a **clean-path** project closure (the leaf-first, entry-last output of
     /// `calcvba_project::load_project_closure`): `calcvba_bind::bind_projects` (one program
-    /// per project) → `calcvba_oxir::elaborate` each → `calcvba_vm3::Vm3::link` (multi-program
+    /// per project) → `calcvba_ir::elaborate` each → `calcvba_vm3::Vm3::link` (multi-program
     /// image, entry last) → run. The snapshot is the entry project's module-level globals.
     /// Runs on vm3 (the sole runtime) via
     /// [`execute_project_closure_with_variant_snapshot_vm3`](Self::execute_project_closure_with_variant_snapshot_vm3);
@@ -1391,9 +1390,9 @@ impl Engine {
         };
         let mut ox_programs = Vec::with_capacity(programs.len());
         for program in &programs {
-            match calcvba_oxir::elaborate::elaborate(program) {
+            match calcvba_ir::elaborate::elaborate(program) {
                 Ok(o) => ox_programs.push(o),
-                Err(calcvba_oxir::elaborate::ElaborateError::Unimplemented { what }) => {
+                Err(calcvba_ir::elaborate::ElaborateError::Unimplemented { what }) => {
                     return Err(jit_runtime_diagnostic(JitError::Unsupported(format!(
                         "elaborate: {what}"
                     ))));
@@ -1407,7 +1406,7 @@ impl Engine {
                 }
             }
         }
-        let refs: Vec<&calcvba_oxir::CalcProgram> = ox_programs.iter().collect();
+        let refs: Vec<&calcvba_ir::CalcProgram> = ox_programs.iter().collect();
         let engine = JitEngine;
         let compiled = match engine.compile_image(&refs) {
             Ok(compiled) => compiled,
@@ -1482,15 +1481,15 @@ impl Engine {
         };
         let mut ox_programs = Vec::with_capacity(programs.len());
         for program in &programs {
-            match calcvba_oxir::elaborate::elaborate(program) {
+            match calcvba_ir::elaborate::elaborate(program) {
                 Ok(o) => ox_programs.push(o),
-                Err(calcvba_oxir::elaborate::ElaborateError::Unimplemented { what }) => {
+                Err(calcvba_ir::elaborate::ElaborateError::Unimplemented { what }) => {
                     return Vm3Snapshot::Unsupported(format!("elaborate: {what}"));
                 }
                 Err(e) => return Vm3Snapshot::Failed(format!("elaborate: {e}")),
             }
         }
-        let refs: Vec<&calcvba_oxir::CalcProgram> = ox_programs.iter().collect();
+        let refs: Vec<&calcvba_ir::CalcProgram> = ox_programs.iter().collect();
         let mut vm = match calcvba_vm3::Vm3::link(&refs, &*self.host_services) {
             Ok(v) => v,
             Err(calcvba_vm3::Vm3Error::Unimplemented { what }) => {
@@ -1614,7 +1613,7 @@ impl Engine {
     }
 
     /// Run a single VBA **source** module on the **vm3** path (`calcvba_bind` →
-    /// `calcvba_oxir::elaborate` → `calcvba_vm3`), snapshotting the module globals followed
+    /// `calcvba_ir::elaborate` → `calcvba_vm3`), snapshotting the module globals followed
     /// by the entry `Sub Main` frame's locals — the *exact* index space
     /// [`Self::execute_source_with_variant_snapshot_clean`] exposes (it shares this vm3 path),
     /// so the differential harness reads a stable observable. Distinguishes a vm3 *out-of-scope*
@@ -1659,9 +1658,9 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Vm3Snapshot::Failed(format!("bind: {e}")),
         };
-        let oxp = match calcvba_oxir::elaborate::elaborate(&program) {
+        let oxp = match calcvba_ir::elaborate::elaborate(&program) {
             Ok(o) => o,
-            Err(calcvba_oxir::elaborate::ElaborateError::Unimplemented { what }) => {
+            Err(calcvba_ir::elaborate::ElaborateError::Unimplemented { what }) => {
                 return Vm3Snapshot::Unsupported(format!("elaborate: {what}"));
             }
             Err(e) => return Vm3Snapshot::Failed(format!("elaborate: {e}")),
@@ -1707,9 +1706,9 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return SnapshotOutcome::Failed(format!("bind: {e}")),
         };
-        let oxp = match calcvba_oxir::elaborate::elaborate(&program) {
+        let oxp = match calcvba_ir::elaborate::elaborate(&program) {
             Ok(o) => o,
-            Err(calcvba_oxir::elaborate::ElaborateError::Unimplemented { what }) => {
+            Err(calcvba_ir::elaborate::ElaborateError::Unimplemented { what }) => {
                 return SnapshotOutcome::Unsupported(format!("elaborate: {what}"));
             }
             Err(e) => return SnapshotOutcome::Failed(format!("elaborate: {e}")),
@@ -1798,9 +1797,9 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return SnapshotOutcome::Failed(format!("bind: {e}")),
         };
-        let oxp = match calcvba_oxir::elaborate::elaborate(&program) {
+        let oxp = match calcvba_ir::elaborate::elaborate(&program) {
             Ok(o) => o,
-            Err(calcvba_oxir::elaborate::ElaborateError::Unimplemented { what }) => {
+            Err(calcvba_ir::elaborate::ElaborateError::Unimplemented { what }) => {
                 return SnapshotOutcome::Unsupported(format!("elaborate: {what}"));
             }
             Err(e) => return SnapshotOutcome::Failed(format!("elaborate: {e}")),
@@ -1869,7 +1868,7 @@ impl TypeLibResolver for BindTypes<'_> {
 mod tests {
     use super::{Engine, HostConfig};
     use calcvba_bundle::ProjectMemberKind;
-    use calcvba_oxir::CalcImage;
+    use calcvba_ir::CalcImage;
     use calcvba_runtime::ObjectRefExt;
     use calcvba_runtime::Variant;
     use calcvba_symbol::manifest::{
@@ -1884,7 +1883,7 @@ mod tests {
     ) -> super::ProjectRuntimeSession {
         let typelibs = calcvba_symbol::CatalogTypeLibResolver;
         let program = calcvba_bind::bind_program(manifest, &typelibs).expect("bind");
-        let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+        let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
         engine
             .prepare_image_session(CalcImage::new(vec![oxp]))
             .expect("prepare image session")

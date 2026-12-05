@@ -5284,12 +5284,12 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
 pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
-    inst: *const calcvba_oxir::CalcInst,
+    inst: *const calcvba_ir::CalcInst,
     operands: *const JitVariantOperandDesc,
     dst_area: i32,
     dst_index: i32,
 ) -> i32 {
-    use calcvba_oxir::{CalcAddrBase, CalcAddrStep, PtrKind};
+    use calcvba_ir::{CalcAddrBase, CalcAddrStep, PtrKind};
     use calcvba_runtime::address::{self, AddressKind, AddressStep, Location};
     status_guard(|| {
         if state.is_null() || run.is_null() || inst.is_null() || dst_area < 0 || dst_index < 0 {
@@ -5297,11 +5297,11 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
         }
         // SAFETY: compiled code passes an instruction of the program it borrows.
         let (kind, base, path) = match unsafe { &*inst } {
-            calcvba_oxir::CalcInst::AddrOf {
+            calcvba_ir::CalcInst::AddrOf {
                 kind, base, path, ..
             } => (Some(kind), base, path),
             // `MakeRef`: the same storage, stored as a `VT_BYREF` reference.
-            calcvba_oxir::CalcInst::MakeRef { base, path, .. } => (None, base, path),
+            calcvba_ir::CalcInst::MakeRef { base, path, .. } => (None, base, path),
             _ => return ST_FAULT,
         };
         let operand_count = usize::from(matches!(base, CalcAddrBase::ObjectField { .. }))

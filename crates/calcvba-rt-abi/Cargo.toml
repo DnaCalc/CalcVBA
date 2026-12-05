@@ -15,7 +15,7 @@ calcvba-com.workspace = true
 calcvba-eval.workspace = true
 calcvba-hal.workspace = true
 calcvba-lib.workspace = true
-calcvba-oxir.workspace = true
+calcvba-ir.workspace = true
 calcvba-runtime.workspace = true
 
 [lints]

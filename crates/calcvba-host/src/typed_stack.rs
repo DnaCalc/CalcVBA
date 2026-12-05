@@ -1,7 +1,7 @@
 //! Retained call/ByRef/error mechanics shared by the two typed backends.
 //! Each backend still executes its original OxFunc arithmetic and host calls.
 use calcvba_host_api::{ScalarBits, TypedContext, Value, ValueType as ScalarType};
-use calcvba_oxir::{
+use calcvba_ir::{
     BlockId, CalcConst, CalcInst, CalcOperand, CalcPlace, CalcProgram, CalcTerminator, ErrField,
     FuncId,
 };
@@ -98,12 +98,12 @@ impl TypedStack {
             return Ok(false);
         };
         let carrier = match field.ty {
-            calcvba_oxir::CalcTy::Long => ScalarType::Long,
-            calcvba_oxir::CalcTy::Double => ScalarType::Double,
-            calcvba_oxir::CalcTy::Bool => ScalarType::Boolean,
-            calcvba_oxir::CalcTy::Str => ScalarType::String,
-            calcvba_oxir::CalcTy::Object(_) => ScalarType::HostObject,
-            calcvba_oxir::CalcTy::Variant => ScalarType::Variant,
+            calcvba_ir::CalcTy::Long => ScalarType::Long,
+            calcvba_ir::CalcTy::Double => ScalarType::Double,
+            calcvba_ir::CalcTy::Bool => ScalarType::Boolean,
+            calcvba_ir::CalcTy::Str => ScalarType::String,
+            calcvba_ir::CalcTy::Object(_) => ScalarType::HostObject,
+            calcvba_ir::CalcTy::Variant => ScalarType::Variant,
             _ => return Err(13),
         };
         match invoke_kind {
@@ -138,8 +138,8 @@ impl TypedStack {
                 if args.len() == 1 =>
             {
                 let mut value = match &args[0] {
-                    calcvba_oxir::CalcCallArg::Operand(op) => self.operand(op)?,
-                    calcvba_oxir::CalcCallArg::ByRef(p) => self.operand(&CalcOperand::Use(*p))?,
+                    calcvba_ir::CalcCallArg::Operand(op) => self.operand(op)?,
+                    calcvba_ir::CalcCallArg::ByRef(p) => self.operand(&CalcOperand::Use(*p))?,
                     _ => return Err(450),
                 };
                 if *invoke_kind == calcvba_com::TypeLibMemberInvokeKind::PropertyPut {
@@ -684,13 +684,13 @@ impl TypedStack {
                 }
                 CalcInst::CallNative {
                     dst,
-                    callee: calcvba_oxir::CalcNativeCallee::Builtin(id),
+                    callee: calcvba_ir::CalcNativeCallee::Builtin(id),
                     args,
                 } => {
                     // `IsObject(v)` (every Let from a Variant source asks it): answered from
                     // the value's type, with no argument list built.
                     if *id == calcvba_bundle::NativeImplId::IsObject
-                        && let [calcvba_oxir::CalcCallArg::Operand(op)] = args.as_slice()
+                        && let [calcvba_ir::CalcCallArg::Operand(op)] = args.as_slice()
                     {
                         let is_object =
                             self.operand(op)?.vtype() == calcvba_runtime::VarType::Object;
@@ -714,14 +714,14 @@ impl TypedStack {
                     let mut values = Vec::with_capacity(args.len());
                     for arg in args {
                         values.push(match arg {
-                            calcvba_oxir::CalcCallArg::Operand(op) => self.operand(op)?,
-                            calcvba_oxir::CalcCallArg::ByRef(p) => {
+                            calcvba_ir::CalcCallArg::Operand(op) => self.operand(op)?,
+                            calcvba_ir::CalcCallArg::ByRef(p) => {
                                 self.operand(&CalcOperand::Use(*p))?
                             }
-                            calcvba_oxir::CalcCallArg::Const(v) => {
+                            calcvba_ir::CalcCallArg::Const(v) => {
                                 calcvba_runtime::Variant::from_i32(*v)
                             }
-                            calcvba_oxir::CalcCallArg::Omitted => {
+                            calcvba_ir::CalcCallArg::Omitted => {
                                 calcvba_runtime::Variant::from_error_code(0x80020004u32 as i32)
                             }
                             _ => return Err(13),
@@ -834,11 +834,11 @@ impl TypedStack {
                                 let mut values = Vec::with_capacity(args.len());
                                 for arg in args.iter() {
                                     values.push(match arg {
-                                        calcvba_oxir::CalcArg::ByVal(op) => self.operand(op)?,
-                                        calcvba_oxir::CalcArg::ByRef(p) => {
+                                        calcvba_ir::CalcArg::ByVal(op) => self.operand(op)?,
+                                        calcvba_ir::CalcArg::ByRef(p) => {
                                             self.operand(&CalcOperand::Use(*p))?
                                         }
-                                        calcvba_oxir::CalcArg::Omitted => {
+                                        calcvba_ir::CalcArg::Omitted => {
                                             calcvba_runtime::Variant::from_error_code(
                                                 0x80020004u32 as i32,
                                             )
@@ -969,22 +969,22 @@ impl TypedStack {
                     }
                     let typed = entries[current][proc.0].as_ref().map_err(|_| 5)?;
                     let mut operands = Vec::with_capacity(args.len() + 1);
-                    operands.push(calcvba_oxir::CalcArg::ByVal(recv.clone()));
+                    operands.push(calcvba_ir::CalcArg::ByVal(recv.clone()));
                     for (index, arg) in args.iter().enumerate() {
                         operands.push(match arg {
-                            calcvba_oxir::CalcCallArg::Operand(op) => {
-                                calcvba_oxir::CalcArg::ByVal(op.clone())
+                            calcvba_ir::CalcCallArg::Operand(op) => {
+                                calcvba_ir::CalcArg::ByVal(op.clone())
                             }
-                            calcvba_oxir::CalcCallArg::ByRef(place)
+                            calcvba_ir::CalcCallArg::ByRef(place)
                                 if typed.layout().by_ref_parameters.get(index + 1)
                                     == Some(&true) =>
                             {
-                                calcvba_oxir::CalcArg::ByRef(*place)
+                                calcvba_ir::CalcArg::ByRef(*place)
                             }
-                            calcvba_oxir::CalcCallArg::ByRef(place) => {
-                                calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(*place))
+                            calcvba_ir::CalcCallArg::ByRef(place) => {
+                                calcvba_ir::CalcArg::ByVal(CalcOperand::Use(*place))
                             }
-                            calcvba_oxir::CalcCallArg::Omitted => calcvba_oxir::CalcArg::Omitted,
+                            calcvba_ir::CalcCallArg::Omitted => calcvba_ir::CalcArg::Omitted,
                             _ => return Err(13),
                         });
                     }
@@ -1046,22 +1046,20 @@ impl TypedStack {
                         .unwrap_or_else(calcvba_runtime::Variant::empty);
                     if value.vtype() == calcvba_runtime::VarType::Empty {
                         value = match declaration.ty {
-                            calcvba_oxir::CalcTy::Long => calcvba_runtime::Variant::from_i32(0),
-                            calcvba_oxir::CalcTy::Double => calcvba_runtime::Variant::from_f64(0.0),
-                            calcvba_oxir::CalcTy::Bool => {
-                                calcvba_runtime::Variant::from_bool(false)
-                            }
-                            calcvba_oxir::CalcTy::Str => calcvba_runtime::Variant::from_string(""),
-                            calcvba_oxir::CalcTy::Object(_) => calcvba_runtime::Variant::nothing(),
-                            calcvba_oxir::CalcTy::Variant => value,
-                            calcvba_oxir::CalcTy::Array(_, _) => {
+                            calcvba_ir::CalcTy::Long => calcvba_runtime::Variant::from_i32(0),
+                            calcvba_ir::CalcTy::Double => calcvba_runtime::Variant::from_f64(0.0),
+                            calcvba_ir::CalcTy::Bool => calcvba_runtime::Variant::from_bool(false),
+                            calcvba_ir::CalcTy::Str => calcvba_runtime::Variant::from_string(""),
+                            calcvba_ir::CalcTy::Object(_) => calcvba_runtime::Variant::nothing(),
+                            calcvba_ir::CalcTy::Variant => value,
+                            calcvba_ir::CalcTy::Array(_, _) => {
                                 calcvba_runtime::Variant::unallocated_array(
                                     calcvba_bundle::safearray_vartype_for_element(
                                         declaration.array_element.as_ref().ok_or(13)?,
                                     ),
                                 )
                             }
-                            calcvba_oxir::CalcTy::Record(id) => {
+                            calcvba_ir::CalcTy::Record(id) => {
                                 let fields = programs[object.bundle_id() as usize]
                                     .record_layouts
                                     .get(id.0)

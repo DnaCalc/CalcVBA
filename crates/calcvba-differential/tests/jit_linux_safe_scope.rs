@@ -1,6 +1,6 @@
 use calcvba_differential::{Executor, run, run_modules};
 use calcvba_engine::{Engine, HostConfig, RuntimeProfileId};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -75,7 +75,7 @@ fn bundle_only_reference_fixture_programs() -> Vec<CalcProgram> {
         .expect("bundle reference bind");
     let surface = synthesize_export_surface_from_core_program(&lib_core);
     let lib_program =
-        calcvba_oxir::elaborate::elaborate(&lib_core).expect("bundle reference elaborate");
+        calcvba_ir::elaborate::elaborate(&lib_core).expect("bundle reference elaborate");
     let bytes = CalcImage::new(vec![lib_program])
         .to_bytes()
         .expect("reference image serialize");
@@ -104,7 +104,7 @@ fn bundle_only_reference_fixture_programs() -> Vec<CalcProgram> {
         &[surface],
     )
     .expect("app bind against bundle reference surface");
-    let app_program = calcvba_oxir::elaborate::elaborate(&app_core).expect("app elaborate");
+    let app_program = calcvba_ir::elaborate::elaborate(&app_core).expect("app elaborate");
     vec![lib_program, app_program]
 }
 

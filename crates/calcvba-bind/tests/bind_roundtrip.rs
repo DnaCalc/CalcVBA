@@ -1,4 +1,4 @@
-//! End-to-end: real VBA source → `calcvba_bind::bind_program` → `calcvba_oxir::elaborate`
+//! End-to-end: real VBA source → `calcvba_bind::bind_program` → `calcvba_ir::elaborate`
 //! → run on `calcvba-vm3`. This is the "tie the path together" proof — the whole
 //! clean pipeline exercised from source text.
 
@@ -118,7 +118,7 @@ fn bind_error_display(source: &str) -> String {
 /// Bind + elaborate + run on vm3; read `Main`'s first local as a number.
 fn run_main_local0(source: &str) -> Option<f64> {
     let program = bind(source);
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     let value = vm.slot(oxp.globals.len())?;
@@ -150,7 +150,7 @@ fn arithmetic_precedence() {
 
 fn run_main_local0_string(source: &str) -> Option<String> {
     let program = bind(source);
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     vm.slot(oxp.globals.len())?.as_bstr().map(|b| b.as_str())
@@ -515,7 +515,7 @@ fn module_qualified_global_variable_is_read_and_written_as_place() {
         ),
     ]);
     let program = bind_program(&manifest, &NullTypeLibs).expect("bind qualified global");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     assert_eq!(
@@ -539,7 +539,7 @@ fn module_qualified_object_global_can_receive_member_calls() {
         ),
     ]);
     let program = bind_program(&manifest, &NullTypeLibs).expect("bind qualified object global");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     assert_eq!(vm.slot(oxp.globals.len()).and_then(|v| v.as_i32()), Some(1));
@@ -786,7 +786,7 @@ fn random_access_file_statements_bind_and_lower() {
         Name \"a\" As \"b\"\n\
     End Sub\n";
     let program = bind(src);
-    assert!(calcvba_oxir::elaborate::elaborate(&program).is_ok());
+    assert!(calcvba_ir::elaborate::elaborate(&program).is_ok());
 }
 
 #[test]
@@ -865,7 +865,7 @@ fn random_file_put_get_round_trips_through_vm() {
         Close #1\n\
     End Sub\n";
     let program = bind(src);
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = calcvba_hal::adapters::builder::HostBuilder::new()
         .profile(calcvba_hal::HalProfileId::Windows)
         .policy(calcvba_hal::HostPolicy {
@@ -884,7 +884,7 @@ fn random_file_put_get_round_trips_through_vm() {
 /// first local as a string.
 fn run_main_local0_string_std(src: &str) -> Option<String> {
     let program = bind(src);
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = calcvba_hal::adapters::builder::HostBuilder::new()
         .profile(calcvba_hal::HalProfileId::Windows)
         .policy(calcvba_hal::HostPolicy {
@@ -923,7 +923,7 @@ fn binary_variable_string_reads_current_length() {
 /// a `Long`.
 fn run_main_local0_i32_std(src: &str) -> Option<i32> {
     let program = bind(src);
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = calcvba_hal::adapters::builder::HostBuilder::new()
         .profile(calcvba_hal::HalProfileId::Windows)
         .policy(calcvba_hal::HostPolicy {
@@ -1253,7 +1253,7 @@ fn call_keyword_module_qualified_sub_with_attached_parens_runs() {
         &NullTypeLibs,
     )
     .expect("module-qualified Call statement should bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     assert_eq!(vm.slot(0).and_then(|value| value.as_i32()), Some(42));
@@ -2216,7 +2216,7 @@ fn run_class_main_local0(main_src: &str, class_name: &str, class_src: &str) -> O
         &NullTypeLibs,
     )
     .expect("bind_program");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     let value = vm.slot(oxp.globals.len())?;
@@ -2735,7 +2735,7 @@ fn class_descriptor_carries_instance_field_table() {
         calcvba_bundle::VarTypeRef::Object("widget".into())
     );
 
-    let ox = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let ox = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let ox_class = ox
         .classes
         .iter()
@@ -2747,7 +2747,7 @@ fn class_descriptor_carries_instance_field_table() {
         .find(|field| field.name == "count")
         .expect("OxIR count field");
     assert_eq!(ox_count.token, 0);
-    assert_eq!(ox_count.ty, calcvba_oxir::CalcTy::Long);
+    assert_eq!(ox_count.ty, calcvba_ir::CalcTy::Long);
     let ox_current = ox_class
         .fields
         .iter()
@@ -2755,7 +2755,7 @@ fn class_descriptor_carries_instance_field_table() {
         .expect("OxIR current field");
     assert_eq!(
         ox_current.ty,
-        calcvba_oxir::CalcTy::Object(calcvba_oxir::ObjClass::Class(calcvba_oxir::ClassId(0)))
+        calcvba_ir::CalcTy::Object(calcvba_ir::ObjClass::Class(calcvba_ir::ClassId(0)))
     );
 }
 
@@ -2913,7 +2913,7 @@ fn let_assignment_to_object_without_default_member_is_runtime_error() {
     let widget = "Public Function GetValue() As Long\n    GetValue = 1\nEnd Function\n";
     let program =
         bind_program(&class_manifest(main, "Widget", widget), &NullTypeLibs).expect("bind_program");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let err = match calcvba_vm3::Vm3::run(&oxp, &host) {
         Ok(_) => panic!("Let into an object slot must fail"),
@@ -2944,7 +2944,7 @@ fn is_operator_variant_scalar_operands_raise_object_required() {
         ),
     ] {
         let program = bind_program(&manifest(src), &NullTypeLibs).expect("bind_program");
-        let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+        let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
         let host = NullHostServices::new(HostPolicy::default());
         let err = match calcvba_vm3::Vm3::run(&oxp, &host) {
             Ok(_) => panic!("{label} must fail"),
@@ -3080,7 +3080,7 @@ fn callbyname_unknown_member_errors() {
     let main = "Sub Main()\n    Dim r\n    Dim o As Calc\n    Set o = New Calc\n    r = CallByName(o, \"Nope\", vbMethod)\nEnd Sub\n";
     let calc = "Public Function Add(a As Long, b As Long) As Long\n    Add = a + b\nEnd Function\n";
     let program = bind_program(&class_manifest(main, "Calc", calc), &NullTypeLibs).expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     assert!(calcvba_vm3::Vm3::run(&oxp, &host).is_err());
 }
@@ -3365,7 +3365,7 @@ fn implements_set_type_mismatch_errors() {
         &NullTypeLibs,
     )
     .expect("bind");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     match calcvba_vm3::Vm3::run(&oxp, &host) {
         Ok(_) => panic!("Set of a non-implementing class into an interface var must fail"),
@@ -3576,7 +3576,7 @@ fn multi_manifest(modules: &[(&str, ModuleKind, &str)]) -> SymbolProjectManifest
 
 fn run_multi_main_local0(modules: &[(&str, ModuleKind, &str)]) -> Option<f64> {
     let program = bind_program(&multi_manifest(modules), &NullTypeLibs).expect("bind_program");
-    let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
+    let oxp = calcvba_ir::elaborate::elaborate(&program).expect("elaborate");
     let host = NullHostServices::new(HostPolicy::default());
     let vm = calcvba_vm3::Vm3::run(&oxp, &host).expect("run");
     let value = vm.slot(oxp.globals.len())?;

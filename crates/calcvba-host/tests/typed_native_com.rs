@@ -768,12 +768,12 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
         let module = Provider::with_host(host.clone()).compile(&project).unwrap();
         let parameter_iid = |procedure: &str| {
             let procedure = module.procedures().find(|p| p.name == procedure).unwrap();
-            let calcvba_oxir::CalcTy::Object(calcvba_oxir::ObjClass::ComIface(id)) =
+            let calcvba_ir::CalcTy::Object(calcvba_ir::ObjClass::ComIface(id)) =
                 procedure.parameters[0].ty
             else {
                 panic!("nominal parameter expected")
             };
-            let calcvba_oxir::ComInterface::Com(meta) = &module.com_interfaces()[id.0] else {
+            let calcvba_ir::ComInterface::Com(meta) = &module.com_interfaces()[id.0] else {
                 panic!("native interface expected")
             };
             meta.iid.unwrap()
@@ -784,7 +784,7 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
             .com_interfaces()
             .iter()
             .filter_map(|i| match i {
-                calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                 _ => None,
             })
             .collect();
@@ -1478,7 +1478,7 @@ End Function
                 .com_interfaces()
                 .iter()
                 .filter_map(|i| match i {
-                    calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                    calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                     _ => None,
                 })
                 .collect();
@@ -2166,7 +2166,7 @@ End Function
                 .com_interfaces()
                 .iter()
                 .filter_map(|i| match i {
-                    calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                    calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                     _ => None,
                 })
                 .collect();
@@ -2695,7 +2695,7 @@ End Function
                     .com_interfaces()
                     .iter()
                     .filter_map(|i| match i {
-                        calcvba_oxir::ComInterface::Com(m) => Some(m.clone()),
+                        calcvba_ir::ComInterface::Com(m) => Some(m.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>();

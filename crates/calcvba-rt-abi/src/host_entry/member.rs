@@ -8,7 +8,7 @@ use calcvba_host_api::{
     TypedContext, Value,
     object::planned_slots::{CallerSyncPhase, MemberArguments, invoke_planned_member},
 };
-use calcvba_oxir::{CalcCallArg, CalcInst};
+use calcvba_ir::{CalcCallArg, CalcInst};
 use calcvba_runtime::ObjectRefExt;
 
 /// Document source instances retain the native host identity in a reserved
@@ -100,11 +100,7 @@ pub(super) unsafe fn invoke_dynamic(
                 target = Some(index);
                 // SAFETY: admitted lvalue and stable ancestor/global ownership.
                 unsafe {
-                    super::value::operand_value(
-                        raw,
-                        layout,
-                        &calcvba_oxir::CalcOperand::Use(*place),
-                    )
+                    super::value::operand_value(raw, layout, &calcvba_ir::CalcOperand::Use(*place))
                 }?
             }
             CalcCallArg::Omitted => calcvba_runtime::Variant::from_error_code(0x80020004u32 as i32),
@@ -278,7 +274,7 @@ pub(super) unsafe fn invoke(
                         super::value::operand_value(
                             raw,
                             layout,
-                            &calcvba_oxir::CalcOperand::Use(*place),
+                            &calcvba_ir::CalcOperand::Use(*place),
                         )
                     }?
                 }

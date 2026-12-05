@@ -1,4 +1,4 @@
-//! The Core IR → OxIR elaboration: structured tree to typed basic-block CFG.
+//! The Core IR → CalcVBA IR elaboration: structured tree to typed basic-block CFG.
 //!
 //! This is the spine of the pass. It builds the CFG (mirroring the proven `linearize`
 //! lowering, but emitting blocks + terminators instead of flat labelled ops), recovers
@@ -74,7 +74,7 @@ use crate::value::{
     CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, LogicalOp,
 };
 
-/// A failure to elaborate Core IR into OxIR.
+/// A failure to elaborate Core IR into CalcVBA IR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElaborateError {
     /// A Core IR construct the elaboration spine does not yet handle. Honest and
@@ -343,7 +343,7 @@ fn proc_return_ty(
     })
 }
 
-/// Lower a Core IR project class to its OxIR form (the index is its [`ClassId`]; the
+/// Lower a Core IR project class to its CalcVBA IR form (the index is its [`ClassId`]; the
 /// lifecycle hooks and late-bound member table map across 1:1).
 fn lower_class(
     c: &CoreClass,
@@ -1049,7 +1049,7 @@ impl<'a> Lowerer<'a> {
         CalcTy::Variant
     }
 
-    /// The OxIR element type of an array built from `element`, as the runtime builds it: object
+    /// The CalcVBA IR element type of an array built from `element`, as the runtime builds it: object
     /// elements are Variant arrays (dc-yqq0.6), UDT elements their interned record layout.
     fn ox_ty_for_array_element(&self, element: &ArrayElementType) -> CalcTy {
         match element {
@@ -1372,7 +1372,7 @@ impl<'a> Lowerer<'a> {
                 }
                 // An explicit `Let` into an Object target never completes: the check above always
                 // raises 91 (Variant/Object source) or 424, so no store is emitted. This keeps
-                // verified OxIR free of Integer/String-into-Object copies that no backend runs.
+                // verified CalcVBA IR free of Integer/String-into-Object copies that no backend runs.
                 if !(*intent == AssignmentIntent::Let
                     && *target_kind == AssignmentTargetKind::Object)
                 {
@@ -2978,7 +2978,7 @@ impl<'a> Lowerer<'a> {
                 CalcCoerceTarget::FixedStr(*len as u32),
                 CalcTy::FixedStr(*len as u32),
             ),
-            // An implicit Variant widening keeps the value; OxIR models it as the
+            // An implicit Variant widening keeps the value; CalcVBA IR models it as the
             // identity-typed ImplicitVariant coercion.
             coreir::CoerceTarget::ImplicitVariant(_) => {
                 (CalcCoerceTarget::ImplicitVariant, CalcTy::Variant)

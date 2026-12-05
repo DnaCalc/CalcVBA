@@ -2,7 +2,7 @@
 //! This is a bounded entry family, not an alternative semantic IR. Backends
 //! consume the original OxFunc and the same checked admission facts.
 use calcvba_bundle::{NumericCoerceTarget as N, NumericMode};
-use calcvba_oxir::{
+use calcvba_ir::{
     ArithOp, CalcCoerceTarget, CalcConst, CalcFunc, CalcInst, CalcOperand, CalcPlace,
     CalcTerminator, CalcTy,
 };
@@ -42,10 +42,10 @@ pub fn index_member_call(inst: &CalcInst) -> Option<CalcInst> {
     let mut args: Vec<_> = indices
         .iter()
         .cloned()
-        .map(calcvba_oxir::CalcCallArg::Operand)
+        .map(calcvba_ir::CalcCallArg::Operand)
         .collect();
     if let Some(value) = value {
-        args.push(calcvba_oxir::CalcCallArg::Operand(value.clone()));
+        args.push(calcvba_ir::CalcCallArg::Operand(value.clone()));
     }
     Some(CalcInst::ComCallLate {
         dst,
@@ -368,7 +368,7 @@ pub unsafe extern "C" fn typed_context_finish(
 /// instruction, including unreachable blocks. Unsupported bodies are refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScalarLayout {
-    pub library_news: std::collections::HashSet<calcvba_oxir::ImportId>,
+    pub library_news: std::collections::HashSet<calcvba_ir::ImportId>,
     pub slots: Vec<ScalarType>,
     pub local_count: usize,
     pub parameters: Vec<ScalarType>,
@@ -378,8 +378,8 @@ pub struct ScalarLayout {
     pub slot_iids: std::collections::HashMap<usize, [u8; 16]>,
     pub parameter_classes: Vec<Option<String>>,
     pub assignment_classes: std::collections::HashMap<String, String>,
-    pub class_calls: Vec<(CalcInst, calcvba_oxir::FuncId, calcvba_oxir::ClassId)>,
-    pub class_news: std::collections::HashMap<calcvba_oxir::ClassId, Option<calcvba_oxir::FuncId>>,
+    pub class_calls: Vec<(CalcInst, calcvba_ir::FuncId, calcvba_ir::ClassId)>,
+    pub class_news: std::collections::HashMap<calcvba_ir::ClassId, Option<calcvba_ir::FuncId>>,
     pub by_ref_parameters: Vec<bool>,
     pub optional_parameters: Vec<bool>,
     pub param_array: Option<usize>,
@@ -387,7 +387,7 @@ pub struct ScalarLayout {
     pub array_record_slots: std::collections::HashMap<
         usize,
         (
-            calcvba_oxir::RecordLayoutId,
+            calcvba_ir::RecordLayoutId,
             std::sync::Arc<calcvba_runtime::vba_record::VbaRecordLayout>,
         ),
     >,
@@ -396,13 +396,13 @@ pub struct ScalarLayout {
         std::sync::Arc<calcvba_runtime::vba_record::VbaRecordLayout>,
     >,
     pub has_result: bool,
-    pub calls: std::collections::HashMap<calcvba_oxir::FuncId, CallSignature>,
-    pub extern_calls: std::collections::HashMap<calcvba_oxir::ImportId, LinkedCall>,
+    pub calls: std::collections::HashMap<calcvba_ir::FuncId, CallSignature>,
+    pub extern_calls: std::collections::HashMap<calcvba_ir::ImportId, LinkedCall>,
     pub result: ScalarType,
     pub return_slot: usize,
     pub specialized_variant_temps: Vec<usize>,
     literal_integer_temps: std::collections::HashSet<usize>,
-    pub host_calls: std::collections::HashMap<calcvba_oxir::ComMethodRef, HostCallPlan>,
+    pub host_calls: std::collections::HashMap<calcvba_ir::ComMethodRef, HostCallPlan>,
     /// Runtime value coercion selects only compiler-retained default getters.
     pub default_calls: std::collections::HashMap<[u8; 16], HostCallPlan>,
     pub default_faults: std::collections::HashMap<[u8; 16], i32>,
@@ -429,7 +429,7 @@ pub struct LinkedCall {
 pub enum LinkedTarget {
     Procedure {
         program: usize,
-        procedure: calcvba_oxir::FuncId,
+        procedure: calcvba_ir::FuncId,
     },
     Builtin(calcvba_bundle::NativeImplId),
 }
@@ -449,7 +449,7 @@ impl ScalarLayout {
     }
     pub fn with_interfaces(
         func: &CalcFunc,
-        interfaces: &[calcvba_oxir::ComInterface],
+        interfaces: &[calcvba_ir::ComInterface],
     ) -> Result<Self, String> {
         Self::with_storage(
             func,
@@ -462,14 +462,14 @@ impl ScalarLayout {
     }
     pub fn with_program(
         func: &CalcFunc,
-        program: &calcvba_oxir::CalcProgram,
+        program: &calcvba_ir::CalcProgram,
     ) -> Result<Self, String> {
         Self::with_programs(func, program, &[program])
     }
     pub fn with_programs(
         func: &CalcFunc,
-        program: &calcvba_oxir::CalcProgram,
-        programs: &[&calcvba_oxir::CalcProgram],
+        program: &calcvba_ir::CalcProgram,
+        programs: &[&calcvba_ir::CalcProgram],
     ) -> Result<Self, String> {
         let mut external = std::collections::HashMap::new();
         for inst in func.blocks.iter().flat_map(|b| &b.instrs) {
@@ -545,7 +545,7 @@ impl ScalarLayout {
                     LinkedCall {
                         target: LinkedTarget::Procedure {
                             program: unit,
-                            procedure: calcvba_oxir::FuncId(id),
+                            procedure: calcvba_ir::FuncId(id),
                         },
                         signature: call_signature(callee)?,
                     },
@@ -565,7 +565,7 @@ impl ScalarLayout {
     /// fixed four-slot Arguments carrier. Source-project calls remain local.
     pub fn with_native_program(
         func: &CalcFunc,
-        program: &calcvba_oxir::CalcProgram,
+        program: &calcvba_ir::CalcProgram,
     ) -> Result<Self, String> {
         use calcvba_bundle::NativeImplId;
         let numeric_operand = |operand: &CalcOperand| {
@@ -618,7 +618,7 @@ impl ScalarLayout {
                 };
                 let math = matches!(native, NativeImplId::Abs | NativeImplId::Sqr)
                     && matches!(result, None | Some(ScalarType::Double))
-                    && matches!(args.as_slice(), [calcvba_oxir::CalcArg::ByVal(operand)] if numeric_operand(operand));
+                    && matches!(args.as_slice(), [calcvba_ir::CalcArg::ByVal(operand)] if numeric_operand(operand));
                 let mut linked = LinkedCall {
                     target: LinkedTarget::Builtin(native),
                     signature: CallSignature {
@@ -673,10 +673,10 @@ impl ScalarLayout {
     }
     fn with_storage(
         func: &CalcFunc,
-        interfaces: &[calcvba_oxir::ComInterface],
-        program: Option<&calcvba_oxir::CalcProgram>,
+        interfaces: &[calcvba_ir::ComInterface],
+        program: Option<&calcvba_ir::CalcProgram>,
         owning: bool,
-        extern_calls: std::collections::HashMap<calcvba_oxir::ImportId, LinkedCall>,
+        extern_calls: std::collections::HashMap<calcvba_ir::ImportId, LinkedCall>,
         limits: LayoutLimits,
     ) -> Result<Self, String> {
         let LayoutLimits {
@@ -718,7 +718,7 @@ impl ScalarLayout {
                     || descriptor.source_typekind.is_some();
                 let has_named = args
                     .iter()
-                    .any(|arg| matches!(arg, calcvba_oxir::CalcCallArg::Named { .. }));
+                    .any(|arg| matches!(arg, calcvba_ir::CalcCallArg::Named { .. }));
                 let native_signature = if native {
                     if !owning {
                         return Err("native typed COM requires an owning activation".into());
@@ -820,7 +820,7 @@ impl ScalarLayout {
                         Some(
                             matched
                                 .and_then(|i| match i {
-                                    calcvba_oxir::ComInterface::Com(meta) => meta.iid,
+                                    calcvba_ir::ComInterface::Com(meta) => meta.iid,
                                     _ => None,
                                 })
                                 .map(iid_bytes)
@@ -1095,11 +1095,11 @@ impl ScalarLayout {
                         continue;
                     }
                     let declared = match ty {
-                        Some(CalcTy::Object(calcvba_oxir::ObjClass::Class(id))) => Some(*id),
+                        Some(CalcTy::Object(calcvba_ir::ObjClass::Class(id))) => Some(*id),
                         _ => None,
                     };
                     let interface_name = match ty {
-                        Some(CalcTy::Object(calcvba_oxir::ObjClass::Iface(id))) => {
+                        Some(CalcTy::Object(calcvba_ir::ObjClass::Iface(id))) => {
                             interfaces.get(id.0).map(|interface| interface.name())
                         }
                         _ => declared
@@ -1115,7 +1115,7 @@ impl ScalarLayout {
                             .map(|class| class.name.as_str()),
                     };
                     for (index, class) in classes.iter().enumerate() {
-                        let id = calcvba_oxir::ClassId(index);
+                        let id = calcvba_ir::ClassId(index);
                         if let Some(interface) = interface_name {
                             if !class.name.eq_ignore_ascii_case(interface)
                                 && !class
@@ -1217,9 +1217,9 @@ impl ScalarLayout {
                         if args.iter().any(|a| {
                             !matches!(
                                 a,
-                                calcvba_oxir::CalcCallArg::Operand(_)
-                                    | calcvba_oxir::CalcCallArg::ByRef(_)
-                                    | calcvba_oxir::CalcCallArg::Omitted
+                                calcvba_ir::CalcCallArg::Operand(_)
+                                    | calcvba_ir::CalcCallArg::ByRef(_)
+                                    | calcvba_ir::CalcCallArg::Omitted
                             )
                         }) {
                             return Err("named source class arguments remain open".into());
@@ -1277,7 +1277,7 @@ impl ScalarLayout {
             .iter()
             .map(|l| scalar(&l.ty).map(Some))
             .collect::<Result<Vec<_>, _>>()?;
-        let escapes = calcvba_oxir::escape_facts(func);
+        let escapes = calcvba_ir::escape_facts(func);
         let mut integer_writers = std::collections::HashMap::<usize, usize>::new();
         for inst in func.blocks.iter().flat_map(|block| &block.instrs) {
             if let Some(CalcPlace::Temp(id)) = instruction_destination(inst) {
@@ -1333,7 +1333,7 @@ impl ScalarLayout {
                 return Some(ScalarType::Long);
             }
             if native_numbers && matches!(ty, CalcTy::FixedStr(_)) {
-                let destination = CalcPlace::Temp(calcvba_oxir::TempId(index));
+                let destination = CalcPlace::Temp(calcvba_ir::TempId(index));
                 let writers: Vec<_> = func
                     .blocks
                     .iter()
@@ -1346,7 +1346,7 @@ impl ScalarLayout {
                             i,
                             CalcInst::RecordGet { .. }
                                 | CalcInst::Coerce {
-                                    target: calcvba_oxir::CalcCoerceTarget::FixedStr(_),
+                                    target: calcvba_ir::CalcCoerceTarget::FixedStr(_),
                                     ..
                                 }
                         )
@@ -1400,7 +1400,7 @@ impl ScalarLayout {
                         CalcInst::CallNative {
                             dst: Some(CalcPlace::Temp(id)),
                             callee:
-                                calcvba_oxir::CalcNativeCallee::Builtin(
+                                calcvba_ir::CalcNativeCallee::Builtin(
                                     calcvba_bundle::NativeImplId::CreateObject
                                     | calcvba_bundle::NativeImplId::AppObject,
                                 ),
@@ -1598,11 +1598,11 @@ impl ScalarLayout {
             .chain(globals.iter().map(|g| &g.ty))
             .enumerate()
             .filter_map(|(index, ty)| {
-                let CalcTy::Object(calcvba_oxir::ObjClass::ComIface(id)) = ty else {
+                let CalcTy::Object(calcvba_ir::ObjClass::ComIface(id)) = ty else {
                     return None;
                 };
                 Some((|| {
-                    let Some(calcvba_oxir::ComInterface::Com(meta)) = interfaces.get(id.0) else {
+                    let Some(calcvba_ir::ComInterface::Com(meta)) = interfaces.get(id.0) else {
                         return Err("typed object slot has no interface descriptor");
                     };
                     Ok((
@@ -1616,8 +1616,8 @@ impl ScalarLayout {
             })
             .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
         if func.locals[..func.param_count].iter().any(|local| {
-            matches!(local.ty, CalcTy::Object(calcvba_oxir::ObjClass::Iface(_)))
-                || (!owning && matches!(local.ty, CalcTy::Object(calcvba_oxir::ObjClass::Class(_))))
+            matches!(local.ty, CalcTy::Object(calcvba_ir::ObjClass::Iface(_)))
+                || (!owning && matches!(local.ty, CalcTy::Object(calcvba_ir::ObjClass::Class(_))))
         }) {
             return Err("typed project-object parameter ABI remains open".into());
         }
@@ -1708,7 +1708,7 @@ impl ScalarLayout {
                                 }
                             })
                             .filter_map(|i| match i {
-                                calcvba_oxir::ComInterface::Com(meta) => meta.iid,
+                                calcvba_ir::ComInterface::Com(meta) => meta.iid,
                                 _ => None,
                             })
                             .collect();
@@ -1734,12 +1734,12 @@ impl ScalarLayout {
                 let library = calcvba_bundle::vba_library_bundle();
                 (import.unit.eq_ignore_ascii_case("VBA") && library.exports.iter().any(|export| export.token.matches(&import.token)
                     && matches!(export.target, calcvba_bundle::ExportTarget::Class(id) if library.classes.get(id).is_some_and(|c| c.name.eq_ignore_ascii_case("Collection")))))
-                    .then_some(calcvba_oxir::ImportId(i))
+                    .then_some(calcvba_ir::ImportId(i))
             }).collect()).unwrap_or_default(),
             parameter_classes: func.locals[..func.param_count]
                 .iter()
                 .map(|l| {
-                    if let CalcTy::Object(calcvba_oxir::ObjClass::Class(id)) = l.ty {
+                    if let CalcTy::Object(calcvba_ir::ObjClass::Class(id)) = l.ty {
                         classes.get(id.0).map(|c| c.name.clone())
                     } else {
                         None
@@ -1811,7 +1811,7 @@ impl ScalarLayout {
         }
         for block in &func.blocks {
             if block.fault_target.is_some_and(|id| !ids.contains(&id))
-                || calcvba_oxir::terminator_successors(&block.terminator)
+                || calcvba_ir::terminator_successors(&block.terminator)
                     .iter()
                     .any(|id| !ids.contains(id))
             {
@@ -2018,11 +2018,11 @@ impl ScalarLayout {
                     }
                     for argument in args {
                         match argument {
-                            calcvba_oxir::CalcCallArg::Operand(operand)
-                            | calcvba_oxir::CalcCallArg::Named { value: operand, .. } => {
+                            calcvba_ir::CalcCallArg::Operand(operand)
+                            | calcvba_ir::CalcCallArg::Named { value: operand, .. } => {
                                 self.operand_type(operand)?;
                             }
-                            calcvba_oxir::CalcCallArg::ByRef(place) => {
+                            calcvba_ir::CalcCallArg::ByRef(place) => {
                                 self.slot(*place)?;
                             }
                             _ => {}
@@ -2092,7 +2092,7 @@ impl ScalarLayout {
                 }
                 CalcInst::CallNative {
                     dst,
-                    callee: calcvba_oxir::CalcNativeCallee::Builtin(_),
+                    callee: calcvba_ir::CalcNativeCallee::Builtin(_),
                     args,
                 } => {
                     if let Some(dst) = dst {
@@ -2100,14 +2100,14 @@ impl ScalarLayout {
                     }
                     for argument in args {
                         match argument {
-                            calcvba_oxir::CalcCallArg::Operand(operand) => {
+                            calcvba_ir::CalcCallArg::Operand(operand) => {
                                 self.operand_type(operand)?;
                             }
-                            calcvba_oxir::CalcCallArg::ByRef(place) => {
+                            calcvba_ir::CalcCallArg::ByRef(place) => {
                                 self.slot(*place)?;
                             }
-                            calcvba_oxir::CalcCallArg::Const(_)
-                            | calcvba_oxir::CalcCallArg::Omitted => {}
+                            calcvba_ir::CalcCallArg::Const(_)
+                            | calcvba_ir::CalcCallArg::Omitted => {}
                             _ => return Err("native library named argument is not admitted".into()),
                         }
                     }
@@ -2148,7 +2148,7 @@ impl ScalarLayout {
                 inst,
                 CalcInst::AddrOf { .. }
                     | CalcInst::CallNative {
-                        callee: calcvba_oxir::CalcNativeCallee::Declare { .. },
+                        callee: calcvba_ir::CalcNativeCallee::Declare { .. },
                         ..
                     }
             )
@@ -2245,7 +2245,7 @@ impl ScalarLayout {
             }
             CalcInst::CallNative {
                 dst,
-                callee: calcvba_oxir::CalcNativeCallee::Builtin(id),
+                callee: calcvba_ir::CalcNativeCallee::Builtin(id),
                 args,
             } if self.owning && owning_builtin(*id) => {
                 if let Some(dst) = dst {
@@ -2253,14 +2253,13 @@ impl ScalarLayout {
                 }
                 for arg in args {
                     match arg {
-                        calcvba_oxir::CalcCallArg::Operand(op) => {
+                        calcvba_ir::CalcCallArg::Operand(op) => {
                             self.operand_type(op)?;
                         }
-                        calcvba_oxir::CalcCallArg::ByRef(p) => {
+                        calcvba_ir::CalcCallArg::ByRef(p) => {
                             self.slot(*p)?;
                         }
-                        calcvba_oxir::CalcCallArg::Omitted
-                        | calcvba_oxir::CalcCallArg::Const(_) => {}
+                        calcvba_ir::CalcCallArg::Omitted | calcvba_ir::CalcCallArg::Const(_) => {}
                         _ => return Err("named native library arguments remain open".into()),
                     }
                 }
@@ -2328,16 +2327,15 @@ impl ScalarLayout {
                 }
                 for arg in args {
                     match arg {
-                        calcvba_oxir::CalcCallArg::Operand(op)
-                        | calcvba_oxir::CalcCallArg::ByValOverride(op)
-                        | calcvba_oxir::CalcCallArg::Named { value: op, .. } => {
+                        calcvba_ir::CalcCallArg::Operand(op)
+                        | calcvba_ir::CalcCallArg::ByValOverride(op)
+                        | calcvba_ir::CalcCallArg::Named { value: op, .. } => {
                             self.operand_type(op)?;
                         }
-                        calcvba_oxir::CalcCallArg::ByRef(place) => {
+                        calcvba_ir::CalcCallArg::ByRef(place) => {
                             self.slot(*place)?;
                         }
-                        calcvba_oxir::CalcCallArg::Omitted
-                        | calcvba_oxir::CalcCallArg::Const(_) => {}
+                        calcvba_ir::CalcCallArg::Omitted | calcvba_ir::CalcCallArg::Const(_) => {}
                     }
                 }
                 Ok(())
@@ -2382,15 +2380,15 @@ impl ScalarLayout {
                     .zip(&call.by_ref)
                     .enumerate()
                 {
-                    if matches!(arg, calcvba_oxir::CalcArg::Omitted)
+                    if matches!(arg, calcvba_ir::CalcArg::Omitted)
                         && call.optional[i]
                         && *ty == ScalarType::Variant
                     {
                         continue;
                     }
                     let (from, alias) = match arg {
-                        calcvba_oxir::CalcArg::ByVal(op) => (self.operand_type(op)?, false),
-                        calcvba_oxir::CalcArg::ByRef(p) => (self.slots[self.slot(*p)?], true),
+                        calcvba_ir::CalcArg::ByVal(op) => (self.operand_type(op)?, false),
+                        calcvba_ir::CalcArg::ByRef(p) => (self.slots[self.slot(*p)?], true),
                         _ => return Err("omitted typed arguments remain open".into()),
                     };
                     let private_variant =
@@ -2427,7 +2425,7 @@ impl ScalarLayout {
             CalcInst::CallNative {
                 dst: Some(dst),
                 callee:
-                    calcvba_oxir::CalcNativeCallee::Builtin(
+                    calcvba_ir::CalcNativeCallee::Builtin(
                         native @ (calcvba_bundle::NativeImplId::IsMissing
                         | calcvba_bundle::NativeImplId::IsArray),
                     ),
@@ -2442,13 +2440,13 @@ impl ScalarLayout {
                     return Err("invalid typed IsMissing signature".into());
                 }
                 match &args[0] {
-                    calcvba_oxir::CalcCallArg::Operand(op)
+                    calcvba_ir::CalcCallArg::Operand(op)
                         if *native == calcvba_bundle::NativeImplId::IsArray
                             || self.operand_type(op)? == ScalarType::Variant =>
                     {
                         Ok(())
                     }
-                    calcvba_oxir::CalcCallArg::ByRef(p)
+                    calcvba_ir::CalcCallArg::ByRef(p)
                         if *native == calcvba_bundle::NativeImplId::IsArray
                             || self.slots[self.slot(*p)?] == ScalarType::Variant =>
                     {
@@ -2468,9 +2466,9 @@ impl ScalarLayout {
             CalcInst::ErrFieldGet {
                 dst,
                 field:
-                    calcvba_oxir::ErrField::Number
-                    | calcvba_oxir::ErrField::HelpContext
-                    | calcvba_oxir::ErrField::LastDllError,
+                    calcvba_ir::ErrField::Number
+                    | calcvba_ir::ErrField::HelpContext
+                    | calcvba_ir::ErrField::LastDllError,
             }
             | CalcInst::ErlGet { dst }
                 if self.owning && self.slots[self.slot(*dst)?] == ScalarType::Long =>
@@ -2480,9 +2478,9 @@ impl ScalarLayout {
             CalcInst::ErrFieldGet {
                 dst,
                 field:
-                    calcvba_oxir::ErrField::Description
-                    | calcvba_oxir::ErrField::Source
-                    | calcvba_oxir::ErrField::HelpFile,
+                    calcvba_ir::ErrField::Description
+                    | calcvba_ir::ErrField::Source
+                    | calcvba_ir::ErrField::HelpFile,
             } if self.owning && self.slots[self.slot(*dst)?] == ScalarType::String => Ok(()),
             CalcInst::ComCallEarly {
                 dst,
@@ -2494,7 +2492,7 @@ impl ScalarLayout {
                 let plan = self.host_calls.get(method).ok_or("unplanned host slot")?;
                 let has_named = args
                     .iter()
-                    .any(|arg| matches!(arg, calcvba_oxir::CalcCallArg::Named { .. }));
+                    .any(|arg| matches!(arg, calcvba_ir::CalcCallArg::Named { .. }));
                 let native_params = if let Some(native) = &plan.native {
                     (!has_named)
                         .then(|| {
@@ -2539,7 +2537,7 @@ impl ScalarLayout {
                 });
                 for (index, (arg, positional_ty)) in args.iter().zip(expected_params).enumerate() {
                     let ty = match (arg, &plan.native) {
-                        (calcvba_oxir::CalcCallArg::Named { name, .. }, Some(member)) => {
+                        (calcvba_ir::CalcCallArg::Named { name, .. }, Some(member)) => {
                             let indices = calcvba_com::typed_slots::plan::visible_indices(member);
                             let native_idx = indices
                                 .iter()
@@ -2559,10 +2557,10 @@ impl ScalarLayout {
                         _ => *positional_ty,
                     };
                     let from = match arg {
-                        calcvba_oxir::CalcCallArg::Operand(op)
-                        | calcvba_oxir::CalcCallArg::ByValOverride(op) => self.operand_type(op)?,
-                        calcvba_oxir::CalcCallArg::ByRef(p) => self.slots[self.slot(*p)?],
-                        calcvba_oxir::CalcCallArg::Named { value, by_ref, .. }
+                        calcvba_ir::CalcCallArg::Operand(op)
+                        | calcvba_ir::CalcCallArg::ByValOverride(op) => self.operand_type(op)?,
+                        calcvba_ir::CalcCallArg::ByRef(p) => self.slots[self.slot(*p)?],
+                        calcvba_ir::CalcCallArg::Named { value, by_ref, .. }
                             if plan.native.is_some() =>
                         {
                             if let Some(p) = by_ref {
@@ -2571,8 +2569,8 @@ impl ScalarLayout {
                                 self.operand_type(value)?
                             }
                         }
-                        calcvba_oxir::CalcCallArg::Const(_) => ScalarType::Long,
-                        calcvba_oxir::CalcCallArg::Omitted
+                        calcvba_ir::CalcCallArg::Const(_) => ScalarType::Long,
+                        calcvba_ir::CalcCallArg::Omitted
                             if plan.native.as_ref().is_some_and(|member| {
                                 mapped_indices
                                     .as_ref()
@@ -2602,9 +2600,9 @@ impl ScalarLayout {
                         && ty.carrier() == ScalarType::Variant
                         && matches!(
                             arg,
-                            calcvba_oxir::CalcCallArg::Operand(_)
-                                | calcvba_oxir::CalcCallArg::ByRef(_)
-                                | calcvba_oxir::CalcCallArg::Named { .. }
+                            calcvba_ir::CalcCallArg::Operand(_)
+                                | calcvba_ir::CalcCallArg::ByRef(_)
+                                | calcvba_ir::CalcCallArg::Named { .. }
                         );
                     if from != ty.carrier() && !boxed_native_input {
                         return Err("typed host argument carrier mismatch".into());
@@ -2996,11 +2994,11 @@ mod tests {
     #[test]
     fn owning_object_roots_keep_object_temporaries_and_declared_variant_locals() {
         use calcvba_bundle::NativeImplId::{AppObject, CreateObject};
-        use calcvba_oxir::{BlockId, CalcBlock, CalcLocal, CalcProgram, LocalId, TempId};
+        use calcvba_ir::{BlockId, CalcBlock, CalcLocal, CalcProgram, LocalId, TempId};
         let call = |dst, callee| CalcInst::CallNative {
             dst: Some(dst),
-            callee: calcvba_oxir::CalcNativeCallee::Builtin(callee),
-            args: vec![calcvba_oxir::CalcCallArg::Operand(CalcOperand::Const(
+            callee: calcvba_ir::CalcNativeCallee::Builtin(callee),
+            args: vec![calcvba_ir::CalcCallArg::Operand(CalcOperand::Const(
                 CalcConst::Str("Host.Widget".into()),
             ))],
         };
@@ -3080,7 +3078,7 @@ mod tests {
 
     #[test]
     fn malformed_scalar_places_and_blocks_are_refused_before_codegen() {
-        use calcvba_oxir::{BlockId, CalcBlock, CalcLocal, LocalId, TempId};
+        use calcvba_ir::{BlockId, CalcBlock, CalcLocal, LocalId, TempId};
         let mut func = CalcFunc {
             name: "Malformed".into(),
             kind: calcvba_bundle::ProcedureKind::Function,
@@ -3143,7 +3141,7 @@ mod tests {
         // never integer truth/comparison of the physical object pointer.
         func.locals.push(CalcLocal {
             name: "ObjectValue".into(),
-            ty: CalcTy::Object(calcvba_oxir::ObjClass::Untyped),
+            ty: CalcTy::Object(calcvba_ir::ObjClass::Untyped),
             array_element: None,
             param: None,
             escaped: false,
@@ -3158,7 +3156,7 @@ mod tests {
         func.blocks[0].instrs = vec![CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
             dst: CalcPlace::Temp(TempId(0)),
-            op: calcvba_oxir::CmpOp::Eq,
+            op: calcvba_ir::CmpOp::Eq,
             lhs: object.clone(),
             rhs: object,
             mode: calcvba_bundle::StringCompareMode::Binary,

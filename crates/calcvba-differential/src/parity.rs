@@ -18,7 +18,7 @@ use calcvba_hal::{
     Capability, CapabilitySet, HostOutputChannel, HostPolicy, HostServices, PolicyHost, PolicyMode,
     adapters::builder::HostBuilder, callbacks::HostCallbacks, install_thread_output_tap,
 };
-use calcvba_oxir::CalcProgram;
+use calcvba_ir::CalcProgram;
 use calcvba_runtime::{Variant, variant::VarType};
 
 use crate::{Canon, Executor, RunOutcome, canon, run_ox_programs_on_host, vm3_oracle_engine};

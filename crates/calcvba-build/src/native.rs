@@ -108,7 +108,7 @@ struct NativeBodyImports {
 
 fn native_body_imports(
     module: &mut calcvba_aot::PeModule,
-    program: &calcvba_oxir::CalcProgram,
+    program: &calcvba_ir::CalcProgram,
 ) -> Result<NativeBodyImports, BuildError> {
     let ptr = module.target_config().pointer_type();
     let mut math_signature = module.make_signature();
@@ -171,8 +171,8 @@ fn native_body_imports(
             for (index, instruction) in block.instrs.iter().enumerate() {
                 if !matches!(
                     instruction,
-                    calcvba_oxir::CalcInst::CallNative {
-                        callee: calcvba_oxir::CalcNativeCallee::Declare { .. },
+                    calcvba_ir::CalcInst::CallNative {
+                        callee: calcvba_ir::CalcNativeCallee::Declare { .. },
                         ..
                     }
                 ) {
@@ -200,8 +200,8 @@ fn native_body_imports(
 /// Compile procedure bodies without publishing a DLL. The conformance census
 /// uses exactly the same compiler and runtime imports as NativeLibrary builds.
 pub fn check_native_program(
-    program: &calcvba_oxir::CalcProgram,
-    roots: &[calcvba_oxir::FuncId],
+    program: &calcvba_ir::CalcProgram,
+    roots: &[calcvba_ir::FuncId],
 ) -> Result<(), BuildError> {
     let mut module = native_module()?;
     let imports = native_body_imports(&mut module, program)?;
@@ -225,9 +225,9 @@ pub fn check_native_program(
 
 /// As [`check_native_program`] for a project closure: links the programs the way
 /// the native build does, then checks every function of the linked program.
-pub fn check_native_image(programs: &[calcvba_oxir::CalcProgram]) -> Result<(), BuildError> {
+pub fn check_native_image(programs: &[calcvba_ir::CalcProgram]) -> Result<(), BuildError> {
     let linked = crate::native_link::link(programs).map_err(native_error)?;
-    let roots: Vec<_> = (0..linked.funcs.len()).map(calcvba_oxir::FuncId).collect();
+    let roots: Vec<_> = (0..linked.funcs.len()).map(calcvba_ir::FuncId).collect();
     check_native_program(&linked, &roots)
 }
 
@@ -301,7 +301,7 @@ fn build_native_artifact(
     let image = build_artifacts(
         &closure,
         calcvba_symbol::DictionarySource::platform_default(),
-        &calcvba_oxir::elaborate::ElaborateOptions {
+        &calcvba_ir::elaborate::ElaborateOptions {
             byref_references: false,
         },
     )?;
@@ -395,7 +395,7 @@ fn build_native_artifact(
                 .find(|e| e.token.matches(&token))
                 .and_then(|e| {
                     if let ExportTarget::Proc(id) = e.target {
-                        Some(calcvba_oxir::FuncId(id))
+                        Some(calcvba_ir::FuncId(id))
                     } else {
                         None
                     }

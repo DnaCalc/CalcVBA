@@ -279,7 +279,7 @@ impl<'p> Compiler<'p> {
             lower.return_if_not_ok(&mut builder, status);
             let mut args = vec![context_ptr];
             for (i, ty) in layout.parameters.iter().enumerate() {
-                let operand = CalcOperand::local(calcvba_oxir::LocalId(i));
+                let operand = CalcOperand::local(calcvba_ir::LocalId(i));
                 args.push(match ty {
                     ScalarType::Double => {
                         lower.lower_operand_f64(&mut builder, &mut *self.module, &operand)?
@@ -585,7 +585,7 @@ impl<'a> LowerFunc<'a> {
                 clear_temps_from, ..
             } => self.emit_stmt_boundary(builder, module, *clear_temps_from),
             CalcInst::ForEachEnd { iter } => {
-                let calcvba_oxir::CalcPlace::Temp(temp) = iter else {
+                let calcvba_ir::CalcPlace::Temp(temp) = iter else {
                     return Err(JitError::unsupported("ForEachEnd of a non-temporary"));
                 };
                 let temp = builder.ins().iconst(types::I32, temp.0 as i64);
@@ -596,7 +596,7 @@ impl<'a> LowerFunc<'a> {
                 Ok(())
             }
             CalcInst::ReleaseRef { src } => {
-                let calcvba_oxir::CalcPlace::Temp(temp) = src else {
+                let calcvba_ir::CalcPlace::Temp(temp) = src else {
                     return Err(JitError::unsupported("ReleaseRef of a non-temporary"));
                 };
                 let temp = builder.ins().iconst(types::I32, temp.0 as i64);
@@ -1896,11 +1896,11 @@ impl<'a> LowerFunc<'a> {
                 // image borrows the OxProgram for its entire lifetime); the object and the
                 // subscripts are evaluated here, in path order, as operand descriptors.
                 let mut operands = Vec::new();
-                if let calcvba_oxir::CalcAddrBase::ObjectField { object, .. } = base {
+                if let calcvba_ir::CalcAddrBase::ObjectField { object, .. } = base {
                     operands.push(self.lower_variant_operand(builder, object)?);
                 }
                 for step in path {
-                    if let calcvba_oxir::CalcAddrStep::Index(indices) = step {
+                    if let calcvba_ir::CalcAddrStep::Index(indices) = step {
                         for index in indices {
                             operands.push(self.lower_variant_operand(builder, index)?);
                         }
@@ -3045,7 +3045,7 @@ impl<'a> LowerFunc<'a> {
         // class-typed variable or a Variant it is False.
         let untyped = matches!(
             operand_static_ty(self.program, self.func, object)?,
-            CalcTy::Object(calcvba_oxir::ObjClass::Untyped)
+            CalcTy::Object(calcvba_ir::ObjClass::Untyped)
         );
         let nothing_raises = builder.ins().iconst(types::I32, i64::from(untyped));
         let callee = self.import(builder, module, self.imports.type_of_is_slot);
@@ -3348,7 +3348,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         dst: CalcPlace,
-        import: calcvba_oxir::ImportId,
+        import: calcvba_ir::ImportId,
     ) -> Result<(), JitError> {
         if self.is_vba_collection_import(import)? {
             self.ensure_variant_carrier_place(dst)?;
@@ -3412,7 +3412,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         dst: CalcPlace,
-        import: calcvba_oxir::ImportId,
+        import: calcvba_ir::ImportId,
     ) -> Result<(), JitError> {
         let (program_index, class_index) = self.resolve_cross_project_class(import)?;
         self.emit_project_class_to_slot(
@@ -3485,7 +3485,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        import: calcvba_oxir::ImportId,
+        import: calcvba_ir::ImportId,
         value: &CalcOperand,
     ) -> Result<(), JitError> {
         let (program_index, class_index) = self.resolve_cross_project_class(import)?;
@@ -3508,7 +3508,7 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn is_vba_collection_import(&self, import: calcvba_oxir::ImportId) -> Result<bool, JitError> {
+    fn is_vba_collection_import(&self, import: calcvba_ir::ImportId) -> Result<bool, JitError> {
         let imp = self.program.imports.get(import.0).ok_or_else(|| {
             JitError::Compile(format!("NewExtern import {} out of range", import.0))
         })?;
@@ -3534,7 +3534,7 @@ impl<'a> LowerFunc<'a> {
 
     fn resolve_cross_project_class(
         &self,
-        import: calcvba_oxir::ImportId,
+        import: calcvba_ir::ImportId,
     ) -> Result<(usize, usize), JitError> {
         let imp = self.program.imports.get(import.0).ok_or_else(|| {
             JitError::Compile(format!("NewExtern import {} out of range", import.0))
@@ -5570,7 +5570,7 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         dst: Option<CalcPlace>,
         target: &CalcOperand,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let CalcOperand::Use(target_place) = target else {
             return Err(JitError::unsupported(format!(
@@ -5781,7 +5781,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         if let Some(dst) = dst {
             let Some(ret) = callee.return_local else {
@@ -5852,7 +5852,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         dst.is_none() && args.is_empty() && callee.param_count == 0 && callee.return_local.is_none()
     }
@@ -5861,7 +5861,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: CalcPlace,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if !args.is_empty() || callee.param_count != 0 {
             return Ok(false);
@@ -5885,7 +5885,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_ignored_noarg_function_call(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         args.is_empty() && callee.param_count == 0 && callee.return_local.is_some()
     }
@@ -5894,7 +5894,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         if dst.is_some()
             || args.len() != 1
@@ -5921,7 +5921,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         dst.is_none()
             && callee.return_local.is_none()
@@ -5939,7 +5939,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_i32_byval_args(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         count: usize,
     ) -> bool {
         if args.len() != count || callee.param_count != count {
@@ -5965,7 +5965,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_one_i32_byref_arg(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         if args.len() != 1 || callee.param_count != 1 {
             return false;
@@ -5988,7 +5988,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> bool {
         dst.is_none()
             && callee.return_local.is_none()
@@ -5999,7 +5999,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: CalcPlace,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if args.len() != 1 || callee.param_count != 1 {
             return Ok(false);
@@ -6039,7 +6039,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: CalcPlace,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_one_i32_byref_arg(callee, args) {
             return Ok(false);
@@ -6064,7 +6064,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         callee: &CalcFunc,
         dst: CalcPlace,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_i32_byval_args(callee, args, 2) {
             return Ok(false);
@@ -6088,7 +6088,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_ignored_one_i32_function_call(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if args.len() != 1 || callee.param_count != 1 {
             return Ok(false);
@@ -6123,7 +6123,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_ignored_one_i32_byref_function_call(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_one_i32_byref_arg(callee, args) {
             return Ok(false);
@@ -6143,7 +6143,7 @@ impl<'a> LowerFunc<'a> {
     fn can_lower_direct_ignored_two_i32_function_call(
         &self,
         callee: &CalcFunc,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_i32_byval_args(callee, args, 2) {
             return Ok(false);
@@ -6198,7 +6198,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6238,7 +6238,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6281,7 +6281,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6322,7 +6322,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
@@ -6374,7 +6374,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
@@ -6433,7 +6433,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
@@ -6519,7 +6519,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6559,7 +6559,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6607,7 +6607,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6806,14 +6806,14 @@ impl<'a> LowerFunc<'a> {
         module: &mut impl Module,
         dst: Option<CalcPlace>,
         proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         self.ensure_object_places(
             builder,
             module,
             args.iter().filter_map(|arg| match arg {
-                calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(place))
-                | calcvba_oxir::CalcArg::ByRef(place) => Some(*place),
+                calcvba_ir::CalcArg::ByVal(CalcOperand::Use(place))
+                | calcvba_ir::CalcArg::ByRef(place) => Some(*place),
                 _ => None,
             }),
         )?;
@@ -6917,8 +6917,8 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         dst: Option<CalcPlace>,
-        import: calcvba_oxir::ImportId,
-        args: &[calcvba_oxir::CalcArg],
+        import: calcvba_ir::ImportId,
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         if let Some((target_program, target_proc)) =
             resolve_cross_project_proc_import(self.programs, self.program, import)?
@@ -7003,7 +7003,7 @@ impl<'a> LowerFunc<'a> {
         dst: Option<CalcPlace>,
         target_program: usize,
         target_proc: FuncId,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
     ) -> Result<(), JitError> {
         let callee = self
             .programs
@@ -7239,7 +7239,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_library_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
     ) -> Result<(), JitError> {
         use calcvba_bundle::native::LibraryModule as M;
@@ -7264,8 +7264,8 @@ impl<'a> LowerFunc<'a> {
                 // A record argument has no Variant form the native library ABI can carry (the
                 // typed checks name the record shapes they lower); keep their refusal.
                 let record_argument = args.iter().any(|arg| match arg {
-                    calcvba_oxir::CalcArg::ByRef(place)
-                    | calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(place)) => matches!(
+                    calcvba_ir::CalcArg::ByRef(place)
+                    | calcvba_ir::CalcArg::ByVal(CalcOperand::Use(place)) => matches!(
                         place_ty(self.program, self.func, *place),
                         Ok(CalcTy::Record(_))
                     ),
@@ -7283,7 +7283,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_library_shape_typed(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
     ) -> Result<(), JitError> {
         // File expressions and parser-bound file statements use the existing
@@ -7603,7 +7603,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_scalar_unary_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7630,7 +7630,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_scalar_double_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7659,7 +7659,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_scalar_optional_fixed_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7686,7 +7686,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_date_name_optional_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7725,7 +7725,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_date_part_optional_fixed_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7757,7 +7757,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_random_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7788,7 +7788,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_double_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7822,7 +7822,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_triple_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7851,7 +7851,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_quad_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         shape: &'static str,
     ) -> Result<(), JitError> {
         self.validate_call_extern_variant_destination(dst, shape)?;
@@ -7879,7 +7879,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_string_optional_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7978,7 +7978,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_fixed_double_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8015,7 +8015,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_variant_fixed_triple_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8054,7 +8054,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_date_interval_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8207,7 +8207,7 @@ impl<'a> LowerFunc<'a> {
     fn validate_call_extern_scalar_triple_shape(
         &self,
         dst: Option<CalcPlace>,
-        args: &[calcvba_oxir::CalcArg],
+        args: &[calcvba_ir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -9784,7 +9784,7 @@ pub(crate) fn proc_return_ty(func: &CalcFunc) -> Option<&CalcTy> {
 
 pub(crate) fn resolve_vba_library_import(
     program: &CalcProgram,
-    import: calcvba_oxir::ImportId,
+    import: calcvba_ir::ImportId,
 ) -> Result<(u32, NativeImplId, bool), JitError> {
     let resolved =
         calcvba_rt_abi::library::resolve_import(program, import).map_err(JitError::unsupported)?;
@@ -9798,7 +9798,7 @@ pub(crate) fn resolve_vba_library_import(
 pub(crate) fn resolve_cross_project_proc_import(
     programs: &[&CalcProgram],
     program: &CalcProgram,
-    import: calcvba_oxir::ImportId,
+    import: calcvba_ir::ImportId,
 ) -> Result<Option<(usize, FuncId)>, JitError> {
     let imp = program
         .imports

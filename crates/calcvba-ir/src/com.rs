@@ -7,7 +7,7 @@
 //! `QueryInterface` target, the x64 vtable slot (+ AV-safety bound), dual-vs-dispinterface
 //! kind, return type/wire, and optional/`[lcid]` synthesis rules;
 //! `calcvba_com::TypeLibInterfaceMetadata` groups those members under an interface name +
-//! IID. **OxIR reuses those types verbatim** (they carry `serde`, added on the canonical
+//! IID. **CalcVBA IR reuses those types verbatim** (they carry `serde`, added on the canonical
 //! definitions) — it does not mirror them. The legacy pipeline discarded ~95% of this,
 //! keeping only a `(dispid, name)` selector and re-resolving the live object at run
 //! time; the Core IR now carries the descriptor on `CoreCallee::EarlyCom` and the
@@ -16,7 +16,7 @@
 //! give receivers and storage a ComIface identity independently of member calls;
 //! missing authoritative type identity still remains an explicit gap.
 //!
-//! The only structure OxIR **adds** is the [`crate::ty::IfaceId`]-indexed table
+//! The only structure CalcVBA IR **adds** is the [`crate::ty::IfaceId`]-indexed table
 //! ([`ComInterface`]) — which has no upstream equivalent because it unifies referenced/
 //! served COM interfaces (the [`crate::ty::ObjClass::ComIface`] case) with project
 //! `Implements` interfaces (the [`crate::ty::ObjClass::Iface`] case) into one id space —

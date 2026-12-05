@@ -13,7 +13,7 @@ use calcvba_differential::{
         compare_entry_with_files,
     },
 };
-use calcvba_oxir::{CalcProgram, FuncId};
+use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -118,7 +118,7 @@ fn compile(closure: &[SymbolProjectManifest], excel: bool) -> Result<Vec<CalcPro
         .map_err(|err| format!("bind: {err}"))?
         .iter()
         .map(|program| {
-            calcvba_oxir::elaborate::elaborate(program).map_err(|err| format!("elaborate: {err}"))
+            calcvba_ir::elaborate::elaborate(program).map_err(|err| format!("elaborate: {err}"))
         })
         .collect()
 }

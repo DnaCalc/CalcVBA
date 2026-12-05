@@ -225,7 +225,7 @@ cfg(windows)-only failure, pull again before each push.
       the provisional DISPID/slot rule can be updated to match Excel VBA's exact values (and
       check whether a `Public Tag As Variant` field gets 2 or 3 vtable slots: Get/Put/PutRef).
     - Run touched suites on Windows:
-      cargo test -p calcvba-symbol -p calcvba-bind -p calcvba-oxir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit --no-fail-fast
+      cargo test -p calcvba-symbol -p calcvba-bind -p calcvba-ir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit --no-fail-fast
       cargo test -p calcvba-build --test native_exports --test native_executable --test wrapped_com_server_smoke --no-fail-fast
     - Native template metadata stays backward-compatible with prebuilt v1 `assets/native/*.dll`
       (same prefix + `CVBD` v1 trailer); rebuild native templates (`./scripts/build-native-template.ps1`)
@@ -317,7 +317,7 @@ cfg(windows)-only failure, pull again before each push.
       `VT_HRESULT` returns and `[out, retval]` parameters).
     Windows runs needed (vw1):
     - Layout & unit suites:
-      cargo test -p calcvba-automation -p calcvba-symbol -p calcvba-bind -p calcvba-oxir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit -p calcvba-build --no-fail-fast
+      cargo test -p calcvba-automation -p calcvba-symbol -p calcvba-bind -p calcvba-ir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit -p calcvba-build --no-fail-fast
     - Object-identity portable + live COM (`OxVba.TestEventServer.DescribeDispatch` on CalcVBA W7):
       cargo test -p calcvba-engine --test object_identity_portable --test object_identity --test member_dispatch_by_slot_dispid --no-fail-fast
       cargo test -p calcvba-engine --test object_identity -- --ignored --test-threads=1 foreign_get_type_info_describe_dispatch_matches_excel
@@ -341,7 +341,7 @@ cfg(windows)-only failure, pull again before each push.
       `IEnumConnectionsVtbl`, `ConnectData` (with `#[cfg(windows)]` layout assertion vs
       `windows_sys::Win32::System::Com::CONNECTDATA`), standard IIDs/HRESULTs, and portable
       `oleaut::set_error_info` / `get_error_info` (real `SetErrorInfo`/`GetErrorInfo` on Windows).
-    - `calcvba-bundle` / `calcvba-bind` / `calcvba-oxir` / `calcvba-rt-abi` / `calcvba-runtime`:
+    - `calcvba-bundle` / `calcvba-bind` / `calcvba-ir` / `calcvba-rt-abi` / `calcvba-runtime`:
       threaded class `events` + `source_interface_iid` (`Guid::deterministic(unit, "_{Class}Events")`)
       and both project (`default_class_interface_iid`) and imported COM typelib (`program.com_interfaces`)
       `Implements` interface metadata into the shared `RuntimeClassDescriptor` (`CVBD` bumped to v3,
@@ -380,7 +380,7 @@ cfg(windows)-only failure, pull again before each push.
       `AutomationRecordArraySlot`, `vba_record_array_to_automation_safearray{,_with_info}`,
       `automation_safearray_to_vba_record_array{,_any}`, `write_vba_record_array_to_automation_slot`,
       `write_runtime_variant_to_automation_cell`, and `automation_variant_to_runtime_variant`.
-    - `calcvba-symbol` / `calcvba-bundle` / `calcvba-bind` / `calcvba-oxir` / `calcvba-build`:
+    - `calcvba-symbol` / `calcvba-bundle` / `calcvba-bind` / `calcvba-ir` / `calcvba-build`:
       threaded source-case UDT names (`CoreProgram::record_display_names`, `OxProgram::record_names`,
       preserved in `native_link`), kept distinct named UDTs with identical fields in distinct
       `RecordLayoutId` slots, and fixed `ReDim Preserve` on a `Variant` holding a UDT array.

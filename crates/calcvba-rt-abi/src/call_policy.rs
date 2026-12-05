@@ -1,6 +1,6 @@
 use crate::{Fault, coerce_declared_value, hidden_me_receiver_param_count};
 use calcvba_eval::arith::{self, ArithError};
-use calcvba_oxir::{CalcFunc, CalcLocal, CalcTy};
+use calcvba_ir::{CalcFunc, CalcLocal, CalcTy};
 use calcvba_runtime::{VarType, Variant};
 
 /// Bind late-bound actuals by name or position while preserving the engine's argument modes.

@@ -234,7 +234,7 @@ fn execute(
         &calcvba_symbol::CatalogTypeLibResolver,
     )
     .map_err(|error| error.to_string())?;
-    let program = calcvba_oxir::elaborate::elaborate(&core).map_err(|error| error.to_string())?;
+    let program = calcvba_ir::elaborate::elaborate(&core).map_err(|error| error.to_string())?;
     let entry = procedures
         .iter()
         .find(|proc| {
@@ -247,7 +247,7 @@ fn execute(
     let mut vm =
         calcvba_vm3::Vm3::activate(&program, host.services()).map_err(|error| error.to_string())?;
     let result = vm
-        .invoke_function_values(calcvba_oxir::FuncId(entry.index), Vec::new())
+        .invoke_function_values(calcvba_ir::FuncId(entry.index), Vec::new())
         .map_err(|error| error.to_string())?;
     Ok(print_display_text(&result))
 }

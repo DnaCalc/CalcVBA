@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use calcvba_differential::{Canon, Executor, RunOutcome, run_ox_programs, run_project_closure};
-use calcvba_oxir::{CalcImage, CalcProgram};
+use calcvba_ir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference,
@@ -176,7 +176,7 @@ fn compiled_lib() -> (ProjectExportSurface, CalcProgram) {
     let lib = manifest("Lib", lib_modules(), Vec::new(), Vec::new());
     let core = calcvba_bind::bind_program(&lib, &CatalogTypeLibResolver).expect("Lib binds");
     let surface = synthesize_export_surface_from_core_program(&core);
-    let ox = calcvba_oxir::elaborate::elaborate(&core).expect("Lib elaborates");
+    let ox = calcvba_ir::elaborate::elaborate(&core).expect("Lib elaborates");
     // Through the image bytes, as a compiled reference is loaded.
     let bytes = CalcImage::new(vec![ox])
         .to_bytes()
@@ -199,7 +199,7 @@ fn bundle_only(executor: Executor) {
         std::slice::from_ref(&surface),
     )
     .expect("App binds against the Lib surface");
-    let app_program = calcvba_oxir::elaborate::elaborate(&core).expect("App elaborates");
+    let app_program = calcvba_ir::elaborate::elaborate(&core).expect("App elaborates");
     let label = format!("{executor:?} bundle only");
     let lines = result_lines(
         &label,
@@ -230,7 +230,7 @@ fn compiled_reference_defaults_on_the_jit() {
 
 #[test]
 fn packaged_raw_typed_omission_uses_its_default() {
-    use calcvba_oxir::{CalcArg, CalcInst};
+    use calcvba_ir::{CalcArg, CalcInst};
 
     for (passing_mode, default, expected) in [
         ("ByVal", " = 7", 7),
@@ -255,7 +255,7 @@ fn packaged_raw_typed_omission_uses_its_default() {
             vec![],
         );
         let core = calcvba_bind::bind_program(&manifest, &CatalogTypeLibResolver).unwrap();
-        let mut program = calcvba_oxir::elaborate::elaborate(&core).unwrap();
+        let mut program = calcvba_ir::elaborate::elaborate(&core).unwrap();
         let entry = program.entry.unwrap();
         let args = program.funcs[entry.0]
             .blocks

@@ -1,4 +1,4 @@
-//! Lowering the binder's static type lattice (`VarTypeRef`) into OxIR's [`OxTy`].
+//! Lowering the binder's static type lattice (`VarTypeRef`) into CalcVBA IR's [`OxTy`].
 //!
 //! The scalar / string / array cases map directly; object and UDT cases are
 //! *name-based* and resolved through a [`NameResolver`] the elaboration pass supplies
@@ -75,7 +75,7 @@ pub fn lower_var_type_with_longptr_width(
 /// [`VarTypeRef::FixedArray`] is ambiguous in the bundle layer: for UDT fields it
 /// denotes inline record payload, while for ordinary declarations it denotes a
 /// fixed-size SAFEARRAY slot initialized from the declaration bounds. This helper is
-/// for the latter path, where the static rank is part of the OxIR slot type.
+/// for the latter path, where the static rank is part of the CalcVBA IR slot type.
 pub fn lower_declared_var_type_with_longptr_width(
     ty: &VarTypeRef,
     r: &impl NameResolver,

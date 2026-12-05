@@ -185,7 +185,7 @@ impl Session<'_> {
                 .iter()
                 .flat_map(|block| &block.instrs)
             {
-                if let calcvba_oxir::CalcInst::WithEventsSet { binding, .. } = inst {
+                if let calcvba_ir::CalcInst::WithEventsSet { binding, .. } = inst {
                     pending.extend(
                         self.programs[unit]
                             .event_routes
@@ -370,7 +370,7 @@ impl Session<'_> {
             .com_interfaces
             .iter()
             .find_map(|i| match i {
-                calcvba_oxir::ComInterface::Com(m)
+                calcvba_ir::ComInterface::Com(m)
                     if m.name.eq_ignore_ascii_case(&document.host_type) =>
                 {
                     m.iid.map(provider::interface_id)

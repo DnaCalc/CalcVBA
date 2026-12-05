@@ -4188,11 +4188,6 @@ impl<'h> Vm3<'h> {
                 FastCallArg::Operand(op) => self.eval_packed_op(top, cur_prog, code, op)?,
                 FastCallArg::ByRef(place) => self.eval_packed_place(top, cur_prog, place)?,
                 FastCallArg::Omitted => Variant::from_error_code(MISSING_ARG),
-                FastCallArg::Const => {
-                    return Err(Vm3Error::Malformed(
-                        "a Const argument in a Collection method call".into(),
-                    ));
-                }
             };
             argv.push(v);
         }
@@ -4235,9 +4230,6 @@ impl<'h> Vm3<'h> {
             .and_then(|l| l.param.as_ref())
             .is_some_and(|p| p.variadic)
         {
-            return Ok(None);
-        }
-        if pargs.iter().any(|a| matches!(a, FastCallArg::Const)) {
             return Ok(None);
         }
         self.guard_call_depth()?;
@@ -4340,7 +4332,6 @@ impl<'h> Vm3<'h> {
                         Ok(())
                     }
                 },
-                FastCallArg::Const => unreachable!("checked above"),
             };
             if let Err(e) = step {
                 self.recycle_frame(frame);
@@ -7178,19 +7169,17 @@ impl<'h> Vm3<'h> {
                     | CalcCallArg::ByValOverride(op)
                     | CalcCallArg::Named { value: op, .. } => CalcArg::ByVal(op.clone()),
                     CalcCallArg::Omitted => CalcArg::Omitted,
-                    CalcCallArg::Const(_) => {
-                        return Err(Vm3Error::Malformed(
-                            "a Const argument in a project method call".into(),
-                        ));
+                    CalcCallArg::Const(value) => {
+                        CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(*value)))
                     }
                 };
                 let name = match arg {
                     CalcCallArg::Named { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
-                Ok((lowered, name))
+                (lowered, name)
             })
-            .collect::<Result<Vec<_>, Vm3Error>>()?;
+            .collect::<Vec<_>>();
         Ok(calcvba_rt_abi::order_project_arguments(callee, actuals)
             .map_err(Vm3Error::Fault)?
             .into_iter()
@@ -7636,11 +7625,7 @@ impl<'h> Vm3<'h> {
                     CalcCallArg::ByRef(place) => self.read(place)?,
                     CalcCallArg::Omitted => Variant::from_error_code(MISSING_ARG),
                     CalcCallArg::Named { value, .. } => self.operand(value)?,
-                    CalcCallArg::Const(_) => {
-                        return Err(Vm3Error::Malformed(
-                            "a Const argument in a Collection method call".into(),
-                        ));
-                    }
+                    CalcCallArg::Const(value) => Variant::from_i32(*value),
                 };
             }
             return object
@@ -7698,9 +7683,7 @@ impl<'h> Vm3<'h> {
                 CalcCallArg::ByRef(place) => self.read(place),
                 CalcCallArg::Named { value, .. } => self.operand(value),
                 CalcCallArg::Omitted => Ok(Variant::from_error_code(MISSING_ARG)),
-                CalcCallArg::Const(_) => Err(Vm3Error::Malformed(
-                    "a Const argument in a Collection method call".into(),
-                )),
+                CalcCallArg::Const(value) => Ok(Variant::from_i32(*value)),
             })
             .collect()
     }

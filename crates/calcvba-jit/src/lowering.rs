@@ -2692,8 +2692,8 @@ impl<'a> LowerFunc<'a> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
-            CalcCallArg::Operand(operand) => {
-                let operand = self.lower_variant_operand(builder, operand)?;
+            CalcCallArg::Operand(_) | CalcCallArg::Const(_) => {
+                let operand = self.lower_call_native_arg(builder, arg)?;
                 Ok((
                     LoweredCallArg {
                         kind: builder
@@ -2786,9 +2786,6 @@ impl<'a> LowerFunc<'a> {
                     index: zero_i32,
                 },
                 None,
-            )),
-            CalcCallArg::Const(_) => Err(JitError::unsupported(
-                "JIT project ComCallLate does not support compiler-inserted Const call arguments",
             )),
         }
     }

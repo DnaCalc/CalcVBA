@@ -3,8 +3,9 @@
 use crate::call::{ComArg, ComArgValue, ComFault};
 pub use crate::early_args::Coerce;
 use crate::early_args::{
-    VT_BOOL, VT_BSTR, VT_CY, VT_DATE, VT_DISPATCH, VT_I2, VT_I4, VT_I8, VT_R4, VT_R8, VT_UI1,
-    VT_VARIANT, arrange, coerce_argument, omitted_argument, param_vt, rules, wire_type, write_back,
+    VT_ARRAY, VT_BOOL, VT_BSTR, VT_CY, VT_DATE, VT_DISPATCH, VT_I2, VT_I4, VT_I8, VT_R4, VT_R8,
+    VT_RECORD, VT_UI1, VT_VARIANT, arrange, coerce_argument, omitted_argument, param_vt, rules,
+    wire_type, write_back,
 };
 use crate::typelib::{
     ComInterfaceIid, OptionalParamDefault, SourceTypeKind, TypeLibMemberMetadata, TypeLibParamType,
@@ -12,6 +13,7 @@ use crate::typelib::{
 };
 use crate::windows_ffi_bridge::{FfiParamType, FfiReturnType, PreparedNativeCall};
 use calcvba_runtime::com::IID_IDISPATCH;
+use calcvba_runtime::safe_array::SafeArray;
 use calcvba_runtime::{Guid, ObjectRef, ObjectRefExt, VarType, Variant, VariantCore};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -129,7 +131,12 @@ unsafe fn invoke_slot(
                 return Err(unsupported());
             }
             let (kind, _) = abi(vt)?;
-            Ok((vt, Variant::zeroed(kind)))
+            let value = if kind == VarType::ArrayVariant {
+                Variant::unallocated_array(vt & !VT_ARRAY)
+            } else {
+                Variant::zeroed(kind)
+            };
+            Ok((vt, value))
         })
         .transpose()?;
 
@@ -204,6 +211,14 @@ fn supports_wire(wire: &TypeLibWireType, ty: TypeLibParamType) -> bool {
     match wire {
         TypeLibWireType::Automation(wire_type) => *wire_type == ty,
         TypeLibWireType::InterfacePointer { .. } => ty == TypeLibParamType::Object,
+        TypeLibWireType::SafeArrayVariant => ty == TypeLibParamType::Variant,
+        TypeLibWireType::SafeArray {
+            element_vt,
+            record_info: None,
+        } => {
+            ty == TypeLibParamType::Variant
+                && SafeArray::supports_intrinsic_element_vartype(*element_vt)
+        }
         _ => false,
     }
 }
@@ -350,7 +365,7 @@ fn cell_ptr(value: &mut Variant, vt: u16) -> *mut u8 {
 }
 
 fn check_variant(value: &Variant) -> Result<(), ComFault> {
-    if value.holds_array() || value.vtype() == VarType::Record {
+    if value.vtype() == VarType::Record || value.array_element_vartype() == Some(VT_RECORD) {
         Err(unsupported())
     } else {
         Ok(())
@@ -372,6 +387,7 @@ fn abi(vt: u16) -> Result<(VarType, FfiParamType), ComFault> {
         VT_BSTR => (VarType::String, F::LongPtr),
         VT_DISPATCH => (VarType::Object, F::LongPtr),
         VT_VARIANT => return Ok((VarType::Empty, FfiParamType::Variant)),
+        vt if vt & VT_ARRAY != 0 => (VarType::ArrayVariant, F::LongPtr),
         _ => return Err(unsupported()),
     };
     Ok((kind, FfiParamType::Scalar(ffi)))

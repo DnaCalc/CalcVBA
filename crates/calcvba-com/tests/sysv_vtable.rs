@@ -6,6 +6,7 @@ use calcvba_com::{
     TypeLibParamType, TypeLibWireType,
 };
 use calcvba_runtime::com::{Guid, IID_IDISPATCH, IID_IUNKNOWN, IUnknownVtbl};
+use calcvba_runtime::safe_array::SafeArray;
 use calcvba_runtime::{ObjectRef, RawRuntimeIUnknown, Variant, VariantCore};
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -27,6 +28,8 @@ struct Vtable {
     calculate: unsafe extern "system" fn(*mut c_void, f64, *mut i32, *mut f64) -> i32,
     identity: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i32,
     text: unsafe extern "system" fn(*mut c_void, i16, *mut *mut u16) -> i32,
+    arrays:
+        unsafe extern "system" fn(*mut c_void, VariantCore, *mut c_void, *mut *mut c_void) -> i32,
 }
 
 unsafe extern "system" fn query(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32 {
@@ -100,7 +103,34 @@ static VTABLE: Vtable = Vtable {
     calculate,
     identity,
     text,
+    arrays,
 };
+
+unsafe extern "system" fn arrays(
+    _this: *mut c_void,
+    variant: VariantCore,
+    array: *mut c_void,
+    result: *mut *mut c_void,
+) -> i32 {
+    const MISMATCH: i32 = 0x800a_000du32 as i32;
+    if variant.raw_vt() != 0x200c {
+        return MISMATCH;
+    }
+    // SAFETY: both arguments borrow live SAFEARRAY(VARIANT) descriptors throughout the call.
+    let (left, right) = unsafe {
+        (
+            SafeArray::raw_safearray_variant_element(variant.pointer(), None, 0),
+            SafeArray::raw_safearray_variant_element(array, None, 0),
+        )
+    };
+    let (Ok(left), Ok(right)) = (left, right) else {
+        return MISMATCH;
+    };
+    let output = SafeArray::from_variants(vec![left, right]).into_raw_safearray_ptr();
+    // SAFETY: the result slot takes ownership of this fresh CalcVBA allocation.
+    unsafe { *result = output };
+    0
+}
 
 #[repr(C)]
 struct ForeignBstr {
@@ -348,6 +378,63 @@ fn foreign_result_owner_copies_and_releases_text_on_success_and_failure() {
         }
     }
     assert_eq!(released.get(), 2);
+    drop(object);
+    assert_eq!(receiver.references, 0);
+}
+
+#[test]
+fn bound_sysv_slot_passes_variant_and_typed_arrays_and_adopts_the_result() {
+    let mut receiver = probe(true);
+    // SAFETY: the receiver stays live on this thread until its owned reference is dropped.
+    let object = unsafe { ObjectRef::from_raw_iunknown_owned((&raw mut receiver).cast()) }.unwrap();
+    let member = TypeLibMemberMetadata {
+        name: "Arrays".into(),
+        token: 4,
+        vtable_slot: Some(10),
+        requires_argument: true,
+        invoke_kind: TypeLibMemberInvokeKind::Method,
+        parameter_names: vec!["variant".into(), "array".into()],
+        parameter_optional: vec![false, false],
+        parameter_optional_defaults: vec![],
+        is_default_member: false,
+        parameter_types: vec![TypeLibParamType::Variant; 2],
+        parameter_wire_types: vec![
+            TypeLibWireType::Automation(TypeLibParamType::Variant),
+            TypeLibWireType::SafeArrayVariant,
+        ],
+        parameter_iids: vec![],
+        return_type: Some(TypeLibParamType::Variant),
+        return_wire_type: Some(TypeLibWireType::SafeArrayVariant),
+        callconv_is_stdcall: true,
+        is_dual: true,
+        interface_iid: Some(interface_iid()),
+        source_typekind: Some(SourceTypeKind::Interface),
+        vtable_slot_bound: Some(11),
+    };
+    let number = Variant::from_safearray(SafeArray::from_variants(vec![Variant::from_i32(12)]));
+    let text = Variant::from_safearray(SafeArray::from_variants(vec![Variant::from_string("two")]));
+    // SAFETY: the member matches VTABLE.arrays and the callee allocates the result in CalcVBA.
+    let result = unsafe {
+        calcvba_com::sysv::invoke(
+            &object,
+            &member,
+            &[ComArg::value(&number), ComArg::value(&text)],
+            &|_, _| unreachable!("both arguments already hold Variant arrays"),
+        )
+    }
+    .unwrap();
+    drop(number);
+    drop(text);
+    assert_eq!(result.raw_vt(), 0x200c);
+    assert_eq!(
+        result.safearray_element(0).unwrap().unwrap().as_i32(),
+        Some(12)
+    );
+    assert_eq!(
+        result.safearray_element(1).unwrap().unwrap(),
+        Variant::from_string("two")
+    );
+    drop(result);
     drop(object);
     assert_eq!(receiver.references, 0);
 }

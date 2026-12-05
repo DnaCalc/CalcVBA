@@ -1,9 +1,10 @@
-//! A compound file (MS-CFB, version 3, 512-byte sectors) written from a tree of storages and
+//! A compound file (MS-CFB versions 3 and 4) written from a tree of storages and
 //! streams: the VBA project of a legacy workbook (the `_VBA_PROJECT_CUR` storage of an .xls) is
 //! stored as a compound file of its own, the `vbaProject.bin` of an .xlsm. Siblings are written
 //! in the order MS-CFB sorts them (shorter names first, then by upper-case name), so the tree can
 //! be searched by name, and form a balanced binary tree with its deepest level red.
 
+use crate::cfb::{CfbError, same_path};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -13,7 +14,126 @@ pub enum Node {
     Stream(Vec<u8>),
 }
 
-const SECTOR: usize = 512;
+type Children = Vec<(String, Node)>;
+
+/// Editable contents of a compound storage, with its directory metadata.
+pub struct Storage {
+    pub(crate) children: Children,
+    pub(crate) metadata: HashMap<String, [u8; 36]>,
+    pub(crate) sector_size: usize,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self {
+            children: Vec::new(),
+            metadata: HashMap::new(),
+            sector_size: V3_SECTOR_SIZE,
+        }
+    }
+}
+
+impl Storage {
+    /// Add or replace a stream under an existing storage.
+    pub fn set_stream(&mut self, path: &str, data: Vec<u8>) -> Result<(), CfbError> {
+        self.replace_node(path, Node::Stream(data))?;
+        Ok(())
+    }
+
+    /// Remove a stream, retaining its containing storage.
+    pub fn remove_stream(&mut self, path: &str) -> Result<(), CfbError> {
+        let (parent, children, leaf) = self.parent_mut(path)?;
+        let index = children
+            .iter()
+            .position(|(name, node)| matches!(node, Node::Stream(_)) && same_path(name, leaf))
+            .ok_or_else(|| CfbError(format!("missing stream {path}")))?;
+        let (name, _) = children.remove(index);
+        self.metadata.remove(&child_path(&parent, &name));
+        Ok(())
+    }
+
+    /// Add or replace a child storage and its directory metadata.
+    pub fn set_storage(&mut self, path: &str, storage: Storage) -> Result<(), CfbError> {
+        let path = self.replace_node(path, Node::Storage(storage.children))?;
+        self.metadata.retain(|entry, _| {
+            entry != &path
+                && !entry
+                    .strip_prefix(path.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        });
+        self.metadata.extend(
+            storage
+                .metadata
+                .into_iter()
+                .map(|(name, metadata)| (child_path(&path, &name), metadata)),
+        );
+        Ok(())
+    }
+
+    /// Set the root CLSID using its 16 bytes in the CFB directory entry.
+    pub fn set_root_clsid(&mut self, clsid: [u8; 16]) {
+        self.metadata.entry(String::new()).or_insert([0; 36])[..16].copy_from_slice(&clsid);
+    }
+
+    /// Write a compound file containing the live streams and storages.
+    pub fn into_bytes(self) -> Result<Vec<u8>, CfbError> {
+        write_with_metadata(self.children, &self.metadata, self.sector_size)
+            .ok_or_else(|| CfbError("compound storage exceeds the writer's limits".into()))
+    }
+
+    fn replace_node(&mut self, path: &str, node: Node) -> Result<String, CfbError> {
+        let (parent, children, leaf) = self.parent_mut(path)?;
+        if let Some((name, existing)) = children.iter_mut().find(|(name, _)| same_path(name, leaf))
+        {
+            if std::mem::discriminant(existing) != std::mem::discriminant(&node) {
+                return Err(CfbError(format!(
+                    "stream and storage names conflict at {path}"
+                )));
+            }
+            *existing = node;
+            return Ok(child_path(&parent, name));
+        }
+        children.push((leaf.to_owned(), node));
+        Ok(child_path(&parent, leaf))
+    }
+
+    fn parent_mut<'p>(
+        &mut self,
+        path: &'p str,
+    ) -> Result<(String, &mut Children, &'p str), CfbError> {
+        let path = path.trim_matches('/');
+        let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        if leaf.is_empty() {
+            return Err(CfbError("a stream or child storage needs a name".into()));
+        }
+        let mut name = String::new();
+        let mut children = &mut self.children;
+        for component in parent.split('/').filter(|component| !component.is_empty()) {
+            let (actual, Node::Storage(kids)) = children
+                .iter_mut()
+                .find(|(name, _)| same_path(name, component))
+                .ok_or_else(|| CfbError(format!("missing storage {parent}")))?
+            else {
+                return Err(CfbError(format!("missing storage {parent}")));
+            };
+            name = child_path(&name, actual);
+            children = kids;
+        }
+        Ok((name, children, leaf))
+    }
+}
+
+fn child_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else if name.is_empty() {
+        parent.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+pub(crate) const V3_SECTOR_SIZE: usize = 512;
 const END: u32 = 0xFFFF_FFFE;
 const FAT_MARK: u32 = 0xFFFF_FFFD;
 const DIFAT_MARK: u32 = 0xFFFF_FFFC;
@@ -29,7 +149,7 @@ struct Entry {
     start: u32,
     size: u64,
     data: Vec<u8>,
-    metadata: [u8; 20],
+    metadata: [u8; 36],
 }
 
 fn compare(a: &str, b: &str) -> Ordering {
@@ -45,7 +165,7 @@ fn add(
     entries: &mut Vec<Entry>,
     mut children: Vec<(String, Node)>,
     parent: &str,
-    metadata: &HashMap<String, [u8; 20]>,
+    metadata: &HashMap<String, [u8; 36]>,
 ) -> u32 {
     if children.is_empty() {
         return NONE;
@@ -57,12 +177,8 @@ fn add(
     for (name, node) in children {
         let id = entries.len() as u32;
         ids.push(id);
-        let path = if parent.is_empty() {
-            name.clone()
-        } else {
-            format!("{parent}/{name}")
-        };
-        let properties = metadata.get(&path).copied().unwrap_or_default();
+        let path = child_path(parent, &name);
+        let properties = metadata.get(&path).copied().unwrap_or([0; 36]);
         let (kind, data) = match node {
             Node::Stream(data) => (2u8, data),
             Node::Storage(kids) => {
@@ -118,13 +234,21 @@ fn add(
 
 /// The compound file holding `root`'s children, or `None` if its sector IDs cannot be represented.
 pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
-    write_with_metadata(root, &HashMap::new())
+    write_with_metadata(root, &HashMap::new(), V3_SECTOR_SIZE)
 }
 
 pub(crate) fn write_with_metadata(
     root: Vec<(String, Node)>,
-    metadata: &HashMap<String, [u8; 20]>,
+    metadata: &HashMap<String, [u8; 36]>,
+    sector_size: usize,
 ) -> Option<Vec<u8>> {
+    let version = match sector_size {
+        V3_SECTOR_SIZE => 3u16,
+        4096 => 4,
+        _ => return None,
+    };
+    let fat_entries = sector_size / 4;
+    let difat_entries = fat_entries - 1;
     // A directory entry name holds 1 to 31 UTF-16 units; a longer one would be truncated after
     // the siblings were ordered by their full names. MS-CFB forbids `/ \ : !` and NUL in a
     // name, and siblings compare without regard to case, so two cannot share a name.
@@ -154,7 +278,7 @@ pub(crate) fn write_with_metadata(
         start: END,
         size: 0,
         data: Vec::new(),
-        metadata: metadata.get("").copied().unwrap_or_default(),
+        metadata: metadata.get("").copied().unwrap_or([0; 36]),
     }];
     let top = add(&mut entries, root, "", metadata);
     entries[0].child = top;
@@ -179,18 +303,18 @@ pub(crate) fn write_with_metadata(
         mini.resize(mini_fat.len() * 64, 0);
     }
     entries[0].size = mini.len() as u64;
-    let directory_sectors = (entries.len() * 128).div_ceil(SECTOR);
-    let mini_fat_sectors = (mini_fat.len() * 4).div_ceil(SECTOR);
-    let mini_sectors = mini.len().div_ceil(SECTOR);
+    let directory_sectors = (entries.len() * 128).div_ceil(sector_size);
+    let mini_fat_sectors = (mini_fat.len() * 4).div_ceil(sector_size);
+    let mini_sectors = mini.len().div_ceil(sector_size);
     let big: Vec<usize> = (0..entries.len())
         .filter(|k| entries[*k].kind == 2 && entries[*k].data.len() >= 4096)
         .collect();
     let big_sectors: usize = big
         .iter()
-        .map(|k| entries[*k].data.len().div_ceil(SECTOR))
+        .map(|k| entries[*k].data.len().div_ceil(sector_size))
         .sum();
     let data_sectors = directory_sectors + mini_fat_sectors + mini_sectors + big_sectors;
-    // Each DIFAT sector holds 127 FAT sector IDs and the next DIFAT sector ID.
+    // Each DIFAT sector holds FAT sector IDs and the next DIFAT sector ID.
     // Both FAT and DIFAT sectors themselves consume FAT entries, so size them together.
     let mut fat_sectors = 1usize;
     let mut difat_sectors = 0usize;
@@ -198,8 +322,8 @@ pub(crate) fn write_with_metadata(
         let needed_fat = data_sectors
             .checked_add(fat_sectors)?
             .checked_add(difat_sectors)?
-            .div_ceil(128);
-        let needed_difat = needed_fat.saturating_sub(109).div_ceil(127);
+            .div_ceil(fat_entries);
+        let needed_difat = needed_fat.saturating_sub(109).div_ceil(difat_entries);
         if needed_fat == fat_sectors && needed_difat == difat_sectors {
             break;
         }
@@ -212,7 +336,7 @@ pub(crate) fn write_with_metadata(
     if total_sectors >= DIFAT_MARK as usize {
         return None;
     }
-    let mut fat = vec![NONE; fat_sectors.checked_mul(128)?];
+    let mut fat = vec![NONE; fat_sectors.checked_mul(fat_entries)?];
     let mut next = 0usize;
     for _ in 0..fat_sectors {
         fat[next] = FAT_MARK;
@@ -241,18 +365,21 @@ pub(crate) fn write_with_metadata(
     let mini_fat_start = chain(&mut fat, mini_fat_sectors, &mut next);
     let mini_start = chain(&mut fat, mini_sectors, &mut next);
     for k in &big {
-        let sectors = entries[*k].data.len().div_ceil(SECTOR);
+        let sectors = entries[*k].data.len().div_ceil(sector_size);
         entries[*k].start = chain(&mut fat, sectors, &mut next);
     }
     entries[0].start = if mini.is_empty() { END } else { mini_start };
 
-    let mut out = vec![0u8; SECTOR];
+    let mut out = vec![0u8; sector_size];
     out[..8].copy_from_slice(&crate::cfb::SIGNATURE);
     out[0x18..0x1A].copy_from_slice(&0x3Eu16.to_le_bytes());
-    out[0x1A..0x1C].copy_from_slice(&3u16.to_le_bytes());
+    out[0x1A..0x1C].copy_from_slice(&version.to_le_bytes());
     out[0x1C..0x1E].copy_from_slice(&0xFFFEu16.to_le_bytes());
-    out[0x1E..0x20].copy_from_slice(&9u16.to_le_bytes());
+    out[0x1E..0x20].copy_from_slice(&(sector_size.trailing_zeros() as u16).to_le_bytes());
     out[0x20..0x22].copy_from_slice(&6u16.to_le_bytes());
+    if version == 4 {
+        out[0x28..0x2C].copy_from_slice(&(directory_sectors as u32).to_le_bytes());
+    }
     out[0x2C..0x30].copy_from_slice(&(fat_sectors as u32).to_le_bytes());
     out[0x30..0x34].copy_from_slice(&directory_start.to_le_bytes());
     out[0x38..0x3C].copy_from_slice(&4096u32.to_le_bytes());
@@ -275,8 +402,8 @@ pub(crate) fn write_with_metadata(
         out.extend_from_slice(&value.to_le_bytes());
     }
     for sector in 0..difat_sectors {
-        for slot in 0..127 {
-            let index = 109 + sector * 127 + slot;
+        for slot in 0..difat_entries {
+            let index = 109 + sector * difat_entries + slot;
             let value = if index < fat_sectors {
                 index as u32
             } else {
@@ -304,13 +431,13 @@ pub(crate) fn write_with_metadata(
         e[0x44..0x48].copy_from_slice(&entry.left.to_le_bytes());
         e[0x48..0x4C].copy_from_slice(&entry.right.to_le_bytes());
         e[0x4C..0x50].copy_from_slice(&entry.child.to_le_bytes());
-        e[0x50..0x64].copy_from_slice(&entry.metadata);
+        e[0x50..0x74].copy_from_slice(&entry.metadata);
         e[0x74..0x78].copy_from_slice(&entry.start.to_le_bytes());
         e[0x78..0x80].copy_from_slice(&entry.size.to_le_bytes());
         directory.extend(e);
     }
-    directory.resize(directory_sectors * SECTOR, 0);
-    for k in entries.len()..directory_sectors * 4 {
+    directory.resize(directory_sectors * sector_size, 0);
+    for k in entries.len()..directory_sectors * (sector_size / 128) {
         for b in &mut directory[k * 128 + 0x44..k * 128 + 0x50] {
             *b = 0xFF;
         }
@@ -320,12 +447,12 @@ pub(crate) fn write_with_metadata(
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.resize(
-        SECTOR * (1 + fat_sectors + difat_sectors + directory_sectors + mini_fat_sectors),
+        sector_size * (1 + fat_sectors + difat_sectors + directory_sectors + mini_fat_sectors),
         0xFF,
     );
     out.extend_from_slice(&mini);
     out.resize(
-        SECTOR
+        sector_size
             * (1 + fat_sectors
                 + difat_sectors
                 + directory_sectors
@@ -335,7 +462,7 @@ pub(crate) fn write_with_metadata(
     );
     for k in &big {
         out.extend_from_slice(&entries[*k].data);
-        out.resize(out.len().div_ceil(SECTOR) * SECTOR, 0);
+        out.resize(out.len().div_ceil(sector_size) * sector_size, 0);
     }
     Some(out)
 }

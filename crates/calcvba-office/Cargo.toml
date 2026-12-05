@@ -15,7 +15,6 @@ default = ["files"]
 files = ["dep:zip", "dep:quick-xml", "dep:calcvba-project"]
 
 [dependencies]
-cfb = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 calcvba-ovba.workspace = true
 calcvba-symbol.workspace = true
@@ -24,6 +23,7 @@ quick-xml = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+cfb = "0.10"
 serde_json.workspace = true
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

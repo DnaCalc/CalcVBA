@@ -198,11 +198,11 @@ End Function
         }
     }
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
-    $v1TypeLibPath = (Resolve-Path "tools/OxVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    $v1TypeLibPath = (Resolve-Path "tools/CalcVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
 
     New-VersionedProjectCopy `
-        -SourceRoot (Join-Path $workspaceRoot "tools/OxVba.TestEventServer") `
+        -SourceRoot (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer") `
         -DestinationRoot $variantRoot `
         -AssemblyVersion "2.0.0.0" `
         -TypeLibMajor 2 `

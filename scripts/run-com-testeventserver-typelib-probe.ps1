@@ -24,9 +24,9 @@ try {
     $runDir = Join-Path $runRoot "com_testeventserver_typelib_probe_$resolvedRunId"
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
 
-    $typeLibPath = (Resolve-Path "tools/OxVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
+    $typeLibPath = (Resolve-Path "tools/CalcVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
     $rows = New-Object System.Collections.Generic.List[object]
     $referenceInfo = $null
 

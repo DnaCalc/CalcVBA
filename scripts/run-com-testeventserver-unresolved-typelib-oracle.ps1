@@ -43,8 +43,8 @@ try {
             [string]$Scenario,
             [string]$VbaStatus,
             [string]$VbaObserved,
-            [string]$OxVbaStatus,
-            [string]$OxVbaObserved,
+            [string]$CalcVbaStatus,
+            [string]$CalcVbaObserved,
             [string]$Match,
             [string]$Notes
         )
@@ -55,8 +55,8 @@ try {
                 scenario        = $Scenario
                 vba_status      = $VbaStatus
                 vba_observed    = $VbaObserved
-                calcvba_status    = $OxVbaStatus
-                calcvba_observed  = $OxVbaObserved
+                calcvba_status    = $CalcVbaStatus
+                calcvba_observed  = $CalcVbaObserved
                 match           = $Match
                 notes           = $Notes
             }) | Out-Null
@@ -157,8 +157,8 @@ try {
         $cmdText = "cargo " + ($case.command -join " ")
         $cargoOutput = & cargo @($case.command) 2>&1 | Tee-Object -FilePath $logPath
         $exitCode = $LASTEXITCODE
-        $oxStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
-        $oxObserved = if ($exitCode -eq 0) { $case.expected_ox_code } else { "lane-failed(exit=$exitCode)" }
+        $calcVbaStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
+        $calcVbaObserved = if ($exitCode -eq 0) { $case.expected_ox_code } else { "lane-failed(exit=$exitCode)" }
         $match = if (
             $case.probe.status -eq "error" `
                 -and $case.probe.classification -eq $case.expected_classification `
@@ -169,8 +169,8 @@ try {
             -Scenario $case.scenario `
             -VbaStatus $case.probe.status `
             -VbaObserved $case.probe.observed `
-            -OxVbaStatus $oxStatus `
-            -OxVbaObserved $oxObserved `
+            -CalcVbaStatus $calcVbaStatus `
+            -CalcVbaObserved $calcVbaObserved `
             -Match $match `
             -Notes (
                 "Excel classification=" + $case.probe.classification +

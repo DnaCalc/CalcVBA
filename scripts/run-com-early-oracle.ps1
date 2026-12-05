@@ -121,12 +121,12 @@ End Function
     }
 
     $oxLane = & "$PSScriptRoot/run-com-registered-early-bound.ps1" -RunId $stamp -NoLatest
-    $oxStatus = if ($oxLane.status -eq "pass") { "ok" } else { "error" }
-    $oxObserved = if ($oxStatus -eq "ok") { "True,1" } else { "lane-failed(exit=$($oxLane.exit_code))" }
+    $calcVbaStatus = if ($oxLane.status -eq "pass") { "ok" } else { "error" }
+    $calcVbaObserved = if ($calcVbaStatus -eq "ok") { "True,1" } else { "lane-failed(exit=$($oxLane.exit_code))" }
     $oxNotes = "OxVba anchor: com_early_project_end_to_end::early_bound_project_executes_registered_scripting_dictionary_member_subset"
 
     $excelProbe = Invoke-ExcelScriptingDictionaryProbe
-    $match = ($excelProbe.status -eq $oxStatus -and $excelProbe.observed -eq $oxObserved)
+    $match = ($excelProbe.status -eq $calcVbaStatus -and $excelProbe.observed -eq $calcVbaObserved)
 
     $rows = @(
         [PSCustomObject]@{
@@ -135,8 +135,8 @@ End Function
             scenario = "As New Scripting.Dictionary plus Add / Exists / Count"
             vba_status = $excelProbe.status
             vba_observed = $excelProbe.observed
-            calcvba_status = $oxStatus
-            calcvba_observed = $oxObserved
+            calcvba_status = $calcVbaStatus
+            calcvba_observed = $calcVbaObserved
             match = if ($match) { "true" } else { "false" }
             notes = "$oxNotes; OxVba report: $($oxLane.report); OxVba log: $($oxLane.log)"
         }

@@ -34,10 +34,10 @@ try {
     $altProjectRoot = Join-Path $generatedRoot "OxVba.TestEventServerAlt"
     New-AltTestEventServerProject -WorkspaceRoot $workspaceRoot -DestinationRoot $altProjectRoot
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
     & (Join-Path $altProjectRoot "register.ps1") -Configuration Debug -Scope CurrentUser
 
-    $baseTypeLibPath = (Resolve-Path "tools/OxVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
+    $baseTypeLibPath = (Resolve-Path "tools/CalcVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
     $altTypeLibPath = (Resolve-Path (Join-Path $altProjectRoot "bin/Debug/net48/OxVba.TestEventServerAlt.tlb")).Path
 
     $rows = New-Object System.Collections.Generic.List[object]
@@ -179,8 +179,8 @@ try {
             [string]$Scenario,
             [string]$VbaStatus,
             [string]$VbaObserved,
-            [string]$OxVbaStatus,
-            [string]$OxVbaObserved,
+            [string]$CalcVbaStatus,
+            [string]$CalcVbaObserved,
             [string]$Match,
             [string]$Notes
         )
@@ -191,8 +191,8 @@ try {
                 scenario        = $Scenario
                 vba_status      = $VbaStatus
                 vba_observed    = $VbaObserved
-                calcvba_status    = $OxVbaStatus
-                calcvba_observed  = $OxVbaObserved
+                calcvba_status    = $CalcVbaStatus
+                calcvba_observed  = $CalcVbaObserved
                 match           = $Match
                 notes           = $Notes
             }) | Out-Null
@@ -398,8 +398,8 @@ try {
         $cmdText = "cargo " + ($case.command -join " ")
         $null = & cargo @($case.command) 2>&1 | Tee-Object -FilePath $logPath
         $exitCode = $LASTEXITCODE
-        $oxStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
-        $oxObserved = if ($exitCode -eq 0) { $case.expected_ox } else { "lane-failed(exit=$exitCode)" }
+        $calcVbaStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
+        $calcVbaObserved = if ($exitCode -eq 0) { $case.expected_ox } else { "lane-failed(exit=$exitCode)" }
         $excelFailed = $probe.status -eq "error"
         $match = if ($excelFailed -and $exitCode -eq 0) { "true" } else { "false" }
         Add-Row `
@@ -407,8 +407,8 @@ try {
             -Scenario $case.scenario `
             -VbaStatus $probe.status `
             -VbaObserved $probe.observed `
-            -OxVbaStatus $oxStatus `
-            -OxVbaObserved $oxObserved `
+            -CalcVbaStatus $calcVbaStatus `
+            -CalcVbaObserved $calcVbaObserved `
             -Match $match `
             -Notes (
                 "Excel stage=" + $probe.stage +

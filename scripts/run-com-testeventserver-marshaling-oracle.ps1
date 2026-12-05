@@ -28,7 +28,7 @@ try {
     $runDir = Join-Path $runRoot "com_testeventserver_marshaling_oracle_$resolvedRunId"
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
 
     function Invoke-ExcelCase {
         param(

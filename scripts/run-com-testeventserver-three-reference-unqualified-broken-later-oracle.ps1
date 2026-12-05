@@ -32,11 +32,11 @@ try {
     New-AltTestEventServerProject -WorkspaceRoot $workspaceRoot -DestinationRoot $altProjectRoot
     New-Alt2TestEventServerProject -WorkspaceRoot $workspaceRoot -DestinationRoot $alt2ProjectRoot
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
     & (Join-Path $altProjectRoot "register.ps1") -Configuration Debug -Scope CurrentUser
     & (Join-Path $alt2ProjectRoot "register.ps1") -Configuration Debug -Scope CurrentUser
 
-    $baseTypeLibPath = (Resolve-Path "tools/OxVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
+    $baseTypeLibPath = (Resolve-Path "tools/CalcVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
     $altTypeLibPath = (Resolve-Path (Join-Path $altProjectRoot "bin/Debug/net48/OxVba.TestEventServerAlt.tlb")).Path
     $alt2TypeLibPath = (Resolve-Path (Join-Path $alt2ProjectRoot "bin/Debug/net48/OxVba.TestEventServerAlt2.tlb")).Path
 
@@ -168,9 +168,9 @@ try {
     Set-Content -Path $probeScriptPath -Value $probeScript -Encoding UTF8
 
     function Add-Row {
-        param([string]$CaseId,[string]$Scenario,[string]$VbaStatus,[string]$VbaObserved,[string]$OxVbaStatus,[string]$OxVbaObserved,[string]$Match,[string]$Notes)
+        param([string]$CaseId,[string]$Scenario,[string]$VbaStatus,[string]$VbaObserved,[string]$CalcVbaStatus,[string]$CalcVbaObserved,[string]$Match,[string]$Notes)
         $rows.Add([PSCustomObject]@{
-            topic_id="CCT-043"; case_id=$CaseId; scenario=$Scenario; vba_status=$VbaStatus; vba_observed=$VbaObserved; calcvba_status=$OxVbaStatus; calcvba_observed=$OxVbaObserved; match=$Match; notes=$Notes
+            topic_id="CCT-043"; case_id=$CaseId; scenario=$Scenario; vba_status=$VbaStatus; vba_observed=$VbaObserved; calcvba_status=$CalcVbaStatus; calcvba_observed=$CalcVbaObserved; match=$Match; notes=$Notes
         }) | Out-Null
     }
 
@@ -264,10 +264,10 @@ try {
         $cmdText = "cargo " + ($case.command -join " ")
         $null = & cargo @($case.command) 2>&1 | Tee-Object -FilePath $logPath
         $exitCode = $LASTEXITCODE
-        $oxStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
-        $oxObserved = if ($exitCode -eq 0) { "compile-selected-progid=$($case.expected_prog_id)" } else { "lane-failed(exit=$exitCode)" }
+        $calcVbaStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
+        $calcVbaObserved = if ($exitCode -eq 0) { "compile-selected-progid=$($case.expected_prog_id)" } else { "lane-failed(exit=$exitCode)" }
         $match = if ($probe.status -eq "ok" -and $exitCode -eq 0 -and $probe.observed -eq $case.expected_vba) { "true" } else { "false" }
-        Add-Row -CaseId $case.case_id -Scenario $case.scenario -VbaStatus $probe.status -VbaObserved $probe.observed -OxVbaStatus $oxStatus -OxVbaObserved $oxObserved -Match $match -Notes (
+        Add-Row -CaseId $case.case_id -Scenario $case.scenario -VbaStatus $probe.status -VbaObserved $probe.observed -CalcVbaStatus $calcVbaStatus -CalcVbaObserved $calcVbaObserved -Match $match -Notes (
             "Excel stage=" + $probe.stage +
             "; refs=" + $probe.refs +
             "; modal_observed=" + $probe.modal_observed +

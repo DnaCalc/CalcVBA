@@ -23,7 +23,7 @@ function New-TestEventServerVariantProject {
         [string]$Description
     )
 
-    $sourceRoot = Join-Path $WorkspaceRoot "tools/OxVba.TestEventServer"
+    $sourceRoot = Join-Path $WorkspaceRoot "tools/CalcVba.TestEventServer"
     if (Test-Path $DestinationRoot) {
         Remove-Item -Recurse -Force -Path $DestinationRoot
     }

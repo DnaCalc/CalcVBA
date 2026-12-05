@@ -35,11 +35,11 @@ try {
     New-AltTestEventServerProject -WorkspaceRoot $workspaceRoot -DestinationRoot $altProjectRoot
     New-Alt2TestEventServerProject -WorkspaceRoot $workspaceRoot -DestinationRoot $alt2ProjectRoot
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
     & (Join-Path $altProjectRoot "register.ps1") -Configuration Debug -Scope CurrentUser
     & (Join-Path $alt2ProjectRoot "register.ps1") -Configuration Debug -Scope CurrentUser
 
-    $baseTypeLibPath = (Resolve-Path "tools/OxVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
+    $baseTypeLibPath = (Resolve-Path "tools/CalcVba.TestEventServer/bin/Debug/net48/OxVba.TestEventServer.tlb").Path
     $altTypeLibPath = (Resolve-Path (Join-Path $altProjectRoot "bin/Debug/net48/OxVba.TestEventServerAlt.tlb")).Path
     $alt2TypeLibPath = (Resolve-Path (Join-Path $alt2ProjectRoot "bin/Debug/net48/OxVba.TestEventServerAlt2.tlb")).Path
     $rows = New-Object System.Collections.Generic.List[object]
@@ -50,8 +50,8 @@ try {
             [string]$Scenario,
             [string]$VbaStatus,
             [string]$VbaObserved,
-            [string]$OxVbaStatus,
-            [string]$OxVbaObserved,
+            [string]$CalcVbaStatus,
+            [string]$CalcVbaObserved,
             [string]$Match,
             [string]$Notes
         )
@@ -62,8 +62,8 @@ try {
                 scenario       = $Scenario
                 vba_status     = $VbaStatus
                 vba_observed   = $VbaObserved
-                calcvba_status   = $OxVbaStatus
-                calcvba_observed = $OxVbaObserved
+                calcvba_status   = $CalcVbaStatus
+                calcvba_observed = $CalcVbaObserved
                 match          = $Match
                 notes          = $Notes
             }) | Out-Null
@@ -178,8 +178,8 @@ End Function
         $cmdText = "cargo " + ($case.command -join " ")
         $null = & cargo @($case.command) 2>&1 | Tee-Object -FilePath $logPath
         $exitCode = $LASTEXITCODE
-        $oxStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
-        $oxObserved = if ($exitCode -eq 0) {
+        $calcVbaStatus = if ($exitCode -eq 0) { "ok" } else { "error" }
+        $calcVbaObserved = if ($exitCode -eq 0) {
             "compile-selected-progid=$($case.expected_prog_id)"
         } else {
             "lane-failed(exit=$exitCode)"
@@ -194,8 +194,8 @@ End Function
             -Scenario $case.scenario `
             -VbaStatus $case.probe.status `
             -VbaObserved $case.probe.observed `
-            -OxVbaStatus $oxStatus `
-            -OxVbaObserved $oxObserved `
+            -CalcVbaStatus $calcVbaStatus `
+            -CalcVbaObserved $calcVbaObserved `
             -Match $match `
             -Notes ("Excel reference-order=" + $case.probe.reference_order + "; OxVba anchor command=" + $cmdText + "; log=" + $logPath)
     }

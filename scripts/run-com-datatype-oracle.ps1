@@ -20,7 +20,7 @@ try {
     $runDir = Join-Path $runRoot "com_datatype_oracle_$resolvedRunId"
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
-    & (Join-Path $workspaceRoot "tools/OxVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
+    & (Join-Path $workspaceRoot "tools/CalcVba.TestEventServer/register.ps1") -Configuration Debug -Scope CurrentUser
 
     $cases = @(
         @{ id="COM-DT-SCALAR-I1"; kind="scalar"; expr="obj.ReturnSignedByteObject()"; ox='DispatchInvoke(obj, "ReturnSignedByteObject")' },

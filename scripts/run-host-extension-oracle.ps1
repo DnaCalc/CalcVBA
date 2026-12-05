@@ -214,11 +214,11 @@ finally {
             -LogPath $oxLogPath
 
         $excelObserved = Read-CaptureJson -Path $excelObservedPath
-        $oxObserved = Read-CaptureJson -Path $oxObservedPath
-        $isMatch = if ($excelObserved.status -ne $oxObserved.status) {
+        $calcVbaObserved = Read-CaptureJson -Path $oxObservedPath
+        $isMatch = if ($excelObserved.status -ne $calcVbaObserved.status) {
             $false
         } elseif ($excelObserved.status -eq "ok") {
-            $excelObserved.payload -eq $oxObserved.payload
+            $excelObserved.payload -eq $calcVbaObserved.payload
         } else {
             $true
         }
@@ -229,8 +229,8 @@ finally {
             scenario = $case.scenario
             vba_status = $excelObserved.status
             vba_observed = $excelObserved.payload
-            calcvba_status = $oxObserved.status
-            calcvba_observed = $oxObserved.payload
+            calcvba_status = $calcVbaObserved.status
+            calcvba_observed = $calcVbaObserved.payload
             match = if ($isMatch) { "true" } else { "false" }
             notes = "OxVba anchor: host_project_excel_vbide_callbacks::$($case.test_name); log=$oxLogPath; $($case.notes)"
         }

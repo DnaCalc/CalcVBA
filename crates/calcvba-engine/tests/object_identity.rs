@@ -10,7 +10,7 @@
 //! (dc-yqq0.25) has no Excel answer (a raw Release of a VBA object off its thread is undefined
 //! there); CalcVBA runs `Class_Terminate` on the owner thread at the next statement.
 //!
-//! The live-COM cases need OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1).
+//! The live-COM cases need OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1).
 
 use calcvba_engine::{Engine, ExecBackend, HostConfig};
 use calcvba_hal::model::HostPolicy;
@@ -113,7 +113,7 @@ fn dictionary_round_trip_matches_excel() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "live COM: needs OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1)"]
+#[ignore = "live COM: needs OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1)"]
 fn foreign_holder_keeps_the_object_alive_as_excel_does() {
     let body = r#"
     Dim s As Object, h As Widget
@@ -136,7 +136,7 @@ fn foreign_holder_keeps_the_object_alive_as_excel_does() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "live COM: needs OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1)"]
+#[ignore = "live COM: needs OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1)"]
 fn foreign_late_bound_call_matches_excel() {
     // .NET `InvokeMember` calls the object through its own IDispatch.
     let body = r#"
@@ -152,7 +152,7 @@ fn foreign_late_bound_call_matches_excel() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "live COM: needs OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1)"]
+#[ignore = "live COM: needs OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1)"]
 fn foreign_early_bound_slot_calls_match_excel() {
     // Widget's dual vtable, as in Excel: Value get = slot 7, Value let = 8, Twice = 9.
     let body = r#"
@@ -178,7 +178,7 @@ fn foreign_early_bound_slot_calls_match_excel() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "live COM: needs OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1)"]
+#[ignore = "live COM: needs OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1)"]
 fn foreign_thread_final_release_terminates_on_the_owner_thread() {
     let body = r#"
     Dim s As Object, h As Widget
@@ -201,7 +201,7 @@ fn foreign_thread_final_release_terminates_on_the_owner_thread() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "live COM: needs OxVba.TestEventServer (tools/OxVba.TestEventServer/register.ps1)"]
+#[ignore = "live COM: needs OxVba.TestEventServer (tools/CalcVba.TestEventServer/register.ps1)"]
 fn foreign_get_type_info_describe_dispatch_matches_excel() {
     // dc-yqq0.29: OxVba.TestEventServer.DescribeDispatch inspects GetTypeInfo(0) and its dual
     // TKIND_INTERFACE half via COM interop. This extends Excel's W7 fixture with the

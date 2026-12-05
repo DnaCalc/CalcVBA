@@ -44,7 +44,7 @@ function Export-TypeLib {
     )
 
     $tlbexp = Resolve-TlbExp
-    Write-Host "[oxvba] Exporting type library..."
+    Write-Host "[calcvba] Exporting type library..."
     & $tlbexp $AssemblyPath /out:$TypeLibPath
     if ($LASTEXITCODE -ne 0) {
         throw "TlbExp failed (exit=$LASTEXITCODE)"
@@ -96,7 +96,7 @@ try {
     $currentUserTemplatePath = Join-Path $PSScriptRoot "OxVba.TestEventServer.hkcu.reg"
 
     if (-not $SkipBuild) {
-        Write-Host "[oxvba] Building OxVba.TestEventServer ($Configuration)..."
+        Write-Host "[calcvba] Building OxVba.TestEventServer ($Configuration)..."
         dotnet build -c $Configuration
         if ($LASTEXITCODE -ne 0) {
             throw "dotnet build failed (exit=$LASTEXITCODE)"
@@ -112,13 +112,13 @@ try {
     }
 
     if ($ExportTypeLibOnly) {
-        Write-Host "[oxvba] Type library exported successfully."
-        Write-Host "[oxvba] TypeLib: $typeLibPath"
+        Write-Host "[calcvba] Type library exported successfully."
+        Write-Host "[calcvba] TypeLib: $typeLibPath"
         return
     }
 
     if ($Unregister) {
-        Write-Host "[oxvba] Unregistering OxVba.TestEventServer ($Scope)..."
+        Write-Host "[calcvba] Unregistering OxVba.TestEventServer ($Scope)..."
         if ($Scope -eq "CurrentUser") {
             Unregister-CurrentUserServer
         } else {
@@ -128,9 +128,9 @@ try {
                 throw "RegAsm /unregister failed (exit=$LASTEXITCODE)"
             }
         }
-        Write-Host "[oxvba] OxVba.TestEventServer unregistered."
+        Write-Host "[calcvba] OxVba.TestEventServer unregistered."
     } else {
-        Write-Host "[oxvba] Registering OxVba.TestEventServer ($Scope)..."
+        Write-Host "[calcvba] Registering OxVba.TestEventServer ($Scope)..."
         if ($Scope -eq "CurrentUser") {
             Register-CurrentUserServer -TemplatePath $currentUserTemplatePath -AssemblyPath $assemblyPath
         } else {
@@ -140,11 +140,11 @@ try {
                 throw "RegAsm /codebase failed (exit=$LASTEXITCODE)"
             }
         }
-        Write-Host "[oxvba] OxVba.TestEventServer registered successfully."
-        Write-Host "[oxvba] ProgID: OxVba.TestEventServer"
-        Write-Host "[oxvba] Assembly: $assemblyPath"
+        Write-Host "[calcvba] OxVba.TestEventServer registered successfully."
+        Write-Host "[calcvba] ProgID: OxVba.TestEventServer"
+        Write-Host "[calcvba] Assembly: $assemblyPath"
         if (Test-Path $typeLibPath) {
-            Write-Host "[oxvba] TypeLib: $typeLibPath"
+            Write-Host "[calcvba] TypeLib: $typeLibPath"
         }
     }
 } finally {

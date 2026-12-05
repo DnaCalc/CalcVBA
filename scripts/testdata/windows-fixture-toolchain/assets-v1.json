@@ -14,17 +14,17 @@
     },
     {
       "scope": "repository",
-      "path": "tools/OxVba.TestEventServer/OxVba.TestEventServer.csproj",
+      "path": "tools/CalcVba.TestEventServer/OxVba.TestEventServer.csproj",
       "sha256": "14f033118344302b8b34ab3c9cfa6ebe5a8be8236b121b7d90f957d3c813bd93"
     },
     {
       "scope": "repository",
-      "path": "tools/OxVba.TestEventServer/TestEventServer.cs",
+      "path": "tools/CalcVba.TestEventServer/TestEventServer.cs",
       "sha256": "f23feafa683e0c0903fa37eeee543208958def5f34c8527b90f85c1f001b380e"
     },
     {
       "scope": "repository",
-      "path": "tools/OxVba.TestEventServer/Properties/AssemblyInfo.cs",
+      "path": "tools/CalcVba.TestEventServer/Properties/AssemblyInfo.cs",
       "sha256": "04705a768bf70e12bfe6ca9f8d289d354a83edd78613725c58e52e109328b6b3"
     }
   ],

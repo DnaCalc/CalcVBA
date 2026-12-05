@@ -5,7 +5,7 @@
 //! Each event scenario fires the server's `Fire*` trigger; the handler runs inside that call, as
 //! in VBA (design doc `runtime-variant-automation-layout-2026-11-13.md`, step 8c), and the
 //! captured value(s) are read back into a `Main` global. `OxVba.TestEventServer` is the .NET
-//! server in `tools/OxVba.TestEventServer` (`register.ps1` registers it for the current user).
+//! server in `tools/CalcVba.TestEventServer` (`register.ps1` registers it for the current user).
 //!
 //! These are NOT three-leg differential value tests — an event delivery is a single
 //! observable effect — so each asserts the captured vm3 effect directly (with the

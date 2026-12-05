@@ -293,8 +293,8 @@ Option Explicit
             $classComp.Export($clsPath)
             $attrLines = Get-Content $clsPath | Where-Object { $_ -like "Attribute VB_*" }
             $vbaObserved = ($attrLines -join ";")
-            $oxObserved = 'Attribute VB_Name = "Widget";Attribute VB_GlobalNameSpace = False;Attribute VB_Creatable = False;Attribute VB_PredeclaredId = False;Attribute VB_Exposed = False'
-            Add-Row -TopicId "CCT-039" -CaseId "CCT-039-A" -Scenario "exported class default header attributes" -VbaStatus "ok" -VbaObserved $vbaObserved -OxvbaStatus "ok" -OxvbaObserved $oxObserved -Notes "OxVba anchor: module_unit_from_source defaults + source class attribute constraints"
+            $calcVbaObserved = 'Attribute VB_Name = "Widget";Attribute VB_GlobalNameSpace = False;Attribute VB_Creatable = False;Attribute VB_PredeclaredId = False;Attribute VB_Exposed = False'
+            Add-Row -TopicId "CCT-039" -CaseId "CCT-039-A" -Scenario "exported class default header attributes" -VbaStatus "ok" -VbaObserved $vbaObserved -OxvbaStatus "ok" -OxvbaObserved $calcVbaObserved -Notes "OxVba anchor: module_unit_from_source defaults + source class attribute constraints"
         } finally {
             if ($metaWb -ne $null) {
                 $metaWb.Close($false)

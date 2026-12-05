@@ -522,7 +522,7 @@ fn test_event_server_early_bound_ping_returns_42() {
     // OxVba.TestEventServer` resolve the coclass (so `New` lowers to its ProgID
     // activation) and types `s` so `s.Ping()` lowers to `EarlyCom{dispid = 104}`,
     // dispatching by dispid through real IDispatch::Invoke. The server's `Ping`
-    // returns 42 (tools/OxVba.TestEventServer/TestEventServer.cs).
+    // returns 42 (tools/CalcVba.TestEventServer/TestEventServer.cs).
     let references = vec![typelib_ref_by_libid(
         "OxVba_TestEventServer",
         "{E2A30001-0001-0001-0001-000000000001}",

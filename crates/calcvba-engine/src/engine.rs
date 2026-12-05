@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use calcvba_com::PortableComProjection;
-use calcvba_diagnostics::{Diagnostic as OxDiagnostic, DiagnosticPhase as OxDiagnosticPhase};
+use calcvba_diagnostics::{Diagnostic, DiagnosticPhase as SharedDiagnosticPhase};
 use calcvba_hal::{
     adapters::builder::HostBuilder,
     callbacks::HostCallbacks,
@@ -87,7 +87,7 @@ pub enum SnapshotOutcome {
 pub struct PhaseDiagnostic {
     phase: DiagnosticPhase,
     message: String,
-    diagnostic: Box<OxDiagnostic>,
+    diagnostic: Box<Diagnostic>,
     /// The VBA `Err.Number` this diagnostic carries, when it wraps a runtime
     /// fault. Consumers that surface the error across a VBA boundary (the COM
     /// server's `EXCEPINFO`) need the real code, not a flattened default.
@@ -96,7 +96,7 @@ pub struct PhaseDiagnostic {
 }
 
 impl PhaseDiagnostic {
-    pub(crate) fn from_diagnostic(diagnostic: OxDiagnostic) -> Self {
+    pub(crate) fn from_diagnostic(diagnostic: Diagnostic) -> Self {
         let phase = if diagnostic.phase.is_runtime() {
             DiagnosticPhase::Runtime
         } else {
@@ -135,7 +135,7 @@ impl PhaseDiagnostic {
         &self.message
     }
 
-    pub fn diagnostic(&self) -> &OxDiagnostic {
+    pub fn diagnostic(&self) -> &Diagnostic {
         &self.diagnostic
     }
 
@@ -165,9 +165,9 @@ fn jit_runtime_diagnostic(err: JitError) -> PhaseDiagnostic {
         JitError::Compile(msg) => ("RUN-E-JIT-COMPILE", msg),
         JitError::Runtime(msg) => ("RUN-E-JIT-RUNTIME", msg),
     };
-    PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+    PhaseDiagnostic::from_diagnostic(Diagnostic::error(
         code,
-        OxDiagnosticPhase::Runtime,
+        SharedDiagnosticPhase::Runtime,
         message,
     ))
 }
@@ -205,9 +205,9 @@ fn vm3_runtime_diagnostic(err: calcvba_vm3::Vm3Error) -> PhaseDiagnostic {
         }
         _ => None,
     };
-    let diagnostic = PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+    let diagnostic = PhaseDiagnostic::from_diagnostic(Diagnostic::error(
         code,
-        OxDiagnosticPhase::Host,
+        SharedDiagnosticPhase::Host,
         err.to_string(),
     ));
     match vba_fault {
@@ -339,9 +339,9 @@ mod default_instances;
 pub use default_instances::DefaultInstanceAccess;
 
 fn jit_busy_diagnostic() -> PhaseDiagnostic {
-    PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+    PhaseDiagnostic::from_diagnostic(Diagnostic::error(
         "JIT-E-REENTRY",
-        OxDiagnosticPhase::Host,
+        SharedDiagnosticPhase::Host,
         "the JIT session is running the event that made this call; re-entry is not supported",
     ))
 }
@@ -355,9 +355,9 @@ fn jit_value(outcome: Result<JitOutcome, JitError>) -> Result<Variant, PhaseDiag
             fault.source = Some(outcome.err.source.into());
         }
         let message = format!("runtime error {}: {}", fault.code, fault.message);
-        return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+        return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
             "JIT-E-FAULT",
-            OxDiagnosticPhase::Host,
+            SharedDiagnosticPhase::Host,
             message,
         ))
         .with_vba_fault(fault));
@@ -379,9 +379,9 @@ impl JitImageSession {
     ) -> Result<(usize, &'static calcvba_runtime::RuntimeMemberDescriptor), PhaseDiagnostic> {
         use calcvba_runtime::ObjectRefExt;
         let not_supported = || {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "JIT-E-FAULT",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 calcvba_runtime::default_error_message(438),
             ))
             .with_vba_fault(calcvba_rt_abi::Fault::new(
@@ -435,9 +435,9 @@ impl JitImageSession {
         };
         let fault_diag = |fault: calcvba_rt_abi::Fault| {
             let message = format!("runtime error {}: {}", fault.code, fault.message);
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "JIT-E-FAULT",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 message,
             ))
             .with_vba_fault(fault)
@@ -601,9 +601,9 @@ impl ProjectRuntimeSession {
                     .iter()
                     .position(|class| class.name.eq_ignore_ascii_case(class_name))
                     .ok_or_else(|| {
-                        PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                        PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                             "JIT-E-CREATE",
-                            OxDiagnosticPhase::Host,
+                            SharedDiagnosticPhase::Host,
                             format!("ActiveX component can't create object: {class_name}"),
                         ))
                         .with_vba_code(429)
@@ -616,9 +616,9 @@ impl ProjectRuntimeSession {
             SessionBackend::JitBusy => return Err(jit_busy_diagnostic()),
         };
         value.as_object_ref().ok_or_else(|| {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-CREATE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 format!("New {class_name} did not yield an object instance"),
             ))
         })
@@ -682,9 +682,9 @@ impl ProjectRuntimeSession {
                 .map_err(vm3_runtime_diagnostic),
             SessionBackend::Jit(jit) => {
                 let program = usize::try_from(object.bundle_id()).map_err(|_| {
-                    PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                    PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                         "JIT-E-FAULT",
-                        OxDiagnosticPhase::Host,
+                        SharedDiagnosticPhase::Host,
                         calcvba_runtime::default_error_message(438),
                     ))
                     .with_vba_fault(calcvba_rt_abi::Fault::new(
@@ -1059,7 +1059,7 @@ impl Engine {
         }
     }
 
-    fn emit_portability_warnings(&self, warnings: Vec<OxDiagnostic>) {
+    fn emit_portability_warnings(&self, warnings: Vec<Diagnostic>) {
         for warning in warnings {
             let _ = self
                 .host_services
@@ -1191,9 +1191,9 @@ impl Engine {
         bytes: &[u8],
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
         let image = calcvba_ir::CalcImage::from_bytes(bytes).map_err(|err| {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "RUN-E-IMAGE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 err.to_string(),
             ))
         })?;
@@ -1207,9 +1207,9 @@ impl Engine {
         image: &calcvba_ir::CalcImage,
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
         image.validate().map_err(|err| {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "RUN-E-IMAGE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 err.to_string(),
             ))
         })?;
@@ -1233,9 +1233,9 @@ impl Engine {
                 .run(&*self.host_services)
                 .map_err(jit_runtime_diagnostic)?;
             if outcome.raised {
-                return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                     "RUN-E-JIT-FAULT",
-                    OxDiagnosticPhase::Runtime,
+                    SharedDiagnosticPhase::Runtime,
                     outcome.err.description,
                 ))
                 .with_vba_code(outcome.err.number));
@@ -1262,16 +1262,16 @@ impl Engine {
         image: calcvba_ir::CalcImage,
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
         image.validate().map_err(|err| {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-IMAGE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 err.to_string(),
             ))
         })?;
         if image.entry + 1 != image.programs.len() {
-            return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-IMAGE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 format!(
                     "image entry {} is not the last of {} programs; the runtime links the entry project last",
                     image.entry,
@@ -1324,9 +1324,9 @@ impl Engine {
         bytes: &[u8],
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
         let image = calcvba_ir::CalcImage::from_bytes(bytes).map_err(|err| {
-            PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-IMAGE",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 err.to_string(),
             ))
         })?;
@@ -1355,11 +1355,11 @@ impl Engine {
         match self.execute_project_closure_with_variant_snapshot_vm3(closure) {
             Vm3Snapshot::Ran(values) => Ok(values),
             Vm3Snapshot::Unsupported(what) => Err(PhaseDiagnostic::from_diagnostic(
-                OxDiagnostic::error("VM3-E-UNIMPLEMENTED", OxDiagnosticPhase::Host, what),
+                Diagnostic::error("VM3-E-UNIMPLEMENTED", SharedDiagnosticPhase::Host, what),
             )),
-            Vm3Snapshot::Failed(msg) => Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            Vm3Snapshot::Failed(msg) => Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-RUNTIME",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 msg,
             ))),
         }
@@ -1381,9 +1381,9 @@ impl Engine {
         ) {
             Ok(p) => p,
             Err(e) => {
-                return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                     "BIND-E-JIT-FAILED",
-                    OxDiagnosticPhase::Bind,
+                    SharedDiagnosticPhase::Bind,
                     format!("bind: {e}"),
                 )));
             }
@@ -1398,9 +1398,9 @@ impl Engine {
                     ))));
                 }
                 Err(e) => {
-                    return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                    return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                         "ELAB-E-JIT-FAILED",
-                        OxDiagnosticPhase::Host,
+                        SharedDiagnosticPhase::Host,
                         format!("elaborate: {e}"),
                     )));
                 }
@@ -1414,9 +1414,9 @@ impl Engine {
                 if err.unsupported_message().is_some() {
                     return Err(jit_runtime_diagnostic(err));
                 }
-                return Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                return Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                     "RUN-E-JIT-COMPILE",
-                    OxDiagnosticPhase::Runtime,
+                    SharedDiagnosticPhase::Runtime,
                     err.to_string(),
                 )));
             }
@@ -1429,9 +1429,9 @@ impl Engine {
             Ok(mut outcome) => {
                 outcome.values.truncate(entry_global_count);
                 if outcome.raised {
-                    Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                    Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                         "RUN-E-JIT-FAULT",
-                        OxDiagnosticPhase::Runtime,
+                        SharedDiagnosticPhase::Runtime,
                         format!("VBA error {}", outcome.err.number),
                     )))
                 } else {
@@ -1442,9 +1442,9 @@ impl Engine {
                 if err.unsupported_message().is_some() {
                     Err(jit_runtime_diagnostic(err))
                 } else {
-                    Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                    Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                         "RUN-E-JIT-FAILED",
-                        OxDiagnosticPhase::Runtime,
+                        SharedDiagnosticPhase::Runtime,
                         err.to_string(),
                     )))
                 }
@@ -1585,9 +1585,9 @@ impl Engine {
             return match self.execute_manifest_snapshot_with_err_jit(manifest) {
                 SnapshotOutcome::Completed { values, .. } => Ok(values),
                 SnapshotOutcome::Raised { err } => {
-                    Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+                    Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                         "RUN-E-JIT-FAULT",
-                        OxDiagnosticPhase::Runtime,
+                        SharedDiagnosticPhase::Runtime,
                         format!("VBA error {}", err.number),
                     )))
                 }
@@ -1595,18 +1595,18 @@ impl Engine {
                     Err(jit_runtime_diagnostic(JitError::Unsupported(what)))
                 }
                 SnapshotOutcome::Failed(msg) => Err(PhaseDiagnostic::from_diagnostic(
-                    OxDiagnostic::error("RUN-E-JIT-FAILED", OxDiagnosticPhase::Runtime, msg),
+                    Diagnostic::error("RUN-E-JIT-FAILED", SharedDiagnosticPhase::Runtime, msg),
                 )),
             };
         }
         match self.execute_manifest_with_variant_snapshot_vm3(manifest) {
             Vm3Snapshot::Ran(values) => Ok(values),
             Vm3Snapshot::Unsupported(what) => Err(PhaseDiagnostic::from_diagnostic(
-                OxDiagnostic::error("VM3-E-UNIMPLEMENTED", OxDiagnosticPhase::Host, what),
+                Diagnostic::error("VM3-E-UNIMPLEMENTED", SharedDiagnosticPhase::Host, what),
             )),
-            Vm3Snapshot::Failed(msg) => Err(PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
+            Vm3Snapshot::Failed(msg) => Err(PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "VM3-E-RUNTIME",
-                OxDiagnosticPhase::Host,
+                SharedDiagnosticPhase::Host,
                 msg,
             ))),
         }

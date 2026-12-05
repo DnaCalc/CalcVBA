@@ -16,9 +16,7 @@ mod office;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use calcvba_diagnostics::{
-    Diagnostic as OxDiagnostic, DiagnosticPhase as OxDiagnosticPhase, DiagnosticReport,
-};
+use calcvba_diagnostics::{Diagnostic, DiagnosticPhase, DiagnosticReport};
 use calcvba_engine::{
     Engine, ExecBackend, HostConfig, ResolvedRunnerBootstrap, RunnerBootstrapFallbacks,
     RunnerBootstrapOptions, resolve_runner_bootstrap, resolve_runner_bootstrap_with_fallbacks,
@@ -319,9 +317,9 @@ fn run_execute(mut cli_args: Vec<String>) {
                 error,
                 diagnostic_format,
             }) => {
-                let diagnostic = OxDiagnostic::error(
+                let diagnostic = Diagnostic::error(
                     "HOST-E-READ",
-                    OxDiagnosticPhase::Host,
+                    DiagnosticPhase::Host,
                     format!("cannot read {}: {error}", path.display()),
                 );
                 emit_diagnostic("calcvba-cli", &diagnostic, diagnostic_format);
@@ -340,9 +338,9 @@ fn run_execute(mut cli_args: Vec<String>) {
     if let Some(run_args) = args.as_ref() {
         let resolved = resolve_runner_bootstrap(&run_args.bootstrap, |key| env::var(key).ok())
             .unwrap_or_else(|err| {
-                let diagnostic = OxDiagnostic::error(
+                let diagnostic = Diagnostic::error(
                     "HOST-E-BOOTSTRAP",
-                    OxDiagnosticPhase::Host,
+                    DiagnosticPhase::Host,
                     format!("bootstrap failed: {err}"),
                 );
                 emit_diagnostic("calcvba-cli", &diagnostic, diagnostic_format);
@@ -410,17 +408,17 @@ fn run_project(args: Vec<String>) {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| ".".to_string());
             let diagnostic = match err {
-                ResolveProjectError::Ambiguous(err) => OxDiagnostic::error(
+                ResolveProjectError::Ambiguous(err) => Diagnostic::error(
                     "PROJ-E-PROJECT-FILE-AMBIGUOUS",
-                    OxDiagnosticPhase::ProjectLoad,
+                    DiagnosticPhase::ProjectLoad,
                     format!("{err}"),
                 )
                 .with_help(
                     "Pass an explicit .basproj or .vbp path to select which project to run.",
                 ),
-                ResolveProjectError::NotFound => OxDiagnostic::error(
+                ResolveProjectError::NotFound => Diagnostic::error(
                     "PROJ-E-PROJECT-FILE-NOT-FOUND",
-                    OxDiagnosticPhase::ProjectLoad,
+                    DiagnosticPhase::ProjectLoad,
                     format!("no .basproj or .vbp project file found at {location}"),
                 )
                 .with_help("Pass an explicit .basproj or .vbp path, or run from a directory containing exactly one project file."),
@@ -451,9 +449,9 @@ fn run_project(args: Vec<String>) {
     let resolved =
         resolve_project_runner_bootstrap(&loaded, &parsed.bootstrap, |key| env::var(key).ok())
             .unwrap_or_else(|err| {
-                let diagnostic = OxDiagnostic::error(
+                let diagnostic = Diagnostic::error(
                     "HOST-E-BOOTSTRAP",
-                    OxDiagnosticPhase::Host,
+                    DiagnosticPhase::Host,
                     format!("bootstrap failed: {err}"),
                 );
                 emit_diagnostic(
@@ -548,9 +546,9 @@ fn run_build(args: Vec<String>) {
             Err(error) => {
                 emit_diagnostic(
                     "calcvba-cli build",
-                    &OxDiagnostic::error(
+                    &Diagnostic::error(
                         "BUILD-E-NATIVE-EXPORT",
-                        OxDiagnosticPhase::Host,
+                        DiagnosticPhase::Host,
                         error.to_string(),
                     ),
                     parsed.diagnostic_format,
@@ -566,11 +564,7 @@ fn run_build(args: Vec<String>) {
             Err(err) => {
                 emit_diagnostic(
                     "calcvba-cli build",
-                    &OxDiagnostic::error(
-                        "BUILD-E-OXIMAGE",
-                        OxDiagnosticPhase::Host,
-                        err.to_string(),
-                    ),
+                    &Diagnostic::error("BUILD-E-OXIMAGE", DiagnosticPhase::Host, err.to_string()),
                     parsed.diagnostic_format,
                 );
                 std::process::exit(1);
@@ -596,9 +590,9 @@ fn run_build(args: Vec<String>) {
             println!("TLB_TARGET:{}", output.tlb_target_path.display());
         }
         Err(err) => {
-            let diagnostic = OxDiagnostic::error(
+            let diagnostic = Diagnostic::error(
                 "BUILD-E-WRAPPED-COM-SERVER",
-                OxDiagnosticPhase::Host,
+                DiagnosticPhase::Host,
                 format!("WrappedComServer build failed: {err}"),
             );
             emit_diagnostic("calcvba-cli build", &diagnostic, parsed.diagnostic_format);
@@ -677,7 +671,7 @@ fn print_values(values: &[Variant]) {
     println!("VALUES:{payload}");
 }
 
-fn emit_diagnostic(prefix: &str, diagnostic: &OxDiagnostic, format: DiagnosticFormat) {
+fn emit_diagnostic(prefix: &str, diagnostic: &Diagnostic, format: DiagnosticFormat) {
     match format {
         DiagnosticFormat::Human => eprintln!("{prefix}: {}", diagnostic.render_human()),
         DiagnosticFormat::Json => {

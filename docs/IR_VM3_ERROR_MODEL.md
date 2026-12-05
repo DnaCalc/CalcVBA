@@ -28,18 +28,18 @@ error (MS-VBAL §5.4.4 ll. 2793–2794: each invocation has its own policy, born
 
 | Construct | Form | Notes |
 |---|---|---|
-| `OxInst::SetErrorHandler(ErrorHandler)` | `ResumeNext \| Goto0 \| GotoLabel(BlockId)` *(+ `ClearActiveError` for `On Error GoTo -1`, M2-c-4)* | sets `error_mode`; **also resets `Err`** (Rule R5) |
-| `OxTerminator::FaultDispatch { resume, resume_next }` | the landing pad | dispatches on `error_mode` (Rule R4) |
-| `OxTerminator::Resume` / `ResumeNext` / `ResumeLabel(BlockId)` | terminators | the three `Resume` forms (Rules R6–R8) |
-| `OxTerminator::Raise { code }` / `RaiseValue(op)` | terminators | `Err.Raise` / `Error n`; route through the block's `fault_target` so `On Error` catches them |
-| `OxInst::ErrFieldGet { dst, field }` | `Number/Description/Source/LastDllError` | read `Err` |
-| `OxInst::ErrFieldSet { field, src }` | `Number/Description/Source` | write mutable `Err` fields; `LastDllError` is read-only |
-| `OxInst::ClearErr` | — | `Err.Clear` → reset `Err` |
-| `OxTerminator::GoSub { target, ret }` / `GoSubReturn` | terminators | LIFO resumption list (Rules R12) |
-| `OxInst::StmtBoundary { stmt }` | statement index | finalization timing (M3); **not used by the error model** (resume seeds live on the pad) |
+| `CalcInst::SetErrorHandler(ErrorHandler)` | `ResumeNext \| Goto0 \| GotoLabel(BlockId)` *(+ `ClearActiveError` for `On Error GoTo -1`, M2-c-4)* | sets `error_mode`; **also resets `Err`** (Rule R5) |
+| `CalcTerminator::FaultDispatch { resume, resume_next }` | the landing pad | dispatches on `error_mode` (Rule R4) |
+| `CalcTerminator::Resume` / `ResumeNext` / `ResumeLabel(BlockId)` | terminators | the three `Resume` forms (Rules R6–R8) |
+| `CalcTerminator::Raise { code }` / `RaiseValue(op)` | terminators | `Err.Raise` / `Error n`; route through the block's `fault_target` so `On Error` catches them |
+| `CalcInst::ErrFieldGet { dst, field }` | `Number/Description/Source/LastDllError` | read `Err` |
+| `CalcInst::ErrFieldSet { field, src }` | `Number/Description/Source` | write mutable `Err` fields; `LastDllError` is read-only |
+| `CalcInst::ClearErr` | — | `Err.Clear` → reset `Err` |
+| `CalcTerminator::GoSub { target, ret }` / `GoSubReturn` | terminators | LIFO resumption list (Rules R12) |
+| `CalcInst::StmtBoundary { stmt }` | statement index | finalization timing (M3); **not used by the error model** (resume seeds live on the pad) |
 
 A block ending in `Raise`/`RaiseValue` is given a `fault_target` because
-`OxTerminator::is_fallible()` is true for them and `finish_to` honours it (committed in
+`CalcTerminator::is_fallible()` is true for them and `finish_to` honours it (committed in
 M2-c prep `478df517`); the verifier requires it.
 
 ---

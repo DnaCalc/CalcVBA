@@ -3,14 +3,16 @@
 use crate::call::{ComArg, ComArgValue, ComFault};
 pub use crate::early_args::Coerce;
 use crate::early_args::{
-    VT_BOOL, VT_BSTR, VT_CY, VT_DATE, VT_I2, VT_I4, VT_I8, VT_R4, VT_R8, VT_UI1, VT_VARIANT,
-    arrange, coerce_argument, omitted_argument, param_vt, rules, wire_type, write_back,
+    VT_BOOL, VT_BSTR, VT_CY, VT_DATE, VT_DISPATCH, VT_I2, VT_I4, VT_I8, VT_R4, VT_R8, VT_UI1,
+    VT_VARIANT, arrange, coerce_argument, omitted_argument, param_vt, rules, wire_type, write_back,
 };
 use crate::typelib::{
-    OptionalParamDefault, SourceTypeKind, TypeLibMemberMetadata, TypeLibWireType,
+    ComInterfaceIid, OptionalParamDefault, SourceTypeKind, TypeLibMemberMetadata, TypeLibParamType,
+    TypeLibWireType,
 };
 use crate::windows_ffi_bridge::{FfiParamType, FfiReturnType, PreparedNativeCall};
-use calcvba_runtime::{Guid, ObjectRef, VarType, Variant};
+use calcvba_runtime::com::IID_IDISPATCH;
+use calcvba_runtime::{Guid, ObjectRef, ObjectRefExt, VarType, Variant};
 use std::ffi::c_void;
 use std::ptr;
 
@@ -19,7 +21,9 @@ use std::ptr;
 /// # Safety
 /// The host must supply the member descriptor for the receiver's actual System V interface,
 /// including the vtable bound and native signature. Reference arguments must point to live writable
-/// cells throughout the call. Invoke on the owning thread. Apply host policy before calling.
+/// cells throughout the call. A callee that transfers or frees a BSTR or another owning Automation
+/// payload must use the CalcVBA Automation allocator for that payload. Invoke on the owning thread
+/// and apply host policy before calling.
 pub unsafe fn invoke(
     object: &ObjectRef,
     member: &TypeLibMemberMetadata,
@@ -55,25 +59,34 @@ pub unsafe fn invoke(
     for (index, (value, rule)) in positional.into_iter().zip(rules(member)).enumerate() {
         let ty = member.parameter_types[index];
         let wire = wire_type(member, index);
-        if wire != TypeLibWireType::Automation(ty) {
+        let iid = member
+            .parameter_iids
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|iid| !iid.is_null())
+            .map(guid);
+        if !supports_wire(&wire, ty)
+            || (matches!(wire, TypeLibWireType::InterfacePointer { .. }) && iid.is_none())
+        {
             return Err(unsupported());
         }
         let (vt, by_ref) = param_vt(ty, &wire);
+        if vt == VT_DISPATCH && by_ref {
+            return Err(unsupported());
+        }
         // SAFETY: forwarded from the caller for each live reference cell.
-        arguments.push(unsafe { Argument::new(vt, by_ref, value, rule, coerce) }?);
+        arguments.push(unsafe { Argument::new(vt, by_ref, iid, value, rule, coerce) }?);
     }
     let result = member
         .return_type
         .map(|ty| {
-            let wire = TypeLibWireType::Automation(ty);
-            if member
-                .return_wire_type
-                .as_ref()
-                .is_some_and(|actual| *actual != wire)
-            {
+            let fallback = TypeLibWireType::Automation(ty);
+            let wire = member.return_wire_type.as_ref().unwrap_or(&fallback);
+            if !supports_wire(wire, ty) {
                 return Err(unsupported());
             }
-            let (vt, by_ref) = param_vt(ty, &wire);
+            let (vt, by_ref) = param_vt(ty, wire);
             if by_ref {
                 return Err(unsupported());
             }
@@ -82,21 +95,7 @@ pub unsafe fn invoke(
         })
         .transpose()?;
 
-    let iid = Guid::new(iid.data1, iid.data2, iid.data3, iid.data4);
-    let mut interface = ptr::null_mut();
-    // SAFETY: ObjectRef retains the receiver and its IUnknown vtable on this thread.
-    let hr = unsafe {
-        ((*object.vtbl()).query_interface)(object.raw_iunknown().cast(), &iid, &mut interface)
-    };
-    if hr < 0 {
-        return Err(ComFault {
-            hresult: Some(hr),
-            ..ComFault::number(430)
-        });
-    }
-    // SAFETY: QueryInterface returned one owned reference to the requested interface.
-    let interface = unsafe { ObjectRef::from_raw_iunknown_owned(interface.cast()) }
-        .ok_or_else(|| ComFault::number(430))?;
+    let interface = query_interface(object, guid(iid))?;
     // SAFETY: the host supplies the actual signature and bound of this retained interface.
     let address = unsafe { *interface.vtbl().cast::<usize>().add(usize::from(slot)) };
     if address == 0 {
@@ -146,7 +145,62 @@ pub unsafe fn invoke(
     if let Some(fault) = write_back_fault {
         return Err(fault);
     }
+    if result_vt == VT_DISPATCH
+        && let Some(object) = result.as_object_ref()
+    {
+        return Ok(match query_interface(&object, IID_IDISPATCH) {
+            Ok(dispatch) => Variant::from_object_ref(dispatch),
+            Err(_) => Variant::from_unknown_ref(object),
+        });
+    }
     Ok(result)
+}
+
+fn supports_wire(wire: &TypeLibWireType, ty: TypeLibParamType) -> bool {
+    match wire {
+        TypeLibWireType::Automation(wire_type) => *wire_type == ty,
+        TypeLibWireType::InterfacePointer { .. } => ty == TypeLibParamType::Object,
+        _ => false,
+    }
+}
+
+fn guid(iid: ComInterfaceIid) -> Guid {
+    Guid::new(iid.data1, iid.data2, iid.data3, iid.data4)
+}
+
+fn query_interface(object: &ObjectRef, iid: Guid) -> Result<ObjectRef, ComFault> {
+    let mut interface = ptr::null_mut();
+    // SAFETY: ObjectRef retains the receiver and its IUnknown vtable on this thread.
+    let hr = unsafe {
+        ((*object.vtbl()).query_interface)(object.raw_iunknown().cast(), &iid, &mut interface)
+    };
+    if hr < 0 {
+        return Err(ComFault {
+            hresult: Some(hr),
+            ..ComFault::number(430)
+        });
+    }
+    // SAFETY: QueryInterface returned one owned reference to the requested interface.
+    unsafe { ObjectRef::from_raw_iunknown_owned(interface.cast()) }
+        .ok_or_else(|| ComFault::number(430))
+}
+
+fn object_argument(value: &Variant, iid: Option<Guid>) -> Result<Variant, ComFault> {
+    if value.vtype() != VarType::Object {
+        return Err(ComFault::number(13));
+    }
+    let Some(object) = value
+        .as_object_ref()
+        .filter(|object| !object.is_nothing_placeholder())
+    else {
+        return Ok(Variant::nothing());
+    };
+    if iid.is_none() && value.raw_vt() == VT_DISPATCH {
+        return Ok(value.clone());
+    }
+    query_interface(&object, iid.unwrap_or(IID_IDISPATCH))
+        .map(Variant::from_object_ref)
+        .map_err(|_| ComFault::number(13))
 }
 
 struct Argument<'a> {
@@ -163,17 +217,25 @@ impl<'a> Argument<'a> {
     unsafe fn new(
         vt: u16,
         by_ref: bool,
+        iid: Option<Guid>,
         arg: Option<ComArg<'a>>,
         rule: Option<&OptionalParamDefault>,
         coerce: Coerce<'_>,
     ) -> Result<Self, ComFault> {
         let (_, abi) = abi(vt)?;
+        let convert = |value: &Variant| {
+            if vt == VT_DISPATCH {
+                object_argument(value, iid)
+            } else {
+                coerce_argument(value, vt, coerce)
+            }
+        };
         let (value, pointer, write_back) = match arg.map(|arg| arg.value) {
             None | Some(ComArgValue::Missing) => {
                 (omitted_argument(rule, vt, coerce)?, ptr::null_mut(), None)
             }
             Some(ComArgValue::Value(value) | ComArgValue::ByValOverride(value)) => {
-                (coerce_argument(value, vt, coerce)?, ptr::null_mut(), None)
+                (convert(value)?, ptr::null_mut(), None)
             }
             Some(ComArgValue::Reference(reference)) => {
                 let (target, pointer) = reference
@@ -199,7 +261,7 @@ impl<'a> Argument<'a> {
                 } else {
                     let current = reference.try_clone().map_err(|_| ComFault::number(13))?;
                     (
-                        coerce_argument(&current, vt, coerce)?,
+                        convert(&current)?,
                         ptr::null_mut(),
                         by_ref.then_some(reference),
                     )
@@ -264,6 +326,7 @@ fn abi(vt: u16) -> Result<(VarType, FfiParamType), ComFault> {
         VT_BOOL => (VarType::Boolean, F::Boolean),
         VT_UI1 => (VarType::Byte, F::Byte),
         VT_BSTR => (VarType::String, F::LongPtr),
+        VT_DISPATCH => (VarType::Object, F::LongPtr),
         VT_VARIANT => return Ok((VarType::Empty, FfiParamType::Variant)),
         _ => return Err(unsupported()),
     };

@@ -3,9 +3,9 @@
 use calcvba_com::call::{ComArg, ComFault};
 use calcvba_com::{
     ComInterfaceIid, SourceTypeKind, TypeLibMemberInvokeKind, TypeLibMemberMetadata,
-    TypeLibParamType,
+    TypeLibParamType, TypeLibWireType,
 };
-use calcvba_runtime::com::{Guid, IUnknownVtbl};
+use calcvba_runtime::com::{Guid, IID_IDISPATCH, IID_IUNKNOWN, IUnknownVtbl};
 use calcvba_runtime::{ObjectRef, RawRuntimeIUnknown, Variant};
 use std::ffi::c_void;
 
@@ -15,6 +15,8 @@ const IID: Guid = Guid::new(0x91fd_a389, 0x20a0, 0x4cb4, [0xa3, 0x05, 1, 2, 3, 4
 struct Probe {
     interface: RawRuntimeIUnknown,
     references: u32,
+    typed_queries: u32,
+    has_dispatch: bool,
 }
 
 #[repr(C)]
@@ -22,12 +24,17 @@ struct Vtable {
     unknown: IUnknownVtbl,
     dispatch_slots: [usize; 4],
     calculate: unsafe extern "system" fn(*mut c_void, f64, *mut i32, *mut f64) -> i32,
+    identity: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i32,
 }
 
 unsafe extern "system" fn query(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32 {
     // SAFETY: the client passes a live IID and an interface output slot.
     unsafe {
+        let probe = &mut *this.cast::<Probe>();
         if *iid == IID {
+            probe.typed_queries += 1;
+        }
+        if *iid == IID || *iid == IID_IUNKNOWN || (*iid == IID_IDISPATCH && probe.has_dispatch) {
             *out = this;
             add_ref(this);
             0
@@ -66,6 +73,21 @@ unsafe extern "system" fn calculate(
     0
 }
 
+unsafe extern "system" fn identity(
+    _this: *mut c_void,
+    object: *mut c_void,
+    result: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: an input interface stays live for the call. The result takes a new reference.
+    unsafe {
+        if !object.is_null() {
+            add_ref(object);
+        }
+        *result = object;
+    }
+    0
+}
+
 static VTABLE: Vtable = Vtable {
     unknown: IUnknownVtbl {
         query_interface: query,
@@ -74,16 +96,32 @@ static VTABLE: Vtable = Vtable {
     },
     dispatch_slots: [0; 4],
     calculate,
+    identity,
 };
 
-#[test]
-fn bound_sysv_slot_passes_a_double_and_preserves_the_long_alias() {
-    let mut probe = Probe {
+fn probe(has_dispatch: bool) -> Probe {
+    Probe {
         interface: RawRuntimeIUnknown {
             vtbl: (&raw const VTABLE).cast(),
         },
         references: 1,
-    };
+        typed_queries: 0,
+        has_dispatch,
+    }
+}
+
+fn interface_iid() -> ComInterfaceIid {
+    ComInterfaceIid {
+        data1: IID.data1,
+        data2: IID.data2,
+        data3: IID.data3,
+        data4: IID.data4,
+    }
+}
+
+#[test]
+fn bound_sysv_slot_passes_a_double_and_preserves_the_long_alias() {
+    let mut probe = probe(true);
     // SAFETY: the Probe outlives the owned reference, which remains on this thread.
     let object = unsafe { ObjectRef::from_raw_iunknown_owned((&raw mut probe).cast()) }.unwrap();
     let mut member = TypeLibMemberMetadata {
@@ -103,12 +141,7 @@ fn bound_sysv_slot_passes_a_double_and_preserves_the_long_alias() {
         return_wire_type: None,
         callconv_is_stdcall: true,
         is_dual: true,
-        interface_iid: Some(ComInterfaceIid {
-            data1: IID.data1,
-            data2: IID.data2,
-            data3: IID.data3,
-            data4: IID.data4,
-        }),
+        interface_iid: Some(interface_iid()),
         source_typekind: Some(SourceTypeKind::Interface),
         vtable_slot_bound: Some(8),
     };
@@ -156,4 +189,73 @@ fn bound_sysv_slot_passes_a_double_and_preserves_the_long_alias() {
     assert_eq!(fault.number, 438);
     drop(object);
     assert_eq!(probe.references, 0);
+}
+
+#[test]
+fn bound_sysv_slot_queries_typed_arguments_and_owns_interface_results() {
+    let mut receiver = probe(true);
+    let mut input = probe(false);
+    let member = TypeLibMemberMetadata {
+        name: "Identity".into(),
+        token: 2,
+        vtable_slot: Some(8),
+        requires_argument: true,
+        invoke_kind: TypeLibMemberInvokeKind::Method,
+        parameter_names: vec!["object".into()],
+        parameter_optional: vec![false],
+        parameter_optional_defaults: vec![],
+        is_default_member: false,
+        parameter_types: vec![TypeLibParamType::Object],
+        parameter_wire_types: vec![TypeLibWireType::InterfacePointer {
+            name: "IProbe".into(),
+        }],
+        parameter_iids: vec![Some(interface_iid())],
+        return_type: Some(TypeLibParamType::Object),
+        return_wire_type: Some(TypeLibWireType::InterfacePointer {
+            name: "IProbe".into(),
+        }),
+        callconv_is_stdcall: true,
+        is_dual: true,
+        interface_iid: Some(interface_iid()),
+        source_typekind: Some(SourceTypeKind::Interface),
+        vtable_slot_bound: Some(9),
+    };
+    // SAFETY: both probes stay live on this thread until the retained references are dropped.
+    let object = unsafe { ObjectRef::from_raw_iunknown_owned((&raw mut receiver).cast()) }.unwrap();
+    let input_pointer: *mut RawRuntimeIUnknown = (&raw mut input).cast();
+    // SAFETY: transfer the input probe's initial owned reference to the argument.
+    let value = Variant::from_object_ref(
+        unsafe { ObjectRef::from_raw_iunknown_owned(input_pointer) }.unwrap(),
+    );
+    // SAFETY: the member's slot and signature match VTABLE.identity.
+    let result = unsafe {
+        calcvba_com::sysv::invoke(&object, &member, &[ComArg::value(&value)], &|_, _| {
+            unreachable!("an object argument uses QueryInterface")
+        })
+    }
+    .unwrap();
+    assert_eq!(input.typed_queries, 1);
+    assert_eq!(result.raw_vt(), 13);
+    assert_eq!(
+        result.as_object_ref().unwrap().raw_iunknown(),
+        input_pointer
+    );
+    assert_eq!(input.references, 2);
+    drop(value);
+    drop(result);
+    assert_eq!(input.references, 0);
+
+    // SAFETY: Nothing is passed as a null interface using the same slot and signature.
+    let result = unsafe {
+        calcvba_com::sysv::invoke(
+            &object,
+            &member,
+            &[ComArg::value(&Variant::nothing())],
+            &|_, _| unreachable!("Nothing is a null interface"),
+        )
+    }
+    .unwrap();
+    assert_eq!(result, Variant::nothing());
+    drop(object);
+    assert_eq!(receiver.references, 0);
 }

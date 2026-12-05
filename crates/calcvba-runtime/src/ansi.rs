@@ -24,6 +24,21 @@ pub fn is_supported_codepage(codepage: u16) -> bool {
             .is_some_and(|enc| enc != encoding_rs::UTF_16LE && enc != encoding_rs::UTF_16BE)
 }
 
+/// Decode bytes using a supported explicit code page. Strict decoding rejects invalid sequences.
+pub fn decode_codepage(bytes: &[u8], codepage: u16, strict: bool) -> Option<String> {
+    if codepage == DEFAULT_CODEPAGE {
+        return Some(cp1252::decode(bytes));
+    }
+    let encoding = configured::encoding_for(codepage)?;
+    if strict {
+        encoding
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(std::borrow::Cow::into_owned)
+    } else {
+        Some(encoding.decode_without_bom_handling(bytes).0.into_owned())
+    }
+}
+
 /// Currently active project/host code-page override on this thread (`None` = host default).
 pub fn active_codepage() -> Option<u16> {
     ACTIVE_CODEPAGE.with(Cell::get)
@@ -339,7 +354,7 @@ mod windows_codec {
 mod configured {
     use super::{cp1252, is_dbcs_lead_byte_for};
 
-    fn encoding_for(cp: u16) -> Option<&'static encoding_rs::Encoding> {
+    pub(super) fn encoding_for(cp: u16) -> Option<&'static encoding_rs::Encoding> {
         codepage::to_encoding(cp)
             .filter(|enc| *enc != encoding_rs::UTF_16LE && *enc != encoding_rs::UTF_16BE)
     }

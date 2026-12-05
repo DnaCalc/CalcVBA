@@ -190,6 +190,47 @@ fn faithful_mode_executes_supported_kernel32_declares() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-multibyte-to-wide.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        // Excel 20625, portable-host-ww33, and the Win32 length-query contract.
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            [
+                "2\t0\t0\t228",           // UTF-8
+                "3\t0\t0",                // NUL-terminated length query
+                "0\t0\t122",              // short UTF-16 buffer
+                "2\t0\t0\t228",           // Windows-1252
+                "2\t0\t0\t-3",            // replacement U+FFFD
+                "0\t0\t1113",             // strict UTF-8
+                "0\t0\t87",               // invalid code page
+                "2\t0\t0\t-10179\t-8704", // supplementary character
+            ],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn faithful_declare_get_temp_path_writes_the_mapped_utf16_path() {
     let root = std::env::temp_dir().join(format!("calcvba-declare-temp-{}", std::process::id()));
     let temp = root.join("Témp");

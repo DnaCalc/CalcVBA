@@ -11,6 +11,7 @@ pub enum Win32Declare {
     QueryPerformanceFrequency,
     StringLengthWide,
     GetTempPathWide,
+    MultiByteToWideChar,
     MoveMemory,
     MoveMemoryLongCount,
 }
@@ -71,6 +72,18 @@ impl Win32Declare {
             ("GetTempPathW", [("Long", false), ("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetTempPathWide)
             }
+            (
+                "MultiByteToWideChar",
+                [
+                    ("Long", false),
+                    ("Long", false),
+                    ("LongPtr", false) | ("Byte", true),
+                    ("Long", false),
+                    ("LongPtr", false) | ("Integer", true),
+                    ("Long", false),
+                ],
+                Some("Long"),
+            ) => Some(Self::MultiByteToWideChar),
             ("RtlMoveMemory", [dest, src, ("LongPtr", false)], None)
                 if pointer(*dest) && pointer(*src) =>
             {

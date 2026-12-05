@@ -222,7 +222,10 @@ pub(super) fn plan(
             descriptor,
             None,
             super::win32_declare::address(shim),
-            shim == Win32Declare::GetTempPathWide,
+            matches!(
+                shim,
+                Win32Declare::GetTempPathWide | Win32Declare::MultiByteToWideChar
+            ),
         )?;
         plan.capture_os_error = false;
         let plan = Rc::new(plan);

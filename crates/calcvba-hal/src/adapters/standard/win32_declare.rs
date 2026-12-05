@@ -1,4 +1,7 @@
 use super::StandardHostServices;
+use calcvba_runtime::ansi::{
+    DEFAULT_CODEPAGE, active_codepage, decode_codepage, is_supported_codepage,
+};
 use calcvba_runtime::win32_declare::Win32Declare;
 use std::time::Duration;
 
@@ -13,6 +16,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::QueryPerformanceFrequency => performance_frequency as *const (),
         Win32Declare::StringLengthWide => string_length_wide as *const (),
         Win32Declare::GetTempPathWide => get_temp_path_wide as *const (),
+        Win32Declare::MultiByteToWideChar => multi_byte_to_wide_char as *const (),
         Win32Declare::MoveMemory => move_memory as *const (),
         Win32Declare::MoveMemoryLongCount => move_memory_long_count as *const (),
     };
@@ -130,6 +134,84 @@ unsafe extern "C" fn get_temp_path_wide(
         unsafe { buffer.add(index).write_unaligned(unit) };
     }
     required - 1
+}
+
+unsafe extern "C" fn multi_byte_to_wide_char(
+    host: *const StandardHostServices,
+    codepage: u32,
+    flags: u32,
+    source: *const u8,
+    bytes: i32,
+    target: *mut u16,
+    capacity: i32,
+) -> i32 {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const ERROR_INVALID_FLAGS: i32 = 1004;
+    const ERROR_NO_UNICODE_TRANSLATION: i32 = 1113;
+    const MB_PRECOMPOSED: u32 = 1;
+    const MB_ERR_INVALID_CHARS: u32 = 8;
+
+    // SAFETY: the Declare plan passes the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let fail = |code| {
+        host.last_dll_error.set(code);
+        0
+    };
+    if source.is_null()
+        || std::ptr::eq(source, target.cast())
+        || bytes == 0
+        || bytes < -1
+        || capacity < 0
+    {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    let codepage = match codepage {
+        0 | 3 => active_codepage().unwrap_or(DEFAULT_CODEPAGE),
+        codepage => match u16::try_from(codepage) {
+            Ok(codepage) => codepage,
+            Err(_) => return fail(ERROR_INVALID_PARAMETER),
+        },
+    };
+    if !is_supported_codepage(codepage) {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    // The portable codec covers precomposed text and invalid-sequence handling.
+    // Composite and glyph substitutions are tracked under dc-8svfs.7.
+    let allowed_flags = match codepage {
+        50220..=50222 | 50225 | 50227 | 50229 | 57002..=57011 | 65000 | 42 => 0,
+        54936 | 65001 => MB_ERR_INVALID_CHARS,
+        _ => MB_PRECOMPOSED | MB_ERR_INVALID_CHARS,
+    };
+    if flags & !allowed_flags != 0 {
+        return fail(ERROR_INVALID_FLAGS);
+    }
+    // SAFETY: the caller supplies either a readable NUL-terminated string or the stated byte span.
+    let input = unsafe {
+        if bytes == -1 {
+            std::ffi::CStr::from_ptr(source.cast()).to_bytes_with_nul()
+        } else {
+            std::slice::from_raw_parts(source, bytes as usize)
+        }
+    };
+    let Some(decoded) = decode_codepage(input, codepage, flags & MB_ERR_INVALID_CHARS != 0) else {
+        return fail(ERROR_NO_UNICODE_TRANSLATION);
+    };
+    let output: Vec<_> = decoded.encode_utf16().collect();
+    let Ok(count) = i32::try_from(output.len()) else {
+        return fail(ERROR_INSUFFICIENT_BUFFER);
+    };
+    if capacity != 0 {
+        if target.is_null() || capacity < count {
+            return fail(ERROR_INSUFFICIENT_BUFFER);
+        }
+        for (index, unit) in output.into_iter().enumerate() {
+            // SAFETY: the caller supplies storage for capacity UTF-16 units.
+            unsafe { target.add(index).write_unaligned(unit) };
+        }
+    }
+    host.last_dll_error.set(0);
+    count
 }
 
 unsafe extern "C" fn move_memory(dest: *mut u8, src: *const u8, bytes: usize) {

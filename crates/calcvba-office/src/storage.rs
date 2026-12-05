@@ -404,15 +404,12 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         let source = bytes
             .get(module.text_offset as usize..)
             .ok_or_else(|| invalid("module text offset"))?;
-        let source = compression::decompress(source, limits.module_bytes)?;
+        let source = compression::decompress_source(source, limits.module_bytes)?;
         total = total
             .checked_add(source.len())
             .filter(|n| *n <= limits.total_source_bytes)
             .ok_or(Error::Limit("total source bytes"))?;
-        // Raw final chunks can contain zero padding (MS-OVBA 2.4.1.3.10).
-        module.source = decode(&source, properties.codepage)?
-            .trim_end_matches('\0')
-            .to_owned();
+        module.source = decode(&source, properties.codepage)?;
         for line in project_header_lines(&project_stream) {
             if let Some(value) = line.strip_prefix("Document=") {
                 let (name, version) = value

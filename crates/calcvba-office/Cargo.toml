@@ -19,6 +19,7 @@ cfb = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 codepage = "0.1.3"
 encoding_rs = { version = "0.8.44", default-features = false, features = ["alloc"] }
+calcvba-ovba.workspace = true
 calcvba-symbol.workspace = true
 calcvba-project = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }

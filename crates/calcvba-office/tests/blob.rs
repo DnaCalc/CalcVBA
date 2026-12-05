@@ -132,6 +132,22 @@ fn stream(blob: &[u8], path: &str) -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn compressed_module_source_keeps_its_final_zero_byte() {
+    let blob = part("dictionary");
+    let project = Project::read_bin(&blob).unwrap();
+    let module = project.modules.iter().find(|m| m.name == "Api").unwrap();
+    let source = "Attribute VB_Name = \"Api\"\r\n' preserved bytes\r\n\0";
+    let path = format!("/VBA/{}", module.stream_name);
+    let mut replacement = stream(&blob, &path);
+    replacement.truncate(module.text_offset() as usize);
+    replacement.extend(compression::compress(source.as_bytes()).unwrap());
+
+    let project = Project::read_bin(&with_stream(&blob, &path, &replacement)).unwrap();
+    let module = project.modules.iter().find(|m| m.name == "Api").unwrap();
+    assert_eq!(module.source, source);
+}
+
 // Ported from DNA Calc's calc-doc reader (removed when calc-doc began handing over the part as
 // a blob): a truncated or padded directory and an unknown code page are errors, never panics.
 #[test]

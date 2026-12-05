@@ -210,3 +210,61 @@ fn compress_chunk(chunk: &[u8]) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn published_literal_and_copy_examples() {
+        assert_eq!(
+            decompress(&[1, 3, 0xb0, 0, b'a', b'b', b'c'], 20).unwrap(),
+            b"abc"
+        );
+        assert_eq!(
+            decompress(&[1, 5, 0xb0, 8, b'a', b'b', b'c', 3, 0x20], 20).unwrap(),
+            b"abcabcabc"
+        );
+    }
+    #[test]
+    fn chunk_boundaries_and_overlap_round_trip() {
+        for size in [0, 1, 15, 16, 17, 255, 256, 257, 4095, 4096, 4097, 20000] {
+            let source = (0..size)
+                .map(|n| b"Attribute VB_Name = \"Module1\"\r\n"[n % 31])
+                .collect::<Vec<_>>();
+            assert_eq!(decompress(&compress(&source), size).unwrap(), source);
+        }
+    }
+    #[test]
+    fn malformed_and_bounded_containers() {
+        for bytes in [
+            &[0][..],
+            &[1, 0][..],
+            &[1, 0, 0][..],
+            &[1, 2, 0xb0, 1, 0, 0][..],
+        ] {
+            assert!(decompress(bytes, 4096).is_err());
+        }
+        let packed = compress(&[b'a'; 9000]);
+        assert!(decompress(&packed, 8999).is_err());
+        for end in 2..packed.len() {
+            let _ = decompress(&packed[..end], 9000);
+        }
+    }
+    #[test]
+    fn incompressible_final_raw_chunk_has_the_specified_zero_padding() {
+        let mut state = 0x18273465u32;
+        let data = (0..4000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect::<Vec<_>>();
+        let compressed = compress(&data);
+        assert_eq!(&compressed[..3], &[1, 0xff, 0x3f]);
+        let decoded = decompress(&compressed, 4096).unwrap();
+        assert_eq!(&decoded[..data.len()], data);
+        assert!(decoded[data.len()..].iter().all(|b| *b == 0));
+    }
+}

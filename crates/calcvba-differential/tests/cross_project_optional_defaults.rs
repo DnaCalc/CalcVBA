@@ -286,3 +286,74 @@ fn packaged_raw_typed_omission_uses_its_default() {
         }
     }
 }
+
+#[test]
+fn packaged_member_integer_constants_stay_long_on_both_engines() {
+    use calcvba_ir::{CalcCallArg, CalcInst};
+
+    let manifest = manifest(
+        "ConstantArgument",
+        vec![
+            module(
+                "Entry",
+                ModuleKind::Procedural,
+                "Public Result As String\nSub Main()\n\
+                     Dim receiver As Object, items As Object\n\
+                     Set receiver = New Echo\n\
+                     Set items = New Collection\n\
+                     items.Add &H80000000&\n\
+                     Result = receiver.Describe(&H80000000&) & \"/\" & TypeName(items.Item(1)) & \":\" & CStr(items.Item(1))\n\
+                 End Sub\n",
+            ),
+            module(
+                "Echo",
+                ModuleKind::Class,
+                "Public Function Describe(ByVal value As Variant) As String\n\
+                     Describe = TypeName(value) & \":\" & CStr(value)\n\
+                 End Function\n",
+            ),
+        ],
+        vec![],
+        vec![],
+    );
+    let core = calcvba_bind::bind_program(&manifest, &CatalogTypeLibResolver).unwrap();
+    let mut program = calcvba_ir::elaborate::elaborate(&core).unwrap();
+    let expected = [Canon::Str("Long:-2147483648/Long:-2147483648".into())];
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let source = run_ox_programs(executor, std::slice::from_ref(&program));
+        assert_eq!(
+            source.result.as_deref().expect("ordinary source call"),
+            &expected
+        );
+        assert_eq!(source.err.number, 0);
+    }
+    let entry = program.entry.unwrap();
+    let mut changed = 0;
+    for inst in program.funcs[entry.0]
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.instrs)
+    {
+        if let CalcInst::ComCallLate { name, args, .. } = inst
+            && (name.eq_ignore_ascii_case("Describe") || name.eq_ignore_ascii_case("Add"))
+        {
+            assert_eq!(args.len(), 1);
+            args[0] = CalcCallArg::Const(i32::MIN);
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 2);
+    let bytes = CalcImage::new(vec![program]).to_bytes().unwrap();
+    let image = CalcImage::from_bytes(&bytes).unwrap();
+
+    let runs = [Executor::Jit, Executor::Vm3]
+        .map(|executor| (executor, run_ox_programs(executor, &image.programs)));
+    assert!(
+        runs.iter().all(|(_, run)| {
+            run.unsupported.is_none()
+                && run.err.number == 0
+                && run.result.as_deref().is_ok_and(|actual| actual == expected)
+        }),
+        "packaged member calls: {runs:?}"
+    );
+}

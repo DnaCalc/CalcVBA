@@ -226,7 +226,6 @@ pub(crate) enum FastCallArg {
     Operand(PackedOp),
     ByRef(PackedPlace),
     Omitted,
-    Const,
 }
 
 pub(crate) struct FastComEarly {
@@ -1898,7 +1897,11 @@ impl CompiledFunc {
                     )?));
                 }
                 CalcCallArg::Omitted => packed.push(FastCallArg::Omitted),
-                CalcCallArg::Const(_) => packed.push(FastCallArg::Const),
+                CalcCallArg::Const(value) => {
+                    packed.push(FastCallArg::Operand(
+                        self.pack_const(&CalcConst::I32(*value))?,
+                    ));
+                }
                 CalcCallArg::Named { .. } | CalcCallArg::ByValOverride(_) => return None,
             }
         }

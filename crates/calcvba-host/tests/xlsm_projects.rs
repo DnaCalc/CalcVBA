@@ -358,11 +358,11 @@ End Function
 #[ignore = "requires the owned PID/HWND saved-workbook oracle supervisor"]
 fn owned_xlsm_project() {
     let snapshot: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("OXVBA_XLSM_PROJECT").unwrap()).unwrap(),
+        &std::fs::read(std::env::var("CALCVBA_XLSM_PROJECT").unwrap()).unwrap(),
     )
     .unwrap();
     let office =
-        calcvba_office::OfficeFile::open(std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap())
+        calcvba_office::OfficeFile::open(std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap())
             .unwrap();
     let mut manifest = office.project.to_manifest().unwrap();
     assert_eq!(manifest.project_name, snapshot["name"].as_str().unwrap());
@@ -425,7 +425,7 @@ fn owned_xlsm_project() {
         )
     }
     .unwrap();
-    let backend = match std::env::var("OXVBA_XLSM_BACKEND").unwrap().as_str() {
+    let backend = match std::env::var("CALCVBA_XLSM_BACKEND").unwrap().as_str() {
         "vm3" => Backend::Interpreter,
         "jit" => Backend::Jit,
         _ => panic!("backend"),
@@ -482,7 +482,7 @@ fn owned_xlsm_project() {
     };
     assert_eq!(
         path.as_str(),
-        std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap()
+        std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap()
     );
     for (name, host_type) in documents {
         if host_type == "Excel.Workbook" {
@@ -549,7 +549,7 @@ fn owned_xlsm_project() {
         serde_json::json!({"kind":"String","units":result.to_utf16_units()})
     };
     std::fs::write(
-        std::env::var("OXVBA_XLSM_RESULT").unwrap(),
+        std::env::var("CALCVBA_XLSM_RESULT").unwrap(),
         serde_json::to_vec(&result).unwrap(),
     )
     .unwrap();

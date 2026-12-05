@@ -136,7 +136,7 @@ fn owned_excel_object_variant_chains() {
         };
         assert_eq!(
             path.as_str(),
-            std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap()
+            std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap()
         );
         let sheet = object(call(
             &session,

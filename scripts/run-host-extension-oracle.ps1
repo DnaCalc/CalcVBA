@@ -126,15 +126,15 @@ finally {
             [string]$LogPath
         )
 
-        $hadCaptureEnv = Test-Path Env:OXVBA_HOST_EXTENSION_CAPTURE_PATH
+        $hadCaptureEnv = Test-Path Env:CALCVBA_HOST_EXTENSION_CAPTURE_PATH
         $previousCaptureEnv = if ($hadCaptureEnv) {
-            (Get-Item Env:OXVBA_HOST_EXTENSION_CAPTURE_PATH).Value
+            (Get-Item Env:CALCVBA_HOST_EXTENSION_CAPTURE_PATH).Value
         } else {
             $null
         }
 
         try {
-            Set-Item Env:OXVBA_HOST_EXTENSION_CAPTURE_PATH $ObservedPath
+            Set-Item Env:CALCVBA_HOST_EXTENSION_CAPTURE_PATH $ObservedPath
             $cargoArgs = @(
                 "test", "-p", "calcvba-engine",
                 "--test", "host_project_excel_vbide_callbacks",
@@ -147,9 +147,9 @@ finally {
             }
         } finally {
             if ($hadCaptureEnv) {
-                Set-Item Env:OXVBA_HOST_EXTENSION_CAPTURE_PATH $previousCaptureEnv
+                Set-Item Env:CALCVBA_HOST_EXTENSION_CAPTURE_PATH $previousCaptureEnv
             } else {
-                Remove-Item Env:OXVBA_HOST_EXTENSION_CAPTURE_PATH -ErrorAction SilentlyContinue
+                Remove-Item Env:CALCVBA_HOST_EXTENSION_CAPTURE_PATH -ErrorAction SilentlyContinue
             }
         }
     }

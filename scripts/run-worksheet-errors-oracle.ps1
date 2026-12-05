@@ -73,9 +73,9 @@ if ($RuntimeTestExecutable) {
                 $sheet.Range('A2').Value2 = $true
                 $sheet.Range('B2').Formula = '=NA()'
                 $excel.CalculateFullRebuild()
-                $env:OXVBA_OWNED_EXCEL_WORKBOOK = [string]$workbook.FullName
-                $env:OXVBA_OWNED_EXCEL_HWND = [string]$excel.Hwnd
-                $env:OXVBA_OWNED_EXCEL_PID = [string]$ownedExcelProcess.Id
+                $env:CALCVBA_OWNED_EXCEL_WORKBOOK = [string]$workbook.FullName
+                $env:CALCVBA_OWNED_EXCEL_HWND = [string]$excel.Hwnd
+                $env:CALCVBA_OWNED_EXCEL_PID = [string]$ownedExcelProcess.Id
                 $engineExecutable = '__ENGINE_EXECUTABLE__'
                 $engineHash = (Get-FileHash -LiteralPath $engineExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
                 & $engineExecutable --ignored --exact __ENGINE_TEST_NAME__ --nocapture *> (Join-Path $caseDirectory 'engine-range-test.log')

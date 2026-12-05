@@ -473,7 +473,7 @@ fn owned_excel_automatic_events() {
         };
         assert_eq!(
             path.as_str(),
-            std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap()
+            std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap()
         );
         let sheet = object(call(
             &session,

@@ -478,12 +478,12 @@ function Test-JobContainsPreLedgerChild {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $readyFile = Join-Path $directory "ready"
     $childPidFile = Join-Path $directory "child.pid"
-    $env:OXVBA_ORACLE_JOB_TEST_READY = $readyFile
-    $env:OXVBA_ORACLE_JOB_TEST_CHILD_PID = $childPidFile
+    $env:CALCVBA_ORACLE_JOB_TEST_READY = $readyFile
+    $env:CALCVBA_ORACLE_JOB_TEST_CHILD_PID = $childPidFile
     $payload = @'
-while (-not (Test-Path -LiteralPath $env:OXVBA_ORACLE_JOB_TEST_READY)) { Start-Sleep -Milliseconds 10 }
+while (-not (Test-Path -LiteralPath $env:CALCVBA_ORACLE_JOB_TEST_READY)) { Start-Sleep -Milliseconds 10 }
 $child = Start-Process -FilePath (Join-Path $PSHOME "pwsh.exe") -ArgumentList @("-NoLogo", "-NoProfile", "-Command", "Start-Sleep -Seconds 120") -PassThru
-Set-Content -LiteralPath $env:OXVBA_ORACLE_JOB_TEST_CHILD_PID -Value $child.Id -Encoding ascii
+Set-Content -LiteralPath $env:CALCVBA_ORACLE_JOB_TEST_CHILD_PID -Value $child.Id -Encoding ascii
 Start-Sleep -Seconds 120
 '@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload))
@@ -511,8 +511,8 @@ Start-Sleep -Seconds 120
         if ($childProcess -and -not $childProcess.HasExited) { try { $childProcess.Kill() } catch { } }
         $job.Dispose()
         Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item Env:\OXVBA_ORACLE_JOB_TEST_READY -ErrorAction SilentlyContinue
-        Remove-Item Env:\OXVBA_ORACLE_JOB_TEST_CHILD_PID -ErrorAction SilentlyContinue
+        Remove-Item Env:\CALCVBA_ORACLE_JOB_TEST_READY -ErrorAction SilentlyContinue
+        Remove-Item Env:\CALCVBA_ORACLE_JOB_TEST_CHILD_PID -ErrorAction SilentlyContinue
     }
 }
 

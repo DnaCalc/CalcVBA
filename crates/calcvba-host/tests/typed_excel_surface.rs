@@ -169,7 +169,7 @@ fn owned_excel_surface_from_native_window_uses_prebound_calls() {
         };
         assert_eq!(
             path.as_str(),
-            std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap()
+            std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap()
         );
         let sheet = object(call(
             &session,

@@ -77,75 +77,75 @@ try {
         }
     }
 
-    $prevProg = $env:OXVBA_REGISTERED_COM_PROGID
-    $prevRequire = $env:OXVBA_REGISTERED_EVENT_REQUIRE_SUCCESS
-    $prevEventToken = $env:OXVBA_REGISTERED_EVENT_TOKEN
-    $prevTriggerMember = $env:OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER
-    $prevTriggerArg = $env:OXVBA_REGISTERED_EVENT_TRIGGER_ARG
-    $prevExpectedArgCount = $env:OXVBA_REGISTERED_EVENT_EXPECTED_ARGC
-    $prevEventPath = $env:OXVBA_REGISTERED_EVENT_PATH
-    $prevConnectionPointIid = $env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID
-    $prevDispatchMember = $env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER
-    $prevTriggerRequiresArg = $env:OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG
-    $prevTriggerInvokeKind = $env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND
-    $prevPollIterations = $env:OXVBA_REGISTERED_EVENT_POLL_ITERATIONS
-    $prevPollDelayMs = $env:OXVBA_REGISTERED_EVENT_POLL_DELAY_MS
-    $prevForceRegistered = $env:OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH
-    $prevTrace = $env:OXVBA_COM_EVENT_TRACE
-    $hadPrevProg = Test-Path Env:OXVBA_REGISTERED_COM_PROGID
-    $hadPrevRequire = Test-Path Env:OXVBA_REGISTERED_EVENT_REQUIRE_SUCCESS
-    $hadPrevEventToken = Test-Path Env:OXVBA_REGISTERED_EVENT_TOKEN
-    $hadPrevTriggerMember = Test-Path Env:OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER
-    $hadPrevTriggerArg = Test-Path Env:OXVBA_REGISTERED_EVENT_TRIGGER_ARG
-    $hadPrevExpectedArgCount = Test-Path Env:OXVBA_REGISTERED_EVENT_EXPECTED_ARGC
-    $hadPrevEventPath = Test-Path Env:OXVBA_REGISTERED_EVENT_PATH
-    $hadPrevConnectionPointIid = Test-Path Env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID
-    $hadPrevDispatchMember = Test-Path Env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER
-    $hadPrevTriggerRequiresArg = Test-Path Env:OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG
-    $hadPrevTriggerInvokeKind = Test-Path Env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND
-    $hadPrevPollIterations = Test-Path Env:OXVBA_REGISTERED_EVENT_POLL_ITERATIONS
-    $hadPrevPollDelayMs = Test-Path Env:OXVBA_REGISTERED_EVENT_POLL_DELAY_MS
-    $hadPrevForceRegistered = Test-Path Env:OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH
-    $hadPrevTrace = Test-Path Env:OXVBA_COM_EVENT_TRACE
+    $prevProg = $env:CALCVBA_REGISTERED_COM_PROGID
+    $prevRequire = $env:CALCVBA_REGISTERED_EVENT_REQUIRE_SUCCESS
+    $prevEventToken = $env:CALCVBA_REGISTERED_EVENT_TOKEN
+    $prevTriggerMember = $env:CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER
+    $prevTriggerArg = $env:CALCVBA_REGISTERED_EVENT_TRIGGER_ARG
+    $prevExpectedArgCount = $env:CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC
+    $prevEventPath = $env:CALCVBA_REGISTERED_EVENT_PATH
+    $prevConnectionPointIid = $env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID
+    $prevDispatchMember = $env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER
+    $prevTriggerRequiresArg = $env:CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG
+    $prevTriggerInvokeKind = $env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND
+    $prevPollIterations = $env:CALCVBA_REGISTERED_EVENT_POLL_ITERATIONS
+    $prevPollDelayMs = $env:CALCVBA_REGISTERED_EVENT_POLL_DELAY_MS
+    $prevForceRegistered = $env:CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH
+    $prevTrace = $env:CALCVBA_COM_EVENT_TRACE
+    $hadPrevProg = Test-Path Env:CALCVBA_REGISTERED_COM_PROGID
+    $hadPrevRequire = Test-Path Env:CALCVBA_REGISTERED_EVENT_REQUIRE_SUCCESS
+    $hadPrevEventToken = Test-Path Env:CALCVBA_REGISTERED_EVENT_TOKEN
+    $hadPrevTriggerMember = Test-Path Env:CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER
+    $hadPrevTriggerArg = Test-Path Env:CALCVBA_REGISTERED_EVENT_TRIGGER_ARG
+    $hadPrevExpectedArgCount = Test-Path Env:CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC
+    $hadPrevEventPath = Test-Path Env:CALCVBA_REGISTERED_EVENT_PATH
+    $hadPrevConnectionPointIid = Test-Path Env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID
+    $hadPrevDispatchMember = Test-Path Env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER
+    $hadPrevTriggerRequiresArg = Test-Path Env:CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG
+    $hadPrevTriggerInvokeKind = Test-Path Env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND
+    $hadPrevPollIterations = Test-Path Env:CALCVBA_REGISTERED_EVENT_POLL_ITERATIONS
+    $hadPrevPollDelayMs = Test-Path Env:CALCVBA_REGISTERED_EVENT_POLL_DELAY_MS
+    $hadPrevForceRegistered = Test-Path Env:CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH
+    $hadPrevTrace = Test-Path Env:CALCVBA_COM_EVENT_TRACE
     try {
-        $env:OXVBA_REGISTERED_COM_PROGID = $ProgId
-        $env:OXVBA_REGISTERED_EVENT_REQUIRE_SUCCESS = "1"
-        $env:OXVBA_REGISTERED_EVENT_TOKEN = "$EventToken"
-        $env:OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER = "$TriggerMember"
-        $env:OXVBA_REGISTERED_EVENT_TRIGGER_ARG = "$TriggerArg"
-        $env:OXVBA_REGISTERED_EVENT_EXPECTED_ARGC = "$ExpectedArgCount"
+        $env:CALCVBA_REGISTERED_COM_PROGID = $ProgId
+        $env:CALCVBA_REGISTERED_EVENT_REQUIRE_SUCCESS = "1"
+        $env:CALCVBA_REGISTERED_EVENT_TOKEN = "$EventToken"
+        $env:CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER = "$TriggerMember"
+        $env:CALCVBA_REGISTERED_EVENT_TRIGGER_ARG = "$TriggerArg"
+        $env:CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC = "$ExpectedArgCount"
         $triggerRequiresArgValue = "0"
         if ($TriggerRequiresArg) {
             $triggerRequiresArgValue = "1"
         }
-        $env:OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG = $triggerRequiresArgValue
+        $env:CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG = $triggerRequiresArgValue
         if (-not [string]::IsNullOrWhiteSpace($EventPath)) {
-            $env:OXVBA_REGISTERED_EVENT_PATH = $EventPath
+            $env:CALCVBA_REGISTERED_EVENT_PATH = $EventPath
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_PATH -ErrorAction SilentlyContinue
         }
         if (-not [string]::IsNullOrWhiteSpace($ConnectionPointIid)) {
-            $env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID = $ConnectionPointIid
+            $env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID = $ConnectionPointIid
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID -ErrorAction SilentlyContinue
         }
         if ($DispatchMember.HasValue) {
-            $env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER = "$($DispatchMember.Value)"
+            $env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER = "$($DispatchMember.Value)"
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER -ErrorAction SilentlyContinue
         }
         if (-not [string]::IsNullOrWhiteSpace($TriggerInvokeKind)) {
-            $env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND = $TriggerInvokeKind
+            $env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND = $TriggerInvokeKind
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND -ErrorAction SilentlyContinue
         }
-        $env:OXVBA_REGISTERED_EVENT_POLL_ITERATIONS = "$PollIterations"
-        $env:OXVBA_REGISTERED_EVENT_POLL_DELAY_MS = "$PollDelayMs"
+        $env:CALCVBA_REGISTERED_EVENT_POLL_ITERATIONS = "$PollIterations"
+        $env:CALCVBA_REGISTERED_EVENT_POLL_DELAY_MS = "$PollDelayMs"
         if ($ForceRegisteredTestDispatch) {
-            $env:OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH = "1"
+            $env:CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH = "1"
         }
         if ($EnableTrace) {
-            $env:OXVBA_COM_EVENT_TRACE = "1"
+            $env:CALCVBA_COM_EVENT_TRACE = "1"
         }
 
         $cmd = @(
@@ -249,79 +249,79 @@ try {
     }
     finally {
         if ($hadPrevProg) {
-            $env:OXVBA_REGISTERED_COM_PROGID = $prevProg
+            $env:CALCVBA_REGISTERED_COM_PROGID = $prevProg
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
         }
         if ($hadPrevRequire) {
-            $env:OXVBA_REGISTERED_EVENT_REQUIRE_SUCCESS = $prevRequire
+            $env:CALCVBA_REGISTERED_EVENT_REQUIRE_SUCCESS = $prevRequire
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_REQUIRE_SUCCESS -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_REQUIRE_SUCCESS -ErrorAction SilentlyContinue
         }
         if ($hadPrevEventToken) {
-            $env:OXVBA_REGISTERED_EVENT_TOKEN = $prevEventToken
+            $env:CALCVBA_REGISTERED_EVENT_TOKEN = $prevEventToken
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TOKEN -ErrorAction SilentlyContinue
         }
         if ($hadPrevTriggerMember) {
-            $env:OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER = $prevTriggerMember
+            $env:CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER = $prevTriggerMember
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER -ErrorAction SilentlyContinue
         }
         if ($hadPrevTriggerArg) {
-            $env:OXVBA_REGISTERED_EVENT_TRIGGER_ARG = $prevTriggerArg
+            $env:CALCVBA_REGISTERED_EVENT_TRIGGER_ARG = $prevTriggerArg
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TRIGGER_ARG -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TRIGGER_ARG -ErrorAction SilentlyContinue
         }
         if ($hadPrevExpectedArgCount) {
-            $env:OXVBA_REGISTERED_EVENT_EXPECTED_ARGC = $prevExpectedArgCount
+            $env:CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC = $prevExpectedArgCount
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_EXPECTED_ARGC -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC -ErrorAction SilentlyContinue
         }
         if ($hadPrevEventPath) {
-            $env:OXVBA_REGISTERED_EVENT_PATH = $prevEventPath
+            $env:CALCVBA_REGISTERED_EVENT_PATH = $prevEventPath
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_PATH -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_PATH -ErrorAction SilentlyContinue
         }
         if ($hadPrevConnectionPointIid) {
-            $env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID = $prevConnectionPointIid
+            $env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID = $prevConnectionPointIid
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID -ErrorAction SilentlyContinue
         }
         if ($hadPrevDispatchMember) {
-            $env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER = $prevDispatchMember
+            $env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER = $prevDispatchMember
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER -ErrorAction SilentlyContinue
         }
         if ($hadPrevTriggerRequiresArg) {
-            $env:OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG = $prevTriggerRequiresArg
+            $env:CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG = $prevTriggerRequiresArg
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG -ErrorAction SilentlyContinue
         }
         if ($hadPrevTriggerInvokeKind) {
-            $env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND = $prevTriggerInvokeKind
+            $env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND = $prevTriggerInvokeKind
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND -ErrorAction SilentlyContinue
         }
         if ($hadPrevPollIterations) {
-            $env:OXVBA_REGISTERED_EVENT_POLL_ITERATIONS = $prevPollIterations
+            $env:CALCVBA_REGISTERED_EVENT_POLL_ITERATIONS = $prevPollIterations
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_POLL_ITERATIONS -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_POLL_ITERATIONS -ErrorAction SilentlyContinue
         }
         if ($hadPrevPollDelayMs) {
-            $env:OXVBA_REGISTERED_EVENT_POLL_DELAY_MS = $prevPollDelayMs
+            $env:CALCVBA_REGISTERED_EVENT_POLL_DELAY_MS = $prevPollDelayMs
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_EVENT_POLL_DELAY_MS -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_EVENT_POLL_DELAY_MS -ErrorAction SilentlyContinue
         }
         if ($hadPrevForceRegistered) {
-            $env:OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH = $prevForceRegistered
+            $env:CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH = $prevForceRegistered
         } else {
-            Remove-Item Env:OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH -ErrorAction SilentlyContinue
         }
         if ($hadPrevTrace) {
-            $env:OXVBA_COM_EVENT_TRACE = $prevTrace
+            $env:CALCVBA_COM_EVENT_TRACE = $prevTrace
         } else {
-            Remove-Item Env:OXVBA_COM_EVENT_TRACE -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_COM_EVENT_TRACE -ErrorAction SilentlyContinue
         }
     }
 }

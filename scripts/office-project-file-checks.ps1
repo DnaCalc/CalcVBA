@@ -37,15 +37,15 @@ function Invoke-OfficeProjectFileChecks {
             }
             Release-ComObject $project
             $excel.EnableEvents=$true
-            $env:OXVBA_OWNED_EXCEL_WORKBOOK=[string]$book.FullName
-            $env:OXVBA_OWNED_EXCEL_PID=[string]$owned.Id
-            $env:OXVBA_OWNED_EXCEL_HWND=[string]$excel.Hwnd
-            $env:OXVBA_XLSM_PROJECT=Join-Path $fixture.FullName 'project.json'
-            $env:OXVBA_XLSM_BACKEND=$backend
-            $env:OXVBA_XLSM_RESULT=Join-Path $backendDir 'return.json'
+            $env:CALCVBA_OWNED_EXCEL_WORKBOOK=[string]$book.FullName
+            $env:CALCVBA_OWNED_EXCEL_PID=[string]$owned.Id
+            $env:CALCVBA_OWNED_EXCEL_HWND=[string]$excel.Hwnd
+            $env:CALCVBA_XLSM_PROJECT=Join-Path $fixture.FullName 'project.json'
+            $env:CALCVBA_XLSM_BACKEND=$backend
+            $env:CALCVBA_XLSM_RESULT=Join-Path $backendDir 'return.json'
             & $engine --ignored --exact owned_xlsm_project --nocapture *> (Join-Path $backendDir 'engine.log')
             if ($LASTEXITCODE -ne 0) {throw "File-loaded $case / $backend failed"}
-            $actualReturn=Get-Content -Raw $env:OXVBA_XLSM_RESULT | ConvertFrom-Json
+            $actualReturn=Get-Content -Raw $env:CALCVBA_XLSM_RESULT | ConvertFrom-Json
             $expectedReturn=Get-Content -Raw (Join-Path $fixture.FullName 'excel-return.json') | ConvertFrom-Json
             if (($actualReturn | ConvertTo-Json -Depth 20 -Compress) -cne ($expectedReturn | ConvertTo-Json -Depth 20 -Compress)) {throw "$case / $backend return differs"}
             $actualCells=Get-XlsmCells $book

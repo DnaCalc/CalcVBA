@@ -67,7 +67,10 @@ function Resolve-RunId {
         return $RequestedRunId
     }
 
-    $envRunId = [string]$env:OXVBA_RUN_ID
+    $envRunId = [string]$env:CALCVBA_RUN_ID
+    if ([string]::IsNullOrWhiteSpace($envRunId)) {
+        $envRunId = [string]$env:OXVBA_RUN_ID
+    }
     if (-not [string]::IsNullOrWhiteSpace($envRunId)) {
         return $envRunId
     }

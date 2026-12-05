@@ -55,9 +55,9 @@ $runtime=@'
                         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc)
                     }
                     $excel.EnableEvents=$true
-                    $env:OXVBA_OWNED_EXCEL_WORKBOOK=[string]$workbook.FullName
-                    $env:OXVBA_OWNED_EXCEL_HWND=[string]$excel.Hwnd
-                    $env:OXVBA_OWNED_EXCEL_PID=[string]$ownedExcelProcess.Id
+                    $env:CALCVBA_OWNED_EXCEL_WORKBOOK=[string]$workbook.FullName
+                    $env:CALCVBA_OWNED_EXCEL_HWND=[string]$excel.Hwnd
+                    $env:CALCVBA_OWNED_EXCEL_PID=[string]$ownedExcelProcess.Id
                     $engine='__ENGINE__'
                     & $engine --ignored --exact owned_excel_automatic_events --nocapture *> (Join-Path $caseDirectory 'engine-automatic-test.log')
                     $engineExit=$LASTEXITCODE

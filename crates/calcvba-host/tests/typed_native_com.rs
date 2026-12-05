@@ -660,11 +660,11 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
         "COM initialization failed: {initialized:08x}"
     );
     let _com = ComScope;
-    let expected_pid: u32 = std::env::var("OXVBA_OWNED_EXCEL_PID")
+    let expected_pid: u32 = std::env::var("CALCVBA_OWNED_EXCEL_PID")
         .unwrap()
         .parse()
         .unwrap();
-    let hwnd_number: i32 = std::env::var("OXVBA_OWNED_EXCEL_HWND")
+    let hwnd_number: i32 = std::env::var("CALCVBA_OWNED_EXCEL_HWND")
         .unwrap()
         .parse()
         .unwrap();
@@ -752,7 +752,7 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
         .unwrap();
     assert_eq!(
         workbook_name.as_bstr().unwrap().as_str(),
-        std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK").unwrap(),
+        std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK").unwrap(),
         "refuse writes outside the supervisor's exact owned workbook"
     );
     for backend in backends() {

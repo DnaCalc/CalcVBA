@@ -22,10 +22,10 @@ try {
         New-Item -ItemType Directory -Path $EvidenceDir -Force | Out-Null
     }
 
-    $prevProg = $env:OXVBA_REGISTERED_COM_PROGID
-    $hadPrevProg = Test-Path Env:OXVBA_REGISTERED_COM_PROGID
+    $prevProg = $env:CALCVBA_REGISTERED_COM_PROGID
+    $hadPrevProg = Test-Path Env:CALCVBA_REGISTERED_COM_PROGID
     try {
-        $env:OXVBA_REGISTERED_COM_PROGID = $ProgId
+        $env:CALCVBA_REGISTERED_COM_PROGID = $ProgId
 
         $cmd = @(
             "test",
@@ -95,9 +95,9 @@ try {
     }
     finally {
         if ($hadPrevProg) {
-            $env:OXVBA_REGISTERED_COM_PROGID = $prevProg
+            $env:CALCVBA_REGISTERED_COM_PROGID = $prevProg
         } else {
-            Remove-Item Env:OXVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
+            Remove-Item Env:CALCVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
         }
     }
 }

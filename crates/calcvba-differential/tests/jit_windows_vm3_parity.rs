@@ -659,17 +659,17 @@ End Sub
 /// A live owned PID/HWND is required before binding, and checked again in VBA
 /// before writes. The supervisor must hold that workbook until this test ends.
 #[test]
-#[ignore = "requires OXVBA_OWNED_EXCEL_WORKBOOK, OXVBA_OWNED_EXCEL_HWND and OXVBA_OWNED_EXCEL_PID from a live owned oracle run"]
+#[ignore = "requires CALCVBA_OWNED_EXCEL_WORKBOOK, CALCVBA_OWNED_EXCEL_HWND and CALCVBA_OWNED_EXCEL_PID from a live owned oracle run"]
 fn getobject_reads_owned_excel_workbook_values_on_both_backends() {
-    let path = std::env::var("OXVBA_OWNED_EXCEL_WORKBOOK")
+    let path = std::env::var("CALCVBA_OWNED_EXCEL_WORKBOOK")
         .expect("explicitly owned workbook path is required");
     assert!(std::path::Path::new(&path).is_file());
-    let hwnd: i32 = std::env::var("OXVBA_OWNED_EXCEL_HWND")
+    let hwnd: i32 = std::env::var("CALCVBA_OWNED_EXCEL_HWND")
         .expect("owned Excel HWND is required")
         .parse()
         .expect("owned Excel HWND must be a VBA Long");
     assert_ne!(hwnd, 0);
-    let expected_pid: u32 = std::env::var("OXVBA_OWNED_EXCEL_PID")
+    let expected_pid: u32 = std::env::var("CALCVBA_OWNED_EXCEL_PID")
         .expect("live supervisor-owned Excel PID is required")
         .parse()
         .expect("owned Excel PID must be numeric");

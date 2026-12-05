@@ -28,7 +28,7 @@ try {
     $runDir = Join-Path $runRoot "host_sensitive_oracle_$resolvedRunId"
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
-    $envName = "OXVBA_ORACLE_ENV"
+    $envName = "CALCVBA_ORACLE_ENV"
     $envValue = "oracle-033-value"
     $tempDir = Join-Path $workspaceRoot "temp/odg033-oracle-test"
     New-Item -ItemType Directory -Force -Path $tempDir | Out-Null

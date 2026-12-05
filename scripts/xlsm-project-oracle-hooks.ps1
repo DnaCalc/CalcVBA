@@ -164,19 +164,19 @@ function Compare-XlsmRuntimes($Excel,[ref]$Workbook,[ref]$Project,[ref]$Componen
         }
         $Component.Value=$Project.Value.VBComponents.Item($EntryModule)
         $Excel.EnableEvents=$true
-        $env:OXVBA_OWNED_EXCEL_WORKBOOK=[string]$Workbook.Value.FullName
-        $env:OXVBA_OWNED_EXCEL_PID=[string]$OwnedPid
-        $env:OXVBA_OWNED_EXCEL_HWND=[string]$Excel.Hwnd
-        $env:OXVBA_XLSM_PROJECT=$snapshotPath
-        $env:OXVBA_XLSM_BACKEND=$backend
-        $env:OXVBA_XLSM_RESULT=Join-Path $backendDirectory 'engine-return.json'
+        $env:CALCVBA_OWNED_EXCEL_WORKBOOK=[string]$Workbook.Value.FullName
+        $env:CALCVBA_OWNED_EXCEL_PID=[string]$OwnedPid
+        $env:CALCVBA_OWNED_EXCEL_HWND=[string]$Excel.Hwnd
+        $env:CALCVBA_XLSM_PROJECT=$snapshotPath
+        $env:CALCVBA_XLSM_BACKEND=$backend
+        $env:CALCVBA_XLSM_RESULT=Join-Path $backendDirectory 'engine-return.json'
         & $Engine --ignored --exact owned_xlsm_project --nocapture *> (Join-Path $backendDirectory 'engine.log')
         $exit=$LASTEXITCODE
         if ($exit -ne 0) {throw "Saved XLSM $backend execution failed: $exit"}
         if ($snapshot.cancel_save -and (Get-XlsmFileSha256 $copy) -cne $workbookSha) { throw 'Engine BeforeSave did not cancel the file write' }
         $cells=Get-XlsmCells $Workbook.Value
         ConvertTo-Json -InputObject $cells -Depth 30 | Set-Content (Join-Path $backendDirectory 'engine-cells.json') -Encoding utf8NoBOM
-        $result=Get-Content -Raw $env:OXVBA_XLSM_RESULT | ConvertFrom-Json
+        $result=Get-Content -Raw $env:CALCVBA_XLSM_RESULT | ConvertFrom-Json
         $sameReturn=($result | ConvertTo-Json -Depth 20 -Compress) -ceq ($referenceReturn | ConvertTo-Json -Depth 20 -Compress)
         $sameCells=(ConvertTo-Json -InputObject $cells -Depth 30 -Compress) -ceq (ConvertTo-Json -InputObject $referenceCells -Depth 30 -Compress)
         $comparisons+=,[ordered]@{backend=$backend;exit_code=$exit;returned_value_equal=$sameReturn;all_used_cells_equal=$sameCells;workbook_sha256=$workbookSha;engine_sha256=(Get-FileHash $Engine -Algorithm SHA256).Hash.ToLowerInvariant();owned_excel_pid=$OwnedPid}

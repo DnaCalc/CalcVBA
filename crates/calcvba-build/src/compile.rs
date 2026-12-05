@@ -37,7 +37,7 @@ pub fn copy_prebuilt_comhost_dll(
         find_prebuilt_comhost_dll().ok_or_else(|| ShimCompileError::ToolNotFound {
             tool: "calcvba_comhost.dll",
             searched:
-                "explicit build option, OXVBA_COMHOST_DLL, executable directory, and workspace target release/debug directories"
+                "explicit build option, CALCVBA_COMHOST_DLL, executable directory, and workspace target release/debug directories"
                     .to_string(),
         })?
     };
@@ -63,7 +63,9 @@ pub fn copy_prebuilt_comhost_dll(
 }
 
 pub fn find_prebuilt_comhost_dll() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("OXVBA_COMHOST_DLL").map(PathBuf::from)
+    if let Some(path) = std::env::var_os("CALCVBA_COMHOST_DLL")
+        .or_else(|| std::env::var_os("OXVBA_COMHOST_DLL"))
+        .map(PathBuf::from)
         && path.exists()
     {
         return Some(path);

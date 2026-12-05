@@ -24,9 +24,9 @@ if ($RuntimeTestExecutable) {
     $runtime = @'
                 $excel.VBE.MainWindow.Visible = $false
                 $runValue = $excel.Run($qualifiedName)
-                $env:OXVBA_OWNED_EXCEL_WORKBOOK = [string]$workbook.FullName
-                $env:OXVBA_OWNED_EXCEL_HWND = [string]$excel.Hwnd
-                $env:OXVBA_OWNED_EXCEL_PID = [string]$ownedExcelProcess.Id
+                $env:CALCVBA_OWNED_EXCEL_WORKBOOK = [string]$workbook.FullName
+                $env:CALCVBA_OWNED_EXCEL_HWND = [string]$excel.Hwnd
+                $env:CALCVBA_OWNED_EXCEL_PID = [string]$ownedExcelProcess.Id
                 $engineExecutable = '__ENGINE_EXECUTABLE__'
                 $engineHash = (Get-FileHash -LiteralPath $engineExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
                 & $engineExecutable --ignored --exact owned_excel_object_variant_chains --nocapture *> (Join-Path $caseDirectory 'engine-prebound-test.log')

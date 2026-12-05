@@ -9877,14 +9877,14 @@ mod ownership_tests {
     /// Native-only: observe Windows virtual-memory mappings in an isolated test process.
     #[test]
     fn unpublished_code_is_freed_on_error_and_unwind() {
-        if std::env::var_os("OXVBA_TEST_UNPUBLISHED_MEMORY").is_none() {
+        if std::env::var_os("CALCVBA_TEST_UNPUBLISHED_MEMORY").is_none() {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "lowering::ownership_tests::unpublished_code_is_freed_on_error_and_unwind",
                     "--nocapture",
                 ])
-                .env("OXVBA_TEST_UNPUBLISHED_MEMORY", "1")
+                .env("CALCVBA_TEST_UNPUBLISHED_MEMORY", "1")
                 .output()
                 .unwrap();
             assert!(

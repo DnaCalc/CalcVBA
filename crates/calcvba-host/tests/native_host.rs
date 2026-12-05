@@ -64,7 +64,7 @@ impl TypeLibResolver for HostTypes {
 /// this case runs. Bind the exact EXCEL7 NativeOM root; never activate/open a
 /// second Excel through a file moniker or a global running-object lookup.
 #[test]
-#[ignore = "requires live OXVBA_OWNED_EXCEL_PID/HWND from the owned worksheet oracle supervisor"]
+#[ignore = "requires live CALCVBA_OWNED_EXCEL_PID/HWND from the owned worksheet oracle supervisor"]
 fn host_injected_owned_excel_range_uses_default_without_losing_identity() {
     use windows_sys::Win32::{
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
@@ -89,11 +89,11 @@ fn host_injected_owned_excel_range_uses_default_without_losing_identity() {
         "COM initialization failed: {initialized:08x}"
     );
     let _com = ComScope;
-    let expected_pid: u32 = std::env::var("OXVBA_OWNED_EXCEL_PID")
+    let expected_pid: u32 = std::env::var("CALCVBA_OWNED_EXCEL_PID")
         .unwrap()
         .parse()
         .unwrap();
-    let hwnd_number: i32 = std::env::var("OXVBA_OWNED_EXCEL_HWND")
+    let hwnd_number: i32 = std::env::var("CALCVBA_OWNED_EXCEL_HWND")
         .unwrap()
         .parse()
         .unwrap();

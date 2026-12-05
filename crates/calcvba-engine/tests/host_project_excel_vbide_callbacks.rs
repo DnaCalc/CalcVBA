@@ -238,7 +238,7 @@ fn json_escape(value: &str) -> String {
 }
 
 fn write_capture(status: &str, payload: &str) {
-    let Ok(capture_path) = std::env::var("OXVBA_HOST_EXTENSION_CAPTURE_PATH") else {
+    let Ok(capture_path) = std::env::var("CALCVBA_HOST_EXTENSION_CAPTURE_PATH") else {
         return;
     };
     let body = format!(

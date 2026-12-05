@@ -74,10 +74,10 @@ try {
         )
 
         $logPath = Join-Path $runDir ("{0}.log.txt" -f ($CaseId -replace '[^A-Za-z0-9_.-]', '_'))
-        $previousProgId = $env:OXVBA_REGISTERED_COM_PROGID
-        $hadPreviousProgId = Test-Path Env:OXVBA_REGISTERED_COM_PROGID
+        $previousProgId = $env:CALCVBA_REGISTERED_COM_PROGID
+        $hadPreviousProgId = Test-Path Env:CALCVBA_REGISTERED_COM_PROGID
         try {
-            $env:OXVBA_REGISTERED_COM_PROGID = "OxVba.TestEventServer"
+            $env:CALCVBA_REGISTERED_COM_PROGID = "OxVba.TestEventServer"
             $cargoArgs = @(
                 "test", "-p", "calcvba-engine", "--test", "com_client_registered_lane",
                 $TestName,
@@ -95,9 +95,9 @@ try {
             }
         } finally {
             if ($hadPreviousProgId) {
-                $env:OXVBA_REGISTERED_COM_PROGID = $previousProgId
+                $env:CALCVBA_REGISTERED_COM_PROGID = $previousProgId
             } else {
-                Remove-Item Env:OXVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
+                Remove-Item Env:CALCVBA_REGISTERED_COM_PROGID -ErrorAction SilentlyContinue
             }
         }
     }

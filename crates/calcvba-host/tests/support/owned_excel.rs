@@ -23,11 +23,11 @@ pub fn attach() -> (ComScope, *mut std::ffi::c_void) {
         "COM initialization failed: {initialized:08x}"
     );
     let scope = ComScope;
-    let expected_pid: u32 = std::env::var("OXVBA_OWNED_EXCEL_PID")
+    let expected_pid: u32 = std::env::var("CALCVBA_OWNED_EXCEL_PID")
         .unwrap()
         .parse()
         .unwrap();
-    let hwnd_number: i32 = std::env::var("OXVBA_OWNED_EXCEL_HWND")
+    let hwnd_number: i32 = std::env::var("CALCVBA_OWNED_EXCEL_HWND")
         .unwrap()
         .parse()
         .unwrap();

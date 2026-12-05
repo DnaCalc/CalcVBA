@@ -304,36 +304,36 @@ impl StandardEnvCache {
     fn capture() -> Self {
         let vars: Vec<(String, String)> = std::env::vars().collect();
         Self {
-            registered_com_prog_id: cached_env_value(&vars, "OXVBA_REGISTERED_COM_PROGID"),
-            registered_event_token: cached_env_value(&vars, "OXVBA_REGISTERED_EVENT_TOKEN"),
+            registered_com_prog_id: cached_env_value(&vars, "CALCVBA_REGISTERED_COM_PROGID"),
+            registered_event_token: cached_env_value(&vars, "CALCVBA_REGISTERED_EVENT_TOKEN"),
             registered_event_expected_argc: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_EXPECTED_ARGC",
+                "CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC",
             ),
-            registered_event_path: cached_env_value(&vars, "OXVBA_REGISTERED_EVENT_PATH"),
+            registered_event_path: cached_env_value(&vars, "CALCVBA_REGISTERED_EVENT_PATH"),
             registered_event_connection_point_iid: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_CONNECTION_POINT_IID",
+                "CALCVBA_REGISTERED_EVENT_CONNECTION_POINT_IID",
             ),
             registered_event_dispatch_member: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER",
+                "CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER",
             ),
             registered_event_trigger_member: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER",
+                "CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER",
             ),
             registered_event_trigger_requires_arg: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG",
+                "CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG",
             ),
             registered_event_trigger_invoke_kind: cached_env_value(
                 &vars,
-                "OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND",
+                "CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND",
             ),
             force_registered_testdispatch: cached_env_value(
                 &vars,
-                "OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH",
+                "CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH",
             )
             .map(|value| {
                 matches!(
@@ -348,10 +348,16 @@ impl StandardEnvCache {
 
 #[cfg(target_os = "windows")]
 fn cached_env_value(vars: &[(String, String)], key: &str) -> Option<String> {
-    vars.iter()
-        .find(|(candidate, _)| candidate == key)
-        .map(|(_, value)| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    let find = |key: &str| {
+        vars.iter()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, value)| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    find(key).or_else(|| {
+        let suffix = key.strip_prefix("CALCVBA_")?;
+        find(&format!("OXVBA_{suffix}"))
+    })
 }
 
 impl StandardHostServices {
@@ -673,12 +679,16 @@ impl StandardHostServices {
         }
         let capability = CapabilityId::ComActivationDispatch;
         let Some(event_token) =
-            self.parse_registered_event_env_i32("OXVBA_REGISTERED_EVENT_TOKEN", capability, op)?
+            self.parse_registered_event_env_i32("CALCVBA_REGISTERED_EVENT_TOKEN", capability, op)?
         else {
             return Ok(None);
         };
         let callback_arity_raw = self
-            .parse_registered_event_env_i32("OXVBA_REGISTERED_EVENT_EXPECTED_ARGC", capability, op)?
+            .parse_registered_event_env_i32(
+                "CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC",
+                capability,
+                op,
+            )?
             .unwrap_or(1);
         if callback_arity_raw < 0 {
             return Err(HalError::adapter_fault(
@@ -712,25 +722,25 @@ impl StandardHostServices {
         };
         let connection_point_iid = self.env_cache.registered_event_connection_point_iid.clone();
         let dispatch_member_id = self.parse_registered_event_env_i32(
-            "OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER",
+            "CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER",
             capability,
             op,
         )?;
         let trigger_member = self.parse_registered_event_env_i32(
-            "OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER",
+            "CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER",
             capability,
             op,
         )?;
         let trigger_requires_argument = self
             .parse_registered_event_env_bool(
-                "OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG",
+                "CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG",
                 capability,
                 op,
             )?
             .unwrap_or(true);
         let trigger_invoke_kind = self
             .parse_registered_event_env_invoke_kind(
-                "OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND",
+                "CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND",
                 capability,
                 op,
             )?
@@ -755,14 +765,14 @@ impl StandardHostServices {
         op: &'static str,
     ) -> HalResult<Option<i32>> {
         let raw = match key {
-            "OXVBA_REGISTERED_EVENT_TOKEN" => self.env_cache.registered_event_token.as_deref(),
-            "OXVBA_REGISTERED_EVENT_EXPECTED_ARGC" => {
+            "CALCVBA_REGISTERED_EVENT_TOKEN" => self.env_cache.registered_event_token.as_deref(),
+            "CALCVBA_REGISTERED_EVENT_EXPECTED_ARGC" => {
                 self.env_cache.registered_event_expected_argc.as_deref()
             }
-            "OXVBA_REGISTERED_EVENT_DISPATCH_MEMBER" => {
+            "CALCVBA_REGISTERED_EVENT_DISPATCH_MEMBER" => {
                 self.env_cache.registered_event_dispatch_member.as_deref()
             }
-            "OXVBA_REGISTERED_EVENT_TRIGGER_MEMBER" => {
+            "CALCVBA_REGISTERED_EVENT_TRIGGER_MEMBER" => {
                 self.env_cache.registered_event_trigger_member.as_deref()
             }
             _ => None,
@@ -792,7 +802,7 @@ impl StandardHostServices {
         op: &'static str,
     ) -> HalResult<Option<bool>> {
         let raw = match key {
-            "OXVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG" => self
+            "CALCVBA_REGISTERED_EVENT_TRIGGER_REQUIRES_ARG" => self
                 .env_cache
                 .registered_event_trigger_requires_arg
                 .as_deref(),
@@ -828,7 +838,7 @@ impl StandardHostServices {
         op: &'static str,
     ) -> HalResult<Option<TypeLibMemberInvokeKind>> {
         let raw = match key {
-            "OXVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND" => self
+            "CALCVBA_REGISTERED_EVENT_TRIGGER_INVOKE_KIND" => self
                 .env_cache
                 .registered_event_trigger_invoke_kind
                 .as_deref(),
@@ -1806,7 +1816,8 @@ fn parse_hresult_hex(message: &str) -> Option<u32> {
 
 #[cfg(target_os = "windows")]
 fn com_event_trace_enabled() -> bool {
-    std::env::var("OXVBA_COM_EVENT_TRACE")
+    std::env::var("CALCVBA_COM_EVENT_TRACE")
+        .or_else(|_| std::env::var("OXVBA_COM_EVENT_TRACE"))
         .ok()
         .map(|value| {
             matches!(
@@ -2666,17 +2677,17 @@ mod tests {
         let _guard = env_lock().lock().expect("env lock should be available");
         // SAFETY: Test-only serialized environment mutation guarded by env_lock.
         unsafe {
-            std::env::set_var("OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH", "1");
+            std::env::set_var("CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH", "1");
         }
         let cached_true = StandardHostServices::new(HalProfileId::Windows, HostPolicy::default());
         // SAFETY: Test-only serialized environment mutation guarded by env_lock.
         unsafe {
-            std::env::set_var("OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH", "0");
+            std::env::set_var("CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH", "0");
         }
         let cached_false = StandardHostServices::new(HalProfileId::Windows, HostPolicy::default());
         // SAFETY: Test-only serialized environment mutation guarded by env_lock.
         unsafe {
-            std::env::remove_var("OXVBA_COM_FORCE_REGISTERED_TESTDISPATCH");
+            std::env::remove_var("CALCVBA_COM_FORCE_REGISTERED_TESTDISPATCH");
         }
 
         assert!(
@@ -3780,11 +3791,14 @@ mod tests {
         };
         let host = StandardHostServices::new(profile, HostPolicy::native());
         unsafe {
-            std::env::set_var("OXVBA_NATIVE_PROCESS_ENV_TEST", "native-process-env-value");
+            std::env::set_var(
+                "CALCVBA_NATIVE_PROCESS_ENV_TEST",
+                "native-process-env-value",
+            );
         }
         let out = host
             .environ_variant(Variant::from_string(BStr::from(
-                "OXVBA_NATIVE_PROCESS_ENV_TEST",
+                "CALCVBA_NATIVE_PROCESS_ENV_TEST",
             )))
             .expect("native environ should succeed");
         assert_eq!(

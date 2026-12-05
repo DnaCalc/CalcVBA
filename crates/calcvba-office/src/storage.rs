@@ -1,8 +1,10 @@
 use crate::{Error, ModuleKind, Project, Result, compression, decode, directory, encode, invalid};
+use calcvba_ovba::cfb::{CfbError, Compound as ReadCompound, EntryKind};
 use std::{
     io::{Cursor, Read, Write},
     path::Path,
 };
+#[cfg(feature = "files")]
 type Compound = cfb::CompoundFile<Cursor<Vec<u8>>>;
 
 #[derive(Debug, Clone, Copy)]
@@ -96,15 +98,15 @@ impl OfficeFile {
                 documents,
             })
         } else {
-            let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes.to_vec()))?;
-            if cfb.is_stream("/EncryptedPackage") {
+            let cfb = ReadCompound::open(bytes).map_err(compound_read_error)?;
+            if cfb.find("EncryptedPackage").is_some() {
                 return Err(Error::Unsupported("encrypted workbook".into()));
             }
             let root = project_root(&cfb)?;
             let bin = if root == "/" {
                 bytes.to_vec()
             } else {
-                extract_project(&mut cfb, &root, limits.project_bytes)?
+                extract_project(&cfb, &root, limits.project_bytes)?
             };
             let project = read_project(&bin, limits)?;
             let container = if root == "/" {
@@ -264,38 +266,48 @@ fn relationship(bytes: &[u8], suffix: &str, parent: &str) -> Result<Option<Strin
     Ok(result)
 }
 
-fn project_root(cfb: &Compound) -> Result<String> {
-    let dirs = cfb
-        .walk()
-        .filter(|e| {
-            e.is_stream()
-                && e.path()
-                    .file_name()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("dir"))
-                && e.path()
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("VBA"))
-        })
-        .map(|e| {
-            e.path()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
-        .collect::<Vec<_>>();
-    if dirs.len() != 1 {
-        return Err(if dirs.is_empty() {
-            Error::NoProject
-        } else {
-            invalid("multiple VBA project storages")
-        });
+fn project_root(cfb: &ReadCompound<'_>) -> Result<String> {
+    let mut roots = cfb.entries().iter().filter_map(|entry| {
+        if entry.kind != EntryKind::Stream {
+            return None;
+        }
+        let (storage, stream) = entry.path.rsplit_once('/')?;
+        let (root, vba) = storage.rsplit_once('/').unwrap_or(("", storage));
+        (vba.eq_ignore_ascii_case("VBA") && stream.eq_ignore_ascii_case("dir")).then_some(root)
+    });
+    let root = roots.next().ok_or(Error::NoProject)?;
+    if roots.next().is_some() {
+        return Err(invalid("multiple VBA project storages"));
     }
-    Ok(dirs[0].clone())
+    Ok(format!("/{root}"))
 }
+
+fn compound_read_error(error: CfbError) -> Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, error).into()
+}
+
+fn read_stream(cfb: &ReadCompound<'_>, path: &str, limit: usize) -> Result<Vec<u8>> {
+    let entry = cfb.find(path.trim_start_matches('/')).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("missing stream {path}"),
+        )
+    })?;
+    if entry.size > limit as u64 {
+        return Err(Error::Limit("project stream bytes"));
+    }
+    let bytes = cfb.read_entry(entry).map_err(compound_read_error)?;
+    if bytes.len() as u64 != entry.size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("short stream {path}"),
+        )
+        .into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(feature = "files")]
 pub(crate) fn stream(cfb: &mut Compound, path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {
     let input = cfb.open_stream(path)?;
     if input.len() > limit as u64 {
@@ -311,11 +323,22 @@ pub(crate) fn stream(cfb: &mut Compound, path: impl AsRef<Path>, limit: usize) -
     Ok(bytes)
 }
 #[cfg(feature = "files")]
-fn extract_project(cfb: &mut Compound, root: &str, limit: usize) -> Result<Vec<u8>> {
-    let mut out =
-        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
-    copy_storage(cfb, root, &mut out, "/", limit)?;
-    Ok(out.into_inner().into_inner())
+fn extract_project(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Result<Vec<u8>> {
+    let root = root.trim_start_matches('/');
+    let prefix = format!("{}/", root.to_ascii_uppercase());
+    let stream_bytes = cfb
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry.kind == EntryKind::Stream && entry.path.to_ascii_uppercase().starts_with(&prefix)
+        })
+        .try_fold(0u64, |total, entry| total.checked_add(entry.size));
+    if stream_bytes.is_none_or(|total| total > limit as u64) {
+        return Err(Error::Limit("project bytes"));
+    }
+    cfb.extract_storage(root)
+        .map_err(compound_read_error)?
+        .ok_or(Error::NoProject)
 }
 #[cfg(feature = "files")]
 fn copy_storage(
@@ -350,11 +373,12 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
     if bytes.len() > limits.project_bytes {
         return Err(Error::Limit("project bytes"));
     }
-    let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes.to_vec()))?;
+    let cfb = ReadCompound::open(bytes).map_err(compound_read_error)?;
     let root = project_root(&cfb)?;
-    let vba = Path::new(&root).join("VBA");
+    let project_path = root.trim_end_matches('/');
+    let vba = format!("{project_path}/VBA");
     let dir = compression::decompress(
-        &stream(&mut cfb, vba.join("dir"), limits.project_bytes)?,
+        &read_stream(&cfb, &format!("{vba}/dir"), limits.project_bytes)?,
         limits.directory_bytes,
     )?;
     let directory::ParsedDirectory {
@@ -364,9 +388,9 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         help_file_bytes,
     } = directory::read(&dir, limits.modules)?;
     let project_stream = decode(
-        &stream(
-            &mut cfb,
-            Path::new(&root).join("PROJECT"),
+        &read_stream(
+            &cfb,
+            &format!("{project_path}/PROJECT"),
             limits.project_bytes,
         )?,
         properties.codepage,
@@ -396,9 +420,9 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         if !crate::valid_name(&module.stream_name) {
             return Err(invalid("module stream name"));
         }
-        let bytes = stream(
-            &mut cfb,
-            vba.join(&module.stream_name),
+        let bytes = read_stream(
+            &cfb,
+            &format!("{vba}/{}", module.stream_name),
             limits.project_bytes,
         )?;
         let source = bytes

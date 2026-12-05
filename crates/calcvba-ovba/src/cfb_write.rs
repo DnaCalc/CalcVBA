@@ -5,6 +5,7 @@
 //! be searched by name, and form a balanced binary tree with its deepest level red.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// A node of the tree to write.
 pub enum Node {
@@ -28,6 +29,7 @@ struct Entry {
     start: u32,
     size: u64,
     data: Vec<u8>,
+    metadata: [u8; 20],
 }
 
 fn compare(a: &str, b: &str) -> Ordering {
@@ -39,21 +41,32 @@ fn compare(a: &str, b: &str) -> Ordering {
 }
 
 /// Flattens `children` into `entries`, returning the id of the root of their balanced tree.
-fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
+fn add(
+    entries: &mut Vec<Entry>,
+    mut children: Vec<(String, Node)>,
+    parent: &str,
+    metadata: &HashMap<String, [u8; 20]>,
+) -> u32 {
     if children.is_empty() {
         return NONE;
     }
     children.sort_by(|a, b| compare(&a.0, &b.0));
     // The siblings take consecutive ids; their own children follow once all have one.
     let mut ids = Vec::with_capacity(children.len());
-    let mut storages: Vec<(u32, Vec<(String, Node)>)> = Vec::new();
+    let mut storages = Vec::new();
     for (name, node) in children {
         let id = entries.len() as u32;
         ids.push(id);
+        let path = if parent.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent}/{name}")
+        };
+        let properties = metadata.get(&path).copied().unwrap_or_default();
         let (kind, data) = match node {
             Node::Stream(data) => (2u8, data),
             Node::Storage(kids) => {
-                storages.push((id, kids));
+                storages.push((id, path, kids));
                 (1u8, Vec::new())
             }
         };
@@ -67,6 +80,7 @@ fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
             start: END,
             size: 0,
             data,
+            metadata: properties,
         });
     }
     let count = ids.len();
@@ -95,8 +109,8 @@ fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
         id
     }
     let root = build(entries, &ids, 0, depth_max, complete);
-    for (id, kids) in storages {
-        let child = add(entries, kids);
+    for (id, path, kids) in storages {
+        let child = add(entries, kids, &path, metadata);
         entries[id as usize].child = child;
     }
     root
@@ -104,6 +118,13 @@ fn add(entries: &mut Vec<Entry>, mut children: Vec<(String, Node)>) -> u32 {
 
 /// The compound file holding `root`'s children, or `None` if its sector IDs cannot be represented.
 pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
+    write_with_metadata(root, &HashMap::new())
+}
+
+pub(crate) fn write_with_metadata(
+    root: Vec<(String, Node)>,
+    metadata: &HashMap<String, [u8; 20]>,
+) -> Option<Vec<u8>> {
     // A directory entry name holds 1 to 31 UTF-16 units; a longer one would be truncated after
     // the siblings were ordered by their full names. MS-CFB forbids `/ \ : !` and NUL in a
     // name, and siblings compare without regard to case, so two cannot share a name.
@@ -133,8 +154,9 @@ pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
         start: END,
         size: 0,
         data: Vec::new(),
+        metadata: metadata.get("").copied().unwrap_or_default(),
     }];
-    let top = add(&mut entries, root);
+    let top = add(&mut entries, root, "", metadata);
     entries[0].child = top;
     // Streams under 4096 bytes go in the mini stream.
     let mut mini = Vec::new();
@@ -282,6 +304,7 @@ pub fn write(root: Vec<(String, Node)>) -> Option<Vec<u8>> {
         e[0x44..0x48].copy_from_slice(&entry.left.to_le_bytes());
         e[0x48..0x4C].copy_from_slice(&entry.right.to_le_bytes());
         e[0x4C..0x50].copy_from_slice(&entry.child.to_le_bytes());
+        e[0x50..0x64].copy_from_slice(&entry.metadata);
         e[0x74..0x78].copy_from_slice(&entry.start.to_le_bytes());
         e[0x78..0x80].copy_from_slice(&entry.size.to_le_bytes());
         directory.extend(e);

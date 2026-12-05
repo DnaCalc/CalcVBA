@@ -1,8 +1,8 @@
 //! Opt-in measurements for the shared Excel/CalcVBA workloads.
 //! `conformance/perf/vba-bench/run-calc.py` runs this release test once per case.
 
-use std::sync::Arc;
 use std::time::Instant;
+use std::{fs, sync::Arc};
 
 use calcvba_com::{
     PortableComProjection,
@@ -13,8 +13,9 @@ use calcvba_hal::{
     model::{HostPolicy, native_host_profile},
 };
 use calcvba_host::{Backend, Module, ProcedureKind};
+use calcvba_project::load_project_closure;
 use calcvba_runtime::Variant;
-use calcvba_symbol::{CatalogTypeLibResolver, manifest as sym};
+use calcvba_symbol::CatalogTypeLibResolver;
 
 const WORK: &str = include_str!("../../../conformance/perf/vba-bench/B_Work.bas");
 const ACC: &str = include_str!("../../../conformance/perf/vba-bench/B_Acc.cls");
@@ -23,6 +24,18 @@ const BUSINESS_CALC: &str =
 const ENGINEERING_MATH: &str =
     include_str!("../../../examples/reflection_wrapper/engineering_math/EngineeringMath.bas");
 const CASES: &str = include_str!("../../../conformance/perf/vba-bench/cases.tsv");
+const PROJECT: &str = r#"<Project>
+    <PropertyGroup>
+        <ProjectName>VBAProject</ProjectName>
+        <OutputType>Library</OutputType>
+    </PropertyGroup>
+    <ItemGroup>
+        <Module Include="B_Work.bas"/>
+        <ClassModule Include="B_Acc.cls"/>
+        <Module Include="BusinessCalc.bas"/>
+        <Module Include="EngineeringMath.bas"/>
+    </ItemGroup>
+</Project>"#;
 const REPS: usize = 5;
 
 struct WorksheetFunctions;
@@ -109,35 +122,22 @@ fn vba_bench() {
         _ => panic!("unknown argument kind {argument}"),
     }
 
-    let manifest = sym::SymbolProjectManifest {
-        project_name: "VBAProject".into(),
-        project_kind: sym::ProjectKind::Library,
-        modules: [
-            ("B_Work", sym::ModuleKind::Procedural, WORK),
-            ("B_Acc", sym::ModuleKind::Class, ACC),
-            ("BusinessCalc", sym::ModuleKind::Procedural, BUSINESS_CALC),
-            (
-                "EngineeringMath",
-                sym::ModuleKind::Procedural,
-                ENGINEERING_MATH,
-            ),
-        ]
-        .into_iter()
-        .map(|(name, kind, source)| sym::ModuleUnit {
-            module_name: name.into(),
-            module_kind: kind,
-            attributes: sym::ModuleAttributes::named(name),
-            source: source.into(),
-        })
-        .collect(),
-        references: vec![],
-        reference_projects: vec![],
-        conditional_constants: Default::default(),
-        conditional_compilation_target: Default::default(),
-        codepage: None,
-    };
+    let source_dir = std::env::current_dir().unwrap().join("source");
+    fs::create_dir(&source_dir).expect("start in a new scratch directory");
+    for (file, source) in [
+        ("B_Work.bas", WORK),
+        ("B_Acc.cls", ACC),
+        ("BusinessCalc.bas", BUSINESS_CALC),
+        ("EngineeringMath.bas", ENGINEERING_MATH),
+    ] {
+        fs::write(source_dir.join(file), source).expect("write benchmark source");
+    }
+    let project = source_dir.join("VBAProject.basproj");
+    fs::write(&project, PROJECT).expect("write benchmark project");
+
     let start = Instant::now();
-    let module = Module::load_project(&manifest, &CatalogTypeLibResolver)
+    let manifests = load_project_closure(&project).expect("load benchmark project");
+    let module = Module::load_project(&manifests[0], &CatalogTypeLibResolver)
         .expect("bind benchmark project")
         .with_host(host);
     let session = module.prepare(backend).expect("prepare benchmark project");

@@ -59,7 +59,9 @@ pub struct JitConfiguration {
 }
 impl JitConfiguration {
     pub fn native() -> Result<Self, JitError> {
-        Self::native_with_optimization(std::env::var_os("OXVBA_JIT_DEBUG_OPT_NONE").is_none())
+        let optimize = std::env::var_os("CALCVBA_JIT_DEBUG_OPT_NONE").is_none()
+            && std::env::var_os("OXVBA_JIT_DEBUG_OPT_NONE").is_none();
+        Self::native_with_optimization(optimize)
     }
     pub fn native_with_optimization(optimize: bool) -> Result<Self, JitError> {
         Ok(Self {

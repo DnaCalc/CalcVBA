@@ -588,7 +588,9 @@ impl TypedStack {
                     let result = self.control(programs, entries, context, host);
                     self.abort_event_fault(programs, context)?;
                     if let Err(number) = result {
-                        if std::env::var_os("OXVBA_TYPED_TRACE").is_some() {
+                        if std::env::var_os("CALCVBA_TYPED_TRACE").is_some()
+                            || std::env::var_os("OXVBA_TYPED_TRACE").is_some()
+                        {
                             eprintln!(
                                 "control fault {number}: {:?}",
                                 self.position(programs).ok().and_then(|(b, o)| self
@@ -624,7 +626,9 @@ impl TypedStack {
                 }
                 Err(-1) => return Err(-1),
                 Err(number) => {
-                    if std::env::var_os("OXVBA_TYPED_TRACE").is_some() {
+                    if std::env::var_os("CALCVBA_TYPED_TRACE").is_some()
+                        || std::env::var_os("OXVBA_TYPED_TRACE").is_some()
+                    {
                         eprintln!(
                             "value fault {number}: {:?}",
                             self.position(programs)

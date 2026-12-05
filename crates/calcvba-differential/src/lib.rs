@@ -26823,7 +26823,9 @@ End Sub
         lines.sort();
         let actual = format!("{}\n", lines.join("\n"));
         let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("jit_scope.snap");
-        if std::env::var_os("OXVBA_BLESS_JIT_SCOPE").is_some() {
+        if std::env::var_os("CALCVBA_BLESS_JIT_SCOPE").is_some()
+            || std::env::var_os("OXVBA_BLESS_JIT_SCOPE").is_some()
+        {
             std::fs::write(&golden, &actual).expect("write jit scope snapshot");
             eprintln!("blessed jit scope snapshot: {} cases", lines.len());
             return;
@@ -26831,7 +26833,7 @@ End Sub
         let expected = std::fs::read_to_string(&golden).unwrap_or_default();
         assert_eq!(
             actual, expected,
-            "jit scope snapshot drift (re-bless with OXVBA_BLESS_JIT_SCOPE=1 if intended)"
+            "jit scope snapshot drift (re-bless with CALCVBA_BLESS_JIT_SCOPE=1 if intended)"
         );
     }
 
@@ -26839,7 +26841,7 @@ End Sub
     /// corpus program: this is the standalone gate that REPLACES the vm2-vs-vm3 differential now
     /// that vm2 is gone (a vm3-minted snapshot, oracle-validated on the captured subset +
     /// vm2-cross-checked on the rest as it was blessed). Drift fails the test; re-bless an
-    /// intentional change with `OXVBA_BLESS_GOLDEN=1`.
+    /// intentional change with `CALCVBA_BLESS_GOLDEN=1`.
     #[test]
     fn vm3_golden_snapshot() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -26869,7 +26871,9 @@ End Sub
         lines.sort();
         let actual = format!("{}\n", lines.join("\n"));
         let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vm3_golden.snap");
-        if std::env::var_os("OXVBA_BLESS_GOLDEN").is_some() {
+        if std::env::var_os("CALCVBA_BLESS_GOLDEN").is_some()
+            || std::env::var_os("OXVBA_BLESS_GOLDEN").is_some()
+        {
             std::fs::write(&golden, &actual).expect("write golden snapshot");
             eprintln!("blessed vm3 golden snapshot: {} programs", lines.len());
             return;
@@ -26891,7 +26895,7 @@ End Sub
                 ),
             };
             panic!(
-                "vm3 golden snapshot drift (re-bless with OXVBA_BLESS_GOLDEN=1 if intended).\n{detail}"
+                "vm3 golden snapshot drift (re-bless with CALCVBA_BLESS_GOLDEN=1 if intended).\n{detail}"
             );
         }
     }

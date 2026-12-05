@@ -1,6 +1,34 @@
-use calcvba_host::portability::{FeatureClass, Host, Support, Verdict};
+use calcvba_host::portability::{EntryStatus, FeatureClass, Host, Support, Verdict};
 use calcvba_host::provider::Provider;
 use calcvba_host_api as api;
+
+#[test]
+fn browser_report_follows_bound_local_values() {
+    let project = api::Project::module(
+        "Main",
+        r#"Option Explicit
+Public Sub Run()
+    Dim className As String
+    Dim target As Object
+    className = "Outlook." & "Application"
+    Set target = CreateObject(className)
+End Sub
+"#,
+    );
+    let report = Provider::default()
+        .check_portability(&project, Host::Browser)
+        .unwrap();
+    assert!(report.effects_complete, "{report:#?}");
+    let run = report
+        .procedures
+        .iter()
+        .find(|entry| entry.procedure == "Run")
+        .unwrap();
+    assert_eq!(run.status, EntryStatus::CannotRun);
+    assert!(run.must.iter().any(|effect| {
+        effect.feature == "CreateObject" && effect.detail.as_deref() == Some("Outlook.Application")
+    }));
+}
 
 #[test]
 fn provider_checks_single_project_and_treats_host_libraries_as_host_services() {

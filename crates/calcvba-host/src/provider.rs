@@ -66,26 +66,28 @@ impl Provider {
         self
     }
 
-    /// Inspect a single source project against the portability matrix without compiling
-    /// or loading native type libraries.
+    /// Inspect a single source project and its bound procedure effects without running
+    /// code or loading native type libraries.
     pub fn check_portability(
         &self,
         project: &api::Project,
         host: crate::portability::Host,
     ) -> Result<crate::portability::Report, api::Error> {
         let (manifest, _) = self.build_project_manifest(project, true)?;
-        crate::portability::check_project(&[manifest], host).map_err(api::Error::Compile)
+        calcvba_bind::portability::check_source_projects(&[manifest], host)
+            .map_err(api::Error::Compile)
     }
 
-    /// Inspect an ordered project graph against the portability matrix without compiling
-    /// or loading native type libraries.
+    /// Inspect an ordered project graph and its bound procedure effects without running
+    /// code or loading native type libraries.
     pub fn check_graph_portability(
         &self,
         graph: &api::ProjectGraph,
         host: crate::portability::Host,
     ) -> Result<crate::portability::Report, api::Error> {
         let manifests = self.build_graph_manifests(graph, true)?;
-        crate::portability::check_project(&manifests, host).map_err(api::Error::Compile)
+        calcvba_bind::portability::check_source_projects(&manifests, host)
+            .map_err(api::Error::Compile)
     }
 
     fn build_graph_manifests(

@@ -14,10 +14,10 @@ calcvba-symbol.workspace = true
 calcvba-bundle.workspace = true
 calcvba-runtime.workspace = true
 calcvba-com.workspace = true
+calcvba-oxir.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-calcvba-oxir.workspace = true
 calcvba-vm3.workspace = true
 calcvba-hal.workspace = true
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }

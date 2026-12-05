@@ -400,6 +400,7 @@ pub struct ScalarLayout {
     pub extern_calls: std::collections::HashMap<calcvba_ir::ImportId, LinkedCall>,
     pub result: ScalarType,
     pub return_slot: usize,
+    boxed_numeric_result: Option<ScalarType>,
     pub specialized_variant_temps: Vec<usize>,
     literal_integer_temps: std::collections::HashSet<usize>,
     pub host_calls: std::collections::HashMap<calcvba_ir::ComMethodRef, HostCallPlan>,
@@ -962,6 +963,18 @@ impl ScalarLayout {
                 })
                 .ok_or_else(|| format!("typed entry carrier {ty:?} is not supported"))
         };
+        let boxed_numeric = |ty: &CalcTy| match ty {
+            CalcTy::Date if owning && !native_numbers => Some(ScalarType::Date),
+            CalcTy::Currency if owning && !native_numbers => Some(ScalarType::Currency),
+            _ => None,
+        };
+        let return_scalar = |ty: &CalcTy| {
+            if boxed_numeric(ty).is_some() {
+                Ok(ScalarType::Variant)
+            } else {
+                scalar(ty)
+            }
+        };
         if func.param_count > argument_limit
             || func.param_count > func.locals.len()
             || func
@@ -1003,7 +1016,7 @@ impl ScalarLayout {
                             .locals
                             .get(id.0)
                             .ok_or_else(|| "invalid callee result".to_string())
-                            .and_then(|l| scalar(&l.ty))
+                            .and_then(|l| return_scalar(&l.ty))
                     })
                     .transpose()?;
                 calls.insert(
@@ -1275,7 +1288,14 @@ impl ScalarLayout {
         let mut physical = func
             .locals
             .iter()
-            .map(|l| scalar(&l.ty).map(Some))
+            .enumerate()
+            .map(|(index, local)| {
+                if result.is_some_and(|slot| slot.0 == index) {
+                    return_scalar(&local.ty).map(Some)
+                } else {
+                    scalar(&local.ty).map(Some)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let escapes = calcvba_ir::escape_facts(func);
         let mut integer_writers = std::collections::HashMap::<usize, usize>::new();
@@ -1776,6 +1796,9 @@ impl ScalarLayout {
             parameter_iids,
             slot_iids,
             return_slot: result.map_or(usize::MAX, |id| id.0),
+            boxed_numeric_result: result
+                .and_then(|id| func.locals.get(id.0))
+                .and_then(|local| boxed_numeric(&local.ty)),
             specialized_variant_temps,
             literal_integer_temps,
             host_calls,

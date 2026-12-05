@@ -425,6 +425,46 @@ fn extended_owning_arguments_results_and_subs_preserve_exact_carriers() {
 }
 
 #[test]
+fn owning_results_preserve_declared_date_and_currency_values() {
+    let project = api::Project::module(
+        "Api",
+        r#"
+Public Function SimpleDate() As Date
+    SimpleDate = DateSerial(2026, 11, 11)
+End Function
+Public Function SimpleMoney() As Currency
+    SimpleMoney = 1.23456
+End Function
+Public Function DefaultDate() As Date
+End Function
+Public Function DefaultMoney() As Currency
+End Function
+"#,
+    );
+    for backend in backends() {
+        let session = Provider::default()
+            .load(&project, backend, api::HOST_API_ABI)
+            .unwrap();
+        for (name, expected) in [
+            ("SimpleDate", api::Variant::from_date_f64(46337.0)),
+            ("SimpleMoney", api::Variant::from_currency_scaled_i64(12346)),
+            ("DefaultDate", api::Variant::from_date_f64(0.0)),
+            ("DefaultMoney", api::Variant::from_currency_scaled_i64(0)),
+        ] {
+            let bound = session
+                .bind_values("Api", name, &[], api::ValueType::Variant)
+                .unwrap_or_else(|error| panic!("{backend:?} {name}: {error}"));
+            let mut call = session.begin_values(&bound, &[], frame(), 1000).unwrap();
+            let result = finish(&mut *call, 1);
+            assert!(
+                matches!(&result, api::Value::Variant(value) if *value == expected),
+                "{backend:?} {name}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn literal_variant_member_arguments_and_cvar_keep_their_value_types() {
     for backend in backends() {
         let project = api::Project::module(

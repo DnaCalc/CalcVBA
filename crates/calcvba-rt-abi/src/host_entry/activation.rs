@@ -354,6 +354,22 @@ impl<'a> Activation<'a> {
                 variant_index += 1;
             }
         }
+        if let Some(ty) = frame.layout.boxed_numeric_result {
+            let default = match ty {
+                ScalarType::Date => Variant::from_date_f64(0.0),
+                ScalarType::Currency => Variant::from_currency_scaled_i64(0),
+                _ => unreachable!("boxed numeric return type"),
+            };
+            // SAFETY: the return slot is an initialized, frame-owned Variant.
+            unsafe {
+                write_owned(
+                    &mut frame.raw,
+                    frame.layout.return_slot,
+                    ScalarType::Variant,
+                    Value::Variant(default),
+                )?;
+            }
+        }
         for (i, arg) in args.iter().enumerate() {
             let bits = arg.bits();
             // SAFETY: args retain all object borrows and this frame owns storage.

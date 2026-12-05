@@ -12,9 +12,13 @@ use crate::typelib::{
 };
 use crate::windows_ffi_bridge::{FfiParamType, FfiReturnType, PreparedNativeCall};
 use calcvba_runtime::com::IID_IDISPATCH;
-use calcvba_runtime::{Guid, ObjectRef, ObjectRefExt, VarType, Variant};
+use calcvba_runtime::{Guid, ObjectRef, ObjectRefExt, VarType, Variant, VariantCore};
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::ptr;
+
+/// Takes the native result cell and its HRESULT, producing a CalcVBA-owned result.
+pub type ResultConsumer<'a> = &'a dyn Fn(VariantCore, i32) -> Result<Variant, ComFault>;
 
 /// Call a registered dual-interface slot using the System V ABI and its declared Automation types.
 ///
@@ -29,6 +33,37 @@ pub unsafe fn invoke(
     member: &TypeLibMemberMetadata,
     args: &[ComArg<'_>],
     coerce: Coerce<'_>,
+) -> Result<Variant, ComFault> {
+    // SAFETY: the caller guarantees the signature, cell lifetimes and allocator.
+    unsafe { invoke_slot(object, member, args, coerce, None) }
+}
+
+/// Call a slot whose return payload uses the host's Automation allocator. The consumer
+/// is called once when the signature has a return slot, including on a failed HRESULT.
+///
+/// # Safety
+/// Supply the actual interface, signature, bound and reference cells as for [`invoke`].
+/// The consumer must account for every owned payload in the returned cell and use the callee's
+/// allocator to release it, including when conversion fails. The returned Variant uses CalcVBA
+/// ownership. Borrowed payload arguments remain alive for the call. Invoke on the owning thread
+/// and apply host policy before calling.
+pub unsafe fn invoke_with_result(
+    object: &ObjectRef,
+    member: &TypeLibMemberMetadata,
+    args: &[ComArg<'_>],
+    coerce: Coerce<'_>,
+    consume_result: ResultConsumer<'_>,
+) -> Result<Variant, ComFault> {
+    // SAFETY: the caller guarantees the slot signature, cell lifetimes and result consumer.
+    unsafe { invoke_slot(object, member, args, coerce, Some(consume_result)) }
+}
+
+unsafe fn invoke_slot(
+    object: &ObjectRef,
+    member: &TypeLibMemberMetadata,
+    args: &[ComArg<'_>],
+    coerce: Coerce<'_>,
+    consume_result: Option<ResultConsumer<'_>>,
 ) -> Result<Variant, ComFault> {
     crate::authorize_native_com("com.invoke", &member.name).map_err(|description| ComFault {
         description: Some(description.into()),
@@ -72,7 +107,10 @@ pub unsafe fn invoke(
             return Err(unsupported());
         }
         let (vt, by_ref) = param_vt(ty, &wire);
-        if vt == VT_DISPATCH && by_ref {
+        if by_ref
+            && (vt == VT_DISPATCH
+                || (consume_result.is_some() && matches!(vt, VT_BSTR | VT_VARIANT)))
+        {
             return Err(unsupported());
         }
         // SAFETY: forwarded from the caller for each live reference cell.
@@ -110,7 +148,8 @@ pub unsafe fn invoke(
         types.push(if arg.by_ref { pointer_arg } else { arg.abi });
         cells.push(arg.ffi_cell());
     }
-    let (result_vt, mut result) = result.unwrap_or_else(|| (VT_VARIANT, Variant::empty()));
+    let (result_vt, result) = result.unwrap_or_else(|| (VT_VARIANT, Variant::empty()));
+    let mut result = ManuallyDrop::new(result);
     let mut output = cell_ptr(&mut result, result_vt);
     if member.return_type.is_some() {
         types.push(pointer_arg);
@@ -123,6 +162,10 @@ pub unsafe fn invoke(
     // cells, aliases and result remain live and aligned for the entire call.
     unsafe { call.invoke_cells(&mut cells, (&raw mut hr).cast()) };
     let hr = hr as i32;
+    let result = match consume_result {
+        Some(consume) if member.return_type.is_some() => consume(result.core(), hr),
+        _ => Ok(ManuallyDrop::into_inner(result)),
+    };
     let mut write_back_fault = None;
     for arg in &arguments {
         if let Some(reference) = arg.write_back
@@ -145,6 +188,7 @@ pub unsafe fn invoke(
     if let Some(fault) = write_back_fault {
         return Err(fault);
     }
+    let result = result?;
     if result_vt == VT_DISPATCH
         && let Some(object) = result.as_object_ref()
     {

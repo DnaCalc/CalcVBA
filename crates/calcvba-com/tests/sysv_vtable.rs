@@ -6,7 +6,8 @@ use calcvba_com::{
     TypeLibParamType, TypeLibWireType,
 };
 use calcvba_runtime::com::{Guid, IID_IDISPATCH, IID_IUNKNOWN, IUnknownVtbl};
-use calcvba_runtime::{ObjectRef, RawRuntimeIUnknown, Variant};
+use calcvba_runtime::{ObjectRef, RawRuntimeIUnknown, Variant, VariantCore};
+use std::cell::Cell;
 use std::ffi::c_void;
 
 const IID: Guid = Guid::new(0x91fd_a389, 0x20a0, 0x4cb4, [0xa3, 0x05, 1, 2, 3, 4, 5, 6]);
@@ -25,6 +26,7 @@ struct Vtable {
     dispatch_slots: [usize; 4],
     calculate: unsafe extern "system" fn(*mut c_void, f64, *mut i32, *mut f64) -> i32,
     identity: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i32,
+    text: unsafe extern "system" fn(*mut c_void, i16, *mut *mut u16) -> i32,
 }
 
 unsafe extern "system" fn query(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32 {
@@ -97,7 +99,26 @@ static VTABLE: Vtable = Vtable {
     dispatch_slots: [0; 4],
     calculate,
     identity,
+    text,
 };
+
+#[repr(C)]
+struct ForeignBstr {
+    allocator_header: [u32; 2],
+    byte_len: u32,
+    units: [u16; 3],
+}
+
+unsafe extern "system" fn text(_this: *mut c_void, fail: i16, result: *mut *mut u16) -> i32 {
+    let allocation = Box::into_raw(Box::new(ForeignBstr {
+        allocator_header: [0; 2],
+        byte_len: 4,
+        units: [0xd800, 0x00e9, 0],
+    }));
+    // SAFETY: the returned BSTR points inside this native owner's distinct allocation.
+    unsafe { *result = (&raw mut (*allocation).units).cast() };
+    if fail == 0 { 0 } else { 0x800a_005bu32 as i32 }
+}
 
 fn probe(has_dispatch: bool) -> Probe {
     Probe {
@@ -256,6 +277,77 @@ fn bound_sysv_slot_queries_typed_arguments_and_owns_interface_results() {
     }
     .unwrap();
     assert_eq!(result, Variant::nothing());
+    drop(object);
+    assert_eq!(receiver.references, 0);
+}
+
+#[test]
+fn foreign_result_owner_copies_and_releases_text_on_success_and_failure() {
+    let mut receiver = probe(true);
+    // SAFETY: the receiver stays live on this thread until its owned reference is dropped.
+    let object = unsafe { ObjectRef::from_raw_iunknown_owned((&raw mut receiver).cast()) }.unwrap();
+    let member = TypeLibMemberMetadata {
+        name: "Text".into(),
+        token: 3,
+        vtable_slot: Some(9),
+        requires_argument: true,
+        invoke_kind: TypeLibMemberInvokeKind::Method,
+        parameter_names: vec!["fail".into()],
+        parameter_optional: vec![false],
+        parameter_optional_defaults: vec![],
+        is_default_member: false,
+        parameter_types: vec![TypeLibParamType::Boolean],
+        parameter_wire_types: vec![],
+        parameter_iids: vec![],
+        return_type: Some(TypeLibParamType::String),
+        return_wire_type: None,
+        callconv_is_stdcall: true,
+        is_dual: true,
+        interface_iid: Some(interface_iid()),
+        source_typekind: Some(SourceTypeKind::Interface),
+        vtable_slot_bound: Some(10),
+    };
+    let released = Cell::new(0);
+    let consume = |cell: VariantCore, hresult: i32| {
+        assert_eq!(cell.raw_vt(), 8);
+        let text = cell.pointer().cast::<u8>();
+        assert!(!text.is_null());
+        // SAFETY: VTABLE.text transfers the Box containing the returned BSTR.
+        let owner = unsafe {
+            Box::from_raw(
+                text.sub(std::mem::offset_of!(ForeignBstr, units))
+                    .cast::<ForeignBstr>(),
+            )
+        };
+        let copy = if hresult >= 0 {
+            // SAFETY: owner keeps the foreign BSTR live so the trusted read copies its bytes.
+            unsafe { Variant::from_trusted_cell(&cell) }.map_err(|_| ComFault::number(13))?
+        } else {
+            Variant::empty()
+        };
+        drop(owner);
+        released.set(released.get() + 1);
+        Ok(copy)
+    };
+
+    for fail in [false, true] {
+        // SAFETY: the descriptor matches VTABLE.text and consume releases its allocation once.
+        let result = unsafe {
+            calcvba_com::sysv::invoke_with_result(
+                &object,
+                &member,
+                &[ComArg::value(&Variant::from_bool(fail))],
+                &|_, _| unreachable!("the argument is already Boolean"),
+                &consume,
+            )
+        };
+        if fail {
+            assert_eq!(result.unwrap_err().number, 91);
+        } else {
+            assert_eq!(result.unwrap().string_units(), Some(vec![0xd800, 0x00e9]));
+        }
+    }
+    assert_eq!(released.get(), 2);
     drop(object);
     assert_eq!(receiver.references, 0);
 }

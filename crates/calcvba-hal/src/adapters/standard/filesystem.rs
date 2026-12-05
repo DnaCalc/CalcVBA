@@ -2293,7 +2293,7 @@ impl FileSystemHal for StandardHostServices {
                     self.profile,
                     capability,
                     "getattr",
-                    "reserved device name NUL",
+                    calcvba_runtime::default_error_message(5),
                 )
                 .with_host_error_code(5));
             }

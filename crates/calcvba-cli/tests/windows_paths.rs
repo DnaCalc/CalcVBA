@@ -244,8 +244,13 @@ Sub Main()
     Open "C:\Fresh.Txt" For Output As #1
     Close #1
     On Error Resume Next
+    GetAttr "NUL"
+    Debug.Print Err.Number
+    Debug.Print Err.Description
+    Err.Clear
     GetAttr "C:\NUL"
     Debug.Print Err.Number
+    Debug.Print Err.Description
     Err.Clear
     GetAttr "C:\CON"
     Debug.Print Err.Number
@@ -262,8 +267,15 @@ End Sub
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert_eq!(
-            stderr.split_whitespace().collect::<Vec<_>>(),
-            ["5", "53", "52"]
+            stderr.lines().collect::<Vec<_>>(),
+            [
+                "5",
+                "Invalid procedure call or argument",
+                "5",
+                "Invalid procedure call or argument",
+                "53",
+                "52",
+            ]
         );
     }
 }

@@ -228,6 +228,7 @@ pub(super) fn plan(
                     | Win32Declare::GetUserNameWide
                     | Win32Declare::GetComputerNameWide
                     | Win32Declare::MultiByteToWideChar
+                    | Win32Declare::WideCharToMultiByte
             ),
         )?;
         plan.capture_os_error = false;

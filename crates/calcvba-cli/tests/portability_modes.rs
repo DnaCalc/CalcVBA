@@ -231,6 +231,46 @@ fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn faithful_declare_encodes_wide_buffers_and_reports_dll_errors() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-wide-to-multibyte.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        // Excel 20625 records the two byte sequences in portable-host-ww33.
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            [
+                "6\t0\t0\t72\t195\t164\t226\t130\t172",
+                "3\t0\t0\t72\t228\t128",
+                "7\t0\t0",                // NUL-terminated length query
+                "0\t0\t1113",             // strict UTF-8 rejects an unpaired surrogate
+                "3\t0\t0\t239\t191\t189", // replacement U+FFFD
+                "2\t0\t0\t65\t42\t1",     // caller-supplied default without best fit
+                "0\t0\t122",              // insufficient byte capacity
+            ],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn faithful_declares_write_windows_identity_buffers_and_counts() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

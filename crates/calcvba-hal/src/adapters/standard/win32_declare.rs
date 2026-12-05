@@ -1,6 +1,7 @@
 use super::StandardHostServices;
 use calcvba_runtime::ansi::{
-    DEFAULT_CODEPAGE, active_codepage, decode_codepage, is_supported_codepage,
+    DEFAULT_CODEPAGE, active_codepage, decode_codepage, encode_codepage, is_dbcs_lead_byte_for,
+    is_supported_codepage,
 };
 use calcvba_runtime::win32_declare::Win32Declare;
 use std::time::Duration;
@@ -19,6 +20,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::GetUserNameWide => get_user_name_wide as *const (),
         Win32Declare::GetComputerNameWide => get_computer_name_wide as *const (),
         Win32Declare::MultiByteToWideChar => multi_byte_to_wide_char as *const (),
+        Win32Declare::WideCharToMultiByte => wide_char_to_multi_byte as *const (),
         Win32Declare::MoveMemory => move_memory as *const (),
         Win32Declare::MoveMemoryLongCount => move_memory_long_count as *const (),
     };
@@ -261,16 +263,9 @@ unsafe extern "C" fn multi_byte_to_wide_char(
     {
         return fail(ERROR_INVALID_PARAMETER);
     }
-    let codepage = match codepage {
-        0 | 3 => active_codepage().unwrap_or(DEFAULT_CODEPAGE),
-        codepage => match u16::try_from(codepage) {
-            Ok(codepage) => codepage,
-            Err(_) => return fail(ERROR_INVALID_PARAMETER),
-        },
-    };
-    if !is_supported_codepage(codepage) {
+    let Some(codepage) = win32_codepage(codepage) else {
         return fail(ERROR_INVALID_PARAMETER);
-    }
+    };
     // The portable codec covers precomposed text and invalid-sequence handling.
     // Composite and glyph substitutions are tracked under dc-8svfs.7.
     let allowed_flags = match codepage {
@@ -304,6 +299,127 @@ unsafe extern "C" fn multi_byte_to_wide_char(
             // SAFETY: the caller supplies storage for capacity UTF-16 units.
             unsafe { target.add(index).write_unaligned(unit) };
         }
+    }
+    host.last_dll_error.set(0);
+    count
+}
+
+fn win32_codepage(codepage: u32) -> Option<u16> {
+    let codepage = match codepage {
+        0 | 3 => active_codepage().unwrap_or(DEFAULT_CODEPAGE),
+        codepage => u16::try_from(codepage).ok()?,
+    };
+    is_supported_codepage(codepage).then_some(codepage)
+}
+
+unsafe extern "C" fn wide_char_to_multi_byte(
+    host: *const StandardHostServices,
+    codepage: u32,
+    flags: u32,
+    source: *const u16,
+    units: i32,
+    target: *mut u8,
+    capacity: i32,
+    default_char: *const u8,
+    used_default_char: *mut i32,
+) -> i32 {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const ERROR_INVALID_FLAGS: i32 = 1004;
+    const ERROR_NO_UNICODE_TRANSLATION: i32 = 1113;
+    const WC_ERR_INVALID_CHARS: u32 = 0x80;
+    const WC_NO_BEST_FIT_CHARS: u32 = 0x400;
+
+    // SAFETY: the Declare plan passes the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let fail = |code| {
+        host.last_dll_error.set(code);
+        0
+    };
+    if source.is_null()
+        || std::ptr::eq(source, target.cast())
+        || units == 0
+        || units < -1
+        || capacity < 0
+    {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    let Some(codepage) = win32_codepage(codepage) else {
+        return fail(ERROR_INVALID_PARAMETER);
+    };
+    if codepage == 65001 && (!default_char.is_null() || !used_default_char.is_null()) {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    let allowed_flags = match codepage {
+        50220..=50222 | 50225 | 50227 | 50229 | 57002..=57011 | 65000 | 42 => 0,
+        54936 | 65001 => WC_ERR_INVALID_CHARS,
+        _ => WC_NO_BEST_FIT_CHARS,
+    };
+    // Composite conversion needs separate Windows measurements (dc-8svfs.7).
+    if flags & !allowed_flags != 0 {
+        return fail(ERROR_INVALID_FLAGS);
+    }
+    let mut input = Vec::new();
+    if units == -1 {
+        loop {
+            // SAFETY: the caller supplies a readable, NUL-terminated UTF-16 string.
+            let unit = unsafe { source.add(input.len()).read_unaligned() };
+            input.push(unit);
+            if unit == 0 {
+                break;
+            }
+        }
+    } else {
+        for index in 0..units as usize {
+            // SAFETY: the caller supplies at least `units` readable UTF-16 code units.
+            input.push(unsafe { source.add(index).read_unaligned() });
+        }
+    }
+    let text = if flags & WC_ERR_INVALID_CHARS != 0 {
+        let Ok(text) = String::from_utf16(&input) else {
+            return fail(ERROR_NO_UNICODE_TRANSLATION);
+        };
+        text
+    } else {
+        String::from_utf16_lossy(&input)
+    };
+    let (output, used_replacement) = if codepage == 65001 {
+        (text.into_bytes(), false)
+    } else {
+        let mut replacement = [b'?', 0];
+        let mut len = 1;
+        if !default_char.is_null() {
+            // SAFETY: a non-null default character points at at least one byte.
+            replacement[0] = unsafe { default_char.read() };
+            if is_dbcs_lead_byte_for(codepage, replacement[0]) {
+                // SAFETY: a lead byte in the default character has a second byte.
+                replacement[1] = unsafe { default_char.add(1).read() };
+                len = 2;
+            }
+        }
+        let Some(encoded) = encode_codepage(
+            &text,
+            codepage,
+            flags & WC_NO_BEST_FIT_CHARS == 0,
+            &replacement[..len],
+        ) else {
+            return fail(ERROR_INVALID_PARAMETER);
+        };
+        encoded
+    };
+    let Ok(count) = i32::try_from(output.len()) else {
+        return fail(ERROR_INSUFFICIENT_BUFFER);
+    };
+    if capacity != 0 {
+        if target.is_null() || capacity < count {
+            return fail(ERROR_INSUFFICIENT_BUFFER);
+        }
+        // SAFETY: the caller supplies at least `capacity` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(output.as_ptr(), target, output.len()) };
+    }
+    if !used_default_char.is_null() {
+        // SAFETY: the caller supplies a writable Win32 BOOL when the pointer is non-null.
+        unsafe { used_default_char.write_unaligned(i32::from(used_replacement)) };
     }
     host.last_dll_error.set(0);
     count

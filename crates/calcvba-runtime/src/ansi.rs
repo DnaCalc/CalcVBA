@@ -39,6 +39,48 @@ pub fn decode_codepage(bytes: &[u8], codepage: u16, strict: bool) -> Option<Stri
     }
 }
 
+/// Encode an explicit Windows code page and report whether a replacement was used.
+pub fn encode_codepage(
+    text: &str,
+    codepage: u16,
+    best_fit: bool,
+    replacement: &[u8],
+) -> Option<(Vec<u8>, bool)> {
+    let mut output = Vec::with_capacity(text.len());
+    let mut used_replacement = false;
+    let encoder = if codepage == DEFAULT_CODEPAGE {
+        None
+    } else {
+        Some(configured::encoding_for(codepage)?)
+    };
+    for ch in text.chars() {
+        let mut scalar = [0; 4];
+        let utf8: &str = ch.encode_utf8(&mut scalar);
+        let cp1252_byte;
+        let encoded = match encoder {
+            Some(encoding) => {
+                let (encoded, _, had_errors) = encoding.encode(utf8);
+                (!had_errors).then_some(encoded)
+            }
+            None => {
+                cp1252_byte = [cp1252::encode_char(ch)];
+                (ch == '?' || cp1252_byte[0] != b'?')
+                    .then_some(std::borrow::Cow::Borrowed(cp1252_byte.as_slice()))
+            }
+        };
+        let encoded = encoded.filter(|bytes| {
+            best_fit || decode_codepage(bytes, codepage, true).as_deref() == Some(utf8)
+        });
+        if let Some(bytes) = encoded {
+            output.extend_from_slice(&bytes);
+        } else {
+            used_replacement = true;
+            output.extend_from_slice(replacement);
+        }
+    }
+    Some((output, used_replacement))
+}
+
 /// Currently active project/host code-page override on this thread (`None` = host default).
 pub fn active_codepage() -> Option<u16> {
     ACTIVE_CODEPAGE.with(Cell::get)
@@ -83,7 +125,8 @@ pub fn is_dbcs_lead_byte(byte: u8) -> bool {
     }
 }
 
-fn is_dbcs_lead_byte_for(codepage: u16, byte: u8) -> bool {
+/// True if `byte` starts a two-byte character in the specified code page.
+pub fn is_dbcs_lead_byte_for(codepage: u16, byte: u8) -> bool {
     match codepage {
         // Shift-JIS (932)
         932 => (0x81..=0x9F).contains(&byte) || (0xE0..=0xFC).contains(&byte),

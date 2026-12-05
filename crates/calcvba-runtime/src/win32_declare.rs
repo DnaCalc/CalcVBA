@@ -14,6 +14,7 @@ pub enum Win32Declare {
     GetUserNameWide,
     GetComputerNameWide,
     MultiByteToWideChar,
+    WideCharToMultiByte,
     MoveMemory,
     MoveMemoryLongCount,
 }
@@ -98,6 +99,20 @@ impl Win32Declare {
                 ],
                 Some("Long"),
             ) => Some(Self::MultiByteToWideChar),
+            (
+                "WideCharToMultiByte",
+                [
+                    ("Long", false),
+                    ("Long", false),
+                    ("LongPtr", false) | ("Integer", true),
+                    ("Long", false),
+                    ("LongPtr", false) | ("Byte", true),
+                    ("Long", false),
+                    ("LongPtr", false) | ("Byte", true),
+                    ("LongPtr", false) | ("Long", true),
+                ],
+                Some("Long"),
+            ) => Some(Self::WideCharToMultiByte),
             ("RtlMoveMemory", [dest, src, ("LongPtr", false)], None)
                 if pointer(*dest) && pointer(*src) =>
             {

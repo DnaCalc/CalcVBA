@@ -189,7 +189,7 @@ fn run(source: &str, jit: bool, fault: DescriptorFault) -> Observation {
                 .iter()
                 .flat_map(|f| &f.blocks)
                 .flat_map(|b| &b.instrs)
-                .any(|i| matches!(i, calcvba_oxir::OxInst::ComCallEarly { .. }))
+                .any(|i| matches!(i, calcvba_oxir::CalcInst::ComCallEarly { .. }))
         );
         let mut observation = if jit {
             let code = JitEngine

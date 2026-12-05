@@ -5,7 +5,7 @@ use super::activation::{RawActivation, pin_value, read_slot, write_slot};
 use super::{ScalarBits, ScalarLayout, ScalarType};
 use calcvba_eval::arith;
 use calcvba_host_api::{Value, value};
-use calcvba_oxir::{OxConst, OxInst, OxOperand, OxPlace};
+use calcvba_oxir::{CalcConst, CalcInst, CalcOperand, CalcPlace};
 use calcvba_runtime::{VarType, Variant};
 
 pub fn to_variant(value: Value) -> Variant {
@@ -81,28 +81,28 @@ pub fn from_variant(ty: ScalarType, value: Variant) -> Result<Value, i32> {
 pub(super) unsafe fn read_operand(
     raw: *mut RawActivation,
     layout: &ScalarLayout,
-    operand: &OxOperand,
+    operand: &CalcOperand,
     to: ScalarType,
 ) -> Result<ScalarBits, i32> {
     let from = layout.operand_type(operand).map_err(|_| 5)?;
     let bits = match operand {
-        OxOperand::Use(place) => {
+        CalcOperand::Use(place) => {
             // SAFETY: checked slot and exact carrier.
             unsafe { read_slot(raw, layout.slot(*place).map_err(|_| 5)?, from) }?
         }
-        OxOperand::Const(OxConst::Str(text)) => {
+        CalcOperand::Const(CalcConst::Str(text)) => {
             // SAFETY: transfer one owned BSTR into this frame's scratch.
             unsafe { pin_value(raw, Value::String(text.as_str().into())) }?
         }
-        OxOperand::Const(OxConst::NullStr) => {
+        CalcOperand::Const(CalcConst::NullStr) => {
             // SAFETY: a null BSTR owns nothing; scratch keeps the carrier shape.
             unsafe { pin_value(raw, Value::String(calcvba_runtime::bstr::BStr::null())) }?
         }
-        OxOperand::Const(OxConst::Empty) => {
+        CalcOperand::Const(CalcConst::Empty) => {
             // SAFETY: transfer one canonical Variant into stable scratch storage.
             unsafe { pin_value(raw, Value::Variant(Variant::empty())) }?
         }
-        OxOperand::Const(OxConst::Null) => {
+        CalcOperand::Const(CalcConst::Null) => {
             // SAFETY: transfer one canonical Variant into stable scratch storage.
             unsafe { pin_value(raw, Value::Variant(Variant::null())) }?
         }
@@ -123,15 +123,15 @@ pub(super) unsafe fn read_operand(
 pub(super) unsafe fn operand_value(
     raw: *mut RawActivation,
     layout: &ScalarLayout,
-    operand: &OxOperand,
+    operand: &CalcOperand,
 ) -> Result<Variant, i32> {
     match operand {
-        OxOperand::Const(OxConst::Str(text)) => return Ok(Variant::from_string(text.as_str())),
-        OxOperand::Const(OxConst::NullStr) => {
+        CalcOperand::Const(CalcConst::Str(text)) => return Ok(Variant::from_string(text.as_str())),
+        CalcOperand::Const(CalcConst::NullStr) => {
             return Ok(Variant::null_string());
         }
-        OxOperand::Const(OxConst::Empty) => return Ok(Variant::empty()),
-        OxOperand::Const(OxConst::Null) => return Ok(Variant::null()),
+        CalcOperand::Const(CalcConst::Empty) => return Ok(Variant::empty()),
+        CalcOperand::Const(CalcConst::Null) => return Ok(Variant::null()),
         _ => {}
     }
     let ty = layout.operand_type(operand).map_err(|_| 5)?;
@@ -139,7 +139,7 @@ pub(super) unsafe fn operand_value(
     let bits = unsafe { read_operand(raw, layout, operand, ty) }?;
     if ty == ScalarType::Array
         && bits.as_object().is_null()
-        && let OxOperand::Use(place) = operand
+        && let CalcOperand::Use(place) = operand
     {
         let vt = *layout
             .array_slots
@@ -151,11 +151,11 @@ pub(super) unsafe fn operand_value(
     Ok(to_variant(unsafe { value::retain_bits(ty, bits) }?))
 }
 
-pub fn needs_helper(inst: &OxInst, layout: &ScalarLayout) -> bool {
+pub fn needs_helper(inst: &CalcInst, layout: &ScalarLayout) -> bool {
     if super::iteration::is_iteration(inst) || super::aggregate::is_aggregate(inst) {
         return true;
     }
-    let extended = |op: &OxOperand| {
+    let extended = |op: &CalcOperand| {
         matches!(
             layout.operand_type(op),
             Ok(ScalarType::String
@@ -172,55 +172,55 @@ pub fn needs_helper(inst: &OxInst, layout: &ScalarLayout) -> bool {
         )
     };
     match inst {
-        OxInst::ComCallLate { .. } => !super::stack_instruction(inst, layout),
-        OxInst::ValidateAssignment { .. } => true,
-        OxInst::Not { dst, src } => !layout.operand_type(src).is_ok_and(|from| {
+        CalcInst::ComCallLate { .. } => !super::stack_instruction(inst, layout),
+        CalcInst::ValidateAssignment { .. } => true,
+        CalcInst::Not { dst, src } => !layout.operand_type(src).is_ok_and(|from| {
             matches!(from, ScalarType::Long | ScalarType::Boolean)
                 && layout.slot(*dst).is_ok_and(|i| layout.slots[i] == from)
         }),
-        OxInst::CallNative {
+        CalcInst::CallNative {
             callee:
-                calcvba_oxir::OxNativeCallee::Builtin(
+                calcvba_oxir::CalcNativeCallee::Builtin(
                     calcvba_bundle::NativeImplId::IsMissing | calcvba_bundle::NativeImplId::IsArray,
                 ),
             ..
         } => true,
-        OxInst::ComCallEarly { method, .. } => layout
+        CalcInst::ComCallEarly { method, .. } => layout
             .host_calls
             .get(method)
             .is_some_and(|p| p.native.is_some()),
-        OxInst::Box { .. }
-        | OxInst::CompareObjectIs { .. }
-        | OxInst::TypeOfIs { .. }
-        | OxInst::Unbox { .. }
-        | OxInst::Concat { .. }
-        | OxInst::VariantChanged { .. } => true,
-        OxInst::Coerce { dst, src, target } => layout.operand_type(src).is_ok_and(|from| {
+        CalcInst::Box { .. }
+        | CalcInst::CompareObjectIs { .. }
+        | CalcInst::TypeOfIs { .. }
+        | CalcInst::Unbox { .. }
+        | CalcInst::Concat { .. }
+        | CalcInst::VariantChanged { .. } => true,
+        CalcInst::Coerce { dst, src, target } => layout.operand_type(src).is_ok_and(|from| {
             layout.slot(*dst).is_ok_and(|i| {
                 (layout.slots[i] == ScalarType::Variant
-                    && matches!(target, calcvba_oxir::OxCoerceTarget::Numeric(_)))
+                    && matches!(target, calcvba_oxir::CalcCoerceTarget::Numeric(_)))
                     || (from != layout.slots[i]
                         && !(from == ScalarType::Long && layout.slots[i] == ScalarType::Double))
             })
         }),
-        OxInst::Assign { dst, value } => layout.operand_type(value).is_ok_and(|from| {
+        CalcInst::Assign { dst, value } => layout.operand_type(value).is_ok_and(|from| {
             from != ScalarType::Variant
                 && layout
                     .slot(*dst)
                     .is_ok_and(|i| layout.slots[i] == ScalarType::Variant)
         }),
-        OxInst::Arith { dst, lhs, rhs, .. }
-        | OxInst::Compare { dst, lhs, rhs, .. }
-        | OxInst::Logical { dst, lhs, rhs, .. }
-        | OxInst::Div { dst, lhs, rhs } => {
+        CalcInst::Arith { dst, lhs, rhs, .. }
+        | CalcInst::Compare { dst, lhs, rhs, .. }
+        | CalcInst::Logical { dst, lhs, rhs, .. }
+        | CalcInst::Div { dst, lhs, rhs } => {
             extended(lhs)
                 || extended(rhs)
                 || layout
                     .slot(*dst)
                     .is_ok_and(|i| layout.slots[i] == ScalarType::Variant)
         }
-        OxInst::Truthy { src, .. } => extended(src),
-        OxInst::Neg { dst, src, .. } => {
+        CalcInst::Truthy { src, .. } => extended(src),
+        CalcInst::Neg { dst, src, .. } => {
             extended(src)
                 || layout.slot(*dst).is_ok_and(|i| {
                     layout.slots[i] == ScalarType::Variant
@@ -243,7 +243,7 @@ pub fn needs_helper(inst: &OxInst, layout: &ScalarLayout) -> bool {
 /// This helper handles selected value operations only, with no execution loop.
 pub unsafe extern "C" fn evaluate(
     raw: *mut RawActivation,
-    inst: *const OxInst,
+    inst: *const CalcInst,
     context: *mut super::TypedContext,
 ) -> i32 {
     let status = crate::with_status(|| {
@@ -261,23 +261,23 @@ pub unsafe extern "C" fn evaluate(
             return unsafe { super::aggregate::evaluate(raw, inst, &mut *context) }
                 .map_or_else(|e| e, |()| 0);
         }
-        if let OxInst::ComCallEarly { .. } = inst {
+        if let CalcInst::ComCallEarly { .. } = inst {
             // SAFETY: same leased frame/original instruction and unique context.
             return unsafe { super::member::invoke(raw, inst, &mut *context) }
                 .map_or_else(|e| e, |()| 0);
         }
-        if let OxInst::ComCallLate { .. } = inst {
+        if let CalcInst::ComCallLate { .. } = inst {
             // SAFETY: same admitted frame and original dynamic call descriptor.
             return unsafe { super::member::invoke_dynamic(raw, inst, &mut *context) }
                 .map_or_else(|e| e, |()| 0);
         }
         // SAFETY: short operand reads retain their carriers in stable scratch.
-        let read = |op: &OxOperand| unsafe { operand_value(raw, layout, op) };
+        let read = |op: &CalcOperand| unsafe { operand_value(raw, layout, op) };
         // SAFETY: the backend retains exclusive synchronous execution authority
         // over this context. No frame/global borrow spans a default callback.
         let read_value =
-            |op: &OxOperand| resolve_default(read(op)?, layout, unsafe { &mut *context });
-        if let OxInst::ValidateAssignment {
+            |op: &CalcOperand| resolve_default(read(op)?, layout, unsafe { &mut *context });
+        if let CalcInst::ValidateAssignment {
             src,
             target_type_name,
             target_kind,
@@ -316,21 +316,21 @@ pub unsafe extern "C" fn evaluate(
             })()
             .map_or_else(|e| e, |()| 0);
         }
-        let result = (|| -> Result<(OxPlace, Value), i32> {
+        let result = (|| -> Result<(CalcPlace, Value), i32> {
             let (dst, result) = match inst {
-                OxInst::Assign { dst, value } => (*dst, read(value)?),
-                OxInst::CallNative {
+                CalcInst::Assign { dst, value } => (*dst, read(value)?),
+                CalcInst::CallNative {
                     dst: Some(dst),
                     callee:
-                        calcvba_oxir::OxNativeCallee::Builtin(
+                        calcvba_oxir::CalcNativeCallee::Builtin(
                             native @ (calcvba_bundle::NativeImplId::IsMissing
                             | calcvba_bundle::NativeImplId::IsArray),
                         ),
                     args,
                 } => {
                     let operand = match &args[0] {
-                        calcvba_oxir::OxCallArg::Operand(op) => op.clone(),
-                        calcvba_oxir::OxCallArg::ByRef(p) => OxOperand::Use(*p),
+                        calcvba_oxir::CalcCallArg::Operand(op) => op.clone(),
+                        calcvba_oxir::CalcCallArg::ByRef(p) => CalcOperand::Use(*p),
                         _ => return Err(5),
                     };
                     let value = read(&operand)?;
@@ -344,9 +344,9 @@ pub unsafe extern "C" fn evaluate(
                         }),
                     )
                 }
-                OxInst::Box { dst, src, from: ty } => {
+                CalcInst::Box { dst, src, from: ty } => {
                     let value = read(src)?;
-                    let value = if *ty == calcvba_oxir::OxTy::Integer {
+                    let value = if *ty == calcvba_oxir::CalcTy::Integer {
                         arith::coerce_numeric(&value, calcvba_bundle::NumericCoerceTarget::Integer)
                             .map_err(|e| e.code)?
                     } else {
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn evaluate(
                     };
                     (*dst, value)
                 }
-                OxInst::CompareObjectIs { dst, lhs, rhs } => {
+                CalcInst::CompareObjectIs { dst, lhs, rhs } => {
                     // Is never resolves an object's default member. Check both
                     // tags before reading identity; non-object Variants raise 424.
                     let left = read(lhs)?;
@@ -382,7 +382,7 @@ pub unsafe extern "C" fn evaluate(
                     };
                     (*dst, Variant::from_bool(same))
                 }
-                OxInst::TypeOfIs {
+                CalcInst::TypeOfIs {
                     dst,
                     object,
                     type_name,
@@ -414,7 +414,7 @@ pub unsafe extern "C" fn evaluate(
                     };
                     (*dst, Variant::from_bool(matched))
                 }
-                OxInst::Unbox {
+                CalcInst::Unbox {
                     dst, src, checked, ..
                 } => {
                     let result = read(src)?;
@@ -424,24 +424,24 @@ pub unsafe extern "C" fn evaluate(
                     }
                     (*dst, result)
                 }
-                OxInst::Coerce { dst, src, target } => {
-                    let src = if matches!(target, calcvba_oxir::OxCoerceTarget::ImplicitVariant) {
+                CalcInst::Coerce { dst, src, target } => {
+                    let src = if matches!(target, calcvba_oxir::CalcCoerceTarget::ImplicitVariant) {
                         read(src)?
                     } else {
                         read_value(src)?
                     };
                     let result = match target {
-                        calcvba_oxir::OxCoerceTarget::Numeric(target) => {
+                        calcvba_oxir::CalcCoerceTarget::Numeric(target) => {
                             arith::coerce_numeric(&src, *target)
                         }
-                        calcvba_oxir::OxCoerceTarget::Str => arith::coerce_string(&src),
-                        calcvba_oxir::OxCoerceTarget::ImplicitVariant => Ok(src),
+                        calcvba_oxir::CalcCoerceTarget::Str => arith::coerce_string(&src),
+                        calcvba_oxir::CalcCoerceTarget::ImplicitVariant => Ok(src),
                         _ => return Err(5),
                     }
                     .map_err(|e| e.code)?;
                     (*dst, result)
                 }
-                OxInst::Arith {
+                CalcInst::Arith {
                     dst,
                     lhs,
                     rhs,
@@ -459,18 +459,18 @@ pub unsafe extern "C" fn evaluate(
                     .map_err(|e| e.code)?;
                     (*dst, result)
                 }
-                OxInst::Concat { dst, lhs, rhs } => (
+                CalcInst::Concat { dst, lhs, rhs } => (
                     *dst,
                     arith::concat(&read_value(lhs)?, &read_value(rhs)?).map_err(|e| e.code)?,
                 ),
-                OxInst::Div { dst, lhs, rhs } => (
+                CalcInst::Div { dst, lhs, rhs } => (
                     *dst,
                     arith::div(&read_value(lhs)?, &read_value(rhs)?).map_err(|e| e.code)?,
                 ),
-                OxInst::Not { dst, src } => {
+                CalcInst::Not { dst, src } => {
                     (*dst, arith::not(&read_value(src)?).map_err(|e| e.code)?)
                 }
-                OxInst::Logical { dst, lhs, rhs, op } => {
+                CalcInst::Logical { dst, lhs, rhs, op } => {
                     let lhs = read_value(lhs)?;
                     let rhs = read_value(rhs)?;
                     let result = match op {
@@ -483,15 +483,15 @@ pub unsafe extern "C" fn evaluate(
                     .map_err(|e| e.code)?;
                     (*dst, result)
                 }
-                OxInst::Neg { dst, src, mode } => (
+                CalcInst::Neg { dst, src, mode } => (
                     *dst,
                     arith::neg(&read_value(src)?, *mode).map_err(|e| e.code)?,
                 ),
-                OxInst::Truthy { dst, src } => (
+                CalcInst::Truthy { dst, src } => (
                     *dst,
                     Variant::from_bool(arith::is_truthy(&read_value(src)?).map_err(|e| e.code)?),
                 ),
-                OxInst::Compare {
+                CalcInst::Compare {
                     dst,
                     lhs,
                     rhs,
@@ -545,7 +545,7 @@ pub unsafe extern "C" fn evaluate(
                 if status != 0 {
                     return status;
                 }
-                if matches!(inst, OxInst::Arith { .. } | OxInst::Div { .. })
+                if matches!(inst, CalcInst::Arith { .. } | CalcInst::Div { .. })
                     && match &value {
                         Value::Double(f) => !f.is_finite(),
                         Value::Variant(v) => {

@@ -27,15 +27,15 @@ use calcvba_com::TypeLibMemberInvokeKind;
 
 use crate::com::ComMethodRef;
 use crate::ids::{BlockId, FuncId, ImportId};
-use crate::ty::{ClassId, OxTy};
+use crate::ty::{CalcTy, ClassId};
 use crate::value::{
-    ArithOp, BoundWhich, CmpOp, ErrField, LogicalOp, OxAddrBase, OxAddrStep, OxArg, OxCallArg,
-    OxCoerceTarget, OxNativeCallee, OxOperand, OxPlace, PtrKind,
+    ArithOp, BoundWhich, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget,
+    CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, ErrField, LogicalOp, PtrKind,
 };
 
 /// Auto-instantiation target for a VBA `As New` slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxAsNew {
+pub enum CalcAsNew {
     ProjectClass { class: ClassId },
     ExternClass { import: ImportId },
     ComClass { prog_id: String },
@@ -59,40 +59,40 @@ pub enum ErrorHandler {
 /// One straight-line OxIR instruction. Whether an instruction can raise (and so
 /// transfers to its block's `fault_target`) is given by [`OxInst::is_fallible`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxInst {
+pub enum CalcInst {
     // ── Moves / representation ───────────────────────────────────────────────
     /// Mark a local/global object slot as `As New`; reads lazily instantiate it
     /// when the stored value is Empty/Nothing.
     AsNew {
-        place: OxPlace,
-        binding: OxAsNew,
+        place: CalcPlace,
+        binding: CalcAsNew,
     },
     /// `dst := value` (a typed copy / load of a constant or place).
     Assign {
-        dst: OxPlace,
-        value: OxOperand,
+        dst: CalcPlace,
+        value: CalcOperand,
     },
     /// `dst := box(value : from)` — a pure typed→Variant representation change.
     Box {
-        dst: OxPlace,
-        src: OxOperand,
-        from: OxTy,
+        dst: CalcPlace,
+        src: CalcOperand,
+        from: CalcTy,
     },
     /// `dst := unbox(value) : to` — Variant→typed. `checked` re-verifies the tag
     /// (fallible: type mismatch 13); unchecked is emitted only where the tag is
     /// statically proven.
     Unbox {
-        dst: OxPlace,
-        src: OxOperand,
-        to: OxTy,
+        dst: CalcPlace,
+        src: CalcOperand,
+        to: CalcTy,
         checked: bool,
     },
     /// A value-changing coercion (narrowing with banker's rounding, fixed-string
     /// pad/truncate, …). Fallible: overflow (6) / type mismatch (13).
     Coerce {
-        dst: OxPlace,
-        src: OxOperand,
-        target: OxCoerceTarget,
+        dst: CalcPlace,
+        src: CalcOperand,
+        target: CalcCoerceTarget,
     },
     /// `dst := truthy(src)` — reduce an operand to a Boolean by VBA truthiness (the
     /// `is_truthy` rule a conditional uses: non-zero numeric → `True`, `""`/0 → `False`).
@@ -103,12 +103,12 @@ pub enum OxInst {
     /// through the block's normal fault pad like any other fallible instruction — keeping
     /// the terminator a pure control transfer.
     Truthy {
-        dst: OxPlace,
-        src: OxOperand,
+        dst: CalcPlace,
+        src: CalcOperand,
     },
     /// `Let`/`Set` legality check (diagnostic metadata; fallible).
     ValidateAssignment {
-        src: OxOperand,
+        src: CalcOperand,
         intent: AssignmentIntent,
         target_kind: AssignmentTargetKind,
         target_name: String,
@@ -116,7 +116,7 @@ pub enum OxInst {
     },
     /// `AddressOf proc` — materialize a procedure reference into `dst`.
     LoadProcRef {
-        dst: OxPlace,
+        dst: CalcPlace,
         proc: FuncId,
     },
     /// `dst := (current != original)` — VBA-`Variant`-equality change detection. Used to
@@ -126,108 +126,108 @@ pub enum OxInst {
     /// then `JumpIfZero` guard, so an unchanged compound `ByRef` param never clobbers an
     /// out-of-band mutation of the same place and never re-runs a `WithEvents` (un)subscribe.
     VariantChanged {
-        dst: OxPlace,
-        current: OxOperand,
-        original: OxOperand,
+        dst: CalcPlace,
+        current: CalcOperand,
+        original: CalcOperand,
     },
 
     // ── Arithmetic / comparison / logic ──────────────────────────────────────
     /// `Checked` arithmetic is fallible (overflow 6); `Widening` never raises.
     Arith {
-        dst: OxPlace,
+        dst: CalcPlace,
         op: ArithOp,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
         mode: NumericMode,
     },
     /// Floating division (`/`) — always `f64`. Fallible: division by zero (11).
     Div {
-        dst: OxPlace,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        dst: CalcPlace,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
     },
     /// Exponentiation (`^`) — always `f64`.
     Pow {
-        dst: OxPlace,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        dst: CalcPlace,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
     },
     /// Unary negation (carries the numeric regime).
     Neg {
-        dst: OxPlace,
-        src: OxOperand,
+        dst: CalcPlace,
+        src: CalcOperand,
         mode: NumericMode,
     },
     /// String concatenation (`&`).
     Concat {
-        dst: OxPlace,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        dst: CalcPlace,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
     },
     Compare {
-        dst: OxPlace,
+        dst: CalcPlace,
         op: CmpOp,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
         mode: StringCompareMode,
         #[serde(default)]
         coercion: calcvba_bundle::ComparisonCoercion,
     },
     /// Object identity (`Is`).
     CompareObjectIs {
-        dst: OxPlace,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        dst: CalcPlace,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
     },
     Logical {
-        dst: OxPlace,
+        dst: CalcPlace,
         op: LogicalOp,
-        lhs: OxOperand,
-        rhs: OxOperand,
+        lhs: CalcOperand,
+        rhs: CalcOperand,
     },
     Not {
-        dst: OxPlace,
-        src: OxOperand,
+        dst: CalcPlace,
+        src: CalcOperand,
     },
     /// `TypeOf obj Is <type>`.
     TypeOfIs {
-        dst: OxPlace,
-        object: OxOperand,
+        dst: CalcPlace,
+        object: CalcOperand,
         type_name: String,
     },
 
     // ── Calls (all fallible) ─────────────────────────────────────────────────
     /// Call a compiled VBA procedure (this unit).
     CallProc {
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         proc: FuncId,
-        args: Vec<OxArg>,
+        args: Vec<CalcArg>,
     },
     /// Call through an `AddressOf` procedure reference held in `target`.
     CallProcRef {
-        dst: Option<OxPlace>,
-        target: OxOperand,
-        args: Vec<OxArg>,
+        dst: Option<CalcPlace>,
+        target: CalcOperand,
+        args: Vec<CalcArg>,
     },
     /// A cross-bundle call (resolved via the import table at link time).
     CallExtern {
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         import: ImportId,
-        args: Vec<OxArg>,
+        args: Vec<CalcArg>,
     },
     /// A base-library built-in or `Declare Lib` external call.
     CallNative {
-        dst: Option<OxPlace>,
-        callee: OxNativeCallee,
-        args: Vec<OxCallArg>,
+        dst: Option<CalcPlace>,
+        callee: CalcNativeCallee,
+        args: Vec<CalcCallArg>,
     },
     /// `CallByName` — dispatch a member by a runtime name (genuinely dynamic).
     CallByName {
-        dst: Option<OxPlace>,
-        object: OxOperand,
-        name: OxOperand,
-        calltype: OxOperand,
-        args: Vec<OxCallArg>,
+        dst: Option<CalcPlace>,
+        object: CalcOperand,
+        name: CalcOperand,
+        calltype: CalcOperand,
+        args: Vec<CalcCallArg>,
     },
     /// **Early-bound, descriptor-typed COM call.** `method` names the typed member
     /// descriptor (an `calcvba_com::TypeLibMemberMetadata`, resolved via
@@ -248,11 +248,11 @@ pub enum OxInst {
     /// vm2's accessor selection — the descriptor gives the typed signature, this gives
     /// the syntactic accessor.
     ComCallEarly {
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         method: ComMethodRef,
         invoke_kind: TypeLibMemberInvokeKind,
-        recv: OxOperand,
-        args: Vec<OxCallArg>,
+        recv: CalcOperand,
+        args: Vec<CalcCallArg>,
     },
     /// **Late-bound COM call** — a genuinely `Object`/`Variant` receiver dispatched by
     /// member `name`, or by the receiver's default member when `default_member` is true,
@@ -260,112 +260,112 @@ pub enum OxInst {
     /// `invoke_kind` selects method / property-get / -put / -putref. Fallible like
     /// [`OxInst::ComCallEarly`].
     ComCallLate {
-        dst: Option<OxPlace>,
-        recv: OxOperand,
+        dst: Option<CalcPlace>,
+        recv: CalcOperand,
         name: String,
         #[serde(default)]
         default_member: bool,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: Vec<OxCallArg>,
+        args: Vec<CalcCallArg>,
     },
 
     // ── Objects / fields / instances ─────────────────────────────────────────
     NewObject {
-        dst: OxPlace,
+        dst: CalcPlace,
         class: ClassId,
     },
     NewExtern {
-        dst: OxPlace,
+        dst: CalcPlace,
         import: ImportId,
     },
     Predeclared {
-        dst: OxPlace,
+        dst: CalcPlace,
         class: ClassId,
     },
     PredeclaredExtern {
-        dst: OxPlace,
+        dst: CalcPlace,
         import: ImportId,
     },
     PredeclaredSet {
         class: ClassId,
-        value: OxOperand,
+        value: CalcOperand,
     },
     PredeclaredExternSet {
         import: ImportId,
-        value: OxOperand,
+        value: CalcOperand,
     },
     NewRecord {
-        dst: OxPlace,
+        dst: CalcPlace,
         fields: Vec<ArrayElementType>,
     },
     /// Read instance field `field` (a resolved field token) of `object`. Fallible
     /// (a COM property accessor can raise).
     FieldGet {
-        dst: OxPlace,
-        object: OxOperand,
+        dst: CalcPlace,
+        object: CalcOperand,
         field: i32,
     },
     FieldSet {
-        object: OxOperand,
+        object: CalcOperand,
         field: i32,
-        value: OxOperand,
+        value: CalcOperand,
     },
     /// Read positional field `index` of a UDT record (value aggregate).
     RecordGet {
-        dst: OxPlace,
-        record: OxOperand,
+        dst: CalcPlace,
+        record: CalcOperand,
         index: usize,
     },
     RecordSet {
-        record: OxPlace,
+        record: CalcPlace,
         index: usize,
-        value: OxOperand,
+        value: CalcOperand,
     },
     /// `LSet targetUdt = sourceUdt`: overlay the source record bytes onto the
     /// target record's overlapping storage prefix.
     RecordLSet {
-        record: OxPlace,
-        value: OxOperand,
+        record: CalcPlace,
+        value: CalcOperand,
     },
     /// Fused read of an element from a UDT record's array field — `rec.field(i...)`.
     /// This avoids materializing the whole fixed-array field as a temporary SAFEARRAY
     /// for every element access.
     RecordArrayGet {
-        dst: OxPlace,
-        record: OxOperand,
+        dst: CalcPlace,
+        record: CalcOperand,
         index: usize,
-        indices: Vec<OxOperand>,
+        indices: Vec<CalcOperand>,
     },
     /// Fused write of an element in a UDT record's array field — `rec.field(i...) = value`.
     RecordArraySet {
-        record: OxPlace,
+        record: CalcPlace,
         index: usize,
-        indices: Vec<OxOperand>,
-        value: OxOperand,
+        indices: Vec<CalcOperand>,
+        value: CalcOperand,
     },
 
     // ── Arrays ───────────────────────────────────────────────────────────────
     ArrayLiteral {
-        dst: OxPlace,
-        values: Vec<OxOperand>,
+        dst: CalcPlace,
+        values: Vec<CalcOperand>,
         #[serde(default)]
-        aliases: Vec<Option<OxPlace>>,
+        aliases: Vec<Option<CalcPlace>>,
         /// The array's first index (its `LBound`): `Option Base` for `Array()`,
         /// 0 for `ParamArray` boxing.
         lower_bound: i32,
     },
     ArrayAppend {
-        dst: OxPlace,
-        array: OxOperand,
-        item: OxOperand,
+        dst: CalcPlace,
+        array: CalcOperand,
+        item: CalcOperand,
     },
     /// `ReDim [Preserve]`.
     ArrayRedim {
         #[serde(default)]
         explicit_element: bool,
-        dst: OxPlace,
-        upper_bounds: Vec<OxOperand>,
-        lower_bounds: Vec<OxOperand>,
+        dst: CalcPlace,
+        upper_bounds: Vec<CalcOperand>,
+        lower_bounds: Vec<CalcOperand>,
         element: ArrayElementType,
         preserve: bool,
         /// Whether the allocated array is fixed-size (set on the runtime
@@ -375,14 +375,14 @@ pub enum OxInst {
     /// Array element read (fallible: subscript out of range 9; or default-member
     /// dispatch if the receiver is an object).
     ArrayGet {
-        dst: OxPlace,
-        array: OxOperand,
-        indices: Vec<OxOperand>,
+        dst: CalcPlace,
+        array: CalcOperand,
+        indices: Vec<CalcOperand>,
     },
     ArraySet {
-        array: OxPlace,
-        indices: Vec<OxOperand>,
-        value: OxOperand,
+        array: CalcPlace,
+        indices: Vec<CalcOperand>,
+        value: CalcOperand,
     },
     /// Fused read of an element of an array held in `object`'s field `field` —
     /// `obj.field(i…)`. Reads the single element in place through the field's
@@ -391,69 +391,69 @@ pub enum OxInst {
     /// `ArrayGet` would do). Falls back to materialize-then-index when the field is
     /// not an array (e.g. an object whose default member is indexed).
     FieldArrayGet {
-        dst: OxPlace,
-        object: OxOperand,
+        dst: CalcPlace,
+        object: CalcOperand,
         field: i32,
-        indices: Vec<OxOperand>,
+        indices: Vec<CalcOperand>,
     },
     /// Fused write of an element of an array held in `object`'s field `field` —
     /// `obj.field(i…) = value`. The in-place counterpart to [`OxInst::FieldArrayGet`].
     FieldArraySet {
-        object: OxOperand,
+        object: CalcOperand,
         field: i32,
-        indices: Vec<OxOperand>,
-        value: OxOperand,
+        indices: Vec<CalcOperand>,
+        value: CalcOperand,
     },
     ArrayErase {
-        array: OxPlace,
+        array: CalcPlace,
         element: ArrayElementType,
     },
     Bound {
-        dst: OxPlace,
+        dst: CalcPlace,
         which: BoundWhich,
-        array: OxOperand,
-        dimension: Option<OxOperand>,
+        array: CalcOperand,
+        dimension: Option<CalcOperand>,
     },
     ForEachInit {
-        iter: OxPlace,
-        source: OxOperand,
+        iter: CalcPlace,
+        source: CalcOperand,
     },
     ForEachNext {
-        iter: OxPlace,
-        item: OxPlace,
-        has_value: OxPlace,
+        iter: CalcPlace,
+        item: CalcPlace,
+        has_value: CalcPlace,
     },
 
     // ── WithEvents / events ──────────────────────────────────────────────────
     WithEventsGet {
-        dst: OxPlace,
-        owner: OxOperand,
+        dst: CalcPlace,
+        owner: CalcOperand,
         binding: i32,
     },
     WithEventsSet {
-        dst: OxPlace,
-        owner: OxOperand,
+        dst: CalcPlace,
+        owner: CalcOperand,
         binding: i32,
-        value: OxOperand,
+        value: CalcOperand,
     },
     WithEventsClearOwner {
-        dst: OxPlace,
-        owner: OxOperand,
+        dst: CalcPlace,
+        owner: CalcOperand,
     },
     WithEventsFirstOwner {
-        dst: OxPlace,
-        source: OxOperand,
+        dst: CalcPlace,
+        source: CalcOperand,
         binding: i32,
     },
     WithEventsNextOwner {
-        dst: OxPlace,
+        dst: CalcPlace,
     },
     /// Raise a project event to every subscribed `WithEvents` sink (fallible: a
     /// handler can raise).
     RaiseEvent {
-        source: OxOperand,
+        source: CalcOperand,
         event: i32,
-        args: Vec<OxArg>,
+        args: Vec<CalcArg>,
     },
 
     // ── Pointer helpers / Err fields ─────────────────────────────────────────
@@ -462,43 +462,43 @@ pub enum OxInst {
     /// Variant's cell, the payload of a typed cell, an element at `pvData` + offset, a
     /// field inside a record. An r-value operand is a statement temporary.
     AddrOf {
-        dst: OxPlace,
+        dst: CalcPlace,
         kind: PtrKind,
-        base: OxAddrBase,
-        path: Vec<OxAddrStep>,
+        base: CalcAddrBase,
+        path: Vec<CalcAddrStep>,
     },
     /// `dst :=` a `VT_BYREF` reference to the array element or UDT field `base` + `path`
     /// names, for passing it ByRef: the callee reads and writes the storage itself, as in VBA
     /// (a Variant element is `VT_BYREF | VT_VARIANT`, the element cell; a typed one
     /// `VT_BYREF | vt`). The elaborator emits it only for storage that has a reference form.
     MakeRef {
-        dst: OxPlace,
-        base: OxAddrBase,
-        path: Vec<OxAddrStep>,
+        dst: CalcPlace,
+        base: CalcAddrBase,
+        path: Vec<CalcAddrStep>,
     },
     /// The call a `MakeRef` reference was made for has returned: release the array locks it
     /// took (VBA locks every array on the path while the reference is out, so `ReDim`, `Erase`
     /// and replacing the array raise error 10). Clearing the temporary at a statement boundary,
     /// and leaving the procedure, release them too.
     ReleaseRef {
-        src: OxPlace,
+        src: CalcPlace,
     },
     /// The `For Each` loop of iterator `iter` has ended through `Exit For` or by running out:
     /// release the lock `ForEachInit` took on an array source. A `GoTo` out of the loop skips
     /// it, and the array stays locked until the procedure returns, as in VBA.
     ForEachEnd {
-        iter: OxPlace,
+        iter: CalcPlace,
     },
     ErrFieldGet {
-        dst: OxPlace,
+        dst: CalcPlace,
         field: ErrField,
     },
     ErlGet {
-        dst: OxPlace,
+        dst: CalcPlace,
     },
     ErrFieldSet {
         field: ErrField,
-        src: OxOperand,
+        src: CalcOperand,
     },
 
     // ── Error-state setters (no control transfer) ────────────────────────────
@@ -508,12 +508,12 @@ pub enum OxInst {
     // ── VBA-observable effects (explicit so the optimizer can't reorder/elide) ─
     /// Take a reference (IUnknown AddRef) — pins object liveness.
     AddRef {
-        object: OxOperand,
+        object: CalcOperand,
     },
     /// Release a reference; `may_terminate` carries the "world" effect because
     /// `Class_Terminate` can run arbitrary user code.
     Release {
-        object: OxOperand,
+        object: CalcOperand,
         may_terminate: bool,
     },
     /// The start of a VBA source statement (drives `Resume` granularity and
@@ -537,7 +537,7 @@ pub enum OxInst {
     ClearErrOnExit,
 }
 
-impl OxInst {
+impl CalcInst {
     /// Whether this instruction can raise a VBA error and therefore transfers to its
     /// block's `fault_target` on failure. The verifier requires a `fault_target` for
     /// any block that contains a fallible instruction.
@@ -552,40 +552,40 @@ impl OxInst {
     pub fn is_fallible(&self) -> bool {
         match self {
             // Provably pure — cannot raise a VBA run-time error.
-            OxInst::AsNew { .. }
-            | OxInst::LoadProcRef { .. }
-            | OxInst::ErrFieldGet { .. }
-            | OxInst::ErlGet { .. }
-            | OxInst::SetErrorHandler(_)
-            | OxInst::ClearErr
-            | OxInst::ClearErrOnExit
-            | OxInst::StmtBoundary { .. }
-            | OxInst::SetLineNumber { .. }
+            CalcInst::AsNew { .. }
+            | CalcInst::LoadProcRef { .. }
+            | CalcInst::ErrFieldGet { .. }
+            | CalcInst::ErlGet { .. }
+            | CalcInst::SetErrorHandler(_)
+            | CalcInst::ClearErr
+            | CalcInst::ClearErrOnExit
+            | CalcInst::StmtBoundary { .. }
+            | CalcInst::SetLineNumber { .. }
             // `Release` only enqueues; the user code in `Class_Terminate` runs at
             // `DrainTerminations`, whose error handling is bespoke (not the fault
             // edge), so neither routes through `fault_target`.
-            | OxInst::Release { .. }
-            | OxInst::DrainTerminations
-            | OxInst::NewRecord { .. }
-            | OxInst::WithEventsClearOwner { .. }
-            | OxInst::WithEventsFirstOwner { .. }
-            | OxInst::WithEventsNextOwner { .. } => false,
+            | CalcInst::Release { .. }
+            | CalcInst::DrainTerminations
+            | CalcInst::NewRecord { .. }
+            | CalcInst::WithEventsClearOwner { .. }
+            | CalcInst::WithEventsFirstOwner { .. }
+            | CalcInst::WithEventsNextOwner { .. } => false,
 
             // These are pure for ordinary operands, but an operand read may lazily
             // instantiate an `As New` slot and run user `Class_Initialize`.
-            OxInst::Assign { .. }
-            | OxInst::Box { .. }
-            | OxInst::VariantChanged { .. }
-            | OxInst::CompareObjectIs { .. }
-            | OxInst::TypeOfIs { .. }
-            | OxInst::AddrOf { .. }
-            | OxInst::MakeRef { .. }
-            | OxInst::ReleaseRef { .. }
-            | OxInst::ForEachEnd { .. }
-            | OxInst::AddRef { .. } => true,
+            CalcInst::Assign { .. }
+            | CalcInst::Box { .. }
+            | CalcInst::VariantChanged { .. }
+            | CalcInst::CompareObjectIs { .. }
+            | CalcInst::TypeOfIs { .. }
+            | CalcInst::AddrOf { .. }
+            | CalcInst::MakeRef { .. }
+            | CalcInst::ReleaseRef { .. }
+            | CalcInst::ForEachEnd { .. }
+            | CalcInst::AddRef { .. } => true,
 
             // `Unbox` is fallible only when it re-checks the tag.
-            OxInst::Unbox { checked, .. } => *checked,
+            CalcInst::Unbox { checked, .. } => *checked,
 
             // Everything else may raise (coercion, all arithmetic/comparison/logic,
             // division, calls, COM/field accessors, array access, object
@@ -598,7 +598,7 @@ impl OxInst {
 
 /// The control-flow terminator that ends every basic block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxTerminator {
+pub enum CalcTerminator {
     /// Unconditional branch.
     Jump(BlockId),
     /// Conditional branch. `cond` is a **pre-computed** Boolean/numeric-truthy
@@ -607,7 +607,7 @@ pub enum OxTerminator {
     /// faults — keeping the "terminators are pure control transfers" invariant that
     /// makes the fault model sound.
     Branch {
-        cond: OxOperand,
+        cond: CalcOperand,
         then_blk: BlockId,
         else_blk: BlockId,
     },
@@ -650,11 +650,11 @@ pub enum OxTerminator {
     /// statement) always takes the defaults (oracle-confirmed — `Error <n>` does not
     /// inherit).
     Raise {
-        number: OxOperand,
-        source: Option<OxOperand>,
-        description: Option<OxOperand>,
-        help_file: Option<OxOperand>,
-        help_context: Option<OxOperand>,
+        number: CalcOperand,
+        source: Option<CalcOperand>,
+        description: Option<CalcOperand>,
+        help_file: Option<CalcOperand>,
+        help_context: Option<CalcOperand>,
         inherit: bool,
     },
     /// `GoSub <label>` — push a return point and branch.
@@ -665,7 +665,7 @@ pub enum OxTerminator {
     Unreachable,
 }
 
-impl OxTerminator {
+impl CalcTerminator {
     /// Whether ending a block with this terminator can raise a VBA run-time error and
     /// must therefore route through the enclosing statement's fault pad (so `On Error`
     /// can catch it). `Branch` is a pure transfer (its condition is a pre-computed
@@ -679,11 +679,11 @@ impl OxTerminator {
     pub fn is_fallible(&self) -> bool {
         matches!(
             self,
-            OxTerminator::Raise { .. }
-                | OxTerminator::Resume
-                | OxTerminator::ResumeNext
-                | OxTerminator::ResumeLabel(_)
-                | OxTerminator::GoSubReturn
+            CalcTerminator::Raise { .. }
+                | CalcTerminator::Resume
+                | CalcTerminator::ResumeNext
+                | CalcTerminator::ResumeLabel(_)
+                | CalcTerminator::GoSubReturn
         )
     }
 }
@@ -691,19 +691,19 @@ impl OxTerminator {
 /// One basic block: a list of straight-line instructions, an optional fault landing
 /// pad for the fallible ones, and a single control terminator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxBlock {
+pub struct CalcBlock {
     pub id: BlockId,
-    pub instrs: Vec<OxInst>,
+    pub instrs: Vec<CalcInst>,
     /// The landing pad that this block's fallible instructions transfer to on a
     /// raised error (the enclosing statement's handler-dispatch block). Required
     /// when any instruction in `instrs` is fallible.
     pub fault_target: Option<BlockId>,
-    pub terminator: OxTerminator,
+    pub terminator: CalcTerminator,
 }
 
-impl OxBlock {
+impl CalcBlock {
     /// A block with no instructions and the given terminator.
-    pub fn new(id: BlockId, terminator: OxTerminator) -> Self {
+    pub fn new(id: BlockId, terminator: CalcTerminator) -> Self {
         Self {
             id,
             instrs: Vec::new(),
@@ -719,34 +719,34 @@ impl OxBlock {
 /// [`OxTerminator::FaultDispatch`] both `resume` and `resume_next` are reported (both
 /// are blocks the fault/resume machinery can transfer to); the *runtime-held* handler
 /// block is dynamic and therefore not a static successor (like `Resume`'s target).
-pub fn terminator_successors(t: &OxTerminator) -> Vec<BlockId> {
+pub fn terminator_successors(t: &CalcTerminator) -> Vec<BlockId> {
     match t {
-        OxTerminator::Jump(b) | OxTerminator::ResumeLabel(b) => vec![*b],
-        OxTerminator::Branch {
+        CalcTerminator::Jump(b) | CalcTerminator::ResumeLabel(b) => vec![*b],
+        CalcTerminator::Branch {
             then_blk, else_blk, ..
         } => vec![*then_blk, *else_blk],
-        OxTerminator::GoSub { target, ret } => vec![*target, *ret],
-        OxTerminator::FaultDispatch {
+        CalcTerminator::GoSub { target, ret } => vec![*target, *ret],
+        CalcTerminator::FaultDispatch {
             resume,
             resume_next,
         } => vec![*resume, *resume_next],
-        OxTerminator::Return
-        | OxTerminator::Halt
-        | OxTerminator::Resume
-        | OxTerminator::ResumeNext
-        | OxTerminator::Raise { .. }
-        | OxTerminator::GoSubReturn
-        | OxTerminator::Unreachable => Vec::new(),
+        CalcTerminator::Return
+        | CalcTerminator::Halt
+        | CalcTerminator::Resume
+        | CalcTerminator::ResumeNext
+        | CalcTerminator::Raise { .. }
+        | CalcTerminator::GoSubReturn
+        | CalcTerminator::Unreachable => Vec::new(),
     }
 }
 
 /// The operands this terminator reads (for use/liveness checks). `Branch` reads its
 /// condition; `Raise` reads its number plus any explicit Source/Description operands;
 /// every other terminator is a pure control transfer.
-pub fn terminator_operands(t: &OxTerminator) -> Vec<&OxOperand> {
+pub fn terminator_operands(t: &CalcTerminator) -> Vec<&CalcOperand> {
     match t {
-        OxTerminator::Branch { cond, .. } => vec![cond],
-        OxTerminator::Raise {
+        CalcTerminator::Branch { cond, .. } => vec![cond],
+        CalcTerminator::Raise {
             number,
             source,
             description,
@@ -764,3 +764,8 @@ pub fn terminator_operands(t: &OxTerminator) -> Vec<&OxOperand> {
         _ => Vec::new(),
     }
 }
+
+#[doc(hidden)]
+pub use self::{
+    CalcAsNew as OxAsNew, CalcBlock as OxBlock, CalcInst as OxInst, CalcTerminator as OxTerminator,
+};

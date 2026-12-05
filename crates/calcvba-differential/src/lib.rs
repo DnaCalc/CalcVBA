@@ -486,14 +486,14 @@ pub fn run_project_closure(
 /// an entry project against their export surface, and still use the same
 /// serialized handle-balance discipline as the source-backed differential
 /// helpers.
-pub fn run_ox_programs(executor: Executor, programs: &[calcvba_oxir::OxProgram]) -> RunOutcome {
+pub fn run_ox_programs(executor: Executor, programs: &[calcvba_oxir::CalcProgram]) -> RunOutcome {
     let host = vm3_oracle_engine().host_services();
     run_ox_programs_on_host(executor, programs, &*host, false, canon, None)
 }
 
 fn run_ox_programs_on_host(
     executor: Executor,
-    programs: &[calcvba_oxir::OxProgram],
+    programs: &[calcvba_oxir::CalcProgram],
     host: &dyn calcvba_hal::HostServices,
     include_entry_locals: bool,
     project_value: fn(&Variant) -> Canon,
@@ -516,7 +516,7 @@ fn run_ox_programs_on_host(
     });
     let outcome = match executor {
         Executor::Vm3 => {
-            let refs: Vec<&calcvba_oxir::OxProgram> = programs.iter().collect();
+            let refs: Vec<&calcvba_oxir::CalcProgram> = programs.iter().collect();
             let entry_unit = programs
                 .last()
                 .map(|program| program.unit_name.clone())
@@ -580,7 +580,7 @@ fn run_ox_programs_on_host(
             }
         }
         Executor::Jit => {
-            let refs: Vec<&calcvba_oxir::OxProgram> = programs.iter().collect();
+            let refs: Vec<&calcvba_oxir::CalcProgram> = programs.iter().collect();
             match calcvba_jit::JitEngine.compile_image(&refs) {
                 Ok(compiled) => match compiled.run_with_budget(host, steps) {
                     Ok(mut outcome) => {

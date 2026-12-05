@@ -15,9 +15,10 @@ use calcvba_bundle::{
 use calcvba_com::TypeLibMemberInvokeKind;
 use calcvba_oxir::com::ComMethodRef;
 use calcvba_oxir::value::{
-    ArithOp, CmpOp, LogicalOp, OxArg, OxCallArg, OxCoerceTarget, OxConst, OxOperand, OxPlace,
+    ArithOp, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace, CmpOp,
+    LogicalOp,
 };
-use calcvba_oxir::{FuncId, ImportId, OxFunc, OxInst, OxProgram, OxTerminator, OxTy};
+use calcvba_oxir::{CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId};
 use calcvba_rt_abi::ox_const_variant;
 use calcvba_runtime::Variant;
 use calcvba_runtime::object_ref::RuntimeMemberDescriptor;
@@ -36,11 +37,11 @@ pub(crate) struct PackedPlace(u32);
 
 impl PackedPlace {
     #[inline]
-    pub(crate) fn from_ox(place: OxPlace, num_locals: usize) -> Option<Self> {
+    pub(crate) fn from_ox(place: CalcPlace, num_locals: usize) -> Option<Self> {
         let (tag, idx) = match place {
-            OxPlace::Temp(t) => (TAG_TEMP, num_locals.checked_add(t.0)?),
-            OxPlace::Local(l) => (TAG_LOCAL, l.0),
-            OxPlace::Global(g) => (TAG_GLOBAL, g.0),
+            CalcPlace::Temp(t) => (TAG_TEMP, num_locals.checked_add(t.0)?),
+            CalcPlace::Local(l) => (TAG_LOCAL, l.0),
+            CalcPlace::Global(g) => (TAG_GLOBAL, g.0),
         };
         let idx = u32::try_from(idx).ok()?;
         if idx > INDEX_MASK {
@@ -60,11 +61,11 @@ impl PackedPlace {
     }
 
     #[inline]
-    pub(crate) fn to_ox(self, num_locals: usize) -> OxPlace {
+    pub(crate) fn to_ox(self, num_locals: usize) -> CalcPlace {
         match self.tag() {
-            TAG_TEMP => OxPlace::Temp(calcvba_oxir::TempId(self.index() - num_locals)),
-            TAG_LOCAL => OxPlace::Local(calcvba_oxir::LocalId(self.index())),
-            _ => OxPlace::Global(calcvba_oxir::GlobalId(self.index())),
+            TAG_TEMP => CalcPlace::Temp(calcvba_oxir::TempId(self.index() - num_locals)),
+            TAG_LOCAL => CalcPlace::Local(calcvba_oxir::LocalId(self.index())),
+            _ => CalcPlace::Global(calcvba_oxir::GlobalId(self.index())),
         }
     }
 }
@@ -557,7 +558,7 @@ struct TempUsage {
 }
 
 impl TempUsage {
-    fn analyze(func: &OxFunc) -> Self {
+    fn analyze(func: &CalcFunc) -> Self {
         let n = func.temps.len();
         let mut usage = Self {
             reads: vec![0; n],
@@ -573,84 +574,84 @@ impl TempUsage {
         usage
     }
 
-    fn read_op(&mut self, op: &OxOperand) {
-        if let OxOperand::Use(OxPlace::Temp(t)) = op
+    fn read_op(&mut self, op: &CalcOperand) {
+        if let CalcOperand::Use(CalcPlace::Temp(t)) = op
             && let Some(c) = self.reads.get_mut(t.0)
         {
             *c = c.saturating_add(1);
         }
     }
 
-    fn write_place(&mut self, place: &OxPlace) {
-        if let OxPlace::Temp(t) = place
+    fn write_place(&mut self, place: &CalcPlace) {
+        if let CalcPlace::Temp(t) = place
             && let Some(c) = self.writes.get_mut(t.0)
         {
             *c = c.saturating_add(1);
         }
     }
 
-    fn escape_place(&mut self, place: &OxPlace) {
-        if let OxPlace::Temp(t) = place
+    fn escape_place(&mut self, place: &CalcPlace) {
+        if let CalcPlace::Temp(t) = place
             && let Some(e) = self.escaped.get_mut(t.0)
         {
             *e = true;
         }
     }
 
-    fn visit_ox_arg(&mut self, arg: &OxArg) {
+    fn visit_ox_arg(&mut self, arg: &CalcArg) {
         match arg {
-            OxArg::ByVal(op) => self.read_op(op),
-            OxArg::ByRef(p) => self.escape_place(p),
-            OxArg::Omitted => {}
+            CalcArg::ByVal(op) => self.read_op(op),
+            CalcArg::ByRef(p) => self.escape_place(p),
+            CalcArg::Omitted => {}
         }
     }
 
-    fn visit_call_arg(&mut self, arg: &OxCallArg) {
+    fn visit_call_arg(&mut self, arg: &CalcCallArg) {
         match arg {
-            OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => self.read_op(op),
-            OxCallArg::ByRef(p) => self.escape_place(p),
-            OxCallArg::Named { value, by_ref, .. } => {
+            CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => self.read_op(op),
+            CalcCallArg::ByRef(p) => self.escape_place(p),
+            CalcCallArg::Named { value, by_ref, .. } => {
                 self.read_op(value);
                 if let Some(p) = by_ref {
                     self.escape_place(p);
                 }
             }
-            OxCallArg::Omitted | OxCallArg::Const(_) => {}
+            CalcCallArg::Omitted | CalcCallArg::Const(_) => {}
         }
     }
 
-    fn visit_inst(&mut self, inst: &OxInst) {
+    fn visit_inst(&mut self, inst: &CalcInst) {
         match inst {
-            OxInst::AsNew { place, .. } => self.escape_place(place),
-            OxInst::Assign { dst, value } => {
+            CalcInst::AsNew { place, .. } => self.escape_place(place),
+            CalcInst::Assign { dst, value } => {
                 self.read_op(value);
                 self.write_place(dst);
             }
-            OxInst::Box { dst, src, .. }
-            | OxInst::Unbox { dst, src, .. }
-            | OxInst::Coerce { dst, src, .. }
-            | OxInst::Truthy { dst, src }
-            | OxInst::Neg { dst, src, .. }
-            | OxInst::Not { dst, src } => {
+            CalcInst::Box { dst, src, .. }
+            | CalcInst::Unbox { dst, src, .. }
+            | CalcInst::Coerce { dst, src, .. }
+            | CalcInst::Truthy { dst, src }
+            | CalcInst::Neg { dst, src, .. }
+            | CalcInst::Not { dst, src } => {
                 self.read_op(src);
                 self.write_place(dst);
             }
-            OxInst::ValidateAssignment { src, .. }
-            | OxInst::PredeclaredSet { value: src, .. }
-            | OxInst::PredeclaredExternSet { value: src, .. }
-            | OxInst::ErrFieldSet { src, .. }
-            | OxInst::AddRef { object: src }
-            | OxInst::Release { object: src, .. } => self.read_op(src),
-            OxInst::LoadProcRef { dst, .. }
-            | OxInst::NewObject { dst, .. }
-            | OxInst::NewExtern { dst, .. }
-            | OxInst::Predeclared { dst, .. }
-            | OxInst::PredeclaredExtern { dst, .. }
-            | OxInst::NewRecord { dst, .. }
-            | OxInst::ErrFieldGet { dst, .. }
-            | OxInst::ErlGet { dst }
-            | OxInst::WithEventsNextOwner { dst } => self.write_place(dst),
-            OxInst::VariantChanged {
+            CalcInst::ValidateAssignment { src, .. }
+            | CalcInst::PredeclaredSet { value: src, .. }
+            | CalcInst::PredeclaredExternSet { value: src, .. }
+            | CalcInst::ErrFieldSet { src, .. }
+            | CalcInst::AddRef { object: src }
+            | CalcInst::Release { object: src, .. } => self.read_op(src),
+            CalcInst::LoadProcRef { dst, .. }
+            | CalcInst::NewObject { dst, .. }
+            | CalcInst::NewExtern { dst, .. }
+            | CalcInst::Predeclared { dst, .. }
+            | CalcInst::PredeclaredExtern { dst, .. }
+            | CalcInst::NewRecord { dst, .. }
+            | CalcInst::ErrFieldGet { dst, .. }
+            | CalcInst::ErlGet { dst }
+            | CalcInst::WithEventsNextOwner { dst } => self.write_place(dst),
+            CalcInst::VariantChanged {
                 dst,
                 current,
                 original,
@@ -659,26 +660,26 @@ impl TempUsage {
                 self.read_op(original);
                 self.write_place(dst);
             }
-            OxInst::Arith { dst, lhs, rhs, .. }
-            | OxInst::Div { dst, lhs, rhs }
-            | OxInst::Pow { dst, lhs, rhs }
-            | OxInst::Concat { dst, lhs, rhs }
-            | OxInst::Compare { dst, lhs, rhs, .. }
-            | OxInst::CompareObjectIs { dst, lhs, rhs }
-            | OxInst::Logical { dst, lhs, rhs, .. } => {
+            CalcInst::Arith { dst, lhs, rhs, .. }
+            | CalcInst::Div { dst, lhs, rhs }
+            | CalcInst::Pow { dst, lhs, rhs }
+            | CalcInst::Concat { dst, lhs, rhs }
+            | CalcInst::Compare { dst, lhs, rhs, .. }
+            | CalcInst::CompareObjectIs { dst, lhs, rhs }
+            | CalcInst::Logical { dst, lhs, rhs, .. } => {
                 self.read_op(lhs);
                 self.read_op(rhs);
                 self.write_place(dst);
             }
-            OxInst::TypeOfIs { dst, object, .. }
-            | OxInst::FieldGet { dst, object, .. }
-            | OxInst::WithEventsGet {
+            CalcInst::TypeOfIs { dst, object, .. }
+            | CalcInst::FieldGet { dst, object, .. }
+            | CalcInst::WithEventsGet {
                 dst, owner: object, ..
             }
-            | OxInst::WithEventsClearOwner {
+            | CalcInst::WithEventsClearOwner {
                 dst, owner: object, ..
             }
-            | OxInst::WithEventsFirstOwner {
+            | CalcInst::WithEventsFirstOwner {
                 dst,
                 source: object,
                 ..
@@ -686,26 +687,26 @@ impl TempUsage {
                 self.read_op(object);
                 self.write_place(dst);
             }
-            OxInst::FieldSet { object, value, .. } => {
+            CalcInst::FieldSet { object, value, .. } => {
                 self.read_op(object);
                 self.read_op(value);
             }
-            OxInst::WithEventsSet {
+            CalcInst::WithEventsSet {
                 dst, owner, value, ..
             } => {
                 self.read_op(owner);
                 self.read_op(value);
                 self.write_place(dst);
             }
-            OxInst::RecordGet { dst, record, .. } => {
+            CalcInst::RecordGet { dst, record, .. } => {
                 self.read_op(record);
                 self.write_place(dst);
             }
-            OxInst::RecordSet { record, value, .. } | OxInst::RecordLSet { record, value } => {
+            CalcInst::RecordSet { record, value, .. } | CalcInst::RecordLSet { record, value } => {
                 self.read_op(value);
                 self.write_place(record);
             }
-            OxInst::RecordArrayGet {
+            CalcInst::RecordArrayGet {
                 dst,
                 record,
                 indices,
@@ -717,7 +718,7 @@ impl TempUsage {
                 }
                 self.write_place(dst);
             }
-            OxInst::RecordArraySet {
+            CalcInst::RecordArraySet {
                 record,
                 indices,
                 value,
@@ -729,7 +730,7 @@ impl TempUsage {
                 self.read_op(value);
                 self.write_place(record);
             }
-            OxInst::ArrayLiteral {
+            CalcInst::ArrayLiteral {
                 dst,
                 values,
                 aliases,
@@ -743,12 +744,12 @@ impl TempUsage {
                 }
                 self.write_place(dst);
             }
-            OxInst::ArrayAppend { dst, array, item } => {
+            CalcInst::ArrayAppend { dst, array, item } => {
                 self.read_op(array);
                 self.read_op(item);
                 self.write_place(dst);
             }
-            OxInst::ArrayRedim {
+            CalcInst::ArrayRedim {
                 dst,
                 upper_bounds,
                 lower_bounds,
@@ -762,7 +763,7 @@ impl TempUsage {
                 }
                 self.escape_place(dst);
             }
-            OxInst::ArrayGet {
+            CalcInst::ArrayGet {
                 dst,
                 array,
                 indices,
@@ -773,7 +774,7 @@ impl TempUsage {
                 }
                 self.write_place(dst);
             }
-            OxInst::ArraySet {
+            CalcInst::ArraySet {
                 array,
                 indices,
                 value,
@@ -784,7 +785,7 @@ impl TempUsage {
                 self.read_op(value);
                 self.write_place(array);
             }
-            OxInst::FieldArrayGet {
+            CalcInst::FieldArrayGet {
                 dst,
                 object,
                 indices,
@@ -796,7 +797,7 @@ impl TempUsage {
                 }
                 self.write_place(dst);
             }
-            OxInst::FieldArraySet {
+            CalcInst::FieldArraySet {
                 object,
                 indices,
                 value,
@@ -808,8 +809,8 @@ impl TempUsage {
                 }
                 self.read_op(value);
             }
-            OxInst::ArrayErase { array, .. } => self.escape_place(array),
-            OxInst::Bound {
+            CalcInst::ArrayErase { array, .. } => self.escape_place(array),
+            CalcInst::Bound {
                 dst,
                 array,
                 dimension,
@@ -821,11 +822,11 @@ impl TempUsage {
                 }
                 self.write_place(dst);
             }
-            OxInst::ForEachInit { iter, source } => {
+            CalcInst::ForEachInit { iter, source } => {
                 self.read_op(source);
                 self.escape_place(iter);
             }
-            OxInst::ForEachNext {
+            CalcInst::ForEachNext {
                 iter,
                 item,
                 has_value,
@@ -834,19 +835,19 @@ impl TempUsage {
                 self.write_place(item);
                 self.write_place(has_value);
             }
-            OxInst::ForEachEnd { iter } => self.escape_place(iter),
-            OxInst::AddrOf {
+            CalcInst::ForEachEnd { iter } => self.escape_place(iter),
+            CalcInst::AddrOf {
                 dst, base, path, ..
             }
-            | OxInst::MakeRef { dst, base, path } => {
+            | CalcInst::MakeRef { dst, base, path } => {
                 match base {
-                    calcvba_oxir::value::OxAddrBase::Place(p) => self.escape_place(p),
-                    calcvba_oxir::value::OxAddrBase::ObjectField { object, .. } => {
+                    calcvba_oxir::value::CalcAddrBase::Place(p) => self.escape_place(p),
+                    calcvba_oxir::value::CalcAddrBase::ObjectField { object, .. } => {
                         self.read_op(object);
                     }
                 }
                 for step in path {
-                    if let calcvba_oxir::value::OxAddrStep::Index(indices) = step {
+                    if let calcvba_oxir::value::CalcAddrStep::Index(indices) = step {
                         for idx in indices {
                             self.read_op(idx);
                         }
@@ -854,8 +855,8 @@ impl TempUsage {
                 }
                 self.escape_place(dst);
             }
-            OxInst::ReleaseRef { src } => self.escape_place(src),
-            OxInst::CallProc { dst, args, .. } | OxInst::CallExtern { dst, args, .. } => {
+            CalcInst::ReleaseRef { src } => self.escape_place(src),
+            CalcInst::CallProc { dst, args, .. } | CalcInst::CallExtern { dst, args, .. } => {
                 for arg in args {
                     self.visit_ox_arg(arg);
                 }
@@ -863,7 +864,7 @@ impl TempUsage {
                     self.write_place(d);
                 }
             }
-            OxInst::CallProcRef { dst, target, args } => {
+            CalcInst::CallProcRef { dst, target, args } => {
                 self.read_op(target);
                 for arg in args {
                     self.visit_ox_arg(arg);
@@ -872,7 +873,7 @@ impl TempUsage {
                     self.write_place(d);
                 }
             }
-            OxInst::CallNative { dst, args, .. } => {
+            CalcInst::CallNative { dst, args, .. } => {
                 for arg in args {
                     self.visit_call_arg(arg);
                 }
@@ -880,7 +881,7 @@ impl TempUsage {
                     self.write_place(d);
                 }
             }
-            OxInst::CallByName {
+            CalcInst::CallByName {
                 dst,
                 object,
                 name,
@@ -897,10 +898,10 @@ impl TempUsage {
                     self.write_place(d);
                 }
             }
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst, recv, args, ..
             }
-            | OxInst::ComCallLate {
+            | CalcInst::ComCallLate {
                 dst, recv, args, ..
             } => {
                 self.read_op(recv);
@@ -911,25 +912,25 @@ impl TempUsage {
                     self.write_place(d);
                 }
             }
-            OxInst::RaiseEvent { source, args, .. } => {
+            CalcInst::RaiseEvent { source, args, .. } => {
                 self.read_op(source);
                 for arg in args {
                     self.visit_ox_arg(arg);
                 }
             }
-            OxInst::SetErrorHandler(_)
-            | OxInst::ClearErr
-            | OxInst::ClearErrOnExit
-            | OxInst::StmtBoundary { .. }
-            | OxInst::SetLineNumber { .. }
-            | OxInst::DrainTerminations => {}
+            CalcInst::SetErrorHandler(_)
+            | CalcInst::ClearErr
+            | CalcInst::ClearErrOnExit
+            | CalcInst::StmtBoundary { .. }
+            | CalcInst::SetLineNumber { .. }
+            | CalcInst::DrainTerminations => {}
         }
     }
 
-    fn visit_term(&mut self, term: &OxTerminator) {
+    fn visit_term(&mut self, term: &CalcTerminator) {
         match term {
-            OxTerminator::Branch { cond, .. } => self.read_op(cond),
-            OxTerminator::Raise {
+            CalcTerminator::Branch { cond, .. } => self.read_op(cond),
+            CalcTerminator::Raise {
                 number,
                 source,
                 description,
@@ -973,49 +974,51 @@ impl TempUsage {
 }
 
 fn operand_is_project_typed_receiver(
-    program: &OxProgram,
-    func: &OxFunc,
-    operand: &OxOperand,
+    program: &CalcProgram,
+    func: &CalcFunc,
+    operand: &CalcOperand,
 ) -> bool {
     let ty = match operand {
-        OxOperand::Use(OxPlace::Local(id)) => func.locals.get(id.0).map(|local| &local.ty),
-        OxOperand::Use(OxPlace::Temp(id)) => func.temps.get(id.0),
-        OxOperand::Use(OxPlace::Global(id)) => program.globals.get(id.0).map(|global| &global.ty),
+        CalcOperand::Use(CalcPlace::Local(id)) => func.locals.get(id.0).map(|local| &local.ty),
+        CalcOperand::Use(CalcPlace::Temp(id)) => func.temps.get(id.0),
+        CalcOperand::Use(CalcPlace::Global(id)) => {
+            program.globals.get(id.0).map(|global| &global.ty)
+        }
         _ => None,
     };
     matches!(
         ty,
-        Some(OxTy::Object(
+        Some(CalcTy::Object(
             calcvba_oxir::ObjClass::Class(_) | calcvba_oxir::ObjClass::Iface(_)
         ))
     )
 }
 
-fn is_plain_scalar_or_str_place(program: &OxProgram, func: &OxFunc, place: OxPlace) -> bool {
+fn is_plain_scalar_or_str_place(program: &CalcProgram, func: &CalcFunc, place: CalcPlace) -> bool {
     let ty = match place {
-        OxPlace::Local(id) => func.locals.get(id.0).map(|local| &local.ty),
-        OxPlace::Global(id) => program.globals.get(id.0).map(|global| &global.ty),
-        OxPlace::Temp(_) => return false,
+        CalcPlace::Local(id) => func.locals.get(id.0).map(|local| &local.ty),
+        CalcPlace::Global(id) => program.globals.get(id.0).map(|global| &global.ty),
+        CalcPlace::Temp(_) => return false,
     };
     matches!(
         ty,
         Some(
-            OxTy::Bool
-                | OxTy::Byte
-                | OxTy::Integer
-                | OxTy::Long
-                | OxTy::LongLong
-                | OxTy::Single
-                | OxTy::Double
-                | OxTy::Currency
-                | OxTy::Date
-                | OxTy::Str
+            CalcTy::Bool
+                | CalcTy::Byte
+                | CalcTy::Integer
+                | CalcTy::Long
+                | CalcTy::LongLong
+                | CalcTy::Single
+                | CalcTy::Double
+                | CalcTy::Currency
+                | CalcTy::Date
+                | CalcTy::Str
         )
     )
 }
 
 fn resolve_vba_library_import(
-    program: &OxProgram,
+    program: &CalcProgram,
     import: ImportId,
 ) -> Option<(NativeImplId, bool)> {
     let imp = program.imports.get(import.0)?;
@@ -1041,17 +1044,17 @@ fn resolve_vba_library_import(
     }
 }
 
-fn const_as_i32(c: &OxConst) -> Option<i32> {
+fn const_as_i32(c: &CalcConst) -> Option<i32> {
     match *c {
-        OxConst::I16(n) => Some(i32::from(n)),
-        OxConst::I32(n) => Some(n),
+        CalcConst::I16(n) => Some(i32::from(n)),
+        CalcConst::I32(n) => Some(n),
         _ => None,
     }
 }
 
 /// Follow empty `Jump`-only blocks, returning `(final_block, total_steps_including_initial_edge)`.
 /// Stops without compressing if a cycle is encountered so infinite loops preserve exact budget steps.
-fn resolve_jump_chain(func: &OxFunc, start: usize) -> (u32, u16) {
+fn resolve_jump_chain(func: &CalcFunc, start: usize) -> (u32, u16) {
     let mut cur = start;
     let mut steps = 1u16;
     let max_hops = func.blocks.len().min(64);
@@ -1062,7 +1065,7 @@ fn resolve_jump_chain(func: &OxFunc, start: usize) -> (u32, u16) {
         if !blk.instrs.is_empty() {
             break;
         }
-        let OxTerminator::Jump(next) = blk.terminator else {
+        let CalcTerminator::Jump(next) = blk.terminator else {
             break;
         };
         if next.0 == cur || next.0 == start {
@@ -1079,9 +1082,9 @@ fn resolve_jump_chain(func: &OxFunc, start: usize) -> (u32, u16) {
 
 #[derive(Clone)]
 struct ForHeaderPattern {
-    var: OxPlace,
-    limit: OxOperand,
-    nonneg: OxOperand,
+    var: CalcPlace,
+    limit: CalcOperand,
+    nonneg: CalcOperand,
     body_block: u32,
     body_steps: u16,
     after_block: u32,
@@ -1090,32 +1093,32 @@ struct ForHeaderPattern {
 
 #[derive(Clone)]
 struct ForStepPattern {
-    var: OxPlace,
-    step: OxOperand,
-    limit: OxOperand,
-    nonneg: OxOperand,
+    var: CalcPlace,
+    step: CalcOperand,
+    limit: CalcOperand,
+    nonneg: CalcOperand,
     body_block: u32,
     after_block: u32,
     cont_steps_from_step: u16,
     exit_steps_from_step: u16,
 }
 
-fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderPattern>> {
+fn detect_for_headers(func: &CalcFunc, usage: &TempUsage) -> Vec<Option<ForHeaderPattern>> {
     let n = func.blocks.len();
     let mut out = vec![None; n];
     for (head_idx, head) in func.blocks.iter().enumerate() {
         if head.instrs.len() != 1 {
             continue;
         }
-        let OxInst::Truthy {
-            dst: OxPlace::Temp(nonneg_b),
+        let CalcInst::Truthy {
+            dst: CalcPlace::Temp(nonneg_b),
             src: nonneg,
         } = &head.instrs[0]
         else {
             continue;
         };
-        let OxTerminator::Branch {
-            cond: OxOperand::Use(OxPlace::Temp(cond_b_ref)),
+        let CalcTerminator::Branch {
+            cond: CalcOperand::Use(CalcPlace::Temp(cond_b_ref)),
             then_blk: asc_id,
             else_blk: desc_id,
         } = &head.terminator
@@ -1138,10 +1141,10 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
         if asc.instrs.len() != 1 || desc.instrs.len() != 1 {
             continue;
         }
-        let OxInst::Compare {
-            dst: OxPlace::Temp(cond_t1),
+        let CalcInst::Compare {
+            dst: CalcPlace::Temp(cond_t1),
             op: CmpOp::Le,
-            lhs: OxOperand::Use(var1),
+            lhs: CalcOperand::Use(var1),
             rhs: limit1,
             mode: StringCompareMode::Binary,
             coercion: ComparisonCoercion::Strict,
@@ -1149,13 +1152,13 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
         else {
             continue;
         };
-        let OxTerminator::Jump(test1) = asc.terminator else {
+        let CalcTerminator::Jump(test1) = asc.terminator else {
             continue;
         };
-        let OxInst::Compare {
-            dst: OxPlace::Temp(cond_t2),
+        let CalcInst::Compare {
+            dst: CalcPlace::Temp(cond_t2),
             op: CmpOp::Ge,
-            lhs: OxOperand::Use(var2),
+            lhs: CalcOperand::Use(var2),
             rhs: limit2,
             mode: StringCompareMode::Binary,
             coercion: ComparisonCoercion::Strict,
@@ -1163,7 +1166,7 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
         else {
             continue;
         };
-        let OxTerminator::Jump(test2) = desc.terminator else {
+        let CalcTerminator::Jump(test2) = desc.terminator else {
             continue;
         };
         if test1 != test2 || cond_t1 != cond_t2 || var1 != var2 || limit1 != limit2 {
@@ -1175,9 +1178,9 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
         if test.fault_target != head.fault_target || test.instrs.len() != 1 {
             continue;
         }
-        let OxInst::Truthy {
-            dst: OxPlace::Temp(cond_b),
-            src: OxOperand::Use(OxPlace::Temp(ct)),
+        let CalcInst::Truthy {
+            dst: CalcPlace::Temp(cond_b),
+            src: CalcOperand::Use(CalcPlace::Temp(ct)),
         } = &test.instrs[0]
         else {
             continue;
@@ -1185,8 +1188,8 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
         if ct != cond_t1 {
             continue;
         }
-        let OxTerminator::Branch {
-            cond: OxOperand::Use(OxPlace::Temp(cb)),
+        let CalcTerminator::Branch {
+            cond: CalcOperand::Use(CalcPlace::Temp(cb)),
             then_blk: body_blk,
             else_blk: after_blk,
         } = &test.terminator
@@ -1226,7 +1229,7 @@ fn detect_for_headers(func: &OxFunc, usage: &TempUsage) -> Vec<Option<ForHeaderP
 }
 
 fn detect_for_steps(
-    func: &OxFunc,
+    func: &CalcFunc,
     headers: &[Option<ForHeaderPattern>],
 ) -> Vec<Option<ForStepPattern>> {
     let n = func.blocks.len();
@@ -1235,10 +1238,10 @@ fn detect_for_steps(
         if blk.instrs.len() != 1 {
             continue;
         }
-        let OxInst::Arith {
+        let CalcInst::Arith {
             dst: var_dst,
             op: ArithOp::Add,
-            lhs: OxOperand::Use(var_lhs),
+            lhs: CalcOperand::Use(var_lhs),
             rhs: step_op,
             mode: NumericMode::Checked(NumericCoerceTarget::Long),
         } = &blk.instrs[0]
@@ -1248,7 +1251,7 @@ fn detect_for_steps(
         if var_dst != var_lhs {
             continue;
         }
-        let OxTerminator::Jump(j_target) = blk.terminator else {
+        let CalcTerminator::Jump(j_target) = blk.terminator else {
             continue;
         };
         let (head_blk, head_steps) = resolve_jump_chain(func, j_target.0);
@@ -1280,7 +1283,7 @@ fn detect_for_steps(
 }
 
 impl CompiledFunc {
-    pub(crate) fn compile(program: &OxProgram, func: &OxFunc) -> Self {
+    pub(crate) fn compile(program: &CalcProgram, func: &CalcFunc) -> Self {
         let num_locals = func.locals.len();
         let num_slots = num_locals + func.temps.len();
         let usage = TempUsage::analyze(func);
@@ -1299,8 +1302,8 @@ impl CompiledFunc {
                 has_optional_params = true;
             }
             match &local.ty {
-                OxTy::Object(_) => non_empty_locals.push(LocalSlotInit::Object(idx)),
-                OxTy::Array(_, _) => non_empty_locals.push(LocalSlotInit::Array(idx)),
+                CalcTy::Object(_) => non_empty_locals.push(LocalSlotInit::Object(idx)),
+                CalcTy::Array(_, _) => non_empty_locals.push(LocalSlotInit::Array(idx)),
                 _ => {}
             }
         }
@@ -1395,24 +1398,24 @@ impl CompiledFunc {
 
             // Check if the tail of this block fuses into `CmpBranch`.
             let mut fused_tail_len = 0usize;
-            if let OxTerminator::Branch {
-                cond: OxOperand::Use(OxPlace::Temp(cond_temp)),
+            if let CalcTerminator::Branch {
+                cond: CalcOperand::Use(CalcPlace::Temp(cond_temp)),
                 then_blk,
                 else_blk,
             } = &blk.terminator
             {
                 if len >= 2
-                    && let OxInst::Compare {
-                        dst: OxPlace::Temp(cmp_temp),
+                    && let CalcInst::Compare {
+                        dst: CalcPlace::Temp(cmp_temp),
                         op,
                         lhs,
                         rhs,
                         mode,
                         coercion,
                     } = &instrs[len - 2]
-                    && let OxInst::Truthy {
-                        dst: OxPlace::Temp(truth_temp),
-                        src: OxOperand::Use(OxPlace::Temp(truth_src)),
+                    && let CalcInst::Truthy {
+                        dst: CalcPlace::Temp(truth_temp),
+                        src: CalcOperand::Use(CalcPlace::Temp(truth_src)),
                     } = &instrs[len - 1]
                     && truth_temp == cond_temp
                     && truth_src == cmp_temp
@@ -1439,8 +1442,8 @@ impl CompiledFunc {
                     });
                     cmp_branch_patches.push(idx);
                 } else if len >= 1
-                    && let OxInst::Compare {
-                        dst: OxPlace::Temp(cmp_temp),
+                    && let CalcInst::Compare {
+                        dst: CalcPlace::Temp(cmp_temp),
                         op,
                         lhs,
                         rhs,
@@ -1485,29 +1488,29 @@ impl CompiledFunc {
                 //   RecordSet { record: Temp(t2), index: field, value: val }
                 //   ArraySet  { array: arr2, indices: [idx2], value: Use(Temp(t2)) }
                 if i + 3 < emit_end
-                    && let OxInst::ArrayGet {
-                        dst: OxPlace::Temp(t1),
-                        array: OxOperand::Use(arr),
+                    && let CalcInst::ArrayGet {
+                        dst: CalcPlace::Temp(t1),
+                        array: CalcOperand::Use(arr),
                         indices: idx1,
                     } = &instrs[i]
                     && idx1.len() == 1
-                    && let OxInst::Assign {
-                        dst: OxPlace::Temp(t2),
-                        value: OxOperand::Use(OxPlace::Temp(t1_ref)),
+                    && let CalcInst::Assign {
+                        dst: CalcPlace::Temp(t2),
+                        value: CalcOperand::Use(CalcPlace::Temp(t1_ref)),
                     } = &instrs[i + 1]
                     && t1_ref == t1
                     && t2 != t1
-                    && let OxInst::RecordSet {
-                        record: OxPlace::Temp(t_rec),
+                    && let CalcInst::RecordSet {
+                        record: CalcPlace::Temp(t_rec),
                         index: field,
                         value: val,
                     } = &instrs[i + 2]
                     && t_rec == t2
-                    && !matches!(val, OxOperand::Use(OxPlace::Temp(tv)) if tv == t1 || tv == t2)
-                    && let OxInst::ArraySet {
+                    && !matches!(val, CalcOperand::Use(CalcPlace::Temp(tv)) if tv == t1 || tv == t2)
+                    && let CalcInst::ArraySet {
                         array: arr2,
                         indices: idx2,
-                        value: OxOperand::Use(OxPlace::Temp(t_set)),
+                        value: CalcOperand::Use(CalcPlace::Temp(t_set)),
                     } = &instrs[i + 3]
                     && t_set == t2
                     && arr2 == arr
@@ -1541,23 +1544,23 @@ impl CompiledFunc {
                 //   RecordSet { record: Temp(t), index: field, value: val }
                 //   ArraySet  { array: arr2, indices: [idx2], value: Use(Temp(t)) }
                 if i + 2 < emit_end
-                    && let OxInst::ArrayGet {
-                        dst: OxPlace::Temp(t),
-                        array: OxOperand::Use(arr),
+                    && let CalcInst::ArrayGet {
+                        dst: CalcPlace::Temp(t),
+                        array: CalcOperand::Use(arr),
                         indices: idx1,
                     } = &instrs[i]
                     && idx1.len() == 1
-                    && let OxInst::RecordSet {
-                        record: OxPlace::Temp(t_rec),
+                    && let CalcInst::RecordSet {
+                        record: CalcPlace::Temp(t_rec),
                         index: field,
                         value: val,
                     } = &instrs[i + 1]
                     && t_rec == t
-                    && !matches!(val, OxOperand::Use(OxPlace::Temp(tv)) if tv == t)
-                    && let OxInst::ArraySet {
+                    && !matches!(val, CalcOperand::Use(CalcPlace::Temp(tv)) if tv == t)
+                    && let CalcInst::ArraySet {
                         array: arr2,
                         indices: idx2,
-                        value: OxOperand::Use(OxPlace::Temp(t_set)),
+                        value: CalcOperand::Use(CalcPlace::Temp(t_set)),
                     } = &instrs[i + 2]
                     && t_set == t
                     && arr2 == arr
@@ -1589,25 +1592,25 @@ impl CompiledFunc {
                 //   ArrayGet  { dst: Temp(t), array: Use(arr), indices: [idx] }
                 //   RecordGet { dst: dst2, record: Use(Temp(t)), index: field }
                 if i + 1 < emit_end
-                    && let OxInst::ArrayGet {
-                        dst: OxPlace::Temp(t),
-                        array: OxOperand::Use(arr),
+                    && let CalcInst::ArrayGet {
+                        dst: CalcPlace::Temp(t),
+                        array: CalcOperand::Use(arr),
                         indices,
                     } = &instrs[i]
                     && indices.len() == 1
-                    && let OxInst::RecordGet {
+                    && let CalcInst::RecordGet {
                         dst: dst2,
-                        record: OxOperand::Use(OxPlace::Temp(t_rec)),
+                        record: CalcOperand::Use(CalcPlace::Temp(t_rec)),
                         index: field,
                     } = &instrs[i + 1]
                     && t_rec == t
                     && usage.is_single_use(t.0)
                 {
                     let (final_dst, orig_count) = if i + 2 < emit_end
-                        && let OxPlace::Temp(t_out) = *dst2
-                        && let OxInst::Assign {
+                        && let CalcPlace::Temp(t_out) = *dst2
+                        && let CalcInst::Assign {
                             dst: assign_dst,
-                            value: OxOperand::Use(OxPlace::Temp(t_src)),
+                            value: CalcOperand::Use(CalcPlace::Temp(t_src)),
                         } = &instrs[i + 2]
                         && *t_src == t_out
                         && usage.is_single_use(t_out.0)
@@ -1641,21 +1644,21 @@ impl CompiledFunc {
                 // A typed String assignment coerces the result of `&` before copying it.
                 // Carry the coercion on the concat and write the owned BSTR once.
                 if i + 2 < emit_end
-                    && let OxInst::Concat {
-                        dst: OxPlace::Temp(joined),
+                    && let CalcInst::Concat {
+                        dst: CalcPlace::Temp(joined),
                         lhs,
                         rhs,
                     } = &instrs[i]
-                    && let OxInst::Coerce {
-                        dst: OxPlace::Temp(converted),
-                        src: OxOperand::Use(OxPlace::Temp(input)),
-                        target: OxCoerceTarget::Str,
+                    && let CalcInst::Coerce {
+                        dst: CalcPlace::Temp(converted),
+                        src: CalcOperand::Use(CalcPlace::Temp(input)),
+                        target: CalcCoerceTarget::Str,
                     } = &instrs[i + 1]
                     && input == joined
                     && usage.is_single_use(joined.0)
-                    && let OxInst::Assign {
+                    && let CalcInst::Assign {
                         dst,
-                        value: OxOperand::Use(OxPlace::Temp(output)),
+                        value: CalcOperand::Use(CalcPlace::Temp(output)),
                     } = &instrs[i + 2]
                     && output == converted
                     && usage.is_single_use(converted.0)
@@ -1680,34 +1683,34 @@ impl CompiledFunc {
                 //   op(dst = Temp(t), ...); Assign(dst = local/global, src = Temp(t))
                 //   -> op(dst = local/global, ...)
                 // Only applied to ops that never write `dst` on error.
-                let forward_target: Option<OxPlace> = if i + 1 < emit_end
-                    && let OxInst::Assign {
+                let forward_target: Option<CalcPlace> = if i + 1 < emit_end
+                    && let CalcInst::Assign {
                         dst: final_dst,
-                        value: OxOperand::Use(OxPlace::Temp(t_src)),
+                        value: CalcOperand::Use(CalcPlace::Temp(t_src)),
                     } = &instrs[i + 1]
                     && usage.is_single_use(t_src.0)
                     && is_plain_scalar_or_str_place(program, func, *final_dst)
                 {
                     let inst_writes_t = match &instrs[i] {
-                        OxInst::Arith {
+                        CalcInst::Arith {
                             dst,
                             mode: NumericMode::Checked(NumericCoerceTarget::Long),
                             ..
                         }
-                        | OxInst::Concat { dst, .. }
-                        | OxInst::Compare { dst, .. }
-                        | OxInst::Truthy { dst, .. }
-                        | OxInst::Not { dst, .. }
-                        | OxInst::Logical { dst, .. }
-                        | OxInst::FieldGet { dst, .. } => *dst == OxPlace::Temp(*t_src),
-                        OxInst::ArrayGet {
+                        | CalcInst::Concat { dst, .. }
+                        | CalcInst::Compare { dst, .. }
+                        | CalcInst::Truthy { dst, .. }
+                        | CalcInst::Not { dst, .. }
+                        | CalcInst::Logical { dst, .. }
+                        | CalcInst::FieldGet { dst, .. } => *dst == CalcPlace::Temp(*t_src),
+                        CalcInst::ArrayGet {
                             dst,
-                            array: OxOperand::Use(_),
+                            array: CalcOperand::Use(_),
                             indices,
-                        } if indices.len() == 1 => *dst == OxPlace::Temp(*t_src),
-                        OxInst::CallProc { dst: Some(dst), .. }
-                        | OxInst::CallExtern { dst: Some(dst), .. } => {
-                            *dst == OxPlace::Temp(*t_src)
+                        } if indices.len() == 1 => *dst == CalcPlace::Temp(*t_src),
+                        CalcInst::CallProc { dst: Some(dst), .. }
+                        | CalcInst::CallExtern { dst: Some(dst), .. } => {
+                            *dst == CalcPlace::Temp(*t_src)
                         }
                         _ => false,
                     };
@@ -1728,7 +1731,7 @@ impl CompiledFunc {
                 out.ops.push(VmOp::CmpBranch(idx));
             } else {
                 match &blk.terminator {
-                    OxTerminator::Jump(target) => {
+                    CalcTerminator::Jump(target) => {
                         let (final_blk, steps) = resolve_jump_chain(func, target.0);
                         // Fuse loop body's tail jump straight into `ForStepCheck`!
                         if let Some(stp) = &for_steps[final_blk as usize]
@@ -1776,7 +1779,7 @@ impl CompiledFunc {
                             jump_patches.push((op_pos, final_blk));
                         }
                     }
-                    OxTerminator::Branch {
+                    CalcTerminator::Branch {
                         cond,
                         then_blk,
                         else_blk,
@@ -1800,7 +1803,7 @@ impl CompiledFunc {
                             out.ops.push(VmOp::SlowTerm(blk_idx as u32));
                         }
                     }
-                    OxTerminator::Return => out.ops.push(VmOp::Return),
+                    CalcTerminator::Return => out.ops.push(VmOp::Return),
                     _ => out.ops.push(VmOp::SlowTerm(blk_idx as u32)),
                 }
             }
@@ -1838,12 +1841,12 @@ impl CompiledFunc {
         out
     }
 
-    fn pack_const(&mut self, c: &OxConst) -> Option<PackedOp> {
+    fn pack_const(&mut self, c: &CalcConst) -> Option<PackedOp> {
         let entry = match c {
-            OxConst::Str(s) => {
+            CalcConst::Str(s) => {
                 FastConst::Str(s.encode_utf16().collect::<Vec<u16>>().into_boxed_slice())
             }
-            OxConst::NullStr => FastConst::NullStr,
+            CalcConst::NullStr => FastConst::NullStr,
             other => FastConst::Scalar(ox_const_variant(other)),
         };
         let idx = u32::try_from(self.consts.len()).ok()?;
@@ -1852,29 +1855,29 @@ impl CompiledFunc {
         Some(op)
     }
 
-    fn pack_op(&mut self, op: &OxOperand) -> Option<PackedOp> {
+    fn pack_op(&mut self, op: &CalcOperand) -> Option<PackedOp> {
         match op {
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 PackedPlace::from_ox(*place, self.num_locals).map(PackedOp::from_place)
             }
-            OxOperand::Const(c) => self.pack_const(c),
+            CalcOperand::Const(c) => self.pack_const(c),
         }
     }
 
-    fn pack_ox_args(&mut self, args: &[OxArg]) -> Option<(Vec<FastArg>, bool)> {
+    fn pack_ox_args(&mut self, args: &[CalcArg]) -> Option<(Vec<FastArg>, bool)> {
         let mut packed = Vec::with_capacity(args.len());
         let mut all_byval = true;
         for arg in args {
             match arg {
-                OxArg::ByVal(op) => packed.push(FastArg::ByVal(self.pack_op(op)?)),
-                OxArg::ByRef(place) => {
+                CalcArg::ByVal(op) => packed.push(FastArg::ByVal(self.pack_op(op)?)),
+                CalcArg::ByRef(place) => {
                     all_byval = false;
                     packed.push(FastArg::ByRef(PackedPlace::from_ox(
                         *place,
                         self.num_locals,
                     )?));
                 }
-                OxArg::Omitted => {
+                CalcArg::Omitted => {
                     all_byval = false;
                     packed.push(FastArg::Omitted);
                 }
@@ -1883,20 +1886,20 @@ impl CompiledFunc {
         Some((packed, all_byval))
     }
 
-    fn pack_positional_call_args(&mut self, args: &[OxCallArg]) -> Option<Vec<FastCallArg>> {
+    fn pack_positional_call_args(&mut self, args: &[CalcCallArg]) -> Option<Vec<FastCallArg>> {
         let mut packed = Vec::with_capacity(args.len());
         for arg in args {
             match arg {
-                OxCallArg::Operand(op) => packed.push(FastCallArg::Operand(self.pack_op(op)?)),
-                OxCallArg::ByRef(place) => {
+                CalcCallArg::Operand(op) => packed.push(FastCallArg::Operand(self.pack_op(op)?)),
+                CalcCallArg::ByRef(place) => {
                     packed.push(FastCallArg::ByRef(PackedPlace::from_ox(
                         *place,
                         self.num_locals,
                     )?));
                 }
-                OxCallArg::Omitted => packed.push(FastCallArg::Omitted),
-                OxCallArg::Const(_) => packed.push(FastCallArg::Const),
-                OxCallArg::Named { .. } | OxCallArg::ByValOverride(_) => return None,
+                CalcCallArg::Omitted => packed.push(FastCallArg::Omitted),
+                CalcCallArg::Const(_) => packed.push(FastCallArg::Const),
+                CalcCallArg::Named { .. } | CalcCallArg::ByValOverride(_) => return None,
             }
         }
         Some(packed)
@@ -1904,34 +1907,34 @@ impl CompiledFunc {
 
     fn compile_inst(
         &mut self,
-        program: &OxProgram,
-        func: &OxFunc,
-        inst: &OxInst,
+        program: &CalcProgram,
+        func: &CalcFunc,
+        inst: &CalcInst,
         iref: InstRef,
         op_pc: u32,
-        forward_dst: Option<OxPlace>,
+        forward_dst: Option<CalcPlace>,
     ) -> (VmOp, usize) {
         let num_locals = self.num_locals;
         let consumed_if_fwd = if forward_dst.is_some() { 2 } else { 1 };
         match inst {
-            OxInst::Assign { dst, value }
-            | OxInst::Box {
+            CalcInst::Assign { dst, value }
+            | CalcInst::Box {
                 dst, src: value, ..
             } => {
                 let Some(p_dst) = PackedPlace::from_ox(*dst, num_locals) else {
                     return (VmOp::SlowInst(iref), 1);
                 };
                 let op = match value {
-                    OxOperand::Const(OxConst::I32(v)) => VmOp::LoadI32 {
+                    CalcOperand::Const(CalcConst::I32(v)) => VmOp::LoadI32 {
                         dst: p_dst,
                         val: *v,
                     },
-                    OxOperand::Const(OxConst::F64(bits)) => VmOp::LoadF64 {
+                    CalcOperand::Const(CalcConst::F64(bits)) => VmOp::LoadF64 {
                         dst: p_dst,
                         bits_lo: *bits as u32,
                         bits_hi: (*bits >> 32) as u32,
                     },
-                    OxOperand::Const(OxConst::Bool(v)) => VmOp::LoadBool {
+                    CalcOperand::Const(CalcConst::Bool(v)) => VmOp::LoadBool {
                         dst: p_dst,
                         val: *v,
                     },
@@ -1942,7 +1945,7 @@ impl CompiledFunc {
                 };
                 (op, 1)
             }
-            OxInst::Arith {
+            CalcInst::Arith {
                 dst,
                 op,
                 lhs,
@@ -1960,7 +1963,7 @@ impl CompiledFunc {
                 };
                 match mode {
                     NumericMode::Checked(NumericCoerceTarget::Long) => {
-                        if let (Some(l), OxOperand::Const(c)) = (self.pack_op(lhs), rhs)
+                        if let (Some(l), CalcOperand::Const(c)) = (self.pack_op(lhs), rhs)
                             && let Some(imm) = const_as_i32(c)
                         {
                             return (
@@ -2019,7 +2022,7 @@ impl CompiledFunc {
                     _ => (VmOp::SlowInst(iref), 1),
                 }
             }
-            OxInst::Div { dst, lhs, rhs } => {
+            CalcInst::Div { dst, lhs, rhs } => {
                 if let (Some(p_dst), Some(l), Some(r)) = (
                     PackedPlace::from_ox(*dst, num_locals),
                     self.pack_op(lhs),
@@ -2037,7 +2040,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Neg { dst, src, mode } => {
+            CalcInst::Neg { dst, src, mode } => {
                 if let (Some(p_dst), Some(p_src)) =
                     (PackedPlace::from_ox(*dst, num_locals), self.pack_op(src))
                 {
@@ -2053,7 +2056,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Concat { dst, lhs, rhs } => {
+            CalcInst::Concat { dst, lhs, rhs } => {
                 if let (Some(p_dst), Some(l), Some(r)) = (
                     PackedPlace::from_ox(forward_dst.unwrap_or(*dst), num_locals),
                     self.pack_op(lhs),
@@ -2072,7 +2075,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Compare {
+            CalcInst::Compare {
                 dst,
                 op,
                 lhs,
@@ -2100,7 +2103,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Truthy { dst, src } => {
+            CalcInst::Truthy { dst, src } => {
                 if let (Some(p_dst), Some(p_src)) = (
                     PackedPlace::from_ox(forward_dst.unwrap_or(*dst), num_locals),
                     self.pack_op(src),
@@ -2116,7 +2119,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Coerce { dst, src, target } => {
+            CalcInst::Coerce { dst, src, target } => {
                 let Some(p_dst) = PackedPlace::from_ox(*dst, num_locals) else {
                     return (VmOp::SlowInst(iref), 1);
                 };
@@ -2124,24 +2127,24 @@ impl CompiledFunc {
                     return (VmOp::SlowInst(iref), 1);
                 };
                 let op = match target {
-                    OxCoerceTarget::Numeric(t) => VmOp::CoerceNum {
+                    CalcCoerceTarget::Numeric(t) => VmOp::CoerceNum {
                         dst: p_dst,
                         src: p_src,
                         target: *t,
                     },
-                    OxCoerceTarget::Str => VmOp::CoerceStr {
+                    CalcCoerceTarget::Str => VmOp::CoerceStr {
                         dst: p_dst,
                         src: p_src,
                     },
-                    OxCoerceTarget::ImplicitVariant => VmOp::Assign {
+                    CalcCoerceTarget::ImplicitVariant => VmOp::Assign {
                         dst: p_dst,
                         src: p_src,
                     },
-                    OxCoerceTarget::FixedStr(_) => VmOp::SlowInst(iref),
+                    CalcCoerceTarget::FixedStr(_) => VmOp::SlowInst(iref),
                 };
                 (op, 1)
             }
-            OxInst::Not { dst, src } => {
+            CalcInst::Not { dst, src } => {
                 if let (Some(p_dst), Some(p_src)) = (
                     PackedPlace::from_ox(forward_dst.unwrap_or(*dst), num_locals),
                     self.pack_op(src),
@@ -2157,7 +2160,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::Logical { dst, op, lhs, rhs } => {
+            CalcInst::Logical { dst, op, lhs, rhs } => {
                 if let (Some(p_dst), Some(l), Some(r)) = (
                     PackedPlace::from_ox(forward_dst.unwrap_or(*dst), num_locals),
                     self.pack_op(lhs),
@@ -2176,9 +2179,9 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::ArrayGet {
+            CalcInst::ArrayGet {
                 dst,
-                array: OxOperand::Use(arr),
+                array: CalcOperand::Use(arr),
                 indices,
             } if indices.len() == 1 => {
                 if let (Some(p_dst), Some(p_arr), Some(p_idx)) = (
@@ -2200,7 +2203,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::ArraySet {
+            CalcInst::ArraySet {
                 array,
                 indices,
                 value,
@@ -2223,9 +2226,9 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::RecordGet {
+            CalcInst::RecordGet {
                 dst,
-                record: OxOperand::Use(rec),
+                record: CalcOperand::Use(rec),
                 index,
             } => {
                 if let (Some(p_dst), Some(p_rec), Ok(field)) = (
@@ -2246,7 +2249,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::RecordSet {
+            CalcInst::RecordSet {
                 record,
                 index,
                 value,
@@ -2269,7 +2272,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::FieldGet { dst, object, field } => {
+            CalcInst::FieldGet { dst, object, field } => {
                 if let (Some(p_dst), Some(p_obj)) = (
                     PackedPlace::from_ox(forward_dst.unwrap_or(*dst), num_locals),
                     self.pack_op(object),
@@ -2286,7 +2289,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::FieldSet {
+            CalcInst::FieldSet {
                 object,
                 field,
                 value,
@@ -2304,7 +2307,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::CallProc { dst, proc, args } => {
+            CalcInst::CallProc { dst, proc, args } => {
                 let effective_dst = match (dst, forward_dst) {
                     (Some(_), Some(fwd)) => Some(fwd),
                     (Some(d), None) => Some(*d),
@@ -2331,7 +2334,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::CallExtern { dst, import, args } => {
+            CalcInst::CallExtern { dst, import, args } => {
                 let Some((id, string_typed_alias)) = resolve_vba_library_import(program, *import)
                 else {
                     return (VmOp::SlowInst(iref), 1);
@@ -2366,7 +2369,7 @@ impl CompiledFunc {
                     (VmOp::SlowInst(iref), 1)
                 }
             }
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst,
                 method,
                 invoke_kind,
@@ -2397,7 +2400,7 @@ impl CompiledFunc {
                 });
                 (VmOp::CallComEarly(idx), 1)
             }
-            OxInst::ComCallLate {
+            CalcInst::ComCallLate {
                 dst,
                 recv,
                 name,
@@ -2432,7 +2435,7 @@ impl CompiledFunc {
                 });
                 (VmOp::CallComLate(idx), 1)
             }
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => {
                 if let Ok(from) = u32::try_from(*clear_temps_from) {

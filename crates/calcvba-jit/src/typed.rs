@@ -176,7 +176,7 @@ impl CompiledImage<'_> {
 pub(crate) type ResumableDefinitions = Vec<Vec<Option<ClifFuncId>>>;
 pub(crate) fn compile_resumable_entries(
     module: &mut impl Module,
-    programs: &[&OxProgram],
+    programs: &[&CalcProgram],
 ) -> Result<ResumableDefinitions, JitError> {
     let mut entries = Vec::new();
     for (p, program) in programs.iter().enumerate() {
@@ -286,7 +286,7 @@ pub(crate) fn compile_resumable_entries(
                             .store(ir::MemFlagsData::new(), remaining, runtime, 0);
                     } else if let Some(inst) = block.instrs.get(offset - 1) {
                         if calcvba_rt_abi::host_entry::stack_instruction(inst, &layout)
-                            || matches!(inst, OxInst::StmtBoundary { .. })
+                            || matches!(inst, CalcInst::StmtBoundary { .. })
                         {
                             let status = b.ins().iconst(types::I32, i64::from(CONTROL));
                             b.ins().return_(&[status]);
@@ -300,11 +300,11 @@ pub(crate) fn compile_resumable_entries(
                             continue;
                         }
                         match &block.terminator {
-                            OxTerminator::Jump(target) => {
+                            CalcTerminator::Jump(target) => {
                                 next_pc =
                                     Some(b.ins().iconst(types::I32, i64::from(starts[target])));
                             }
-                            OxTerminator::Branch {
+                            CalcTerminator::Branch {
                                 cond,
                                 then_blk,
                                 else_blk,
@@ -314,7 +314,7 @@ pub(crate) fn compile_resumable_entries(
                                 let no = b.ins().iconst(types::I32, i64::from(starts[else_blk]));
                                 next_pc = Some(b.ins().select(test, yes, no));
                             }
-                            OxTerminator::Return => {
+                            CalcTerminator::Return => {
                                 next_pc = Some(b.ins().iconst(types::I32, i64::from(FINISHED_PC)));
                             }
                             _ => {
@@ -342,7 +342,7 @@ pub(crate) fn compile_resumable_entries(
                         std::mem::offset_of!(RawActivation, pc) as i32,
                     );
                     if offset == block.instrs.len() + 1
-                        && matches!(block.terminator, OxTerminator::Return)
+                        && matches!(block.terminator, CalcTerminator::Return)
                     {
                         let status = b.ins().iconst(types::I32, 0);
                         b.ins().return_(&[status]);
@@ -427,7 +427,7 @@ fn compile_slots_thunk(
 }
 pub(crate) fn compile_scalar_entries(
     module: &mut impl Module,
-    programs: &[&OxProgram],
+    programs: &[&CalcProgram],
 ) -> Result<ScalarDefinitions, JitError> {
     let mut entries = Vec::new();
     let allow_typed = programs
@@ -517,10 +517,10 @@ pub(crate) fn compile_scalar_entries(
                         lower.instruction(&mut b, inst);
                     }
                     match &block.terminator {
-                        OxTerminator::Jump(next) => {
+                        CalcTerminator::Jump(next) => {
                             b.ins().jump(blocks[next], &[]);
                         }
-                        OxTerminator::Branch {
+                        CalcTerminator::Branch {
                             cond,
                             then_blk,
                             else_blk,
@@ -529,7 +529,7 @@ pub(crate) fn compile_scalar_entries(
                             b.ins()
                                 .brif(value, blocks[then_blk], &[], blocks[else_blk], &[]);
                         }
-                        OxTerminator::Return => {
+                        CalcTerminator::Return => {
                             let value = b.ins().stack_load(
                                 machine_type(layout.result),
                                 slots,
@@ -794,28 +794,34 @@ impl ScalarLower<'_> {
     pub(crate) fn operand(
         &self,
         b: &mut FunctionBuilder<'_>,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         to: ScalarType,
     ) -> Value {
         let from = self.layout.operand_type(operand).expect("admitted operand");
         let value = match operand {
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.load_slot(b, self.layout.slot(*place).expect("admitted slot"), from)
             }
-            OxOperand::Const(OxConst::F64(bits)) => b.ins().f64const(Ieee64::with_bits(*bits)),
-            OxOperand::Const(OxConst::I16(value)) => b.ins().iconst(types::I32, i64::from(*value)),
-            OxOperand::Const(OxConst::I32(value)) => b.ins().iconst(types::I32, i64::from(*value)),
-            OxOperand::Const(OxConst::I64(value) | OxConst::Currency(value)) => {
+            CalcOperand::Const(CalcConst::F64(bits)) => b.ins().f64const(Ieee64::with_bits(*bits)),
+            CalcOperand::Const(CalcConst::I16(value)) => {
+                b.ins().iconst(types::I32, i64::from(*value))
+            }
+            CalcOperand::Const(CalcConst::I32(value)) => {
+                b.ins().iconst(types::I32, i64::from(*value))
+            }
+            CalcOperand::Const(CalcConst::I64(value) | CalcConst::Currency(value)) => {
                 b.ins().iconst(types::I64, *value)
             }
-            OxOperand::Const(OxConst::F32(bits)) => b.ins().f32const(Ieee32::with_bits(*bits)),
-            OxOperand::Const(OxConst::Date(bits)) => b.ins().f64const(Ieee64::with_bits(*bits)),
-            OxOperand::Const(OxConst::Bool(value)) => {
+            CalcOperand::Const(CalcConst::F32(bits)) => b.ins().f32const(Ieee32::with_bits(*bits)),
+            CalcOperand::Const(CalcConst::Date(bits)) => b.ins().f64const(Ieee64::with_bits(*bits)),
+            CalcOperand::Const(CalcConst::Bool(value)) => {
                 b.ins().iconst(types::I32, if *value { -1 } else { 0 })
             }
             // Nothing, and vbNullString's null BSTR (an owned String slot needs no free).
-            OxOperand::Const(OxConst::Nothing | OxConst::NullStr) => b.ins().iconst(types::I64, 0),
-            OxOperand::Const(OxConst::Str(text)) => {
+            CalcOperand::Const(CalcConst::Nothing | CalcConst::NullStr) => {
+                b.ins().iconst(types::I64, 0)
+            }
+            CalcOperand::Const(CalcConst::Str(text)) => {
                 let PhysicalSlots::Frame(frame) = self.slots else {
                     unreachable!("owning string literal");
                 };
@@ -835,7 +841,7 @@ impl ScalarLower<'_> {
                 );
                 b.ins().stack_load(types::I64, output, 0)
             }
-            OxOperand::Const(OxConst::Empty | OxConst::Null | OxConst::Missing) => {
+            CalcOperand::Const(CalcConst::Empty | CalcConst::Null | CalcConst::Missing) => {
                 let PhysicalSlots::Frame(frame) = self.slots else {
                     unreachable!("owning Variant literal");
                 };
@@ -848,8 +854,8 @@ impl ScalarLower<'_> {
                 let null = b.ins().iconst(
                     types::I32,
                     match operand {
-                        OxOperand::Const(OxConst::Null) => 1,
-                        OxOperand::Const(OxConst::Missing) => 2,
+                        CalcOperand::Const(CalcConst::Null) => 1,
+                        CalcOperand::Const(CalcConst::Missing) => 2,
                         _ => 0,
                     },
                 );
@@ -881,9 +887,9 @@ impl ScalarLower<'_> {
         &self,
         b: &mut FunctionBuilder<'_>,
         plan: &calcvba_rt_abi::host_entry::HostCallPlan,
-        dst: Option<OxPlace>,
-        recv: &OxOperand,
-        args: &[calcvba_oxir::OxCallArg],
+        dst: Option<CalcPlace>,
+        recv: &CalcOperand,
+        args: &[calcvba_oxir::CalcCallArg],
     ) {
         use calcvba_host_api::object::{NativeSlot, ObjectHeader};
         let header = self.operand(b, recv, ScalarType::HostObject);
@@ -956,11 +962,11 @@ impl ScalarLower<'_> {
         ));
         for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
             let value = match arg {
-                calcvba_oxir::OxCallArg::Operand(op) => self.operand(b, op, ty.carrier()),
-                calcvba_oxir::OxCallArg::ByRef(place) => {
-                    self.operand(b, &OxOperand::Use(*place), ty.carrier())
+                calcvba_oxir::CalcCallArg::Operand(op) => self.operand(b, op, ty.carrier()),
+                calcvba_oxir::CalcCallArg::ByRef(place) => {
+                    self.operand(b, &CalcOperand::Use(*place), ty.carrier())
                 }
-                calcvba_oxir::OxCallArg::Const(value) => {
+                calcvba_oxir::CalcCallArg::Const(value) => {
                     b.ins().iconst(types::I32, i64::from(*value))
                 }
                 _ => unreachable!("admitted host argument"),
@@ -1047,12 +1053,12 @@ impl ScalarLower<'_> {
             }
         }
     }
-    pub(crate) fn instruction(&self, b: &mut FunctionBuilder<'_>, inst: &OxInst) {
+    pub(crate) fn instruction(&self, b: &mut FunctionBuilder<'_>, inst: &CalcInst) {
         if calcvba_rt_abi::host_entry::value::needs_helper(inst, self.layout) {
             let PhysicalSlots::Frame(frame) = self.slots else {
                 unreachable!("admitted owning value operation");
             };
-            let descriptor = b.ins().iconst(types::I64, inst as *const OxInst as i64);
+            let descriptor = b.ins().iconst(types::I64, inst as *const CalcInst as i64);
             self.helper(
                 b,
                 calcvba_rt_abi::host_entry::value::evaluate as *const u8,
@@ -1061,7 +1067,7 @@ impl ScalarLower<'_> {
             );
             return;
         }
-        if let OxInst::ComCallEarly {
+        if let CalcInst::ComCallEarly {
             method,
             dst,
             recv,
@@ -1078,7 +1084,7 @@ impl ScalarLower<'_> {
             }
         }
         let (dst, value) = match inst {
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst: Some(dst),
                 method,
                 recv,
@@ -1167,13 +1173,13 @@ impl ScalarLower<'_> {
                 call_sig.params = vec![AbiParam::new(types::I64); 2];
                 if let Some(arg) = args.first() {
                     let value = match arg {
-                        calcvba_oxir::OxCallArg::Operand(op) => {
+                        calcvba_oxir::CalcCallArg::Operand(op) => {
                             self.operand(b, op, ScalarType::Long)
                         }
-                        calcvba_oxir::OxCallArg::ByRef(place) => {
-                            self.operand(b, &OxOperand::Use(*place), ScalarType::Long)
+                        calcvba_oxir::CalcCallArg::ByRef(place) => {
+                            self.operand(b, &CalcOperand::Use(*place), ScalarType::Long)
                         }
-                        calcvba_oxir::OxCallArg::Const(value) => {
+                        calcvba_oxir::CalcCallArg::Const(value) => {
                             b.ins().iconst(types::I32, i64::from(*value))
                         }
                         _ => unreachable!("admitted host argument"),
@@ -1198,7 +1204,7 @@ impl ScalarLower<'_> {
                 self.finite(b, value);
                 (*dst, value)
             }
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => {
                 for i in self.layout.local_count + clear_temps_from..self.layout.global_base {
@@ -1224,8 +1230,8 @@ impl ScalarLower<'_> {
                 }
                 return;
             }
-            OxInst::DrainTerminations => return,
-            OxInst::ValidateAssignment {
+            CalcInst::DrainTerminations => return,
+            CalcInst::ValidateAssignment {
                 src,
                 target_type_name,
                 ..
@@ -1236,15 +1242,15 @@ impl ScalarLower<'_> {
                 }
                 return;
             }
-            OxInst::Assign { dst, value }
-            | OxInst::Coerce {
+            CalcInst::Assign { dst, value }
+            | CalcInst::Coerce {
                 dst, src: value, ..
             } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted slot")];
                 let value = self.operand(b, value, ty);
                 (*dst, value)
             }
-            OxInst::Arith {
+            CalcInst::Arith {
                 dst, op, lhs, rhs, ..
             } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted slot")];
@@ -1283,7 +1289,7 @@ impl ScalarLower<'_> {
                 };
                 (*dst, value)
             }
-            OxInst::Div { dst, lhs, rhs } => {
+            CalcInst::Div { dst, lhs, rhs } => {
                 let a = self.operand(b, lhs, ScalarType::Double);
                 let c = self.operand(b, rhs, ScalarType::Double);
                 let zero = b.ins().f64const(0.0);
@@ -1295,7 +1301,7 @@ impl ScalarLower<'_> {
                 self.finite(b, value);
                 return;
             }
-            OxInst::Neg { dst, src, .. } => {
+            CalcInst::Neg { dst, src, .. } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted destination")];
                 let value = self.operand(b, src, ty);
                 let value = if ty == ScalarType::Double {
@@ -1309,7 +1315,7 @@ impl ScalarLower<'_> {
                 };
                 (*dst, value)
             }
-            OxInst::Compare {
+            CalcInst::Compare {
                 dst, op, lhs, rhs, ..
             } => {
                 let ty = self
@@ -1329,7 +1335,7 @@ impl ScalarLower<'_> {
                 let value = b.ins().ineg(value);
                 (*dst, value)
             }
-            OxInst::Truthy { dst, src } => {
+            CalcInst::Truthy { dst, src } => {
                 let ty = self.layout.operand_type(src).expect("admitted operand");
                 let value = self.operand(b, src, ty);
                 let truth = if ty == ScalarType::Double {
@@ -1342,12 +1348,12 @@ impl ScalarLower<'_> {
                 let value = b.ins().ineg(value);
                 (*dst, value)
             }
-            OxInst::Not { dst, src } => {
+            CalcInst::Not { dst, src } => {
                 let ty = self.layout.operand_type(src).expect("admitted Not");
                 let value = self.operand(b, src, ty);
                 (*dst, b.ins().bnot(value))
             }
-            OxInst::Logical { dst, op, lhs, rhs } => {
+            CalcInst::Logical { dst, op, lhs, rhs } => {
                 let left = self
                     .layout
                     .operand_type(lhs)

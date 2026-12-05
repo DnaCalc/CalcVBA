@@ -13,7 +13,7 @@ use calcvba_differential::{
         compare_entry_with_files,
     },
 };
-use calcvba_oxir::{FuncId, OxProgram};
+use calcvba_oxir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -83,7 +83,7 @@ fn load(path: &Path) -> Result<Vec<SymbolProjectManifest>, String> {
     }
 }
 
-fn compile(closure: &[SymbolProjectManifest], excel: bool) -> Result<Vec<OxProgram>, String> {
+fn compile(closure: &[SymbolProjectManifest], excel: bool) -> Result<Vec<CalcProgram>, String> {
     let _scope =
         calcvba_com::ComPolicyScope::enter(|_, _| Err("native COM disabled for inspection".into()));
     let owned: Vec<SymbolProjectManifest>;
@@ -210,7 +210,7 @@ fn rows(path: &Path, mode: Mode, report: &mut impl FnMut(Value)) {
     }
 }
 
-fn compare(programs: &[OxProgram], entry: FuncId, path: &Path, mode: Mode) -> Value {
+fn compare(programs: &[CalcProgram], entry: FuncId, path: &Path, mode: Mode) -> Value {
     let program = programs.last().expect("entry program");
     let procedure = &program.funcs[entry.0];
     let path = path.to_string_lossy();

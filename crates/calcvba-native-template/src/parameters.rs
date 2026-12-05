@@ -1,6 +1,6 @@
 //! Native ParamArray aliases are attached to hidden caller array cells. Ordinary
 //! array assignment copies values, so these borrowed caller addresses cannot escape.
-use calcvba_oxir::OxTy;
+use calcvba_oxir::CalcTy;
 use calcvba_rt_abi::native_export::Context;
 use std::collections::HashMap;
 #[cfg(not(windows))]
@@ -177,18 +177,18 @@ pub unsafe extern "C" fn cvb_paramarray_set(
                 }
                 let input = super::services::read(context, value, from)?;
                 let ty = match target_kind {
-                    2 => OxTy::Integer,
-                    3 => OxTy::Long,
-                    4 => OxTy::Single,
-                    5 => OxTy::Double,
-                    6 => OxTy::Currency,
-                    7 => OxTy::Date,
-                    8 if fixed_len != 0 => OxTy::FixedStr(fixed_len),
-                    8 => OxTy::Str,
-                    11 => OxTy::Bool,
-                    17 => OxTy::Byte,
-                    20 => OxTy::LongLong,
-                    _ => OxTy::Variant,
+                    2 => CalcTy::Integer,
+                    3 => CalcTy::Long,
+                    4 => CalcTy::Single,
+                    5 => CalcTy::Double,
+                    6 => CalcTy::Currency,
+                    7 => CalcTy::Date,
+                    8 if fixed_len != 0 => CalcTy::FixedStr(fixed_len),
+                    8 => CalcTy::Str,
+                    11 => CalcTy::Bool,
+                    17 => CalcTy::Byte,
+                    20 => CalcTy::LongLong,
+                    _ => CalcTy::Variant,
                 };
                 let converted =
                     calcvba_rt_abi::coerce_declared_value(&input, &ty).map_err(|e| e.code)?;

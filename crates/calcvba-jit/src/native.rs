@@ -23,7 +23,7 @@ pub fn value_helper_version(name: &str) -> u16 {
 }
 use crate::typed::{PhysicalSlots, ScalarLower, machine_type};
 use calcvba_automation::abi::{PAYLOAD_OFFSET, VARIANT_SIZE};
-use calcvba_oxir::OxArg;
+use calcvba_oxir::CalcArg;
 use calcvba_rt_abi::host_entry::{LinkedTarget, ScalarLayout, ScalarType};
 use calcvba_rt_abi::native_export::Context as NativeContext;
 use cranelift_module::DataId;
@@ -95,7 +95,7 @@ impl NativeScalar {
         }
     }
 }
-fn problem(func: &OxFunc, detail: impl std::fmt::Display) -> JitError {
+fn problem(func: &CalcFunc, detail: impl std::fmt::Display) -> JitError {
     JitError::unsupported(format!("native export procedure {}: {detail}", func.name))
 }
 fn numeric(ty: ScalarType) -> bool {
@@ -123,7 +123,7 @@ fn basic_numeric(ty: ScalarType) -> bool {
 /// returned functions use (TypedContext*, typed parameters..., result*)->status.
 pub fn compile_native_scalars(
     module: &mut impl Module,
-    program: &OxProgram,
+    program: &CalcProgram,
     roots: &[FuncId],
     library_helpers: &HashMap<NativeImplId, ClifFuncId>,
     long_from_f64: ClifFuncId,
@@ -181,37 +181,37 @@ pub fn compile_native_scalars(
         }
         for block in &func.blocks {
             for (index, inst) in block.instrs.iter().enumerate() {
-                let operands: Vec<OxOperand> = match inst {
-                    OxInst::CallExtern { import, args, .. }
+                let operands: Vec<CalcOperand> = match inst {
+                    CalcInst::CallExtern { import, args, .. }
                         if record_length_call(&layout, *import, args).is_some() =>
                     {
                         Vec::new()
                     }
-                    OxInst::CallExtern { args, .. } => args
+                    CalcInst::CallExtern { args, .. } => args
                         .iter()
                         .filter_map(|argument| match argument {
-                            OxArg::ByVal(value) => Some(value.clone()),
-                            OxArg::ByRef(place) => Some(OxOperand::Use(*place)),
-                            OxArg::Omitted => None,
+                            CalcArg::ByVal(value) => Some(value.clone()),
+                            CalcArg::ByRef(place) => Some(CalcOperand::Use(*place)),
+                            CalcArg::Omitted => None,
                         })
                         .collect(),
-                    OxInst::CallNative {
-                        callee: OxNativeCallee::Builtin(_),
+                    CalcInst::CallNative {
+                        callee: CalcNativeCallee::Builtin(_),
                         args,
                         ..
                     } => args
                         .iter()
                         .filter_map(|argument| match argument {
-                            OxCallArg::Operand(value) => Some(value.clone()),
-                            OxCallArg::ByRef(place) => Some(OxOperand::Use(*place)),
+                            CalcCallArg::Operand(value) => Some(value.clone()),
+                            CalcCallArg::ByRef(place) => Some(CalcOperand::Use(*place)),
                             _ => None,
                         })
                         .collect(),
-                    OxInst::ArrayLiteral { values, .. } => values.clone(),
-                    OxInst::ForEachInit { source, .. } => vec![source.clone()],
-                    OxInst::Box {
+                    CalcInst::ArrayLiteral { values, .. } => values.clone(),
+                    CalcInst::ForEachInit { source, .. } => vec![source.clone()],
+                    CalcInst::Box {
                         src,
-                        from: OxTy::Record(_),
+                        from: CalcTy::Record(_),
                         ..
                     } => vec![src.clone()],
                     _ => Vec::new(),
@@ -221,15 +221,15 @@ pub fn compile_native_scalars(
                         .map_err(|error| problem(func, error))?;
                 }
                 match inst {
-                    OxInst::AsNew {
-                        binding: calcvba_oxir::inst::OxAsNew::ProjectClass { class },
+                    CalcInst::AsNew {
+                        binding: calcvba_oxir::inst::CalcAsNew::ProjectClass { class },
                         ..
                     }
-                    | OxInst::NewObject { class, .. } => {
+                    | CalcInst::NewObject { class, .. } => {
                         let class = &program.classes[class.0];
                         if !class.as_new_fields.is_empty()
                             || class.fields.iter().any(|field| {
-                                matches!(field.ty, OxTy::Record(_) | OxTy::FixedStr(_))
+                                matches!(field.ty, CalcTy::Record(_) | CalcTy::FixedStr(_))
                             })
                         {
                             return Err(problem(
@@ -243,27 +243,27 @@ pub fn compile_native_scalars(
                         pending.extend(class.initialize);
                         pending.extend(class.terminate);
                     }
-                    OxInst::NewExtern { import, .. } if layout.library_news.contains(import) => {}
-                    OxInst::AsNew {
-                        binding: calcvba_oxir::inst::OxAsNew::ExternClass { import },
+                    CalcInst::NewExtern { import, .. } if layout.library_news.contains(import) => {}
+                    CalcInst::AsNew {
+                        binding: calcvba_oxir::inst::CalcAsNew::ExternClass { import },
                         ..
                     } if layout.library_news.contains(import) => {}
-                    OxInst::AsNew {
-                        binding: calcvba_oxir::inst::OxAsNew::ComClass { .. },
+                    CalcInst::AsNew {
+                        binding: calcvba_oxir::inst::CalcAsNew::ComClass { .. },
                         ..
                     } => {}
-                    OxInst::ComCallEarly { .. }
+                    CalcInst::ComCallEarly { .. }
                         if module.target_config().default_call_conv
                             == cranelift_codegen::isa::CallConv::SystemV =>
                     {
                         return Err(problem(func, "early-bound COM requires Windows"));
                     }
-                    OxInst::ComCallEarly { method, .. }
+                    CalcInst::ComCallEarly { method, .. }
                         if program
                             .com_method(*method)
                             .is_some_and(calcvba_com::typed_slots::plan::validate) => {}
-                    OxInst::ComCallLate { recv, args, .. }
-                    | OxInst::CallByName {
+                    CalcInst::ComCallLate { recv, args, .. }
+                    | CalcInst::CallByName {
                         object: recv, args, ..
                     } if layout.class_calls.iter().any(|(site, _, _)| site == inst) => {
                         if !matches!(
@@ -296,13 +296,13 @@ pub fn compile_native_scalars(
                                 args.iter().zip(&callee.locals[1..callee.param_count])
                             {
                                 let (operand, alias) = match argument {
-                                    OxCallArg::Operand(operand) => (operand.clone(), false),
-                                    OxCallArg::ByRef(place) => (
-                                        OxOperand::Use(*place),
+                                    CalcCallArg::Operand(operand) => (operand.clone(), false),
+                                    CalcCallArg::ByRef(place) => (
+                                        CalcOperand::Use(*place),
                                         parameter.param.as_ref().is_some_and(|p| p.by_ref),
                                     ),
                                     // An omitted Optional Variant is passed as Missing.
-                                    OxCallArg::Omitted
+                                    CalcCallArg::Omitted
                                         if calcvba_rt_abi::host_entry::native_scalar_type(
                                             &parameter.ty,
                                         ) == Some(ScalarType::Variant) =>
@@ -349,12 +349,12 @@ pub fn compile_native_scalars(
                             }
                         }
                     }
-                    OxInst::CallByName { name, calltype, .. }
+                    CalcInst::CallByName { name, calltype, .. }
                         if !(program.classes.is_empty()
-                            || matches!(name, OxOperand::Const(OxConst::Str(_)))
+                            || matches!(name, CalcOperand::Const(CalcConst::Str(_)))
                                 && matches!(
                                     calltype,
-                                    OxOperand::Const(OxConst::I16(_) | OxConst::I32(_))
+                                    CalcOperand::Const(CalcConst::I16(_) | CalcConst::I32(_))
                                 )) =>
                     {
                         return Err(problem(
@@ -365,35 +365,36 @@ pub fn compile_native_scalars(
                             ),
                         ));
                     }
-                    OxInst::ComCallLate { recv, args, .. }
-                    | OxInst::CallByName {
+                    CalcInst::ComCallLate { recv, args, .. }
+                    | CalcInst::CallByName {
                         object: recv, args, ..
                     } => {
                         values::validate_library_operand(&layout, recv)
                             .map_err(|error| problem(func, error))?;
                         for argument in args {
                             match argument {
-                                OxCallArg::Operand(operand)
-                                | OxCallArg::Named { value: operand, .. } => {
+                                CalcCallArg::Operand(operand)
+                                | CalcCallArg::Named { value: operand, .. } => {
                                     values::validate_library_operand(&layout, operand)
                                         .map_err(|error| problem(func, error))?
                                 }
-                                OxCallArg::ByRef(place) => values::validate_library_operand(
+                                CalcCallArg::ByRef(place) => values::validate_library_operand(
                                     &layout,
-                                    &OxOperand::Use(*place),
+                                    &CalcOperand::Use(*place),
                                 )
                                 .map_err(|error| problem(func, error))?,
                                 _ => {}
                             }
                         }
                     }
-                    OxInst::FieldGet { .. } | OxInst::FieldSet { .. } | OxInst::TypeOfIs { .. } => {
-                    }
-                    OxInst::Coerce {
+                    CalcInst::FieldGet { .. }
+                    | CalcInst::FieldSet { .. }
+                    | CalcInst::TypeOfIs { .. } => {}
+                    CalcInst::Coerce {
                         dst,
                         src,
                         target:
-                            calcvba_oxir::OxCoerceTarget::Numeric(
+                            calcvba_oxir::CalcCoerceTarget::Numeric(
                                 calcvba_bundle::NumericCoerceTarget::Long
                                 | calcvba_bundle::NumericCoerceTarget::Double
                                 | calcvba_bundle::NumericCoerceTarget::Boolean,
@@ -401,9 +402,12 @@ pub fn compile_native_scalars(
                     } if numeric(
                         layout.slots[layout.slot(*dst).map_err(|e| problem(func, e))?],
                     ) && numeric(layout.operand_type(src).map_err(|e| problem(func, e))?) => {}
-                    OxInst::CallProc { proc, args, .. } => {
+                    CalcInst::CallProc { proc, args, .. } => {
                         if args.iter().any(|arg| {
-                            !matches!(arg, OxArg::ByVal(_) | OxArg::ByRef(_) | OxArg::Omitted)
+                            !matches!(
+                                arg,
+                                CalcArg::ByVal(_) | CalcArg::ByRef(_) | CalcArg::Omitted
+                            )
                         }) {
                             return Err(problem(
                                 func,
@@ -415,7 +419,7 @@ pub fn compile_native_scalars(
                         }
                         pending.push(*proc);
                     }
-                    OxInst::CallExtern { import, .. } => {
+                    CalcInst::CallExtern { import, .. } => {
                         let target = layout
                             .extern_calls
                             .get(import)
@@ -428,40 +432,40 @@ pub fn compile_native_scalars(
                             ));
                         }
                     }
-                    OxInst::ArrayErase { array, .. } => {
-                        values::validate_library_operand(&layout, &OxOperand::Use(*array))
+                    CalcInst::ArrayErase { array, .. } => {
+                        values::validate_library_operand(&layout, &CalcOperand::Use(*array))
                             .map_err(|error| problem(func, error))?;
                     }
-                    OxInst::ErrFieldGet { .. }
-                    | OxInst::ErrFieldSet { .. }
-                    | OxInst::ErlGet { .. }
-                    | OxInst::SetErrorHandler(_)
-                    | OxInst::ClearErr
-                    | OxInst::ClearErrOnExit
-                    | OxInst::SetLineNumber { .. }
-                    | OxInst::NewRecord { .. }
-                    | OxInst::CallNative {
-                        callee: OxNativeCallee::Builtin(_),
+                    CalcInst::ErrFieldGet { .. }
+                    | CalcInst::ErrFieldSet { .. }
+                    | CalcInst::ErlGet { .. }
+                    | CalcInst::SetErrorHandler(_)
+                    | CalcInst::ClearErr
+                    | CalcInst::ClearErrOnExit
+                    | CalcInst::SetLineNumber { .. }
+                    | CalcInst::NewRecord { .. }
+                    | CalcInst::CallNative {
+                        callee: CalcNativeCallee::Builtin(_),
                         ..
                     } => {}
-                    OxInst::MakeRef { .. } | OxInst::ReleaseRef { .. } => {
+                    CalcInst::MakeRef { .. } | CalcInst::ReleaseRef { .. } => {
                         return Err(problem(
                             func,
                             "native ByRef array element or UDT field argument is not supported",
                         ));
                     }
-                    OxInst::AddrOf {
+                    CalcInst::AddrOf {
                         base, path, kind, ..
                     } => {
-                        let calcvba_oxir::OxAddrBase::Place(place) = base else {
+                        let calcvba_oxir::CalcAddrBase::Place(place) = base else {
                             return Err(problem(
                                 func,
                                 "native pointer intrinsic over a class field is not supported",
                             ));
                         };
                         let element =
-                            matches!(path.as_slice(), [calcvba_oxir::OxAddrStep::Index(_)])
-                                && layout.operand_type(&OxOperand::Use(*place))
+                            matches!(path.as_slice(), [calcvba_oxir::CalcAddrStep::Index(_)])
+                                && layout.operand_type(&CalcOperand::Use(*place))
                                     == Ok(ScalarType::Array)
                                 && matches!(
                                     kind,
@@ -476,7 +480,8 @@ pub fn compile_native_scalars(
                             ));
                         }
                         if path.is_empty()
-                            && layout.operand_type(&OxOperand::Use(*place)) == Ok(ScalarType::Array)
+                            && layout.operand_type(&CalcOperand::Use(*place))
+                                == Ok(ScalarType::Array)
                             && !matches!(kind, calcvba_oxir::PtrKind::Var)
                         {
                             return Err(problem(
@@ -485,8 +490,8 @@ pub fn compile_native_scalars(
                             ));
                         }
                     }
-                    OxInst::CallNative {
-                        callee: OxNativeCallee::Declare { descriptor_id, .. },
+                    CalcInst::CallNative {
+                        callee: CalcNativeCallee::Declare { descriptor_id, .. },
                         args,
                         ..
                     } => {
@@ -500,26 +505,26 @@ pub fn compile_native_scalars(
                         )
                         .map_err(|e| problem(func, e))?;
                     }
-                    OxInst::RecordGet { record, index, .. } => {
-                        let OxOperand::Use(place) = record else {
+                    CalcInst::RecordGet { record, index, .. } => {
+                        let CalcOperand::Use(place) = record else {
                             return Err(problem(func, "record operand"));
                         };
                         let slot = layout.slot(*place).map_err(|e| problem(func, e))?;
                         let field = &layout.record_slots[&slot].fields()[*index];
                         values::field_kind(field.kind()).map_err(|e| problem(func, e))?;
                     }
-                    OxInst::RecordSet { record, index, .. } => {
+                    CalcInst::RecordSet { record, index, .. } => {
                         let slot = layout.slot(*record).map_err(|e| problem(func, e))?;
                         values::field_kind(layout.record_slots[&slot].fields()[*index].kind())
                             .map_err(|e| problem(func, e))?;
                     }
-                    OxInst::RecordArrayGet {
+                    CalcInst::RecordArrayGet {
                         record,
                         index,
                         indices,
                         ..
                     } => {
-                        let OxOperand::Use(place) = record else {
+                        let CalcOperand::Use(place) = record else {
                             return Err(problem(func, "record array operand"));
                         };
                         let slot = layout.slot(*place).map_err(|e| problem(func, e))?;
@@ -529,7 +534,7 @@ pub fn compile_native_scalars(
                         )
                         .map_err(|e| problem(func, e))?;
                     }
-                    OxInst::RecordArraySet {
+                    CalcInst::RecordArraySet {
                         record,
                         index,
                         indices,
@@ -542,7 +547,7 @@ pub fn compile_native_scalars(
                         )
                         .map_err(|e| problem(func, e))?;
                     }
-                    OxInst::ArrayGet { array, .. } | OxInst::Bound { array, .. } => {
+                    CalcInst::ArrayGet { array, .. } | CalcInst::Bound { array, .. } => {
                         if !matches!(
                             layout.operand_type(array),
                             Ok(ScalarType::Array | ScalarType::Variant)
@@ -550,13 +555,13 @@ pub fn compile_native_scalars(
                             return Err(problem(func, format!("Variant array receiver {inst:?}")));
                         }
                     }
-                    OxInst::ArraySet { array, .. } => {
+                    CalcInst::ArraySet { array, .. } => {
                         let slot = layout.slot(*array).map_err(|e| problem(func, e))?;
                         if !matches!(layout.slots[slot], ScalarType::Array | ScalarType::Variant) {
                             return Err(problem(func, format!("Variant array receiver {inst:?}")));
                         }
                     }
-                    OxInst::ArrayRedim {
+                    CalcInst::ArrayRedim {
                         dst: array,
                         element,
                         ..
@@ -571,31 +576,31 @@ pub fn compile_native_scalars(
                             return Err(problem(func, format!("Variant array receiver {inst:?}")));
                         }
                     }
-                    OxInst::FieldArrayGet { indices, .. }
-                    | OxInst::FieldArraySet { indices, .. }
+                    CalcInst::FieldArrayGet { indices, .. }
+                    | CalcInst::FieldArraySet { indices, .. }
                         if !indices.is_empty() => {}
-                    OxInst::ArrayLiteral { .. }
-                    | OxInst::ForEachInit { .. }
-                    | OxInst::ForEachNext { .. }
-                    | OxInst::ForEachEnd { .. }
-                    | OxInst::Box { .. }
-                    | OxInst::Unbox { .. }
-                    | OxInst::Concat { .. }
-                    | OxInst::CompareObjectIs { .. }
-                    | OxInst::ValidateAssignment { .. }
-                    | OxInst::VariantChanged { .. }
-                    | OxInst::Assign { .. }
-                    | OxInst::Coerce { .. }
-                    | OxInst::Arith { .. }
-                    | OxInst::Pow { .. }
-                    | OxInst::Div { .. }
-                    | OxInst::Neg { .. }
-                    | OxInst::Compare { .. }
-                    | OxInst::Logical { .. }
-                    | OxInst::Not { .. }
-                    | OxInst::Truthy { .. }
-                    | OxInst::StmtBoundary { .. }
-                    | OxInst::DrainTerminations => {}
+                    CalcInst::ArrayLiteral { .. }
+                    | CalcInst::ForEachInit { .. }
+                    | CalcInst::ForEachNext { .. }
+                    | CalcInst::ForEachEnd { .. }
+                    | CalcInst::Box { .. }
+                    | CalcInst::Unbox { .. }
+                    | CalcInst::Concat { .. }
+                    | CalcInst::CompareObjectIs { .. }
+                    | CalcInst::ValidateAssignment { .. }
+                    | CalcInst::VariantChanged { .. }
+                    | CalcInst::Assign { .. }
+                    | CalcInst::Coerce { .. }
+                    | CalcInst::Arith { .. }
+                    | CalcInst::Pow { .. }
+                    | CalcInst::Div { .. }
+                    | CalcInst::Neg { .. }
+                    | CalcInst::Compare { .. }
+                    | CalcInst::Logical { .. }
+                    | CalcInst::Not { .. }
+                    | CalcInst::Truthy { .. }
+                    | CalcInst::StmtBoundary { .. }
+                    | CalcInst::DrainTerminations => {}
                     _ => {
                         return Err(problem(
                             func,
@@ -609,17 +614,17 @@ pub fn compile_native_scalars(
             }
             if !matches!(
                 block.terminator,
-                OxTerminator::Jump(_)
-                    | OxTerminator::Branch { .. }
-                    | OxTerminator::Return
-                    | OxTerminator::FaultDispatch { .. }
-                    | OxTerminator::Unreachable
-                    | OxTerminator::Raise { .. }
-                    | OxTerminator::Resume
-                    | OxTerminator::ResumeNext
-                    | OxTerminator::ResumeLabel(_)
-                    | OxTerminator::GoSub { .. }
-                    | OxTerminator::GoSubReturn
+                CalcTerminator::Jump(_)
+                    | CalcTerminator::Branch { .. }
+                    | CalcTerminator::Return
+                    | CalcTerminator::FaultDispatch { .. }
+                    | CalcTerminator::Unreachable
+                    | CalcTerminator::Raise { .. }
+                    | CalcTerminator::Resume
+                    | CalcTerminator::ResumeNext
+                    | CalcTerminator::ResumeLabel(_)
+                    | CalcTerminator::GoSub { .. }
+                    | CalcTerminator::GoSubReturn
             ) {
                 return Err(problem(
                     func,
@@ -788,8 +793,8 @@ pub fn compile_native_scalars(
                     .iter()
                     .flat_map(|function| function.blocks.iter().flat_map(|block| &block.instrs))
                     .filter_map(|instruction| {
-                        if let OxInst::AsNew {
-                            place: place @ OxPlace::Global(_),
+                        if let CalcInst::AsNew {
+                            place: place @ CalcPlace::Global(_),
                             binding,
                         } = instruction
                         {
@@ -803,7 +808,7 @@ pub fn compile_native_scalars(
                             .iter()
                             .flat_map(|block| &block.instrs)
                             .filter_map(|instruction| {
-                                if let OxInst::AsNew { place, binding } = instruction {
+                                if let CalcInst::AsNew { place, binding } = instruction {
                                     Some((*place, binding.clone()))
                                 } else {
                                     None
@@ -816,7 +821,7 @@ pub fn compile_native_scalars(
                     .iter()
                     .flat_map(|block| &block.instrs)
                     .filter_map(|instruction| {
-                        if let OxInst::ForEachInit { iter, .. } = instruction {
+                        if let CalcInst::ForEachInit { iter, .. } = instruction {
                             Some(plan.layout.slot(*iter).unwrap())
                         } else {
                             None
@@ -895,29 +900,29 @@ pub fn compile_native_scalars(
                     {
                         continue;
                     }
-                    if let OxInst::CallExtern {
+                    if let CalcInst::CallExtern {
                         dst: Some(dst),
                         import,
                         args,
                     } = inst
                         && let Some(length) = record_length_call(&plan.layout, *import, args)
                     {
-                        let constant = OxInst::Assign {
+                        let constant = CalcInst::Assign {
                             dst: *dst,
-                            value: OxOperand::Const(match i16::try_from(length) {
+                            value: CalcOperand::Const(match i16::try_from(length) {
                                 // Excel's `Len(udt)` is an Integer unless the size overflows it.
-                                Ok(small) => calcvba_oxir::OxConst::I16(small),
-                                Err(_) => calcvba_oxir::OxConst::I32(length),
+                                Ok(small) => calcvba_oxir::CalcConst::I16(small),
+                                Err(_) => calcvba_oxir::CalcConst::I32(length),
                             }),
                         };
                         values.instruction(module, &mut b, &constant, foreign_state);
                         continue;
                     }
-                    if let OxInst::CallExtern { dst, import, args } = inst {
+                    if let CalcInst::CallExtern { dst, import, args } = inst {
                         let resolved = calcvba_rt_abi::library::resolve_import(program, *import)
                             .map_err(|error| problem(func, error))?;
                         let signature = &plan.layout.extern_calls[import].signature;
-                        let specialized = matches!(args.as_slice(), [OxArg::ByVal(operand)] if plan.layout.operand_type(operand).is_ok_and(numeric) && (conversion_target(resolved.implementation).is_some() || library_helpers.contains_key(&resolved.implementation) && signature.parameters == [ScalarType::Double]));
+                        let specialized = matches!(args.as_slice(), [CalcArg::ByVal(operand)] if plan.layout.operand_type(operand).is_ok_and(numeric) && (conversion_target(resolved.implementation).is_some() || library_helpers.contains_key(&resolved.implementation) && signature.parameters == [ScalarType::Double]));
                         if !specialized {
                             let args = calcvba_rt_abi::library::public_arguments(
                                 resolved.implementation,
@@ -934,10 +939,10 @@ pub fn compile_native_scalars(
                             continue;
                         }
                     }
-                    if let OxInst::CallExtern { dst, import, args } = inst
+                    if let CalcInst::CallExtern { dst, import, args } = inst
                         && let LinkedTarget::Builtin(native) =
                             plan.layout.extern_calls[import].target
-                        && let [OxArg::ByVal(src)] = args.as_slice()
+                        && let [CalcArg::ByVal(src)] = args.as_slice()
                         && (matches!(
                             native,
                             NativeImplId::Len | NativeImplId::CStr | NativeImplId::VarType
@@ -1012,14 +1017,14 @@ pub fn compile_native_scalars(
                     // but their bound result type is fixed. Specialize each
                     // numeric call site to unboxed conversion lowering. A
                     // discarded result must still evaluate and report errors.
-                    let conversion = if let OxInst::CallExtern { dst, import, args } = inst
+                    let conversion = if let CalcInst::CallExtern { dst, import, args } = inst
                         && let LinkedTarget::Builtin(native) =
                             plan.layout.extern_calls[import].target
                         && let Some(target) = conversion_target(native)
-                        && let [OxArg::ByVal(src)] = args.as_slice()
+                        && let [CalcArg::ByVal(src)] = args.as_slice()
                     {
                         Some((*dst, src, target))
-                    } else if let OxInst::Coerce { dst, src, .. } = inst
+                    } else if let CalcInst::Coerce { dst, src, .. } = inst
                         && calcvba_rt_abi::host_entry::value::needs_helper(inst, &plan.layout)
                     {
                         let to =
@@ -1062,10 +1067,10 @@ pub fn compile_native_scalars(
                         }
                         continue;
                     }
-                    if let OxInst::ComCallLate {
+                    if let CalcInst::ComCallLate {
                         dst, recv, args, ..
                     }
-                    | OxInst::CallByName {
+                    | CalcInst::CallByName {
                         dst,
                         object: recv,
                         args,
@@ -1102,7 +1107,7 @@ pub fn compile_native_scalars(
                                 route,
                                 class.0 as i64,
                             );
-                            if let OxInst::ArraySet { value, .. } = inst {
+                            if let CalcInst::ArraySet { value, .. } = inst {
                                 let input = values.cell(module, &mut b, value);
                                 let kind = values::kind_of_operand(&plan.layout, value);
                                 let object = if kind == 12 {
@@ -1135,17 +1140,21 @@ pub fn compile_native_scalars(
                                 b.switch_to_block(next);
                                 continue;
                             }
-                            let mut arguments = vec![OxArg::ByVal(recv.clone())];
+                            let mut arguments = vec![CalcArg::ByVal(recv.clone())];
                             for (index, arg) in args.iter().enumerate() {
                                 arguments.push(match arg {
-                                    OxCallArg::Operand(operand) => OxArg::ByVal(operand.clone()),
-                                    OxCallArg::ByRef(place)
+                                    CalcCallArg::Operand(operand) => {
+                                        CalcArg::ByVal(operand.clone())
+                                    }
+                                    CalcCallArg::ByRef(place)
                                         if callee.layout.by_ref_parameters[index + 1] =>
                                     {
-                                        OxArg::ByRef(*place)
+                                        CalcArg::ByRef(*place)
                                     }
-                                    OxCallArg::ByRef(place) => OxArg::ByVal(OxOperand::Use(*place)),
-                                    OxCallArg::Omitted => OxArg::Omitted,
+                                    CalcCallArg::ByRef(place) => {
+                                        CalcArg::ByVal(CalcOperand::Use(*place))
+                                    }
+                                    CalcCallArg::Omitted => CalcArg::Omitted,
                                     _ => unreachable!("admitted class argument"),
                                 });
                             }
@@ -1177,7 +1186,7 @@ pub fn compile_native_scalars(
                         continue;
                     }
                     let call_plan = match inst {
-                        OxInst::CallProc { dst, proc, args } => {
+                        CalcInst::CallProc { dst, proc, args } => {
                             let callee = &plans[&proc.0];
                             Some((
                                 *dst,
@@ -1188,7 +1197,7 @@ pub fn compile_native_scalars(
                                 callee.function,
                             ))
                         }
-                        OxInst::CallExtern { dst, import, args } => {
+                        CalcInst::CallExtern { dst, import, args } => {
                             let call = &plan.layout.extern_calls[import];
                             let LinkedTarget::Builtin(native) = call.target else {
                                 unreachable!("admitted native builtin")
@@ -1226,10 +1235,10 @@ pub fn compile_native_scalars(
                     }
                 }
                 match &block.terminator {
-                    OxTerminator::Jump(next) => {
+                    CalcTerminator::Jump(next) => {
                         b.ins().jump(blocks[next], &[]);
                     }
-                    OxTerminator::Branch {
+                    CalcTerminator::Branch {
                         cond,
                         then_blk,
                         else_blk,
@@ -1238,7 +1247,7 @@ pub fn compile_native_scalars(
                         b.ins()
                             .brif(condition, blocks[then_blk], &[], blocks[else_blk], &[]);
                     }
-                    OxTerminator::Return => {
+                    CalcTerminator::Return => {
                         if plan.layout.has_result {
                             if values::owning(plan.layout.result) {
                                 let result = values.address(&mut b, plan.layout.return_slot);
@@ -1263,7 +1272,7 @@ pub fn compile_native_scalars(
                             } else {
                                 let result = lower.operand(
                                     &mut b,
-                                    &OxOperand::Use(OxPlace::Local(calcvba_oxir::LocalId(
+                                    &CalcOperand::Use(CalcPlace::Local(calcvba_oxir::LocalId(
                                         plan.layout.return_slot,
                                     ))),
                                     plan.layout.result,
@@ -1274,7 +1283,7 @@ pub fn compile_native_scalars(
                         let zero = b.ins().iconst(types::I32, 0);
                         b.ins().return_(&[zero]);
                     }
-                    OxTerminator::Raise {
+                    CalcTerminator::Raise {
                         number,
                         source,
                         description,
@@ -1333,7 +1342,7 @@ pub fn compile_native_scalars(
                         let status = b.inst_results(call)[0];
                         lower.return_status(&mut b, status);
                     }
-                    OxTerminator::FaultDispatch {
+                    CalcTerminator::FaultDispatch {
                         resume,
                         resume_next,
                     } => {
@@ -1348,14 +1357,14 @@ pub fn compile_native_scalars(
                             (resume.0 as u32, resume_next.0 as u32),
                         );
                     }
-                    OxTerminator::GoSub { target, ret } => {
+                    CalcTerminator::GoSub { target, ret } => {
                         let push = b.ins().iconst(types::I32, 0);
                         let ret = b.ins().iconst(types::I32, ret.0 as i64);
                         let out = b.ins().iconst(types::I64, 0);
                         values.call(module, &mut b, "cvb_gosub", &[runtime, push, ret, out]);
                         b.ins().jump(blocks[target], &[]);
                     }
-                    OxTerminator::GoSubReturn => {
+                    CalcTerminator::GoSubReturn => {
                         emit_error_transfer(
                             module,
                             &mut b,
@@ -1366,13 +1375,13 @@ pub fn compile_native_scalars(
                             (1, 0),
                         );
                     }
-                    OxTerminator::Resume
-                    | OxTerminator::ResumeNext
-                    | OxTerminator::ResumeLabel(_) => {
+                    CalcTerminator::Resume
+                    | CalcTerminator::ResumeNext
+                    | CalcTerminator::ResumeLabel(_) => {
                         let (kind, label) = match block.terminator {
-                            OxTerminator::Resume => (0, 0),
-                            OxTerminator::ResumeNext => (1, 0),
-                            OxTerminator::ResumeLabel(label) => (2, label.0 as u32),
+                            CalcTerminator::Resume => (0, 0),
+                            CalcTerminator::ResumeNext => (1, 0),
+                            CalcTerminator::ResumeLabel(label) => (2, label.0 as u32),
                             _ => unreachable!(),
                         };
                         emit_error_transfer(
@@ -1433,7 +1442,7 @@ pub fn compile_native_scalars(
             .iter()
             .flat_map(|block| &block.instrs)
             .filter_map(|instruction| {
-                if let OxInst::ForEachInit { iter, .. } = instruction {
+                if let CalcInst::ForEachInit { iter, .. } = instruction {
                     Some(plan.layout.slot(*iter).unwrap())
                 } else {
                     None
@@ -1515,14 +1524,14 @@ pub fn compile_native_scalars(
     Ok(plans.into_values().collect())
 }
 
-fn global_offsets(program: &OxProgram) -> Vec<usize> {
+fn global_offsets(program: &CalcProgram) -> Vec<usize> {
     let mut offsets = Vec::new();
     let mut size = 0;
     for global in &program.globals {
         offsets.push(size);
-        size += if global.ty == OxTy::Variant {
+        size += if global.ty == CalcTy::Variant {
             VARIANT_SIZE
-        } else if let OxTy::Record(id) = global.ty {
+        } else if let CalcTy::Record(id) = global.ty {
             vba_record_layout_for_fields(&program.record_layouts[id.0])
                 .expect("admitted global record")
                 .size()
@@ -1541,8 +1550,8 @@ fn emit_native_call(
     b: &mut FunctionBuilder<'_>,
     values: &values::Values<'_>,
     plans: &BTreeMap<usize, NativeScalar>,
-    dst: Option<OxPlace>,
-    args: &[OxArg],
+    dst: Option<CalcPlace>,
+    args: &[CalcArg],
     parameters: &[ScalarType],
     by_ref: &[bool],
     result_type: ScalarType,
@@ -1556,8 +1565,8 @@ fn emit_native_call(
     let mut call_args = vec![values.lower.runtime];
     let mut copies = Vec::new();
     for (argument_index, (ty, by_ref)) in parameters.iter().zip(by_ref).enumerate() {
-        let arg = args.get(argument_index).unwrap_or(&OxArg::Omitted);
-        if matches!(arg, OxArg::Omitted) {
+        let arg = args.get(argument_index).unwrap_or(&CalcArg::Omitted);
+        if matches!(arg, CalcArg::Omitted) {
             let slot = b.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 VARIANT_SIZE as u32,
@@ -1577,8 +1586,8 @@ fn emit_native_call(
             continue;
         }
         let operand = match arg {
-            OxArg::ByVal(operand) => operand.clone(),
-            OxArg::ByRef(place) => OxOperand::Use(*place),
+            CalcArg::ByVal(operand) => operand.clone(),
+            CalcArg::ByRef(place) => CalcOperand::Use(*place),
             _ => unreachable!("admitted native argument"),
         };
         let value = if callee
@@ -1630,10 +1639,10 @@ fn emit_native_call(
             }
         } else {
             match (arg, by_ref) {
-                (OxArg::ByRef(place), true) => {
+                (CalcArg::ByRef(place), true) => {
                     values.address(b, values.lower.layout.slot(*place).unwrap())
                 }
-                (OxArg::ByVal(op), true) => {
+                (CalcArg::ByVal(op), true) => {
                     let record = if *ty == ScalarType::Record {
                         Some(callee.unwrap().layout.record_slots[&argument_index].as_ref())
                     } else {
@@ -1675,9 +1684,9 @@ fn emit_native_call(
                     }
                     pointer
                 }
-                (OxArg::ByVal(op), false) => values.operand(module, b, op, *ty),
-                (OxArg::ByRef(place), false) => {
-                    values.operand(module, b, &OxOperand::Use(*place), *ty)
+                (CalcArg::ByVal(op), false) => values.operand(module, b, op, *ty),
+                (CalcArg::ByRef(place), false) => {
+                    values.operand(module, b, &CalcOperand::Use(*place), *ty)
                 }
                 _ => unreachable!("admitted native call argument"),
             }
@@ -1746,7 +1755,7 @@ fn emit_native_call(
     }
 }
 
-pub fn native_state_size(program: &OxProgram) -> usize {
+pub fn native_state_size(program: &CalcProgram) -> usize {
     std::mem::size_of::<NativeContext>() + global_offsets(program).last().copied().unwrap_or(0)
 }
 
@@ -2385,7 +2394,7 @@ fn compile_error_accessor(
 /// The context stays closed afterward, so initialization still runs only once.
 pub fn compile_shutdown_wrapper(
     module: &mut impl Module,
-    program: &OxProgram,
+    program: &CalcProgram,
     runtime: &NativeRuntime,
 ) -> Result<ClifFuncId, JitError> {
     let mut signature = module.make_signature();
@@ -2439,7 +2448,7 @@ pub fn compile_shutdown_wrapper(
                 state,
                 (std::mem::size_of::<NativeContext>() + offsets[i]) as i64,
             );
-            let (helper, args) = if let OxTy::Record(record) = global.ty {
+            let (helper, args) = if let CalcTy::Record(record) = global.ty {
                 let layout = vba_record_layout_for_fields(&program.record_layouts[record.0])
                     .map_err(JitError::unsupported)?;
                 let descriptor = values::data(
@@ -2451,10 +2460,10 @@ pub fn compile_shutdown_wrapper(
                 ("cvb_record_clear", vec![address, descriptor])
             } else {
                 let kind = match global.ty {
-                    OxTy::Str | OxTy::FixedStr(_) => 8,
-                    OxTy::Variant => 12,
-                    OxTy::Object(_) => 9,
-                    OxTy::Array(_, _) => 0x2000,
+                    CalcTy::Str | CalcTy::FixedStr(_) => 8,
+                    CalcTy::Variant => 12,
+                    CalcTy::Object(_) => 9,
+                    CalcTy::Array(_, _) => 0x2000,
                     _ => 0,
                 };
                 let kind = b.ins().iconst(types::I32, kind);
@@ -2490,7 +2499,7 @@ fn emit_error_transfer(
     b: &mut FunctionBuilder<'_>,
     values: &values::Values<'_>,
     blocks: &HashMap<calcvba_oxir::BlockId, ir::Block>,
-    func: &OxFunc,
+    func: &CalcFunc,
     helper: &str,
     operands: (u32, u32),
 ) {
@@ -2504,7 +2513,7 @@ fn emit_error_transfer(
                     .iter()
                     .flat_map(|block| &block.instrs)
                     .filter_map(|instruction| {
-                        if let OxInst::SetErrorHandler(calcvba_oxir::ErrorHandler::GotoLabel(
+                        if let CalcInst::SetErrorHandler(calcvba_oxir::ErrorHandler::GotoLabel(
                             label,
                         )) = instruction
                         {
@@ -2519,7 +2528,7 @@ fn emit_error_transfer(
         func.blocks
             .iter()
             .filter_map(|block| {
-                if let OxTerminator::GoSub { ret, .. } = block.terminator {
+                if let CalcTerminator::GoSub { ret, .. } = block.terminator {
                     Some(ret.0)
                 } else {
                     None
@@ -2530,8 +2539,8 @@ fn emit_error_transfer(
         func.blocks
             .iter()
             .filter_map(|block| match (&block.terminator, first) {
-                (OxTerminator::FaultDispatch { resume, .. }, 0) => Some(resume.0),
-                (OxTerminator::FaultDispatch { resume_next, .. }, 1) => Some(resume_next.0),
+                (CalcTerminator::FaultDispatch { resume, .. }, 0) => Some(resume.0),
+                (CalcTerminator::FaultDispatch { resume_next, .. }, 1) => Some(resume_next.0),
                 (_, 2) => Some(second as usize),
                 _ => None,
             })
@@ -2562,12 +2571,12 @@ fn emit_error_transfer(
 fn record_length_call(
     layout: &ScalarLayout,
     import: calcvba_oxir::ImportId,
-    args: &[OxArg],
+    args: &[CalcArg],
 ) -> Option<i32> {
     let LinkedTarget::Builtin(native) = layout.extern_calls.get(&import)?.target else {
         return None;
     };
-    let [OxArg::ByVal(OxOperand::Use(place))] = args else {
+    let [CalcArg::ByVal(CalcOperand::Use(place))] = args else {
         return None;
     };
     let record = layout.record_slots.get(&layout.slot(*place).ok()?)?;

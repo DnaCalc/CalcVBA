@@ -101,8 +101,8 @@ const COLLECTION_ROUTE_KEY: i32 = i32::MIN;
 pub fn set_type_mismatch<'p>(
     object: &ObjectRef,
     target_type_name: &str,
-    source_program: Option<&calcvba_oxir::OxProgram>,
-    programs: impl IntoIterator<Item = &'p calcvba_oxir::OxProgram>,
+    source_program: Option<&calcvba_oxir::CalcProgram>,
+    programs: impl IntoIterator<Item = &'p calcvba_oxir::CalcProgram>,
 ) -> bool {
     let bare = target_type_name
         .rsplit('.')
@@ -115,7 +115,7 @@ pub fn set_type_mismatch<'p>(
     {
         return false;
     }
-    let declares = |program: &calcvba_oxir::OxProgram| {
+    let declares = |program: &calcvba_oxir::CalcProgram| {
         program.classes.iter().any(|class| {
             class.name.eq_ignore_ascii_case(bare)
                 || class
@@ -163,7 +163,7 @@ pub fn set_type_mismatch<'p>(
 /// Resolve local creation of the engine-provided Dictionary class. The public runtime name
 /// marks the injected implementation; a user's class with the same source name is not one.
 pub fn builtin_dictionary_class(
-    program: &calcvba_oxir::OxProgram,
+    program: &calcvba_oxir::CalcProgram,
     id: calcvba_bundle::NativeImplId,
     args: &[calcvba_runtime::Variant],
 ) -> Option<usize> {
@@ -217,7 +217,7 @@ pub fn has_parameterless_default_get_descriptor(
 
 /// A zero-argument value read may use only a default getter whose parameters are optional.
 /// In particular Dictionary.Item(Key) is not a default value for VarType.
-pub fn has_parameterless_default_get(program: &calcvba_oxir::OxProgram, class: usize) -> bool {
+pub fn has_parameterless_default_get(program: &calcvba_oxir::CalcProgram, class: usize) -> bool {
     program.classes.get(class).is_some_and(|class| {
         class.methods.iter().any(|method| {
             method.is_default_member

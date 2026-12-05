@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(crate) fn validate_program_shape(program: &OxProgram) -> Result<(), JitError> {
+pub(crate) fn validate_program_shape(program: &CalcProgram) -> Result<(), JitError> {
     for global in &program.globals {
         if !is_m4_4_slot_ty(&global.ty) {
             return Err(JitError::unsupported(format!(
@@ -14,7 +14,7 @@ pub(crate) fn validate_program_shape(program: &OxProgram) -> Result<(), JitError
     Ok(())
 }
 
-pub(crate) fn validate_func_shape(func: &OxFunc) -> Result<(), JitError> {
+pub(crate) fn validate_func_shape(func: &CalcFunc) -> Result<(), JitError> {
     if let Some(ret) = func.return_local
         && !func
             .locals
@@ -73,9 +73,9 @@ pub(crate) fn validate_func_shape(func: &OxFunc) -> Result<(), JitError> {
 }
 
 pub(crate) fn validate_static_scalar_call_arg(
-    callee: &OxFunc,
+    callee: &CalcFunc,
     index: usize,
-    arg: &OxArg,
+    arg: &CalcArg,
 ) -> Result<(), JitError> {
     let Some(param) = callee.locals.get(index) else {
         return Err(JitError::Compile(format!(
@@ -88,8 +88,8 @@ pub(crate) fn validate_static_scalar_call_arg(
 
 pub(crate) fn validate_scalar_call_arg_against_param(
     callee_name: &str,
-    param: &OxLocal,
-    arg: &OxArg,
+    param: &CalcLocal,
+    arg: &CalcArg,
 ) -> Result<(), JitError> {
     let Some(param_info) = param.param.as_ref() else {
         return Err(JitError::unsupported(format!(
@@ -105,7 +105,7 @@ pub(crate) fn validate_scalar_call_arg_against_param(
             )));
         }
         return match arg {
-            OxArg::ByVal(_) => Ok(()),
+            CalcArg::ByVal(_) => Ok(()),
             other => Err(JitError::unsupported(format!(
                 "M4-4 ParamArray support requires a ByVal packed Variant-array argument for {}.{}, got {other:?}",
                 callee_name, param.name
@@ -119,18 +119,20 @@ pub(crate) fn validate_scalar_call_arg_against_param(
         )));
     }
     match (arg, param_info.by_ref) {
-        (OxArg::ByVal(_), false) | (OxArg::ByVal(_), true) | (OxArg::ByRef(_), true) => Ok(()),
-        (OxArg::ByRef(_), false) => Err(JitError::unsupported(format!(
+        (CalcArg::ByVal(_), false) | (CalcArg::ByVal(_), true) | (CalcArg::ByRef(_), true) => {
+            Ok(())
+        }
+        (CalcArg::ByRef(_), false) => Err(JitError::unsupported(format!(
             "M4-4 call subset cannot alias ByVal scalar parameter {}.{}",
             callee_name, param.name
         ))),
-        (OxArg::Omitted, _)
+        (CalcArg::Omitted, _)
             if param_info.optional
                 && (param_info.has_default() || is_m4_4_call_scalar_ty(&param.ty)) =>
         {
             Ok(())
         }
-        (OxArg::Omitted, _) => Err(JitError::unsupported(format!(
+        (CalcArg::Omitted, _) => Err(JitError::unsupported(format!(
             "omitted arguments require an Optional scalar or Variant parameter or an Optional parameter with a default, got {}.{}",
             callee_name, param.name
         ))),
@@ -138,22 +140,22 @@ pub(crate) fn validate_scalar_call_arg_against_param(
 }
 
 pub(crate) fn place_ty<'a>(
-    program: &'a OxProgram,
-    func: &'a OxFunc,
-    place: OxPlace,
-) -> Result<&'a OxTy, JitError> {
+    program: &'a CalcProgram,
+    func: &'a CalcFunc,
+    place: CalcPlace,
+) -> Result<&'a CalcTy, JitError> {
     match place {
-        OxPlace::Local(id) => func
+        CalcPlace::Local(id) => func
             .locals
             .get(id.0)
             .map(|local| &local.ty)
             .ok_or_else(|| JitError::Compile(format!("local {} out of range", id.0))),
-        OxPlace::Global(id) => program
+        CalcPlace::Global(id) => program
             .globals
             .get(id.0)
             .map(|global| &global.ty)
             .ok_or_else(|| JitError::Compile(format!("global {} out of range", id.0))),
-        OxPlace::Temp(id) => func
+        CalcPlace::Temp(id) => func
             .temps
             .get(id.0)
             .ok_or_else(|| JitError::Compile(format!("temp {} out of range", id.0))),
@@ -161,31 +163,33 @@ pub(crate) fn place_ty<'a>(
 }
 
 pub(crate) fn operand_static_ty<'a>(
-    program: &'a OxProgram,
-    func: &'a OxFunc,
-    operand: &'a OxOperand,
-) -> Result<OxTy, JitError> {
+    program: &'a CalcProgram,
+    func: &'a CalcFunc,
+    operand: &'a CalcOperand,
+) -> Result<CalcTy, JitError> {
     match operand {
-        OxOperand::Use(place) => place_ty(program, func, *place).cloned(),
-        OxOperand::Const(OxConst::Nothing) => Ok(OxTy::Object(ObjClass::Untyped)),
-        OxOperand::Const(OxConst::Bool(_)) => Ok(OxTy::Bool),
-        OxOperand::Const(OxConst::I16(_)) => Ok(OxTy::Integer),
-        OxOperand::Const(OxConst::I32(_)) => Ok(OxTy::Long),
-        OxOperand::Const(OxConst::I64(_)) => Ok(OxTy::LongLong),
-        OxOperand::Const(OxConst::F32(_)) => Ok(OxTy::Single),
-        OxOperand::Const(OxConst::F64(_)) => Ok(OxTy::Double),
-        OxOperand::Const(OxConst::Currency(_)) => Ok(OxTy::Currency),
-        OxOperand::Const(OxConst::Date(_)) => Ok(OxTy::Date),
-        OxOperand::Const(OxConst::Str(_) | OxConst::NullStr) => Ok(OxTy::Str),
-        OxOperand::Const(OxConst::Empty | OxConst::Null | OxConst::Missing) => Ok(OxTy::Variant),
+        CalcOperand::Use(place) => place_ty(program, func, *place).cloned(),
+        CalcOperand::Const(CalcConst::Nothing) => Ok(CalcTy::Object(ObjClass::Untyped)),
+        CalcOperand::Const(CalcConst::Bool(_)) => Ok(CalcTy::Bool),
+        CalcOperand::Const(CalcConst::I16(_)) => Ok(CalcTy::Integer),
+        CalcOperand::Const(CalcConst::I32(_)) => Ok(CalcTy::Long),
+        CalcOperand::Const(CalcConst::I64(_)) => Ok(CalcTy::LongLong),
+        CalcOperand::Const(CalcConst::F32(_)) => Ok(CalcTy::Single),
+        CalcOperand::Const(CalcConst::F64(_)) => Ok(CalcTy::Double),
+        CalcOperand::Const(CalcConst::Currency(_)) => Ok(CalcTy::Currency),
+        CalcOperand::Const(CalcConst::Date(_)) => Ok(CalcTy::Date),
+        CalcOperand::Const(CalcConst::Str(_) | CalcConst::NullStr) => Ok(CalcTy::Str),
+        CalcOperand::Const(CalcConst::Empty | CalcConst::Null | CalcConst::Missing) => {
+            Ok(CalcTy::Variant)
+        }
     }
 }
 
-pub(crate) fn place_addr(place: OxPlace) -> (u32, u32) {
+pub(crate) fn place_addr(place: CalcPlace) -> (u32, u32) {
     match place {
-        OxPlace::Global(id) => (AREA_GLOBAL, id.0 as u32),
-        OxPlace::Local(id) => (AREA_LOCAL, id.0 as u32),
-        OxPlace::Temp(id) => (AREA_TEMP, id.0 as u32),
+        CalcPlace::Global(id) => (AREA_GLOBAL, id.0 as u32),
+        CalcPlace::Local(id) => (AREA_LOCAL, id.0 as u32),
+        CalcPlace::Temp(id) => (AREA_TEMP, id.0 as u32),
     }
 }
 
@@ -197,32 +201,34 @@ pub(crate) enum JitTypeSupport {
     UnsupportedIrOnly,
 }
 
-pub(crate) fn classify_jit_ty(ty: &OxTy) -> JitTypeSupport {
+pub(crate) fn classify_jit_ty(ty: &CalcTy) -> JitTypeSupport {
     match ty {
-        OxTy::Long
-        | OxTy::LongLong
-        | OxTy::Currency
-        | OxTy::Single
-        | OxTy::Double
-        | OxTy::Date
-        | OxTy::Byte
-        | OxTy::Integer
-        | OxTy::Bool => JitTypeSupport::FastScalar,
-        OxTy::Variant
-        | OxTy::Str
-        | OxTy::FixedStr(_)
-        | OxTy::Decimal
-        | OxTy::ProcRef
-        | OxTy::Object(_)
-        | OxTy::Record(_) => JitTypeSupport::VariantScalar,
-        OxTy::Array(element, _) if is_jit_array_element_ty(element) => JitTypeSupport::ArrayCarrier,
-        OxTy::Array(_, _) => JitTypeSupport::UnsupportedIrOnly,
+        CalcTy::Long
+        | CalcTy::LongLong
+        | CalcTy::Currency
+        | CalcTy::Single
+        | CalcTy::Double
+        | CalcTy::Date
+        | CalcTy::Byte
+        | CalcTy::Integer
+        | CalcTy::Bool => JitTypeSupport::FastScalar,
+        CalcTy::Variant
+        | CalcTy::Str
+        | CalcTy::FixedStr(_)
+        | CalcTy::Decimal
+        | CalcTy::ProcRef
+        | CalcTy::Object(_)
+        | CalcTy::Record(_) => JitTypeSupport::VariantScalar,
+        CalcTy::Array(element, _) if is_jit_array_element_ty(element) => {
+            JitTypeSupport::ArrayCarrier
+        }
+        CalcTy::Array(_, _) => JitTypeSupport::UnsupportedIrOnly,
     }
 }
 
-pub(crate) fn is_jit_array_element_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_jit_array_element_ty(ty: &CalcTy) -> bool {
     match ty {
-        OxTy::Array(_, _) | OxTy::ProcRef => false,
+        CalcTy::Array(_, _) | CalcTy::ProcRef => false,
         _ => matches!(
             classify_jit_ty(ty),
             JitTypeSupport::FastScalar | JitTypeSupport::VariantScalar
@@ -230,227 +236,230 @@ pub(crate) fn is_jit_array_element_ty(ty: &OxTy) -> bool {
     }
 }
 
-pub(crate) fn is_jit_supported_slot_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_jit_supported_slot_ty(ty: &CalcTy) -> bool {
     !matches!(classify_jit_ty(ty), JitTypeSupport::UnsupportedIrOnly)
 }
 
-pub(crate) fn is_jit_variant_carrier_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_jit_variant_carrier_ty(ty: &CalcTy) -> bool {
     matches!(
         classify_jit_ty(ty),
         JitTypeSupport::VariantScalar | JitTypeSupport::ArrayCarrier
     )
 }
 
-pub(crate) fn is_project_object_static_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_project_object_static_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Object(ObjClass::Class(_)) | OxTy::Object(ObjClass::Iface(_))
+        CalcTy::Object(ObjClass::Class(_)) | CalcTy::Object(ObjClass::Iface(_))
     )
 }
 
-pub(crate) fn is_jit_static_call_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_jit_static_call_ty(ty: &CalcTy) -> bool {
     is_jit_supported_slot_ty(ty)
 }
 
-pub(crate) fn is_m4_4_slot_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_slot_ty(ty: &CalcTy) -> bool {
     is_jit_supported_slot_ty(ty)
 }
 
-pub(crate) fn is_m4_4_call_scalar_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_call_scalar_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Long
-            | OxTy::LongLong
-            | OxTy::Currency
-            | OxTy::Single
-            | OxTy::Double
-            | OxTy::Date
-            | OxTy::Byte
-            | OxTy::Integer
-            | OxTy::Bool
-            | OxTy::Str
-            | OxTy::Variant
+        CalcTy::Long
+            | CalcTy::LongLong
+            | CalcTy::Currency
+            | CalcTy::Single
+            | CalcTy::Double
+            | CalcTy::Date
+            | CalcTy::Byte
+            | CalcTy::Integer
+            | CalcTy::Bool
+            | CalcTy::Str
+            | CalcTy::Variant
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_variant_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_variant_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Variant)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Variant)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_variant_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_variant_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Variant)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Variant)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_long_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_long_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Long)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Long)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_long_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_long_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Long)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Long)
     )
 }
 
-pub(crate) fn is_m4_4_long_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_long_array_ty(ty: &CalcTy) -> bool {
     is_m4_4_dynamic_long_array_ty(ty) || is_m4_4_fixed_long_array_ty(ty)
 }
 
-pub(crate) fn is_m4_4_dynamic_longlong_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_longlong_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::LongLong)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::LongLong)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_longlong_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_longlong_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::LongLong)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::LongLong)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_single_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_single_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Single)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Single)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_single_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_single_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Single)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Single)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_double_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_double_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Double)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Double)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_double_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_double_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Double)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Double)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_currency_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_currency_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Currency)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Currency)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_currency_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_currency_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Currency)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Currency)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_date_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_date_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Date)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Date)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_date_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_date_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Date)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Date)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_string_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_string_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic)
+        CalcTy::Array(element, ArrayShape::Dynamic)
             if is_m4_4_string_like_array_element_ty(element.as_ref())
     )
 }
 
-pub(crate) fn is_m4_4_fixed_string_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_string_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. })
+        CalcTy::Array(element, ArrayShape::Fixed { .. })
             if is_m4_4_string_like_array_element_ty(element.as_ref())
     )
 }
 
-pub(crate) fn is_m4_4_string_like_array_element_ty(ty: &OxTy) -> bool {
-    matches!(ty, OxTy::Str | OxTy::FixedStr(_))
+pub(crate) fn is_m4_4_string_like_array_element_ty(ty: &CalcTy) -> bool {
+    matches!(ty, CalcTy::Str | CalcTy::FixedStr(_))
 }
 
-pub(crate) fn is_m4_4_dynamic_integer_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_integer_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Integer)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Integer)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_integer_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_integer_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Integer)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Integer)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_byte_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_byte_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Byte)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Byte)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_byte_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_byte_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Byte)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Byte)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_boolean_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_dynamic_boolean_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), OxTy::Bool)
+        CalcTy::Array(element, ArrayShape::Dynamic) if matches!(element.as_ref(), CalcTy::Bool)
     )
 }
 
-pub(crate) fn is_m4_4_fixed_boolean_array_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_fixed_boolean_array_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), OxTy::Bool)
+        CalcTy::Array(element, ArrayShape::Fixed { .. }) if matches!(element.as_ref(), CalcTy::Bool)
     )
 }
 
-pub(crate) fn is_m4_4_dynamic_array_ty_for_element(ty: &OxTy, element: &ArrayElementType) -> bool {
+pub(crate) fn is_m4_4_dynamic_array_ty_for_element(
+    ty: &CalcTy,
+    element: &ArrayElementType,
+) -> bool {
     match element {
         ArrayElementType::Record(_) => matches!(
             ty,
-            OxTy::Array(slot, ArrayShape::Dynamic)
-                if matches!(slot.as_ref(), OxTy::Record(_) | OxTy::Object(_))
+            CalcTy::Array(slot, ArrayShape::Dynamic)
+                if matches!(slot.as_ref(), CalcTy::Record(_) | CalcTy::Object(_))
         ),
         ArrayElementType::FixedString(_) => is_m4_4_dynamic_string_array_ty(ty),
         ArrayElementType::FixedArray { .. } => is_m4_4_dynamic_variant_array_ty(ty),
         ArrayElementType::Variant => {
-            matches!(ty, OxTy::Variant)
+            matches!(ty, CalcTy::Variant)
                 || matches!(
                     ty,
-                    OxTy::Array(slot, ArrayShape::Dynamic) if is_jit_array_element_ty(slot)
+                    CalcTy::Array(slot, ArrayShape::Dynamic) if is_jit_array_element_ty(slot)
                 )
         }
         ArrayElementType::Long => is_m4_4_dynamic_long_array_ty(ty),
@@ -466,25 +475,25 @@ pub(crate) fn is_m4_4_dynamic_array_ty_for_element(ty: &OxTy, element: &ArrayEle
         // Object and class arrays are `VT_DISPATCH` arrays.
         ArrayElementType::Object | ArrayElementType::Interface(_) => matches!(
             ty,
-            OxTy::Array(slot, ArrayShape::Dynamic) if matches!(slot.as_ref(), OxTy::Object(_))
+            CalcTy::Array(slot, ArrayShape::Dynamic) if matches!(slot.as_ref(), CalcTy::Object(_))
         ),
         // Only UDT fields carry this kind; no array has it as its element type.
         ArrayElementType::DynamicArray(_) => false,
     }
 }
 
-pub(crate) fn is_m4_4_fixed_array_ty_for_element(ty: &OxTy, element: &ArrayElementType) -> bool {
+pub(crate) fn is_m4_4_fixed_array_ty_for_element(ty: &CalcTy, element: &ArrayElementType) -> bool {
     match element {
         ArrayElementType::Record(_) => matches!(
             ty,
-            OxTy::Array(slot, ArrayShape::Fixed { .. })
-                if matches!(slot.as_ref(), OxTy::Record(_) | OxTy::Object(_))
+            CalcTy::Array(slot, ArrayShape::Fixed { .. })
+                if matches!(slot.as_ref(), CalcTy::Record(_) | CalcTy::Object(_))
         ),
         ArrayElementType::FixedString(_) => is_m4_4_fixed_string_array_ty(ty),
         ArrayElementType::FixedArray { .. } => is_m4_4_fixed_variant_array_ty(ty),
         ArrayElementType::Variant => matches!(
             ty,
-            OxTy::Array(slot, ArrayShape::Fixed { .. }) if is_jit_array_element_ty(slot)
+            CalcTy::Array(slot, ArrayShape::Fixed { .. }) if is_jit_array_element_ty(slot)
         ),
         ArrayElementType::Long => is_m4_4_fixed_long_array_ty(ty),
         ArrayElementType::LongLong => is_m4_4_fixed_longlong_array_ty(ty),
@@ -498,139 +507,142 @@ pub(crate) fn is_m4_4_fixed_array_ty_for_element(ty: &OxTy, element: &ArrayEleme
         ArrayElementType::Boolean => is_m4_4_fixed_boolean_array_ty(ty),
         ArrayElementType::Object | ArrayElementType::Interface(_) => matches!(
             ty,
-            OxTy::Array(slot, ArrayShape::Fixed { .. }) if matches!(slot.as_ref(), OxTy::Object(_))
+            CalcTy::Array(slot, ArrayShape::Fixed { .. }) if matches!(slot.as_ref(), CalcTy::Object(_))
         ),
         // Only UDT fields carry this kind; no array has it as its element type.
         ArrayElementType::DynamicArray(_) => false,
     }
 }
 
-pub(crate) fn is_m4_4_array_ty_for_element(ty: &OxTy, element: &ArrayElementType) -> bool {
+pub(crate) fn is_m4_4_array_ty_for_element(ty: &CalcTy, element: &ArrayElementType) -> bool {
     is_m4_4_dynamic_array_ty_for_element(ty, element)
         || is_m4_4_fixed_array_ty_for_element(ty, element)
 }
 
-pub(crate) fn is_m4_4_variant_array_carrier_ty(ty: &OxTy) -> bool {
-    matches!(ty, OxTy::Variant) || is_m4_4_dynamic_variant_array_ty(ty)
+pub(crate) fn is_m4_4_variant_array_carrier_ty(ty: &CalcTy) -> bool {
+    matches!(ty, CalcTy::Variant) || is_m4_4_dynamic_variant_array_ty(ty)
 }
 
-pub(crate) fn is_m4_4_array_index_carrier_ty(ty: &OxTy) -> bool {
-    matches!(ty, OxTy::Variant) || matches!(classify_jit_ty(ty), JitTypeSupport::ArrayCarrier)
+pub(crate) fn is_m4_4_array_index_carrier_ty(ty: &CalcTy) -> bool {
+    matches!(ty, CalcTy::Variant) || matches!(classify_jit_ty(ty), JitTypeSupport::ArrayCarrier)
 }
 
-pub(crate) fn is_m4_4_array_get_dst_ty_for_array(dst_ty: &OxTy, array_ty: &OxTy) -> bool {
-    if matches!(dst_ty, OxTy::Variant) {
+pub(crate) fn is_m4_4_array_get_dst_ty_for_array(dst_ty: &CalcTy, array_ty: &CalcTy) -> bool {
+    if matches!(dst_ty, CalcTy::Variant) {
         return true;
     }
-    let OxTy::Array(element, _) = array_ty else {
+    let CalcTy::Array(element, _) = array_ty else {
         return false;
     };
     element.as_ref() == dst_ty
         || matches!(
             (element.as_ref(), dst_ty),
-            (OxTy::Str | OxTy::FixedStr(_), OxTy::Str | OxTy::FixedStr(_))
+            (
+                CalcTy::Str | CalcTy::FixedStr(_),
+                CalcTy::Str | CalcTy::FixedStr(_)
+            )
         )
 }
 
-pub(crate) fn is_m4_4_for_each_source_ty(ty: &OxTy) -> bool {
-    is_m4_4_variant_descriptor_operand_ty(ty) || matches!(ty, OxTy::Str)
+pub(crate) fn is_m4_4_for_each_source_ty(ty: &CalcTy) -> bool {
+    is_m4_4_variant_descriptor_operand_ty(ty) || matches!(ty, CalcTy::Str)
 }
 
 pub(crate) fn is_m4_4_supported_paramarray_param(
-    ty: &OxTy,
-    param_info: &calcvba_oxir::OxParamInfo,
+    ty: &CalcTy,
+    param_info: &calcvba_oxir::CalcParamInfo,
 ) -> bool {
     param_info.variadic
         && !param_info.by_ref
-        && (matches!(ty, OxTy::Variant) || is_m4_4_dynamic_variant_array_ty(ty))
+        && (matches!(ty, CalcTy::Variant) || is_m4_4_dynamic_variant_array_ty(ty))
 }
 
-pub(crate) fn is_m4_4_call_return_destination_ty(dst_ty: &OxTy, ret_ty: &OxTy) -> bool {
-    dst_ty == ret_ty || matches!(dst_ty, OxTy::Variant)
+pub(crate) fn is_m4_4_call_return_destination_ty(dst_ty: &CalcTy, ret_ty: &CalcTy) -> bool {
+    dst_ty == ret_ty || matches!(dst_ty, CalcTy::Variant)
 }
 
-pub(crate) fn is_m4_4_unknown_proc_ref_variant_return_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_unknown_proc_ref_variant_return_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Long
-            | OxTy::LongLong
-            | OxTy::Currency
-            | OxTy::Single
-            | OxTy::Double
-            | OxTy::Date
-            | OxTy::Byte
-            | OxTy::Integer
-            | OxTy::Bool
-            | OxTy::Str
-            | OxTy::Variant
+        CalcTy::Long
+            | CalcTy::LongLong
+            | CalcTy::Currency
+            | CalcTy::Single
+            | CalcTy::Double
+            | CalcTy::Date
+            | CalcTy::Byte
+            | CalcTy::Integer
+            | CalcTy::Bool
+            | CalcTy::Str
+            | CalcTy::Variant
     )
 }
 
-pub(crate) fn unknown_proc_ref_exact_return_kind(ty: &OxTy) -> Option<i32> {
+pub(crate) fn unknown_proc_ref_exact_return_kind(ty: &CalcTy) -> Option<i32> {
     match ty {
-        OxTy::LongLong => Some(JIT_PROC_REF_RET_EXACT_LONGLONG),
-        OxTy::Currency => Some(JIT_PROC_REF_RET_EXACT_CURRENCY),
-        OxTy::Single => Some(JIT_PROC_REF_RET_EXACT_SINGLE),
-        OxTy::Double => Some(JIT_PROC_REF_RET_EXACT_DOUBLE),
-        OxTy::Date => Some(JIT_PROC_REF_RET_EXACT_DATE),
-        OxTy::Byte => Some(JIT_PROC_REF_RET_EXACT_BYTE),
-        OxTy::Integer => Some(JIT_PROC_REF_RET_EXACT_INTEGER),
-        OxTy::Bool => Some(JIT_PROC_REF_RET_EXACT_BOOL),
+        CalcTy::LongLong => Some(JIT_PROC_REF_RET_EXACT_LONGLONG),
+        CalcTy::Currency => Some(JIT_PROC_REF_RET_EXACT_CURRENCY),
+        CalcTy::Single => Some(JIT_PROC_REF_RET_EXACT_SINGLE),
+        CalcTy::Double => Some(JIT_PROC_REF_RET_EXACT_DOUBLE),
+        CalcTy::Date => Some(JIT_PROC_REF_RET_EXACT_DATE),
+        CalcTy::Byte => Some(JIT_PROC_REF_RET_EXACT_BYTE),
+        CalcTy::Integer => Some(JIT_PROC_REF_RET_EXACT_INTEGER),
+        CalcTy::Bool => Some(JIT_PROC_REF_RET_EXACT_BOOL),
         _ => None,
     }
 }
 
-pub(crate) fn unknown_proc_ref_exact_return_matches(kind: i32, ty: &OxTy) -> bool {
+pub(crate) fn unknown_proc_ref_exact_return_matches(kind: i32, ty: &CalcTy) -> bool {
     matches!(
         (kind, ty),
-        (JIT_PROC_REF_RET_EXACT_LONGLONG, OxTy::LongLong)
-            | (JIT_PROC_REF_RET_EXACT_CURRENCY, OxTy::Currency)
-            | (JIT_PROC_REF_RET_EXACT_SINGLE, OxTy::Single)
-            | (JIT_PROC_REF_RET_EXACT_DOUBLE, OxTy::Double)
-            | (JIT_PROC_REF_RET_EXACT_DATE, OxTy::Date)
-            | (JIT_PROC_REF_RET_EXACT_BYTE, OxTy::Byte)
-            | (JIT_PROC_REF_RET_EXACT_INTEGER, OxTy::Integer)
-            | (JIT_PROC_REF_RET_EXACT_BOOL, OxTy::Bool)
+        (JIT_PROC_REF_RET_EXACT_LONGLONG, CalcTy::LongLong)
+            | (JIT_PROC_REF_RET_EXACT_CURRENCY, CalcTy::Currency)
+            | (JIT_PROC_REF_RET_EXACT_SINGLE, CalcTy::Single)
+            | (JIT_PROC_REF_RET_EXACT_DOUBLE, CalcTy::Double)
+            | (JIT_PROC_REF_RET_EXACT_DATE, CalcTy::Date)
+            | (JIT_PROC_REF_RET_EXACT_BYTE, CalcTy::Byte)
+            | (JIT_PROC_REF_RET_EXACT_INTEGER, CalcTy::Integer)
+            | (JIT_PROC_REF_RET_EXACT_BOOL, CalcTy::Bool)
     )
 }
 
-pub(crate) fn is_m4_4_call_extern_destination_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_call_extern_destination_ty(ty: &CalcTy) -> bool {
     matches!(
         ty,
-        OxTy::Long
-            | OxTy::LongLong
-            | OxTy::Currency
-            | OxTy::Single
-            | OxTy::Double
-            | OxTy::Date
-            | OxTy::Byte
-            | OxTy::Integer
-            | OxTy::Bool
-            | OxTy::Str
-            | OxTy::FixedStr(_)
-            | OxTy::Variant
+        CalcTy::Long
+            | CalcTy::LongLong
+            | CalcTy::Currency
+            | CalcTy::Single
+            | CalcTy::Double
+            | CalcTy::Date
+            | CalcTy::Byte
+            | CalcTy::Integer
+            | CalcTy::Bool
+            | CalcTy::Str
+            | CalcTy::FixedStr(_)
+            | CalcTy::Variant
     )
 }
 
-pub(crate) fn is_m4_4_variant_operand_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_variant_operand_ty(ty: &CalcTy) -> bool {
     is_m4_4_dynamic_variant_array_ty(ty)
         || matches!(
             ty,
-            OxTy::Long
-                | OxTy::LongLong
-                | OxTy::Currency
-                | OxTy::Single
-                | OxTy::Double
-                | OxTy::Date
-                | OxTy::Byte
-                | OxTy::Integer
-                | OxTy::Bool
-                | OxTy::Variant
-                | OxTy::FixedStr(_)
+            CalcTy::Long
+                | CalcTy::LongLong
+                | CalcTy::Currency
+                | CalcTy::Single
+                | CalcTy::Double
+                | CalcTy::Date
+                | CalcTy::Byte
+                | CalcTy::Integer
+                | CalcTy::Bool
+                | CalcTy::Variant
+                | CalcTy::FixedStr(_)
         )
 }
 
-pub(crate) fn is_m4_4_variant_descriptor_operand_ty(ty: &OxTy) -> bool {
+pub(crate) fn is_m4_4_variant_descriptor_operand_ty(ty: &CalcTy) -> bool {
     is_jit_supported_slot_ty(ty)
 }
 
@@ -846,24 +858,24 @@ pub(crate) fn scalar_triple_call_extern_shape(native_impl: NativeImplId) -> Opti
     }
 }
 
-pub(crate) fn raw_unbox_target(ty: &OxTy) -> Option<i32> {
+pub(crate) fn raw_unbox_target(ty: &CalcTy) -> Option<i32> {
     match ty {
-        OxTy::Variant => Some(-1),
-        OxTy::Bool => Some(VarType::Boolean as i32),
-        OxTy::Byte => Some(VarType::Byte as i32),
-        OxTy::Integer => Some(VarType::Integer as i32),
-        OxTy::Long => Some(VarType::Long as i32),
-        OxTy::LongLong => Some(VarType::LongLong as i32),
-        OxTy::Single => Some(VarType::Single as i32),
-        OxTy::Double => Some(VarType::Double as i32),
-        OxTy::Currency => Some(VarType::Currency as i32),
-        OxTy::Date => Some(VarType::Date as i32),
-        OxTy::Decimal => Some(VarType::Decimal as i32),
-        OxTy::Str | OxTy::FixedStr(_) => Some(VarType::String as i32),
-        OxTy::Object(_) => Some(VarType::Object as i32),
-        OxTy::Record(_) => Some(VarType::Record as i32),
-        OxTy::Array(_, _) => Some(VarType::ArrayVariant as i32),
-        OxTy::ProcRef => Some(VarType::ProcRef as i32),
+        CalcTy::Variant => Some(-1),
+        CalcTy::Bool => Some(VarType::Boolean as i32),
+        CalcTy::Byte => Some(VarType::Byte as i32),
+        CalcTy::Integer => Some(VarType::Integer as i32),
+        CalcTy::Long => Some(VarType::Long as i32),
+        CalcTy::LongLong => Some(VarType::LongLong as i32),
+        CalcTy::Single => Some(VarType::Single as i32),
+        CalcTy::Double => Some(VarType::Double as i32),
+        CalcTy::Currency => Some(VarType::Currency as i32),
+        CalcTy::Date => Some(VarType::Date as i32),
+        CalcTy::Decimal => Some(VarType::Decimal as i32),
+        CalcTy::Str | CalcTy::FixedStr(_) => Some(VarType::String as i32),
+        CalcTy::Object(_) => Some(VarType::Object as i32),
+        CalcTy::Record(_) => Some(VarType::Record as i32),
+        CalcTy::Array(_, _) => Some(VarType::ArrayVariant as i32),
+        CalcTy::ProcRef => Some(VarType::ProcRef as i32),
     }
 }
 

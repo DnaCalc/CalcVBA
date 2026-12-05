@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use calcvba_bundle::ProcedureKind;
 use calcvba_engine::{Engine, HostConfig, RuntimeProfileId};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_runtime::live_handle_counts;
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest as sym;
@@ -327,7 +327,7 @@ fn fixture_project_manifest(project: &FixtureProject) -> sym::SymbolProjectManif
 
 fn compile_bundle_reference_projects(
     fixture: &Fixture,
-) -> (Vec<ProjectExportSurface>, Vec<OxProgram>) {
+) -> (Vec<ProjectExportSurface>, Vec<CalcProgram>) {
     let mut surfaces = Vec::new();
     let mut programs = Vec::new();
     for project in &fixture.bundle_reference_projects {
@@ -350,15 +350,15 @@ fn compile_bundle_reference_projects(
         );
     }
 
-    let bytes = OxImage::new(programs)
+    let bytes = CalcImage::new(programs)
         .to_bytes()
         .unwrap_or_else(|err| panic!("{}: reference image serialize failed: {err}", fixture.name));
-    let image = OxImage::from_bytes(&bytes)
+    let image = CalcImage::from_bytes(&bytes)
         .unwrap_or_else(|err| panic!("{}: reference image load failed: {err}", fixture.name));
     (surfaces, image.programs)
 }
 
-fn compile_fixture(fixture: &Fixture) -> Vec<OxProgram> {
+fn compile_fixture(fixture: &Fixture) -> Vec<CalcProgram> {
     let entry_manifest = manifest_for_fixture(fixture);
     if !fixture.bundle_reference_projects.is_empty() {
         let (surfaces, mut programs) = compile_bundle_reference_projects(fixture);
@@ -416,7 +416,7 @@ fn oracle_host_services() -> Arc<dyn calcvba_hal::traits::HostServices> {
 }
 
 fn bench_vm3_execution(c: &mut Criterion) {
-    let prepared: Vec<(&str, Vec<OxProgram>)> = fixtures()
+    let prepared: Vec<(&str, Vec<CalcProgram>)> = fixtures()
         .iter()
         .map(|fixture| (fixture.name, compile_fixture(fixture)))
         .collect();
@@ -432,7 +432,7 @@ fn bench_vm3_execution(c: &mut Criterion) {
                 b.iter(|| {
                     let before = live_handle_counts();
                     {
-                        let refs: Vec<&OxProgram> = black_box(programs).iter().collect();
+                        let refs: Vec<&CalcProgram> = black_box(programs).iter().collect();
                         let mut vm = calcvba_vm3::Vm3::link(&refs, &*host_services)
                             .unwrap_or_else(|err| panic!("{name}: vm3 failed: {err}"));
                         vm.run_entry()
@@ -459,7 +459,7 @@ fn bench_vm3_execution(c: &mut Criterion) {
 }
 
 fn bench_jit_execution(c: &mut Criterion) {
-    let prepared: Vec<(&str, Vec<OxProgram>)> = fixtures()
+    let prepared: Vec<(&str, Vec<CalcProgram>)> = fixtures()
         .iter()
         .map(|fixture| (fixture.name, compile_fixture(fixture)))
         .collect();
@@ -469,7 +469,7 @@ fn bench_jit_execution(c: &mut Criterion) {
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(3));
     for (name, programs) in &prepared {
-        let refs: Vec<&OxProgram> = programs.iter().collect();
+        let refs: Vec<&CalcProgram> = programs.iter().collect();
         let compiled = match jit.compile_image(&refs) {
             Ok(compiled) => compiled,
             Err(err) if err.unsupported_message().is_some() => {
@@ -504,7 +504,7 @@ fn bench_jit_execution(c: &mut Criterion) {
 }
 
 fn bench_jit_compile_precompiled(c: &mut Criterion) {
-    let prepared: Vec<(&str, Vec<OxProgram>)> = fixtures()
+    let prepared: Vec<(&str, Vec<CalcProgram>)> = fixtures()
         .iter()
         .map(|fixture| (fixture.name, compile_fixture(fixture)))
         .collect();
@@ -518,7 +518,7 @@ fn bench_jit_compile_precompiled(c: &mut Criterion) {
             programs,
             |b, programs| {
                 b.iter(|| {
-                    let refs: Vec<&OxProgram> = black_box(programs).iter().collect();
+                    let refs: Vec<&CalcProgram> = black_box(programs).iter().collect();
                     let supported = match jit.compile_image(&refs) {
                         Ok(compiled) => {
                             black_box(&compiled);
@@ -559,13 +559,15 @@ fn image_load_fixture() -> Fixture {
 fn bench_image_load(c: &mut Criterion) {
     let fixture = image_load_fixture();
     let programs = compile_fixture(&fixture);
-    let bytes = OxImage::new(programs).to_bytes().expect("serialize image");
+    let bytes = CalcImage::new(programs)
+        .to_bytes()
+        .expect("serialize image");
     let mut group = c.benchmark_group("image_load_json_parse");
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(3));
     group.bench_function("from_bytes_validate", |b| {
         b.iter(|| {
-            let image = OxImage::from_bytes(black_box(&bytes)).expect("parse image");
+            let image = CalcImage::from_bytes(black_box(&bytes)).expect("parse image");
             black_box(image);
         });
     });

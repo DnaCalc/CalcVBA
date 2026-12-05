@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use calcvba_differential::{Executor, run_ox_programs};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -54,15 +54,15 @@ fn app_project(source: &str) -> SymbolProjectManifest {
     }
 }
 
-fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface, OxProgram) {
+fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface, CalcProgram) {
     let core =
         calcvba_bind::bind_program(manifest, &CatalogTypeLibResolver).expect("reference bind");
     let surface = synthesize_export_surface_from_core_program(&core);
     let ox = calcvba_oxir::elaborate::elaborate(&core).expect("reference elaborate");
-    let bytes = OxImage::new(vec![ox])
+    let bytes = CalcImage::new(vec![ox])
         .to_bytes()
         .expect("serialize ox image");
-    let mut image = OxImage::from_bytes(&bytes).expect("deserialize ox image");
+    let mut image = CalcImage::from_bytes(&bytes).expect("deserialize ox image");
     let program = image.programs.pop().expect("single referenced program");
     (surface, program)
 }
@@ -70,14 +70,14 @@ fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface
 fn compile_bundle_only_app(
     app: &SymbolProjectManifest,
     surfaces: &[ProjectExportSurface],
-) -> OxProgram {
+) -> CalcProgram {
     let core =
         calcvba_bind::bind_program_with_project_surfaces(app, &CatalogTypeLibResolver, surfaces)
             .expect("app bind against compiled reference surfaces");
     calcvba_oxir::elaborate::elaborate(&core).expect("app elaborate")
 }
 
-fn assert_bundle_only_match(label: &str, programs: &[OxProgram]) {
+fn assert_bundle_only_match(label: &str, programs: &[CalcProgram]) {
     let vm3 = run_ox_programs(Executor::Vm3, programs);
     let jit = run_ox_programs(Executor::Jit, programs);
     assert!(

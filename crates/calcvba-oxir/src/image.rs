@@ -7,7 +7,7 @@
 //! elaborating each project's `CoreProgram`) for the in-process COM server to load and link.
 //! `OxProgram` is fully serde-serializable, so the image round-trips through JSON.
 
-use crate::program::OxProgram;
+use crate::program::CalcProgram;
 use serde::{Deserialize, Serialize};
 
 /// On-disk format tag for an `OxImage` artifact (rejects a stale/foreign blob via its header).
@@ -23,18 +23,18 @@ pub const MAX_OX_IMAGE_PROGRAMS: usize = 4096;
 
 /// A linkable image: the elaborated programs of a project closure plus the entry index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxImage {
+pub struct CalcImage {
     pub format: String,
     pub version: u32,
     /// Index into `programs` of the entry project (whose `Main`/exported classes the host
     /// drives). The cross-project entry is LAST, matching `Vm3::link`.
     pub entry: usize,
-    pub programs: Vec<OxProgram>,
+    pub programs: Vec<CalcProgram>,
 }
 
 /// Errors building or loading an [`OxImage`].
 #[derive(Debug)]
-pub enum OxImageError {
+pub enum CalcImageError {
     Serialize(serde_json::Error),
     Deserialize(serde_json::Error),
     UnknownFormat {
@@ -72,25 +72,25 @@ pub enum OxImageError {
     },
 }
 
-impl std::fmt::Display for OxImageError {
+impl std::fmt::Display for CalcImageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OxImageError::Serialize(e) => write!(f, "OxImage serialize: {e}"),
-            OxImageError::Deserialize(e) => write!(f, "OxImage deserialize: {e}"),
-            OxImageError::UnknownFormat { format } => {
+            CalcImageError::Serialize(e) => write!(f, "OxImage serialize: {e}"),
+            CalcImageError::Deserialize(e) => write!(f, "OxImage deserialize: {e}"),
+            CalcImageError::UnknownFormat { format } => {
                 write!(f, "not an OxImage artifact: format `{format}`")
             }
-            OxImageError::UnsupportedVersion { version } => {
+            CalcImageError::UnsupportedVersion { version } => {
                 write!(f, "unsupported OxImage version {version}")
             }
-            OxImageError::Empty => write!(f, "OxImage has no programs"),
-            OxImageError::TooLarge { len, max } => {
+            CalcImageError::Empty => write!(f, "OxImage has no programs"),
+            CalcImageError::TooLarge { len, max } => {
                 write!(f, "OxImage of {len} bytes exceeds the {max}-byte limit")
             }
-            OxImageError::TooManyPrograms { count, max } => {
+            CalcImageError::TooManyPrograms { count, max } => {
                 write!(f, "OxImage has {count} programs (limit {max})")
             }
-            OxImageError::BadRecordLayout {
+            CalcImageError::BadRecordLayout {
                 program,
                 layout,
                 layouts,
@@ -98,10 +98,10 @@ impl std::fmt::Display for OxImageError {
                 f,
                 "OxImage program {program} names record layout {layout} of {layouts}"
             ),
-            OxImageError::EntryOutOfRange { entry, count } => {
+            CalcImageError::EntryOutOfRange { entry, count } => {
                 write!(f, "OxImage entry {entry} out of range ({count} programs)")
             }
-            OxImageError::VerificationFailed { program, errors } => {
+            CalcImageError::VerificationFailed { program, errors } => {
                 write!(f, "OxImage program {program} failed verification:")?;
                 for e in errors {
                     write!(f, " {e};")?;
@@ -112,15 +112,15 @@ impl std::fmt::Display for OxImageError {
     }
 }
 
-impl std::error::Error for OxImageError {}
+impl std::error::Error for CalcImageError {}
 
-impl OxImage {
+impl CalcImage {
     /// Build an image from the elaborated programs of a closure, with the entry as the LAST
     /// program (the closure ordering the build and `Vm3::link` use). An empty `programs` yields
     /// `entry = 0`, which [`validate`](Self::validate) then rejects.
-    pub fn new(programs: Vec<OxProgram>) -> Self {
+    pub fn new(programs: Vec<CalcProgram>) -> Self {
         let entry = programs.len().saturating_sub(1);
-        OxImage {
+        CalcImage {
             format: OX_IMAGE_FORMAT.to_string(),
             version: OX_IMAGE_VERSION,
             entry,
@@ -129,8 +129,8 @@ impl OxImage {
     }
 
     /// Serialize to the `.oxi` byte form (pretty JSON).
-    pub fn to_bytes(&self) -> Result<Vec<u8>, OxImageError> {
-        serde_json::to_vec_pretty(self).map_err(OxImageError::Serialize)
+    pub fn to_bytes(&self) -> Result<Vec<u8>, CalcImageError> {
+        serde_json::to_vec_pretty(self).map_err(CalcImageError::Serialize)
     }
 
     /// Deserialize + validate + structurally verify an `.oxi` blob. Verification
@@ -138,25 +138,25 @@ impl OxImage {
     /// out-of-range entry/func/block references would otherwise panic the host
     /// (an OOB index) when a frame is built, so every contained program is run
     /// through [`verify_program`](crate::verify::verify_program) here.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, OxImageError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CalcImageError> {
         Self::from_bytes_within(bytes, MAX_OX_IMAGE_BYTES)
     }
 
-    fn from_bytes_within(bytes: &[u8], max: usize) -> Result<Self, OxImageError> {
+    fn from_bytes_within(bytes: &[u8], max: usize) -> Result<Self, CalcImageError> {
         if bytes.len() > max {
-            return Err(OxImageError::TooLarge {
+            return Err(CalcImageError::TooLarge {
                 len: bytes.len(),
                 max,
             });
         }
         // serde_json refuses nesting deeper than its recursion limit, so a recursive or
         // malicious type/record graph fails here deterministically instead of on the stack.
-        let image: Self = serde_json::from_slice(bytes).map_err(OxImageError::Deserialize)?;
+        let image: Self = serde_json::from_slice(bytes).map_err(CalcImageError::Deserialize)?;
         image.validate()?;
         for (index, program) in image.programs.iter().enumerate() {
             check_record_layout_refs(index, program)?;
             crate::verify::verify_program(program).map_err(|errors| {
-                OxImageError::VerificationFailed {
+                CalcImageError::VerificationFailed {
                     program: index,
                     errors,
                 }
@@ -166,28 +166,28 @@ impl OxImage {
     }
 
     /// Reject a stale/foreign blob, an empty image, or an out-of-range entry.
-    pub fn validate(&self) -> Result<(), OxImageError> {
+    pub fn validate(&self) -> Result<(), CalcImageError> {
         if self.format != OX_IMAGE_FORMAT {
-            return Err(OxImageError::UnknownFormat {
+            return Err(CalcImageError::UnknownFormat {
                 format: self.format.clone(),
             });
         }
         if self.version != OX_IMAGE_VERSION {
-            return Err(OxImageError::UnsupportedVersion {
+            return Err(CalcImageError::UnsupportedVersion {
                 version: self.version,
             });
         }
         if self.programs.is_empty() {
-            return Err(OxImageError::Empty);
+            return Err(CalcImageError::Empty);
         }
         if self.programs.len() > MAX_OX_IMAGE_PROGRAMS {
-            return Err(OxImageError::TooManyPrograms {
+            return Err(CalcImageError::TooManyPrograms {
                 count: self.programs.len(),
                 max: MAX_OX_IMAGE_PROGRAMS,
             });
         }
         if self.entry >= self.programs.len() {
-            return Err(OxImageError::EntryOutOfRange {
+            return Err(CalcImageError::EntryOutOfRange {
                 entry: self.entry,
                 count: self.programs.len(),
             });
@@ -196,17 +196,17 @@ impl OxImage {
     }
 
     /// The program references in link order (entry last), for `Vm3::link`.
-    pub fn program_refs(&self) -> Vec<&OxProgram> {
+    pub fn program_refs(&self) -> Vec<&CalcProgram> {
         self.programs.iter().collect()
     }
 }
 
 /// Every `Record` type of a program's locals, temps, globals and class fields names one of its layouts.
-fn check_record_layout_refs(index: usize, program: &OxProgram) -> Result<(), OxImageError> {
-    fn layout_of(ty: &crate::ty::OxTy) -> Option<usize> {
+fn check_record_layout_refs(index: usize, program: &CalcProgram) -> Result<(), CalcImageError> {
+    fn layout_of(ty: &crate::ty::CalcTy) -> Option<usize> {
         match ty {
-            crate::ty::OxTy::Record(id) => Some(id.0),
-            crate::ty::OxTy::Array(element, _) => layout_of(element),
+            crate::ty::CalcTy::Record(id) => Some(id.0),
+            crate::ty::CalcTy::Array(element, _) => layout_of(element),
             _ => None,
         }
     }
@@ -229,7 +229,7 @@ fn check_record_layout_refs(index: usize, program: &OxProgram) -> Result<(), OxI
         );
     for ty in types {
         if let Some(layout) = layout_of(ty).filter(|layout| *layout >= layouts) {
-            return Err(OxImageError::BadRecordLayout {
+            return Err(CalcImageError::BadRecordLayout {
                 program: index,
                 layout,
                 layouts,
@@ -239,59 +239,62 @@ fn check_record_layout_refs(index: usize, program: &OxProgram) -> Result<(), OxI
     Ok(())
 }
 
+#[doc(hidden)]
+pub use self::{CalcImage as OxImage, CalcImageError as OxImageError};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn bounded_decoding_rejects_oversized_truncated_and_nested_blobs() {
-        let bytes = OxImage::new(vec![OxProgram::default()])
+        let bytes = CalcImage::new(vec![CalcProgram::default()])
             .to_bytes()
             .expect("serialize");
         assert!(matches!(
-            OxImage::from_bytes_within(&bytes, bytes.len() - 1),
-            Err(OxImageError::TooLarge { len, max }) if len == bytes.len() && max == len - 1
+            CalcImage::from_bytes_within(&bytes, bytes.len() - 1),
+            Err(CalcImageError::TooLarge { len, max }) if len == bytes.len() && max == len - 1
         ));
-        assert!(OxImage::from_bytes_within(&bytes, bytes.len()).is_ok());
+        assert!(CalcImage::from_bytes_within(&bytes, bytes.len()).is_ok());
         assert!(matches!(
-            OxImage::from_bytes(&bytes[..bytes.len() / 2]),
-            Err(OxImageError::Deserialize(_))
+            CalcImage::from_bytes(&bytes[..bytes.len() / 2]),
+            Err(CalcImageError::Deserialize(_))
         ));
         // A deeply nested blob fails in the decoder, not on the stack.
         let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
         assert!(matches!(
-            OxImage::from_bytes(nested.as_bytes()),
-            Err(OxImageError::Deserialize(_))
+            CalcImage::from_bytes(nested.as_bytes()),
+            Err(CalcImageError::Deserialize(_))
         ));
     }
 
     #[test]
     fn bounded_decoding_rejects_too_many_programs() {
-        let image = OxImage::new(vec![OxProgram::default(); MAX_OX_IMAGE_PROGRAMS + 1]);
+        let image = CalcImage::new(vec![CalcProgram::default(); MAX_OX_IMAGE_PROGRAMS + 1]);
         let bytes = image.to_bytes().expect("serialize");
         assert!(matches!(
-            OxImage::from_bytes(&bytes),
-            Err(OxImageError::TooManyPrograms { count, max })
+            CalcImage::from_bytes(&bytes),
+            Err(CalcImageError::TooManyPrograms { count, max })
                 if count == MAX_OX_IMAGE_PROGRAMS + 1 && max == MAX_OX_IMAGE_PROGRAMS
         ));
     }
 
     #[test]
     fn bounded_decoding_rejects_a_record_type_without_its_layout() {
-        let mut program = OxProgram::default();
-        program.globals.push(crate::program::OxGlobal {
+        let mut program = CalcProgram::default();
+        program.globals.push(crate::program::CalcGlobal {
             name: "g".into(),
-            ty: crate::ty::OxTy::Array(
-                Box::new(crate::ty::OxTy::Record(crate::ty::RecordLayoutId(2))),
+            ty: crate::ty::CalcTy::Array(
+                Box::new(crate::ty::CalcTy::Record(crate::ty::RecordLayoutId(2))),
                 crate::ty::ArrayShape::Dynamic,
             ),
             array_element: None,
         });
         program.record_layouts.push(Vec::new());
-        let bytes = OxImage::new(vec![program]).to_bytes().expect("serialize");
+        let bytes = CalcImage::new(vec![program]).to_bytes().expect("serialize");
         assert!(matches!(
-            OxImage::from_bytes(&bytes),
-            Err(OxImageError::BadRecordLayout {
+            CalcImage::from_bytes(&bytes),
+            Err(CalcImageError::BadRecordLayout {
                 program: 0,
                 layout: 2,
                 layouts: 1
@@ -299,12 +302,14 @@ mod tests {
         ));
     }
 
-    fn func_with_block(inst: Option<crate::inst::OxInst>) -> crate::program::OxFunc {
-        let mut block =
-            crate::inst::OxBlock::new(crate::ids::BlockId(0), crate::inst::OxTerminator::Return);
+    fn func_with_block(inst: Option<crate::inst::CalcInst>) -> crate::program::CalcFunc {
+        let mut block = crate::inst::CalcBlock::new(
+            crate::ids::BlockId(0),
+            crate::inst::CalcTerminator::Return,
+        );
         block.fault_target = Some(crate::ids::BlockId(0));
         block.instrs.extend(inst);
-        crate::program::OxFunc {
+        crate::program::CalcFunc {
             name: "f".into(),
             kind: calcvba_bundle::ProcedureKind::Sub,
             locals: Vec::new(),
@@ -316,26 +321,26 @@ mod tests {
         }
     }
 
-    fn rejected(program: OxProgram) -> bool {
-        let bytes = OxImage::new(vec![program]).to_bytes().expect("serialize");
+    fn rejected(program: CalcProgram) -> bool {
+        let bytes = CalcImage::new(vec![program]).to_bytes().expect("serialize");
         matches!(
-            OxImage::from_bytes(&bytes),
-            Err(OxImageError::VerificationFailed { .. } | OxImageError::BadRecordLayout { .. })
+            CalcImage::from_bytes(&bytes),
+            Err(CalcImageError::VerificationFailed { .. } | CalcImageError::BadRecordLayout { .. })
         )
     }
 
     #[test]
     fn decoding_rejects_a_named_by_ref_place_out_of_range() {
-        let mut program = OxProgram::default();
+        let mut program = CalcProgram::default();
         program
             .funcs
-            .push(func_with_block(Some(crate::inst::OxInst::CallNative {
+            .push(func_with_block(Some(crate::inst::CalcInst::CallNative {
                 dst: None,
-                callee: crate::value::OxNativeCallee::Builtin(calcvba_bundle::NativeImplId::Len),
-                args: vec![crate::value::OxCallArg::Named {
+                callee: crate::value::CalcNativeCallee::Builtin(calcvba_bundle::NativeImplId::Len),
+                args: vec![crate::value::CalcCallArg::Named {
                     name: "x".into(),
-                    value: crate::value::OxOperand::Const(crate::value::OxConst::Empty),
-                    by_ref: Some(crate::value::OxPlace::Local(crate::ids::LocalId(999))),
+                    value: crate::value::CalcOperand::Const(crate::value::CalcConst::Empty),
+                    by_ref: Some(crate::value::CalcPlace::Local(crate::ids::LocalId(999))),
                 }],
             })));
         assert!(rejected(program));
@@ -347,7 +352,7 @@ mod tests {
             calcvba_bundle::ExportTarget::Proc(999),
             calcvba_bundle::ExportTarget::Class(999),
         ] {
-            let mut program = OxProgram::default();
+            let mut program = CalcProgram::default();
             program.exports.push(calcvba_bundle::BundleExport {
                 token: calcvba_bundle::ExportToken::ModuleFunc {
                     module: "M".into(),
@@ -362,18 +367,18 @@ mod tests {
 
     #[test]
     fn decoding_rejects_a_class_field_record_without_its_layout() {
-        let mut program = OxProgram::default();
-        program.classes.push(crate::program::OxClass {
+        let mut program = CalcProgram::default();
+        program.classes.push(crate::program::CalcClass {
             name: "C".into(),
             runtime_type_name: None,
             predeclared: false,
             initialize: None,
             terminate: None,
-            fields: vec![crate::program::OxClassField {
+            fields: vec![crate::program::CalcClassField {
                 externally_visible: false,
                 name: "f".into(),
                 token: 1,
-                ty: crate::ty::OxTy::Record(crate::ty::RecordLayoutId(7)),
+                ty: crate::ty::CalcTy::Record(crate::ty::RecordLayoutId(7)),
                 array_element: None,
                 dispid: None,
                 get_vtable_slot: None,
@@ -390,10 +395,10 @@ mod tests {
 
     #[test]
     fn round_trips_through_bytes() {
-        let image = OxImage::new(vec![OxProgram::default(), OxProgram::default()]);
+        let image = CalcImage::new(vec![CalcProgram::default(), CalcProgram::default()]);
         assert_eq!(image.entry, 1, "entry is the last program");
         let bytes = image.to_bytes().expect("serialize");
-        let back = OxImage::from_bytes(&bytes).expect("deserialize");
+        let back = CalcImage::from_bytes(&bytes).expect("deserialize");
         assert_eq!(image, back);
         assert_eq!(back.program_refs().len(), 2);
     }
@@ -403,15 +408,15 @@ mod tests {
         // A .oxi with a valid header but a program whose `entry` FuncId is out of
         // range used to pass load (only header/count/entry were checked) and then
         // panic when a frame was built. It must now be rejected at load.
-        let program = OxProgram {
+        let program = CalcProgram {
             entry: Some(crate::FuncId(5)), // no funcs -> out of range
-            ..OxProgram::default()
+            ..CalcProgram::default()
         };
-        let bytes = OxImage::new(vec![program]).to_bytes().expect("serialize");
+        let bytes = CalcImage::new(vec![program]).to_bytes().expect("serialize");
         assert!(
             matches!(
-                OxImage::from_bytes(&bytes),
-                Err(OxImageError::VerificationFailed { program: 0, .. })
+                CalcImage::from_bytes(&bytes),
+                Err(CalcImageError::VerificationFailed { program: 0, .. })
             ),
             "a corrupt program.entry must be rejected at load, not reach the runtime"
         );
@@ -420,14 +425,14 @@ mod tests {
     #[test]
     fn rejects_empty_and_bad_header() {
         assert!(matches!(
-            OxImage::new(Vec::new()).validate(),
-            Err(OxImageError::Empty)
+            CalcImage::new(Vec::new()).validate(),
+            Err(CalcImageError::Empty)
         ));
-        let mut bad = OxImage::new(vec![OxProgram::default()]);
+        let mut bad = CalcImage::new(vec![CalcProgram::default()]);
         bad.format = "nope".into();
         assert!(matches!(
-            OxImage::from_bytes(&serde_json::to_vec(&bad).unwrap()),
-            Err(OxImageError::UnknownFormat { .. })
+            CalcImage::from_bytes(&serde_json::to_vec(&bad).unwrap()),
+            Err(CalcImageError::UnknownFormat { .. })
         ));
     }
 }

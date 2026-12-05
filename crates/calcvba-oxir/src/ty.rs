@@ -88,7 +88,7 @@ pub enum ObjClass {
 /// [`ObjClass::Untyped`]). The numeric widening order is **not** modelled here — it
 /// rides on `NumericMode` stamped on each arithmetic op.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxTy {
+pub enum CalcTy {
     // ── Scalars — unboxed machine values, bit-identical to the Variant payload ──
     Bool,
     Byte,
@@ -117,7 +117,7 @@ pub enum OxTy {
     /// A value-semantics UDT record (a `VT_RECORD` cell).
     Record(RecordLayoutId),
     /// A `SAFEARRAY` of element type `T`.
-    Array(Box<OxTy>, ArrayShape),
+    Array(Box<CalcTy>, ArrayShape),
     /// An `AddressOf` procedure reference.
     ProcRef,
 
@@ -128,7 +128,7 @@ pub enum OxTy {
     Variant,
 }
 
-impl OxTy {
+impl CalcTy {
     /// Whether a variable of this type passed to a ByRef `Variant` parameter is referred to
     /// by a `VT_BYREF` cell pointing at its storage (a scalar, String, object or array other than
     /// a UDT array, as VBA binds it: Excel's `VarPtr` of such a parameter + 8 is the array's
@@ -144,7 +144,7 @@ impl OxTy {
 
     /// Whether this is the dynamic top type.
     pub fn is_variant(&self) -> bool {
-        matches!(self, OxTy::Variant)
+        matches!(self, CalcTy::Variant)
     }
 
     /// Whether the unboxed machine value is a pointer (BSTR / object / record /
@@ -152,12 +152,12 @@ impl OxTy {
     pub fn is_pointer_repr(&self) -> bool {
         matches!(
             self,
-            OxTy::Str
-                | OxTy::FixedStr(_)
-                | OxTy::Object(_)
-                | OxTy::Record(_)
-                | OxTy::Array(_, _)
-                | OxTy::ProcRef
+            CalcTy::Str
+                | CalcTy::FixedStr(_)
+                | CalcTy::Object(_)
+                | CalcTy::Record(_)
+                | CalcTy::Array(_, _)
+                | CalcTy::ProcRef
         )
     }
 
@@ -167,12 +167,12 @@ impl OxTy {
     pub fn is_owning(&self) -> bool {
         matches!(
             self,
-            OxTy::Str
-                | OxTy::FixedStr(_)
-                | OxTy::Object(_)
-                | OxTy::Record(_)
-                | OxTy::Array(_, _)
-                | OxTy::Variant
+            CalcTy::Str
+                | CalcTy::FixedStr(_)
+                | CalcTy::Object(_)
+                | CalcTy::Record(_)
+                | CalcTy::Array(_, _)
+                | CalcTy::Variant
         )
     }
 
@@ -181,9 +181,12 @@ impl OxTy {
     /// every type **except [`OxTy::Bool`]**, whose register form (`i8`) differs from
     /// its Variant payload (`i16` `-1`/`0`), so its box/unbox carries a conversion.
     pub fn box_unbox_is_identity(&self) -> bool {
-        !matches!(self, OxTy::Bool)
+        !matches!(self, CalcTy::Bool)
     }
 }
+
+#[doc(hidden)]
+pub use self::CalcTy as OxTy;
 
 #[cfg(test)]
 mod tests {
@@ -191,41 +194,41 @@ mod tests {
 
     #[test]
     fn variant_is_top() {
-        assert!(OxTy::Variant.is_variant());
-        assert!(!OxTy::Long.is_variant());
+        assert!(CalcTy::Variant.is_variant());
+        assert!(!CalcTy::Long.is_variant());
     }
 
     #[test]
     fn bool_box_unbox_is_not_identity() {
         // The one documented divergence (R-Box): i8 register form vs i16 -1/0 payload.
-        assert!(!OxTy::Bool.box_unbox_is_identity());
-        assert!(OxTy::Long.box_unbox_is_identity());
-        assert!(OxTy::Str.box_unbox_is_identity());
+        assert!(!CalcTy::Bool.box_unbox_is_identity());
+        assert!(CalcTy::Long.box_unbox_is_identity());
+        assert!(CalcTy::Str.box_unbox_is_identity());
     }
 
     #[test]
     fn pointer_and_owning_classification() {
-        assert!(OxTy::Str.is_pointer_repr());
-        assert!(OxTy::Object(ObjClass::Untyped).is_pointer_repr());
-        assert!(OxTy::Array(Box::new(OxTy::Long), ArrayShape::Dynamic).is_pointer_repr());
-        assert!(!OxTy::Long.is_pointer_repr());
-        assert!(!OxTy::Variant.is_pointer_repr()); // a VARIANT cell, not a pointer
+        assert!(CalcTy::Str.is_pointer_repr());
+        assert!(CalcTy::Object(ObjClass::Untyped).is_pointer_repr());
+        assert!(CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Dynamic).is_pointer_repr());
+        assert!(!CalcTy::Long.is_pointer_repr());
+        assert!(!CalcTy::Variant.is_pointer_repr()); // a VARIANT cell, not a pointer
 
-        assert!(OxTy::Str.is_owning());
-        assert!(OxTy::Variant.is_owning());
-        assert!(!OxTy::Long.is_owning());
+        assert!(CalcTy::Str.is_owning());
+        assert!(CalcTy::Variant.is_owning());
+        assert!(!CalcTy::Long.is_owning());
     }
 
     #[test]
     fn nested_array_element_type() {
-        let t = OxTy::Array(
-            Box::new(OxTy::Record(RecordLayoutId(3))),
+        let t = CalcTy::Array(
+            Box::new(CalcTy::Record(RecordLayoutId(3))),
             ArrayShape::Fixed { rank: 2 },
         );
         match t {
-            OxTy::Array(el, ArrayShape::Fixed { rank }) => {
+            CalcTy::Array(el, ArrayShape::Fixed { rank }) => {
                 assert_eq!(rank, 2);
-                assert_eq!(*el, OxTy::Record(RecordLayoutId(3)));
+                assert_eq!(*el, CalcTy::Record(RecordLayoutId(3)));
             }
             _ => panic!("expected fixed-rank array"),
         }

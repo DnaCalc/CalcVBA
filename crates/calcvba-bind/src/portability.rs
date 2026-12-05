@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use calcvba_bundle::{DeclareParamType, ExportTarget, ExportToken, NativeImplId};
 use calcvba_diagnostics::Diagnostic;
 use calcvba_oxir::com::ComInterface;
-use calcvba_oxir::inst::{OxAsNew, OxInst};
-use calcvba_oxir::value::{OxArg, OxCallArg, OxConst, OxNativeCallee, OxOperand};
-use calcvba_oxir::{OxImage, OxProgram, OxTerminator};
+use calcvba_oxir::inst::{CalcAsNew, CalcInst};
+use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
+use calcvba_oxir::{CalcImage, CalcProgram, CalcTerminator};
 use calcvba_symbol::portability::{
     BrowserServices, FeatureClass, Finding, Host, Mode, PortabilityEffect, Report, Support,
     com_activation_support, declare_support, enforce_report, looks_like_windows_path,
@@ -24,19 +24,19 @@ use values::{Value, Values};
 const DYNAMIC_ACTIVATION_ARGUMENTS: &str = "dynamic activation pathname or server";
 
 /// Inspect a compiled `.oxi` image against the portability matrix for `host`.
-pub fn check_image(image: &OxImage, host: Host) -> Report {
+pub fn check_image(image: &CalcImage, host: Host) -> Report {
     check_image_with_browser_services(image, host, BrowserServices::default())
 }
 
 /// Decode and inspect serialized `.oxi` bytes against the portability matrix for `host`.
 pub fn check_image_bytes(bytes: &[u8], host: Host) -> Result<Report, String> {
-    let image = OxImage::from_bytes(bytes).map_err(|error| error.to_string())?;
+    let image = CalcImage::from_bytes(bytes).map_err(|error| error.to_string())?;
     Ok(check_image(&image, host))
 }
 
 /// Inspect a compiled `.oxi` image with explicit browser host services.
 pub fn check_image_with_browser_services(
-    image: &OxImage,
+    image: &CalcImage,
     host: Host,
     browser: BrowserServices,
 ) -> Report {
@@ -103,7 +103,7 @@ pub fn check_source_projects(
 /// Enforce `mode` against a compiled `.oxi` image before linking or execution.
 pub fn enforce_image(
     mode: Mode,
-    image: &OxImage,
+    image: &CalcImage,
     host: Host,
     browser: BrowserServices,
 ) -> Result<Vec<Diagnostic>, Box<Diagnostic>> {
@@ -117,7 +117,7 @@ pub fn enforce_image(
 }
 
 /// Inspect a slice of elaborated [`OxProgram`]s against the portability matrix.
-pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServices) -> Report {
+pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserServices) -> Report {
     let mut report = Report::new(host);
     let library = calcvba_bundle::vba_library_bundle();
     let offsets: Vec<_> = programs
@@ -189,7 +189,7 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
         // 2. Class `As New` COM fields.
         for class in &program.classes {
             for field in &class.as_new_fields {
-                if let OxAsNew::ComClass { prog_id } = &field.binding {
+                if let CalcAsNew::ComClass { prog_id } = &field.binding {
                     let support = com_activation_support(false, Some(prog_id), true, host);
                     record(
                         &mut report,
@@ -268,32 +268,32 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                 .blocks
                 .iter()
                 .filter_map(|block| match &block.terminator {
-                    OxTerminator::GoSub { ret, .. } => Some(ret.0),
+                    CalcTerminator::GoSub { ret, .. } => Some(ret.0),
                     _ => None,
                 })
                 .collect();
             for block in &func.blocks {
                 let mut footprint = effects::Block::default();
                 match &block.terminator {
-                    OxTerminator::Jump(target) => footprint.successors.push(target.0),
-                    OxTerminator::Branch {
+                    CalcTerminator::Jump(target) => footprint.successors.push(target.0),
+                    CalcTerminator::Branch {
                         cond,
                         then_blk,
                         else_blk,
                     } => match cond {
-                        OxOperand::Const(OxConst::Bool(true)) => {
+                        CalcOperand::Const(CalcConst::Bool(true)) => {
                             footprint.successors.push(then_blk.0)
                         }
-                        OxOperand::Const(OxConst::Bool(false)) => {
+                        CalcOperand::Const(CalcConst::Bool(false)) => {
                             footprint.successors.push(else_blk.0)
                         }
                         _ => footprint.successors.extend([then_blk.0, else_blk.0]),
                     },
-                    OxTerminator::GoSub { target, .. } => footprint.successors.push(target.0),
-                    OxTerminator::GoSubReturn => footprint.successors.extend(&gosub_returns),
-                    OxTerminator::Resume
-                    | OxTerminator::ResumeNext
-                    | OxTerminator::ResumeLabel(_) => procedure.dynamic_control = true,
+                    CalcTerminator::GoSub { target, .. } => footprint.successors.push(target.0),
+                    CalcTerminator::GoSubReturn => footprint.successors.extend(&gosub_returns),
+                    CalcTerminator::Resume
+                    | CalcTerminator::ResumeNext
+                    | CalcTerminator::ResumeLabel(_) => procedure.dynamic_control = true,
                     _ => {}
                 }
                 footprint
@@ -302,7 +302,7 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                 procedure.dynamic_control |= block
                     .instrs
                     .iter()
-                    .any(|inst| matches!(inst, OxInst::SetErrorHandler(_)));
+                    .any(|inst| matches!(inst, CalcInst::SetErrorHandler(_)));
                 procedure.blocks.push(footprint);
             }
             let flow = values::Flow::new(program, library, func);
@@ -337,17 +337,17 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                                 detail: finding.detail.clone(),
                                 verdict: finding.verdict,
                             };
-                            if !matches!(inst, OxInst::AsNew { .. }) {
+                            if !matches!(inst, CalcInst::AsNew { .. }) {
                                 footprint.must.insert(effect.clone());
                             }
                             footprint.may.insert(effect);
                         }
                     }
                     match inst {
-                        OxInst::CallProc { proc, .. } if proc.0 < program.funcs.len() => {
+                        CalcInst::CallProc { proc, .. } if proc.0 < program.funcs.len() => {
                             footprint.calls.push(offsets[unit] + proc.0)
                         }
-                        OxInst::CallExtern { import, .. } => {
+                        CalcInst::CallExtern { import, .. } => {
                             if let Some(import) = program.imports.get(import.0)
                                 && !import.unit.eq_ignore_ascii_case("VBA")
                             {
@@ -358,8 +358,8 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                                 }
                             }
                         }
-                        OxInst::CallNative {
-                            callee: OxNativeCallee::Declare { descriptor_id },
+                        CalcInst::CallNative {
+                            callee: CalcNativeCallee::Declare { descriptor_id },
                             ..
                         } => {
                             if let Some(effect) = declares.get(descriptor_id) {
@@ -367,11 +367,11 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                                 footprint.must.insert(effect.clone());
                             }
                         }
-                        OxInst::CallNative {
-                            callee: OxNativeCallee::Builtin(NativeImplId::EvaluateForeign),
+                        CalcInst::CallNative {
+                            callee: CalcNativeCallee::Builtin(NativeImplId::EvaluateForeign),
                             ..
                         } => footprint.unknown = true,
-                        OxInst::NewObject { class, .. } => {
+                        CalcInst::NewObject { class, .. } => {
                             if let Some(init) = program
                                 .classes
                                 .get(class.0)
@@ -381,13 +381,13 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                                 footprint.calls.push(offsets[unit] + init.0);
                             }
                         }
-                        OxInst::CallProcRef { target, .. } => match values.get(target) {
+                        CalcInst::CallProcRef { target, .. } => match values.get(target) {
                             Some(Value::Procedure(proc)) if proc.0 < program.funcs.len() => {
                                 footprint.calls.push(offsets[unit] + proc.0);
                             }
                             _ => footprint.unknown = true,
                         },
-                        OxInst::ComCallLate {
+                        CalcInst::ComCallLate {
                             name,
                             recv,
                             args,
@@ -398,7 +398,7 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                         {
                             record_run_target(footprint, program, offsets[unit], args, &values);
                         }
-                        OxInst::ComCallEarly {
+                        CalcInst::ComCallEarly {
                             method, recv, args, ..
                         } if values.get(recv) == Some(Value::Application)
                             && program
@@ -407,11 +407,11 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
                         {
                             record_run_target(footprint, program, offsets[unit], args, &values);
                         }
-                        OxInst::CallByName { .. }
-                        | OxInst::ComCallEarly { .. }
-                        | OxInst::ComCallLate { .. }
-                        | OxInst::NewExtern { .. }
-                        | OxInst::PredeclaredExtern { .. } => footprint.unknown = true,
+                        CalcInst::CallByName { .. }
+                        | CalcInst::ComCallEarly { .. }
+                        | CalcInst::ComCallLate { .. }
+                        | CalcInst::NewExtern { .. }
+                        | CalcInst::PredeclaredExtern { .. } => footprint.unknown = true,
                         _ => {}
                     }
                     flow.step(&mut values, inst);
@@ -431,9 +431,9 @@ pub fn check_programs(programs: &[&OxProgram], host: Host, browser: BrowserServi
 
 fn record_run_target(
     footprint: &mut effects::Block,
-    program: &OxProgram,
+    program: &CalcProgram,
     offset: usize,
-    args: &[OxCallArg],
+    args: &[CalcCallArg],
     values: &Values,
 ) {
     // Workbook selection and late-bound dispatch still happen at run time.
@@ -464,7 +464,7 @@ fn record_run_target(
 }
 
 fn resolve_import(
-    programs: &[&OxProgram],
+    programs: &[&CalcProgram],
     offsets: &[usize],
     import: &calcvba_bundle::BundleImport,
 ) -> Option<usize> {
@@ -554,10 +554,10 @@ fn check_operand_path(
     report: &mut Report,
     project: &str,
     module: &str,
-    operand: &OxOperand,
+    operand: &CalcOperand,
     host: Host,
 ) {
-    if let OxOperand::Const(OxConst::Str(text)) = operand
+    if let CalcOperand::Const(CalcConst::Str(text)) = operand
         && looks_like_windows_path(text)
     {
         let support = if host == Host::Windows {
@@ -600,26 +600,26 @@ impl CallArgView {
     }
 }
 
-fn view_call_args(args: &[OxCallArg], values: &Values) -> Vec<CallArgView> {
+fn view_call_args(args: &[CalcCallArg], values: &Values) -> Vec<CallArgView> {
     args.iter()
         .map(|arg| match arg {
-            OxCallArg::Operand(value)
-            | OxCallArg::ByValOverride(value)
-            | OxCallArg::Named { value, .. } => values
+            CalcCallArg::Operand(value)
+            | CalcCallArg::ByValOverride(value)
+            | CalcCallArg::Named { value, .. } => values
                 .get(value)
                 .map_or(CallArgView::Dynamic, CallArgView::Known),
-            OxCallArg::ByRef(place) => values
+            CalcCallArg::ByRef(place) => values
                 .at(*place)
                 .map_or(CallArgView::Dynamic, CallArgView::Known),
-            OxCallArg::Omitted => CallArgView::Omitted,
+            CalcCallArg::Omitted => CallArgView::Omitted,
             _ => CallArgView::Dynamic,
         })
         .collect()
 }
 
 enum BuiltinCall<'a> {
-    Native(NativeImplId, &'a [OxCallArg]),
-    Library(NativeImplId, &'a [OxArg]),
+    Native(NativeImplId, &'a [CalcCallArg]),
+    Library(NativeImplId, &'a [CalcArg]),
 }
 
 impl BuiltinCall<'_> {
@@ -635,11 +635,11 @@ impl BuiltinCall<'_> {
             Self::Library(_, args) => args
                 .iter()
                 .map(|arg| match arg {
-                    OxArg::Omitted => CallArgView::Omitted,
-                    OxArg::ByVal(value) => values
+                    CalcArg::Omitted => CallArgView::Omitted,
+                    CalcArg::ByVal(value) => values
                         .get(value)
                         .map_or(CallArgView::Dynamic, CallArgView::Known),
-                    OxArg::ByRef(place) => values
+                    CalcArg::ByRef(place) => values
                         .at(*place)
                         .map_or(CallArgView::Dynamic, CallArgView::Known),
                 })
@@ -649,17 +649,17 @@ impl BuiltinCall<'_> {
 }
 
 fn builtin_call<'a>(
-    program: &OxProgram,
+    program: &CalcProgram,
     library: &calcvba_bundle::Bundle,
-    inst: &'a OxInst,
+    inst: &'a CalcInst,
 ) -> Option<BuiltinCall<'a>> {
     match inst {
-        OxInst::CallNative {
-            callee: OxNativeCallee::Builtin(id),
+        CalcInst::CallNative {
+            callee: CalcNativeCallee::Builtin(id),
             args,
             ..
         } => Some(BuiltinCall::Native(*id, args)),
-        OxInst::CallExtern { import, args, .. } => {
+        CalcInst::CallExtern { import, args, .. } => {
             let import = program.imports.get(import.0)?;
             if !import.unit.eq_ignore_ascii_case("VBA") {
                 return None;
@@ -1251,9 +1251,9 @@ fn check_inst(
     report: &mut Report,
     project: &str,
     module: &str,
-    program: &OxProgram,
+    program: &CalcProgram,
     library: &calcvba_bundle::Bundle,
-    inst: &OxInst,
+    inst: &CalcInst,
     values: &Values,
     host: Host,
     browser: BrowserServices,
@@ -1270,7 +1270,7 @@ fn check_inst(
         );
     }
     match inst {
-        OxInst::LoadProcRef { .. } => record_matrix(
+        CalcInst::LoadProcRef { .. } => record_matrix(
             report,
             project,
             Some(module),
@@ -1281,7 +1281,7 @@ fn check_inst(
             host,
             browser,
         ),
-        OxInst::Pow { .. } => record_matrix(
+        CalcInst::Pow { .. } => record_matrix(
             report,
             project,
             Some(module),
@@ -1292,8 +1292,8 @@ fn check_inst(
             host,
             browser,
         ),
-        OxInst::AsNew {
-            binding: OxAsNew::ComClass { prog_id },
+        CalcInst::AsNew {
+            binding: CalcAsNew::ComClass { prog_id },
             ..
         } => {
             let support = com_activation_support(false, Some(prog_id), true, host);
@@ -1308,22 +1308,22 @@ fn check_inst(
                 None,
             );
         }
-        OxInst::Assign { value, .. } => check_operand_path(report, project, module, value, host),
-        OxInst::CallNative { args, .. } => {
+        CalcInst::Assign { value, .. } => check_operand_path(report, project, module, value, host),
+        CalcInst::CallNative { args, .. } => {
             for arg in args {
                 match arg {
-                    OxCallArg::Operand(op)
-                    | OxCallArg::ByValOverride(op)
-                    | OxCallArg::Named { value: op, .. } => {
+                    CalcCallArg::Operand(op)
+                    | CalcCallArg::ByValOverride(op)
+                    | CalcCallArg::Named { value: op, .. } => {
                         check_operand_path(report, project, module, op, host);
                     }
                     _ => {}
                 }
             }
         }
-        OxInst::CallExtern { args, .. } => {
+        CalcInst::CallExtern { args, .. } => {
             for arg in args {
-                if let OxArg::ByVal(op) = arg {
+                if let CalcArg::ByVal(op) = arg {
                     check_operand_path(report, project, module, op, host);
                 }
             }
@@ -1341,22 +1341,22 @@ mod tests {
         use calcvba_bundle::{BundleExport, ProcedureKind, ProjectMemberKind};
         use calcvba_com::TypeLibMemberInvokeKind;
         use calcvba_oxir::ids::{BlockId, TempId};
-        use calcvba_oxir::inst::OxBlock;
-        use calcvba_oxir::program::OxFunc;
-        use calcvba_oxir::ty::OxTy;
-        use calcvba_oxir::value::OxPlace;
+        use calcvba_oxir::inst::CalcBlock;
+        use calcvba_oxir::program::CalcFunc;
+        use calcvba_oxir::ty::CalcTy;
+        use calcvba_oxir::value::CalcPlace;
         use calcvba_symbol::portability::EntryStatus;
 
-        let temp = |id| OxPlace::Temp(TempId(id));
-        let text = |value: &str| OxOperand::Const(OxConst::Str(value.into()));
-        let native = |dst, id, value| OxInst::CallNative {
+        let temp = |id| CalcPlace::Temp(TempId(id));
+        let text = |value: &str| CalcOperand::Const(CalcConst::Str(value.into()));
+        let native = |dst, id, value| CalcInst::CallNative {
             dst,
-            callee: OxNativeCallee::Builtin(id),
-            args: vec![OxCallArg::Operand(value)],
+            callee: CalcNativeCallee::Builtin(id),
+            args: vec![CalcCallArg::Operand(value)],
         };
-        let member = |dst, recv, name: &str, arg| OxInst::ComCallLate {
+        let member = |dst, recv, name: &str, arg| CalcInst::ComCallLate {
             dst,
-            recv: OxOperand::Use(recv),
+            recv: CalcOperand::Use(recv),
             name: name.into(),
             default_member: false,
             invoke_kind: if name == "Run" {
@@ -1366,29 +1366,29 @@ mod tests {
             },
             args: arg,
         };
-        let func = |name: &str, instrs| OxFunc {
+        let func = |name: &str, instrs| CalcFunc {
             name: name.into(),
             kind: ProcedureKind::Sub,
             locals: Vec::new(),
-            temps: vec![OxTy::Variant; 6],
+            temps: vec![CalcTy::Variant; 6],
             param_count: 0,
             return_local: None,
-            blocks: vec![OxBlock {
+            blocks: vec![CalcBlock {
                 id: BlockId(0),
                 instrs,
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             }],
             entry: BlockId(0),
         };
-        let program = OxProgram {
+        let program = CalcProgram {
             unit_name: "Book".into(),
             funcs: vec![
                 func(
                     "Main",
                     vec![
                         native(Some(temp(0)), NativeImplId::AppObject, text("Excel.Global")),
-                        OxInst::Concat {
+                        CalcInst::Concat {
                             dst: temp(1),
                             lhs: text("Module1."),
                             rhs: text("Mail"),
@@ -1397,19 +1397,19 @@ mod tests {
                             None,
                             temp(0),
                             "Run",
-                            vec![OxCallArg::Operand(OxOperand::Use(temp(1)))],
+                            vec![CalcCallArg::Operand(CalcOperand::Use(temp(1)))],
                         ),
                         member(Some(temp(2)), temp(0), "ThisWorkbook", vec![]),
                         member(Some(temp(3)), temp(2), "Path", vec![]),
-                        OxInst::Concat {
+                        CalcInst::Concat {
                             dst: temp(4),
-                            lhs: OxOperand::Use(temp(3)),
+                            lhs: CalcOperand::Use(temp(3)),
                             rhs: text(r"\data.csv"),
                         },
                         native(
                             Some(temp(5)),
                             NativeImplId::FileLen,
-                            OxOperand::Use(temp(4)),
+                            CalcOperand::Use(temp(4)),
                         ),
                     ],
                 ),
@@ -1430,7 +1430,7 @@ mod tests {
                 },
                 target: ExportTarget::Proc(1),
             }],
-            ..OxProgram::default()
+            ..CalcProgram::default()
         };
         let report = check_programs(&[&program], Host::Linux, BrowserServices::default());
         let main = &report.procedures[0];

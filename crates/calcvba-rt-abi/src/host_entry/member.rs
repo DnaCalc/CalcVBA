@@ -8,7 +8,7 @@ use calcvba_host_api::{
     TypedContext, Value,
     object::planned_slots::{CallerSyncPhase, MemberArguments, invoke_planned_member},
 };
-use calcvba_oxir::{OxCallArg, OxInst};
+use calcvba_oxir::{CalcCallArg, CalcInst};
 use calcvba_runtime::ObjectRefExt;
 
 /// Document source instances retain the native host identity in a reserved
@@ -27,14 +27,14 @@ pub(super) fn host_view(
 /// reach this operation; a declared interface continues to use its static plan.
 pub(super) unsafe fn invoke_dynamic(
     raw: *mut RawActivation,
-    inst: &OxInst,
+    inst: &CalcInst,
     context: &mut TypedContext,
 ) -> Result<(), i32> {
     use calcvba_com::TypeLibMemberInvokeKind as K;
     use calcvba_host_api::object::{DynamicArgument, DynamicMemberCall, DynamicMemberKind};
     // SAFETY: immutable layout is retained by the activation's code lease.
     let layout = unsafe { &*(*raw).layout };
-    let OxInst::ComCallLate {
+    let CalcInst::ComCallLate {
         dst,
         recv,
         name,
@@ -76,13 +76,13 @@ pub(super) unsafe fn invoke_dynamic(
     for (i, arg) in args.iter().enumerate() {
         let mut name = None;
         let mut target = None;
-        if let OxCallArg::Named { name: n, .. } = arg {
+        if let CalcCallArg::Named { name: n, .. } = arg {
             name = Some(n.clone());
         }
         let value = match arg {
-            OxCallArg::Operand(op)
-            | OxCallArg::ByValOverride(op)
-            | OxCallArg::Named {
+            CalcCallArg::Operand(op)
+            | CalcCallArg::ByValOverride(op)
+            | CalcCallArg::Named {
                 value: op,
                 by_ref: None,
                 ..
@@ -91,8 +91,8 @@ pub(super) unsafe fn invoke_dynamic(
                 unsafe { super::value::operand_value(raw, layout, op) }?
             }
             // A named argument over an l-value passes ByRef like a positional one.
-            OxCallArg::ByRef(place)
-            | OxCallArg::Named {
+            CalcCallArg::ByRef(place)
+            | CalcCallArg::Named {
                 by_ref: Some(place),
                 ..
             } => {
@@ -100,11 +100,15 @@ pub(super) unsafe fn invoke_dynamic(
                 target = Some(index);
                 // SAFETY: admitted lvalue and stable ancestor/global ownership.
                 unsafe {
-                    super::value::operand_value(raw, layout, &calcvba_oxir::OxOperand::Use(*place))
+                    super::value::operand_value(
+                        raw,
+                        layout,
+                        &calcvba_oxir::CalcOperand::Use(*place),
+                    )
                 }?
             }
-            OxCallArg::Omitted => calcvba_runtime::Variant::from_error_code(0x80020004u32 as i32),
-            OxCallArg::Const(v) => calcvba_runtime::Variant::from_i32(*v),
+            CalcCallArg::Omitted => calcvba_runtime::Variant::from_error_code(0x80020004u32 as i32),
+            CalcCallArg::Const(v) => calcvba_runtime::Variant::from_i32(*v),
         };
         // SAFETY: exact admitted target and retained caller storage.
         let identity = target
@@ -177,12 +181,12 @@ pub(super) unsafe fn invoke_dynamic(
 /// is the uniquely running synchronous typed context, including host reentry.
 pub(super) unsafe fn invoke(
     raw: *mut RawActivation,
-    inst: &OxInst,
+    inst: &CalcInst,
     context: &mut TypedContext,
 ) -> Result<(), i32> {
     // SAFETY: the activation retains this immutable admitted layout.
     let layout = unsafe { &*(*raw).layout };
-    let OxInst::ComCallEarly {
+    let CalcInst::ComCallEarly {
         method,
         recv,
         args,
@@ -218,7 +222,7 @@ pub(super) unsafe fn invoke(
         } else {
             receiver.resolve_interface(plan.iid).map_err(|_| 438)?
         };
-        let has_named = args.iter().any(|a| matches!(a, OxCallArg::Named { .. }));
+        let has_named = args.iter().any(|a| matches!(a, CalcCallArg::Named { .. }));
         let mapped_indices = calcvba_com::typed_slots::plan::service_param_indices(
             descriptor,
             args.len(),
@@ -231,7 +235,7 @@ pub(super) unsafe fn invoke(
         for (i, arg) in args.iter().enumerate() {
             let mut name = None;
             let mut target_slot = None;
-            if let OxCallArg::Named { name: n, .. } = arg {
+            if let CalcCallArg::Named { name: n, .. } = arg {
                 name = Some(n.clone());
             }
             let native_index = if let Some(param_name) = name.as_deref() {
@@ -250,9 +254,9 @@ pub(super) unsafe fn invoke(
             let by_ref_param = native_index
                 .is_some_and(|idx| calcvba_com::typed_slots::plan::is_by_ref(descriptor, idx));
             let value = match arg {
-                OxCallArg::Operand(op)
-                | OxCallArg::ByValOverride(op)
-                | OxCallArg::Named {
+                CalcCallArg::Operand(op)
+                | CalcCallArg::ByValOverride(op)
+                | CalcCallArg::Named {
                     value: op,
                     by_ref: None,
                     ..
@@ -260,8 +264,8 @@ pub(super) unsafe fn invoke(
                     // SAFETY: admitted actual operand retained through this call.
                     unsafe { super::value::operand_value(raw, layout, op) }?
                 }
-                OxCallArg::ByRef(place)
-                | OxCallArg::Named {
+                CalcCallArg::ByRef(place)
+                | CalcCallArg::Named {
                     by_ref: Some(place),
                     ..
                 } => {
@@ -274,16 +278,16 @@ pub(super) unsafe fn invoke(
                         super::value::operand_value(
                             raw,
                             layout,
-                            &calcvba_oxir::OxOperand::Use(*place),
+                            &calcvba_oxir::CalcOperand::Use(*place),
                         )
                     }?
                 }
-                OxCallArg::Omitted => native_index
+                CalcCallArg::Omitted => native_index
                     .and_then(|idx| calcvba_com::typed_slots::plan::default_value(descriptor, idx))
                     .unwrap_or_else(|| {
                         calcvba_runtime::Variant::from_error_code(0x8002_0004u32 as i32)
                     }),
-                OxCallArg::Const(v) => calcvba_runtime::Variant::from_i32(*v),
+                CalcCallArg::Const(v) => calcvba_runtime::Variant::from_i32(*v),
             };
             // SAFETY: exact admitted target and retained caller storage.
             let identity = target_slot
@@ -368,16 +372,16 @@ pub(super) unsafe fn invoke(
         let mut slot_bits = [super::ScalarBits::ZERO; calcvba_host_api::MAX_TYPED_ARGS];
         for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
             slot_bits[i] = match arg {
-                OxCallArg::Operand(op) => {
+                CalcCallArg::Operand(op) => {
                     // SAFETY: admitted operand retained in scratch through the slot call.
                     unsafe { read_operand(raw, layout, op, ty.carrier()) }?
                 }
-                OxCallArg::ByRef(place) => {
+                CalcCallArg::ByRef(place) => {
                     let index = layout.slot(*place).map_err(|_| 5)?;
                     // SAFETY: admitted slot index with exact checked carrier.
                     unsafe { read_slot(raw, index, ty.carrier()) }?
                 }
-                OxCallArg::Const(value) => super::ScalarBits::long(*value),
+                CalcCallArg::Const(value) => super::ScalarBits::long(*value),
                 _ => return Err(13),
             };
         }
@@ -414,7 +418,7 @@ pub(super) unsafe fn invoke(
     let mut targets = [None; calcvba_host_api::MAX_TYPED_ARGS];
     let mut identities = [None; calcvba_host_api::MAX_TYPED_ARGS];
     for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
-        if let OxCallArg::Operand(operand) = arg
+        if let CalcCallArg::Operand(operand) = arg
             && ty.carrier() == ScalarType::Variant
         {
             let actual = layout.operand_type(operand).map_err(|_| 5)?;
@@ -432,11 +436,11 @@ pub(super) unsafe fn invoke(
             }
         }
         let bits = match arg {
-            OxCallArg::Operand(operand) => {
+            CalcCallArg::Operand(operand) => {
                 // SAFETY: admitted actual operand and exact carrier.
                 unsafe { read_operand(raw, layout, operand, ty.carrier()) }?
             }
-            OxCallArg::ByRef(place) => {
+            CalcCallArg::ByRef(place) => {
                 let index = layout.slot(*place).map_err(|_| 5)?;
                 if calcvba_com::typed_slots::plan::is_by_ref(descriptor, indices[i]) {
                     targets[i] = Some(index);
@@ -453,12 +457,12 @@ pub(super) unsafe fn invoke(
                 // SAFETY: checked place and exact declared carrier.
                 unsafe { read_slot(raw, index, ty.carrier()) }?
             }
-            OxCallArg::Const(value) => {
+            CalcCallArg::Const(value) => {
                 let owned = from_variant(ty.carrier(), calcvba_runtime::Variant::from_i32(*value))?;
                 values[i] = owned;
                 continue;
             }
-            OxCallArg::Omitted => {
+            CalcCallArg::Omitted => {
                 let default = calcvba_com::typed_slots::plan::default_value(descriptor, indices[i])
                     .ok_or(450)?;
                 values[i] = from_variant(ty.carrier(), default)?;

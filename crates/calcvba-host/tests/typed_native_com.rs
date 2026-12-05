@@ -768,7 +768,7 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
         let module = Provider::with_host(host.clone()).compile(&project).unwrap();
         let parameter_iid = |procedure: &str| {
             let procedure = module.procedures().find(|p| p.name == procedure).unwrap();
-            let calcvba_oxir::OxTy::Object(calcvba_oxir::ObjClass::ComIface(id)) =
+            let calcvba_oxir::CalcTy::Object(calcvba_oxir::ObjClass::ComIface(id)) =
                 procedure.parameters[0].ty
             else {
                 panic!("nominal parameter expected")

@@ -1,12 +1,12 @@
 use crate::{Fault, coerce_declared_value, hidden_me_receiver_param_count};
 use calcvba_eval::arith::{self, ArithError};
-use calcvba_oxir::{OxFunc, OxLocal, OxTy};
+use calcvba_oxir::{CalcFunc, CalcLocal, CalcTy};
 use calcvba_runtime::{VarType, Variant};
 
 /// Bind late-bound actuals by name or position while preserving the engine's argument modes.
 /// Empty slots become omitted arguments at the engine's call boundary.
 pub fn order_project_arguments<'a, A>(
-    callee: &OxFunc,
+    callee: &CalcFunc,
     actuals: impl IntoIterator<Item = (A, Option<&'a str>)>,
 ) -> Result<Vec<Option<A>>, Fault> {
     let mut ordered = Vec::new();
@@ -39,20 +39,20 @@ pub fn order_project_arguments<'a, A>(
 }
 
 /// Initialize a private argument cell for a ByVal formal or a ByRef expression.
-pub fn coerce_project_argument(value: &Variant, formal: &OxLocal) -> Result<Variant, ArithError> {
+pub fn coerce_project_argument(value: &Variant, formal: &CalcLocal) -> Result<Variant, ArithError> {
     validate_project_argument(value, formal)?;
     coerce_declared_value(value, &formal.ty)
 }
 
 /// A Null supplied to a late-bound ByVal scalar parameter raises type mismatch.
-pub fn validate_project_argument(value: &Variant, formal: &OxLocal) -> Result<(), ArithError> {
+pub fn validate_project_argument(value: &Variant, formal: &CalcLocal) -> Result<(), ArithError> {
     if value.vtype() == VarType::Null
         && formal
             .param
             .as_ref()
             .is_some_and(|p| !p.by_ref && !p.variadic)
         && (crate::declared_numeric_target(&formal.ty).is_some()
-            || matches!(formal.ty, OxTy::Str | OxTy::FixedStr(_)))
+            || matches!(formal.ty, CalcTy::Str | CalcTy::FixedStr(_)))
     {
         return Err(ArithError::type_mismatch());
     }
@@ -66,11 +66,11 @@ pub fn validate_project_argument(value: &Variant, formal: &OxLocal) -> Result<()
 /// The caller must keep the cell's storage live and stable with its declared type
 /// for the entire use of the returned reference.
 pub unsafe fn byref_variant_payload(
-    formal: &OxTy,
-    declared: &OxTy,
+    formal: &CalcTy,
+    declared: &CalcTy,
     cell: &mut Variant,
 ) -> Option<Variant> {
-    if *formal != OxTy::Variant
+    if *formal != CalcTy::Variant
         || !declared.is_byref_variant_reference()
         || cell.byref_target().is_some()
     {
@@ -85,9 +85,9 @@ pub unsafe fn byref_variant_payload(
 /// The pack sees a variable-length String even when the actual has a fixed width.
 pub fn param_array_write_values(
     value: &Variant,
-    actual_ty: &OxTy,
+    actual_ty: &CalcTy,
 ) -> Result<(Variant, Variant), ArithError> {
-    if let OxTy::FixedStr(_) = actual_ty {
+    if let CalcTy::FixedStr(_) = actual_ty {
         let element = arith::coerce_string(value)?;
         let actual = coerce_declared_value(&element, actual_ty)?;
         return Ok((actual, element));

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_engine::{Engine, ExecBackend, HostConfig};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::OxImage;
+use calcvba_oxir::CalcImage;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
@@ -49,7 +49,7 @@ fn session_for(
     let mut engine = Engine::new(HostConfig { backend });
     engine.set_host_policy(HostPolicy::native());
     engine
-        .prepare_image_session(OxImage::new(vec![oxp]))
+        .prepare_image_session(CalcImage::new(vec![oxp]))
         .unwrap_or_else(|err| panic!("prepare {backend:?} image session: {err}"))
 }
 
@@ -225,7 +225,7 @@ fn image_session_refuses_an_entry_that_is_not_the_last_program() {
     let program = calcvba_bind::bind_program(&manifest, &typelibs).expect("bind project");
     let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate to OxIR");
     for backend in BACKENDS {
-        let mut image = OxImage::new(vec![oxp.clone(), oxp.clone()]);
+        let mut image = CalcImage::new(vec![oxp.clone(), oxp.clone()]);
         image.entry = 0;
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());

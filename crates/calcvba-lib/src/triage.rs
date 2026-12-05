@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use calcvba_bundle::NativeImplId;
 use calcvba_hal::Capability;
-use calcvba_oxir::OxProgram;
-use calcvba_oxir::inst::{OxAsNew, OxInst};
-use calcvba_oxir::value::{OxArg, OxCallArg, OxConst, OxNativeCallee, OxOperand};
+use calcvba_oxir::CalcProgram;
+use calcvba_oxir::inst::{CalcAsNew, CalcInst};
+use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand};
 
 /// The capabilities one built-in needs. `FileOpen` can be either, until its mode is known.
 pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
@@ -282,25 +282,25 @@ impl Prediction {
 
 /// One argument of a built-in call, reduced to what triage can read.
 enum Arg<'a> {
-    Operand(&'a OxOperand),
+    Operand(&'a CalcOperand),
     Const(i32),
     Other,
 }
 
-fn call_args(args: &[OxCallArg]) -> Vec<Arg<'_>> {
+fn call_args(args: &[CalcCallArg]) -> Vec<Arg<'_>> {
     args.iter()
         .map(|arg| match arg {
-            OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => Arg::Operand(op),
-            OxCallArg::Const(n) => Arg::Const(*n),
+            CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => Arg::Operand(op),
+            CalcCallArg::Const(n) => Arg::Const(*n),
             _ => Arg::Other,
         })
         .collect()
 }
 
-fn proc_args(args: &[OxArg]) -> Vec<Arg<'_>> {
+fn proc_args(args: &[CalcArg]) -> Vec<Arg<'_>> {
     args.iter()
         .map(|arg| match arg {
-            OxArg::ByVal(op) => Arg::Operand(op),
+            CalcArg::ByVal(op) => Arg::Operand(op),
             _ => Arg::Other,
         })
         .collect()
@@ -308,8 +308,8 @@ fn proc_args(args: &[OxArg]) -> Vec<Arg<'_>> {
 
 fn const_str<'a>(args: &[Arg<'a>], index: usize) -> Option<&'a str> {
     match args.get(index) {
-        Some(Arg::Operand(OxOperand::Const(OxConst::Str(text)))) => Some(text),
-        Some(Arg::Operand(OxOperand::Const(OxConst::NullStr))) => Some(""),
+        Some(Arg::Operand(CalcOperand::Const(CalcConst::Str(text)))) => Some(text),
+        Some(Arg::Operand(CalcOperand::Const(CalcConst::NullStr))) => Some(""),
         _ => None,
     }
 }
@@ -317,9 +317,9 @@ fn const_str<'a>(args: &[Arg<'a>], index: usize) -> Option<&'a str> {
 /// A constant `Open` mode: `Some(false)` is `For Input`, `Some(true)` can write.
 fn open_mode(args: &[Arg<'_>], index: usize) -> Option<bool> {
     let code = match args.get(index) {
-        Some(Arg::Operand(OxOperand::Const(OxConst::I32(n)))) => i64::from(*n),
-        Some(Arg::Operand(OxOperand::Const(OxConst::I64(n)))) => *n,
-        Some(Arg::Operand(OxOperand::Const(OxConst::I16(n)))) => i64::from(*n),
+        Some(Arg::Operand(CalcOperand::Const(CalcConst::I32(n)))) => i64::from(*n),
+        Some(Arg::Operand(CalcOperand::Const(CalcConst::I64(n)))) => *n,
+        Some(Arg::Operand(CalcOperand::Const(CalcConst::I16(n)))) => i64::from(*n),
         Some(Arg::Const(n)) => i64::from(*n),
         _ => return None,
     };
@@ -360,11 +360,11 @@ fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>])
 }
 
 /// Predict the capabilities of one bound program.
-pub fn predicted_capabilities(program: &OxProgram) -> Prediction {
+pub fn predicted_capabilities(program: &CalcProgram) -> Prediction {
     let mut prediction = Prediction::new(PredictionSource::Bound);
     prediction.procedures = program.funcs.len();
-    let note_as_new = |binding: &OxAsNew, prediction: &mut Prediction| {
-        if let OxAsNew::ComClass { prog_id } = binding {
+    let note_as_new = |binding: &CalcAsNew, prediction: &mut Prediction| {
+        if let CalcAsNew::ComClass { prog_id } = binding {
             prediction.add(Capability::ComActivate, prog_id.clone());
         }
     };
@@ -378,12 +378,12 @@ pub fn predicted_capabilities(program: &OxProgram) -> Prediction {
         for block in &func.blocks {
             for inst in &block.instrs {
                 match inst {
-                    OxInst::AsNew { binding, .. } => note_as_new(binding, &mut prediction),
-                    OxInst::CallNative { callee, args, .. } => match callee {
-                        OxNativeCallee::Builtin(id) => {
+                    CalcInst::AsNew { binding, .. } => note_as_new(binding, &mut prediction),
+                    CalcInst::CallNative { callee, args, .. } => match callee {
+                        CalcNativeCallee::Builtin(id) => {
                             note_builtin(&mut prediction, *id, &call_args(args))
                         }
-                        OxNativeCallee::Declare { descriptor_id, .. } => {
+                        CalcNativeCallee::Declare { descriptor_id, .. } => {
                             let detail = program
                                 .external_calls
                                 .iter()
@@ -394,7 +394,7 @@ pub fn predicted_capabilities(program: &OxProgram) -> Prediction {
                         }
                     },
                     // A migrated library built-in is a cross-bundle call into the `VBA` unit.
-                    OxInst::CallExtern { import, args, .. } => {
+                    CalcInst::CallExtern { import, args, .. } => {
                         let Some(imp) = program.imports.get(import.0) else {
                             continue;
                         };
@@ -415,9 +415,9 @@ pub fn predicted_capabilities(program: &OxProgram) -> Prediction {
                             note_builtin(&mut prediction, id, &proc_args(args));
                         }
                     }
-                    OxInst::ComCallLate { .. }
-                    | OxInst::CallByName { .. }
-                    | OxInst::CallProcRef { .. } => prediction.dynamic = true,
+                    CalcInst::ComCallLate { .. }
+                    | CalcInst::CallByName { .. }
+                    | CalcInst::CallProcRef { .. } => prediction.dynamic = true,
                     _ => {}
                 }
             }

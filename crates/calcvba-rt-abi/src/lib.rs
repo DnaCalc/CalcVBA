@@ -32,8 +32,8 @@ use calcvba_eval::arith::{self, ArithError, CmpOp as EvalCmpOp};
 use calcvba_eval::typed;
 use calcvba_hal::HostServices;
 use calcvba_lib::LibContext;
-use calcvba_oxir::value::{ErrField, OxArg, OxCallArg, OxConst, OxOperand, OxPlace};
-use calcvba_oxir::{BlockId, ErrorHandler, FuncId, OxProgram, OxTy};
+use calcvba_oxir::value::{CalcArg, CalcCallArg, CalcConst, CalcOperand, CalcPlace, ErrField};
+use calcvba_oxir::{BlockId, CalcProgram, CalcTy, ErrorHandler, FuncId};
 use calcvba_runtime::object_ref::{ObjectRef, RuntimeClassDescriptor};
 use calcvba_runtime::{Utf16String, VarType, Variant};
 use std::collections::HashMap;
@@ -43,23 +43,23 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::slice;
 /// The runtime value of an OxIR constant (an operand, or a parameter's declared default).
-pub fn ox_const_variant(c: &OxConst) -> Variant {
+pub fn ox_const_variant(c: &CalcConst) -> Variant {
     match c {
-        OxConst::Empty => Variant::empty(),
-        OxConst::Null => Variant::null(),
-        OxConst::Nothing => Variant::nothing(),
-        OxConst::Bool(b) => Variant::from_bool(*b),
-        OxConst::I16(n) => Variant::from_i16(*n),
-        OxConst::I32(n) => Variant::from_i32(*n),
-        OxConst::I64(n) => Variant::from_i64(*n),
-        OxConst::F32(bits) => Variant::from_f32(f32::from_bits(*bits)),
-        OxConst::F64(bits) => Variant::from_f64(f64::from_bits(*bits)),
-        OxConst::Currency(scaled) => Variant::from_currency_scaled_i64(*scaled),
-        OxConst::Date(bits) => Variant::from_date_f64(f64::from_bits(*bits)),
-        OxConst::Str(s) => Variant::from_string(s.clone()),
-        OxConst::NullStr => Variant::null_string(),
+        CalcConst::Empty => Variant::empty(),
+        CalcConst::Null => Variant::null(),
+        CalcConst::Nothing => Variant::nothing(),
+        CalcConst::Bool(b) => Variant::from_bool(*b),
+        CalcConst::I16(n) => Variant::from_i16(*n),
+        CalcConst::I32(n) => Variant::from_i32(*n),
+        CalcConst::I64(n) => Variant::from_i64(*n),
+        CalcConst::F32(bits) => Variant::from_f32(f32::from_bits(*bits)),
+        CalcConst::F64(bits) => Variant::from_f64(f64::from_bits(*bits)),
+        CalcConst::Currency(scaled) => Variant::from_currency_scaled_i64(*scaled),
+        CalcConst::Date(bits) => Variant::from_date_f64(f64::from_bits(*bits)),
+        CalcConst::Str(s) => Variant::from_string(s.clone()),
+        CalcConst::NullStr => Variant::null_string(),
         // DISP_E_PARAMNOTFOUND: the Missing an omitted argument carries.
-        OxConst::Missing => Variant::from_scode(0x8002_0004u32 as i32),
+        CalcConst::Missing => Variant::from_scode(0x8002_0004u32 as i32),
     }
 }
 
@@ -75,28 +75,28 @@ pub fn array_subscript(value: &Variant) -> Result<i32, ArithError> {
 
 /// Copy-out to a declared caller slot. Conversion completes before either the
 /// caller or a ParamArray element is changed, including checked narrow types.
-pub fn coerce_declared_value(value: &Variant, ty: &OxTy) -> Result<Variant, ArithError> {
+pub fn coerce_declared_value(value: &Variant, ty: &CalcTy) -> Result<Variant, ArithError> {
     if let Some(target) = declared_numeric_target(ty) {
         return arith::coerce_numeric(value, target);
     }
     match ty {
-        OxTy::Str => arith::coerce_string(value),
-        OxTy::FixedStr(len) => arith::coerce_fixed_string(value, *len as usize),
+        CalcTy::Str => arith::coerce_string(value),
+        CalcTy::FixedStr(len) => arith::coerce_fixed_string(value, *len as usize),
         _ => Ok(value.clone()),
     }
 }
 
-pub fn declared_numeric_target(ty: &OxTy) -> Option<NumericCoerceTarget> {
+pub fn declared_numeric_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
     Some(match ty {
-        OxTy::Byte => NumericCoerceTarget::Byte,
-        OxTy::Integer => NumericCoerceTarget::Integer,
-        OxTy::Long => NumericCoerceTarget::Long,
-        OxTy::LongLong => NumericCoerceTarget::LongLong,
-        OxTy::Single => NumericCoerceTarget::Single,
-        OxTy::Double => NumericCoerceTarget::Double,
-        OxTy::Currency => NumericCoerceTarget::Currency,
-        OxTy::Date => NumericCoerceTarget::Date,
-        OxTy::Bool => NumericCoerceTarget::Boolean,
+        CalcTy::Byte => NumericCoerceTarget::Byte,
+        CalcTy::Integer => NumericCoerceTarget::Integer,
+        CalcTy::Long => NumericCoerceTarget::Long,
+        CalcTy::LongLong => NumericCoerceTarget::LongLong,
+        CalcTy::Single => NumericCoerceTarget::Single,
+        CalcTy::Double => NumericCoerceTarget::Double,
+        CalcTy::Currency => NumericCoerceTarget::Currency,
+        CalcTy::Date => NumericCoerceTarget::Date,
+        CalcTy::Bool => NumericCoerceTarget::Boolean,
         _ => return None,
     })
 }
@@ -475,7 +475,7 @@ impl ExecState<'_> {
 
 /// One linked VBA project image's mutable runtime tables.
 pub struct LoadedProgram<'h> {
-    pub program: &'h OxProgram,
+    pub program: &'h CalcProgram,
     pub globals: Vec<Variant>,
     pub class_descriptors: Vec<&'static RuntimeClassDescriptor>,
     pub predeclared_singletons: HashMap<usize, Variant>,
@@ -654,40 +654,40 @@ pub fn variant_changed(current: &Variant, original: &Variant) -> bool {
 }
 
 pub enum MarshalArgRef<'a> {
-    Operand(&'a OxOperand),
-    ByRef(&'a OxPlace),
+    Operand(&'a CalcOperand),
+    ByRef(&'a CalcPlace),
 }
 
 /// Collect an `OxArg` list into by-value `Variant` arguments using engine-owned readers.
 pub fn marshal_ox_args<E>(
-    args: &[OxArg],
+    args: &[CalcArg],
     mut read: impl FnMut(MarshalArgRef<'_>) -> Result<Variant, E>,
     omitted: impl Fn() -> Variant,
 ) -> Result<Vec<Variant>, E> {
     args.iter()
         .map(|arg| match arg {
-            OxArg::ByVal(op) => read(MarshalArgRef::Operand(op)),
-            OxArg::ByRef(place) => read(MarshalArgRef::ByRef(place)),
-            OxArg::Omitted => Ok(omitted()),
+            CalcArg::ByVal(op) => read(MarshalArgRef::Operand(op)),
+            CalcArg::ByRef(place) => read(MarshalArgRef::ByRef(place)),
+            CalcArg::Omitted => Ok(omitted()),
         })
         .collect()
 }
 
 /// Collect an `OxCallArg` list into by-value native/library arguments.
 pub fn marshal_ox_call_args<E>(
-    args: &[OxCallArg],
+    args: &[CalcCallArg],
     mut read: impl FnMut(MarshalArgRef<'_>) -> Result<Variant, E>,
     omitted: impl Fn() -> Variant,
 ) -> Result<Vec<Variant>, E> {
     args.iter()
         .map(|arg| match arg {
-            OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => {
+            CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => {
                 read(MarshalArgRef::Operand(op))
             }
-            OxCallArg::ByRef(place) => read(MarshalArgRef::ByRef(place)),
-            OxCallArg::Omitted => Ok(omitted()),
-            OxCallArg::Named { value, .. } => read(MarshalArgRef::Operand(value)),
-            OxCallArg::Const(value) => Ok(Variant::from_i32(*value)),
+            CalcCallArg::ByRef(place) => read(MarshalArgRef::ByRef(place)),
+            CalcCallArg::Omitted => Ok(omitted()),
+            CalcCallArg::Named { value, .. } => read(MarshalArgRef::Operand(value)),
+            CalcCallArg::Const(value) => Ok(Variant::from_i32(*value)),
         })
         .collect()
 }
@@ -2345,7 +2345,7 @@ fn object_identity(value: &Variant) -> i32 {
 /// create default instances through this.
 pub fn attach_host_document(
     host: &dyn HostServices,
-    class: &calcvba_oxir::OxClass,
+    class: &calcvba_oxir::CalcClass,
     object: &ObjectRef,
 ) -> Result<(), Fault> {
     if !class
@@ -4523,10 +4523,10 @@ mod tests {
         initialize: Option<FuncId>,
         terminate: Option<FuncId>,
         predeclared: bool,
-    ) -> OxProgram {
-        OxProgram {
+    ) -> CalcProgram {
+        CalcProgram {
             unit_name: "LifecycleTest".to_string(),
-            classes: vec![calcvba_oxir::OxClass {
+            classes: vec![calcvba_oxir::CalcClass {
                 name: "Widget".to_string(),
                 runtime_type_name: None,
                 predeclared,
@@ -4538,11 +4538,11 @@ mod tests {
                 as_new_fields: Vec::new(),
                 implements: Vec::new(),
             }],
-            ..OxProgram::default()
+            ..CalcProgram::default()
         }
     }
 
-    fn loaded_test_program(program: &OxProgram) -> LoadedProgram<'_> {
+    fn loaded_test_program(program: &CalcProgram) -> LoadedProgram<'_> {
         LoadedProgram {
             program,
             globals: Vec::new(),

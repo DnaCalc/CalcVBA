@@ -331,7 +331,7 @@ impl Provider {
     }
 }
 fn retain_interfaces(
-    program: &mut calcvba_oxir::OxProgram,
+    program: &mut calcvba_oxir::CalcProgram,
     libraries: &[api::TypedObjectLibrary],
     resolver: &dyn TypeLibResolver,
 ) -> Result<(), api::Error> {
@@ -787,8 +787,8 @@ fn catalogue(session: &OwnedSession) -> Vec<api::Procedure> {
         })
         .collect()
 }
-fn ty(value: &calcvba_oxir::OxTy, session: &OwnedSession) -> api::Type {
-    use {api::Type as T, calcvba_oxir::OxTy as O};
+fn ty(value: &calcvba_oxir::CalcTy, session: &OwnedSession) -> api::Type {
+    use {api::Type as T, calcvba_oxir::CalcTy as O};
     match value {
         O::Variant => T::Variant,
         O::Bool => T::Boolean,

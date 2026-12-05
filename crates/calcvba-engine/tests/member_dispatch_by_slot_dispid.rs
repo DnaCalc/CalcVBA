@@ -6,7 +6,7 @@
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_engine::{Engine, ExecBackend, HostConfig};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::OxImage;
+use calcvba_oxir::CalcImage;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
@@ -229,7 +229,7 @@ fn session_invoke_member_dispatches_methods_and_public_fields_on_vm3_and_jit() {
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());
         let mut session = engine
-            .prepare_image_session(OxImage::new(vec![oxp.clone()]))
+            .prepare_image_session(CalcImage::new(vec![oxp.clone()]))
             .unwrap_or_else(|err| panic!("{backend:?} prepare_image_session: {err}"));
         let widget = session
             .create_class_instance("Widget")

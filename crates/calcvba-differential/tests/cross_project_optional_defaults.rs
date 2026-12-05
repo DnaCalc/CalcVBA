@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use calcvba_differential::{Canon, Executor, RunOutcome, run_ox_programs, run_project_closure};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference,
@@ -172,14 +172,16 @@ fn source_closure(executor: Executor) {
     assert_eq!(lines, EXPECTED, "{label}");
 }
 
-fn compiled_lib() -> (ProjectExportSurface, OxProgram) {
+fn compiled_lib() -> (ProjectExportSurface, CalcProgram) {
     let lib = manifest("Lib", lib_modules(), Vec::new(), Vec::new());
     let core = calcvba_bind::bind_program(&lib, &CatalogTypeLibResolver).expect("Lib binds");
     let surface = synthesize_export_surface_from_core_program(&core);
     let ox = calcvba_oxir::elaborate::elaborate(&core).expect("Lib elaborates");
     // Through the image bytes, as a compiled reference is loaded.
-    let bytes = OxImage::new(vec![ox]).to_bytes().expect("image serializes");
-    let mut image = OxImage::from_bytes(&bytes).expect("image deserializes");
+    let bytes = CalcImage::new(vec![ox])
+        .to_bytes()
+        .expect("image serializes");
+    let mut image = CalcImage::from_bytes(&bytes).expect("image deserializes");
     (surface, image.programs.pop().expect("one program"))
 }
 
@@ -228,7 +230,7 @@ fn compiled_reference_defaults_on_the_jit() {
 
 #[test]
 fn packaged_raw_typed_omission_uses_its_default() {
-    use calcvba_oxir::{OxArg, OxInst};
+    use calcvba_oxir::{CalcArg, CalcInst};
 
     for (passing_mode, default, expected) in [
         ("ByVal", " = 7", 7),
@@ -260,15 +262,15 @@ fn packaged_raw_typed_omission_uses_its_default() {
             .iter_mut()
             .flat_map(|block| block.instrs.iter_mut())
             .find_map(|inst| match inst {
-                OxInst::CallProc { args, .. } => Some(args),
+                CalcInst::CallProc { args, .. } => Some(args),
                 _ => None,
             })
             .expect("compiled call");
         assert_eq!(args.len(), 1);
-        args[0] = OxArg::Omitted;
+        args[0] = CalcArg::Omitted;
 
-        let bytes = OxImage::new(vec![program]).to_bytes().unwrap();
-        let image = OxImage::from_bytes(&bytes).unwrap();
+        let bytes = CalcImage::new(vec![program]).to_bytes().unwrap();
+        let image = CalcImage::from_bytes(&bytes).unwrap();
         let expected = calcvba_differential::canon(&calcvba_runtime::Variant::from_i32(expected));
         for executor in [Executor::Vm3, Executor::Jit] {
             let run = run_ox_programs(executor, &image.programs);

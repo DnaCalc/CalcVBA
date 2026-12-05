@@ -44,20 +44,38 @@ pub use elaborate::{
     lower_var_type_with_longptr_width,
 };
 pub use ids::{BlockId, FuncId, GlobalId, ImportId, LocalId, TempId};
-pub use image::{OX_IMAGE_FORMAT, OX_IMAGE_VERSION, OxImage, OxImageError};
+pub use image::{CalcImage, CalcImageError, OX_IMAGE_FORMAT, OX_IMAGE_VERSION};
 pub use inst::{
-    ErrorHandler, OxBlock, OxInst, OxTerminator, terminator_operands, terminator_successors,
+    CalcBlock, CalcInst, CalcTerminator, ErrorHandler, terminator_operands, terminator_successors,
 };
 pub use passes::normalize_assigns;
 pub use program::{
-    OxClass, OxClassField, OxClassMethod, OxFunc, OxGlobal, OxLocal, OxParamInfo, OxProgram,
+    CalcClass, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal, CalcLocal, CalcParamInfo,
+    CalcProgram,
 };
-pub use ty::{ArrayShape, ClassId, IfaceId, ObjClass, OxTy, RecordLayoutId};
+pub use ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
 pub use value::{
-    ArithOp, BoundWhich, CmpOp, ErrField, LogicalOp, OxAddrBase, OxAddrStep, OxArg, OxCallArg,
-    OxCoerceTarget, OxConst, OxNativeCallee, OxOperand, OxPlace, PtrKind,
+    ArithOp, BoundWhich, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget,
+    CalcConst, CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, ErrField, LogicalOp, PtrKind,
 };
 pub use verify::{VerifyError, verify_program};
+
+// Keep the former crate-root names for existing Rust consumers.
+#[doc(hidden)]
+pub use image::{OxImage, OxImageError};
+#[doc(hidden)]
+pub use inst::{OxBlock, OxInst, OxTerminator};
+#[doc(hidden)]
+pub use program::{
+    OxClass, OxClassField, OxClassMethod, OxFunc, OxGlobal, OxLocal, OxParamInfo, OxProgram,
+};
+#[doc(hidden)]
+pub use ty::OxTy;
+#[doc(hidden)]
+pub use value::{
+    OxAddrBase, OxAddrStep, OxArg, OxCallArg, OxCoerceTarget, OxConst, OxNativeCallee, OxOperand,
+    OxPlace,
+};
 
 #[cfg(test)]
 mod tests {
@@ -66,64 +84,64 @@ mod tests {
 
     /// A small well-formed program: `Sub Main()` computing `n = (10 + 5) * 2` into a
     /// `Long` local, with a fault landing pad for the two checked-arithmetic ops.
-    fn sample_program() -> OxProgram {
+    fn sample_program() -> CalcProgram {
         let long = NumericMode::Checked(NumericCoerceTarget::Long);
         let n = LocalId(0);
         let t0 = TempId(0);
 
         // Block 0 (entry): the statement body; fallible ops fault to block 1.
-        let entry = OxBlock {
+        let entry = CalcBlock {
             id: BlockId(0),
             instrs: vec![
-                OxInst::StmtBoundary {
+                CalcInst::StmtBoundary {
                     stmt: 0,
                     clear_temps_from: 0,
                 },
-                OxInst::Arith {
-                    dst: OxPlace::Temp(t0),
+                CalcInst::Arith {
+                    dst: CalcPlace::Temp(t0),
                     op: ArithOp::Add,
-                    lhs: OxOperand::Const(OxConst::I32(10)),
-                    rhs: OxOperand::Const(OxConst::I32(5)),
+                    lhs: CalcOperand::Const(CalcConst::I32(10)),
+                    rhs: CalcOperand::Const(CalcConst::I32(5)),
                     mode: long,
                 },
-                OxInst::Arith {
-                    dst: OxPlace::Local(n),
+                CalcInst::Arith {
+                    dst: CalcPlace::Local(n),
                     op: ArithOp::Mul,
-                    lhs: OxOperand::temp(t0),
-                    rhs: OxOperand::Const(OxConst::I32(2)),
+                    lhs: CalcOperand::temp(t0),
+                    rhs: CalcOperand::Const(CalcConst::I32(2)),
                     mode: long,
                 },
             ],
             fault_target: Some(BlockId(1)),
-            terminator: OxTerminator::Jump(BlockId(2)),
+            terminator: CalcTerminator::Jump(BlockId(2)),
         };
         // Block 1: the landing pad (no active handler ⇒ just return).
-        let landing = OxBlock::new(BlockId(1), OxTerminator::Return);
+        let landing = CalcBlock::new(BlockId(1), CalcTerminator::Return);
         // Block 2: normal exit.
-        let exit = OxBlock::new(BlockId(2), OxTerminator::Return);
+        let exit = CalcBlock::new(BlockId(2), CalcTerminator::Return);
 
-        let main = OxFunc {
+        let main = CalcFunc {
             name: "Main".to_string(),
             kind: ProcedureKind::Sub,
-            locals: vec![OxLocal {
+            locals: vec![CalcLocal {
                 name: "n".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
                 param: None,
                 escaped: false,
             }],
-            temps: vec![OxTy::Long],
+            temps: vec![CalcTy::Long],
             param_count: 0,
             return_local: None,
             blocks: vec![entry, landing, exit],
             entry: BlockId(0),
         };
 
-        OxProgram {
+        CalcProgram {
             funcs: vec![main],
             entry: Some(FuncId(0)),
             unit_name: "Sample".to_string(),
-            ..OxProgram::empty()
+            ..CalcProgram::empty()
         }
     }
 
@@ -137,7 +155,7 @@ mod tests {
     fn structural_round_trip_through_json() {
         let p = sample_program();
         let json = serde_json::to_string(&p).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(p, back, "OxProgram must round-trip structurally");
     }
 
@@ -207,7 +225,7 @@ mod tests {
     #[test]
     fn verifier_catches_bad_successor() {
         let mut p = sample_program();
-        p.funcs[0].blocks[0].terminator = OxTerminator::Jump(BlockId(42));
+        p.funcs[0].blocks[0].terminator = CalcTerminator::Jump(BlockId(42));
         let errs = verify_program(&p).expect_err("dangling jump must be rejected");
         assert!(
             errs.iter()
@@ -219,7 +237,7 @@ mod tests {
     #[test]
     fn verifier_catches_bad_fault_dispatch_seed() {
         let mut p = sample_program();
-        p.funcs[0].blocks[1].terminator = OxTerminator::FaultDispatch {
+        p.funcs[0].blocks[1].terminator = CalcTerminator::FaultDispatch {
             resume: BlockId(99),
             resume_next: BlockId(2),
         };
@@ -234,7 +252,7 @@ mod tests {
     #[test]
     fn verifier_catches_bad_gosub_return_target() {
         let mut p = sample_program();
-        p.funcs[0].blocks[0].terminator = OxTerminator::GoSub {
+        p.funcs[0].blocks[0].terminator = CalcTerminator::GoSub {
             target: BlockId(1),
             ret: BlockId(99),
         };
@@ -267,7 +285,7 @@ mod tests {
     #[test]
     fn verifier_catches_bad_stmt_boundary_temp_floor() {
         let mut p = sample_program();
-        p.funcs[0].blocks[0].instrs[0] = OxInst::StmtBoundary {
+        p.funcs[0].blocks[0].instrs[0] = CalcInst::StmtBoundary {
             stmt: 0,
             clear_temps_from: 99,
         };
@@ -307,9 +325,9 @@ mod tests {
     #[test]
     fn verifier_catches_raw_representation_changing_assign() {
         let mut p = sample_program();
-        p.funcs[0].blocks[0].instrs[1] = OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("7".to_string())),
+        p.funcs[0].blocks[0].instrs[1] = CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("7".to_string())),
         };
         let errs =
             verify_program(&p).expect_err("raw representation-changing Assign must be rejected");
@@ -317,8 +335,8 @@ mod tests {
             errs.iter().any(|e| matches!(
                 e,
                 VerifyError::BadAssignRepresentation {
-                    dst: OxTy::Long,
-                    src: OxTy::Str,
+                    dst: CalcTy::Long,
+                    src: CalcTy::Str,
                     ..
                 }
             )),
@@ -328,19 +346,19 @@ mod tests {
 
     // ── Project class metadata ──────────────────────────────────────────────
 
-    fn sample_class_field_program() -> OxProgram {
-        OxProgram {
-            classes: vec![OxClass {
+    fn sample_class_field_program() -> CalcProgram {
+        CalcProgram {
+            classes: vec![CalcClass {
                 name: "Widget".to_string(),
                 runtime_type_name: None,
                 predeclared: false,
                 initialize: None,
                 terminate: None,
-                fields: vec![OxClassField {
+                fields: vec![CalcClassField {
                     externally_visible: true,
                     name: "child".to_string(),
                     token: 0,
-                    ty: OxTy::Object(ObjClass::Class(ClassId(0))),
+                    ty: CalcTy::Object(ObjClass::Class(ClassId(0))),
                     array_element: None,
                     dispid: None,
                     get_vtable_slot: None,
@@ -349,14 +367,14 @@ mod tests {
                 }],
                 methods: Vec::new(),
                 events: Vec::new(),
-                as_new_fields: vec![crate::program::OxClassAsNewField {
+                as_new_fields: vec![crate::program::CalcClassAsNewField {
                     field: 0,
-                    binding: crate::inst::OxAsNew::ProjectClass { class: ClassId(0) },
+                    binding: crate::inst::CalcAsNew::ProjectClass { class: ClassId(0) },
                 }],
                 implements: Vec::new(),
             }],
             unit_name: "ClassSample".to_string(),
-            ..OxProgram::empty()
+            ..CalcProgram::empty()
         }
     }
 
@@ -365,24 +383,24 @@ mod tests {
         let mut program = sample_class_field_program();
         program.classes[0].runtime_type_name = Some("PublicWidget".into());
         let bytes = serde_json::to_vec(&program).unwrap();
-        let restored: OxProgram = serde_json::from_slice(&bytes).unwrap();
+        let restored: CalcProgram = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored, program);
         assert_eq!(restored.classes[0].name, "Widget");
         assert_eq!(restored.classes[0].type_name(), "PublicWidget");
     }
 
-    fn class_receiver_func(name: &str) -> OxFunc {
+    fn class_receiver_func(name: &str) -> CalcFunc {
         class_receiver_func_with_kind(name, ProcedureKind::Sub)
     }
 
     #[test]
     fn native_event_routes_roundtrip_and_reject_damaged_descriptors() {
         let mut handler = class_receiver_func("source_BeforeClose");
-        handler.locals.push(OxLocal {
+        handler.locals.push(CalcLocal {
             name: "Cancel".into(),
-            ty: OxTy::Bool,
+            ty: CalcTy::Bool,
             array_element: None,
-            param: Some(OxParamInfo {
+            param: Some(CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -408,14 +426,14 @@ mod tests {
                 coclass: Some("Workbook".into()),
             }),
         };
-        let program = OxProgram {
+        let program = CalcProgram {
             funcs: vec![handler],
             event_routes: vec![route],
             ..Default::default()
         };
         assert_eq!(verify_program(&program), Ok(()));
         let encoded = serde_json::to_string(&program).unwrap();
-        let decoded: OxProgram = serde_json::from_str(&encoded).unwrap();
+        let decoded: CalcProgram = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, program);
         for mutation in 0..9 {
             let mut bad = program.clone();
@@ -429,7 +447,7 @@ mod tests {
                 }
                 4 => route.native.as_mut().unwrap().dispatch_member_id = Some(1),
                 5 => bad.funcs[0].locals[1].param.as_mut().unwrap().by_ref = false,
-                7 => bad.funcs[0].locals[1].ty = OxTy::Long,
+                7 => bad.funcs[0].locals[1].ty = CalcTy::Long,
                 8 => {
                     route.native.as_mut().unwrap().parameter_iids[0] = Some(
                         calcvba_com::ComInterfaceIid::parse("00024412-0000-0000-C000-000000000046")
@@ -451,15 +469,15 @@ mod tests {
         }
     }
 
-    fn class_receiver_func_with_kind(name: &str, kind: ProcedureKind) -> OxFunc {
-        OxFunc {
+    fn class_receiver_func_with_kind(name: &str, kind: ProcedureKind) -> CalcFunc {
+        CalcFunc {
             name: name.to_string(),
             kind,
-            locals: vec![OxLocal {
+            locals: vec![CalcLocal {
                 name: "Me".to_string(),
-                ty: OxTy::Variant,
+                ty: CalcTy::Variant,
                 array_element: None,
-                param: Some(OxParamInfo {
+                param: Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -470,21 +488,21 @@ mod tests {
             temps: Vec::new(),
             param_count: 1,
             return_local: None,
-            blocks: vec![OxBlock::new(BlockId(0), OxTerminator::Return)],
+            blocks: vec![CalcBlock::new(BlockId(0), CalcTerminator::Return)],
             entry: BlockId(0),
         }
     }
 
-    fn class_property_setter_func(name: &str, kind: ProcedureKind, value_by_ref: bool) -> OxFunc {
-        OxFunc {
+    fn class_property_setter_func(name: &str, kind: ProcedureKind, value_by_ref: bool) -> CalcFunc {
+        CalcFunc {
             name: name.to_string(),
             kind,
             locals: vec![
-                OxLocal {
+                CalcLocal {
                     name: "Me".to_string(),
-                    ty: OxTy::Variant,
+                    ty: CalcTy::Variant,
                     array_element: None,
-                    param: Some(OxParamInfo {
+                    param: Some(CalcParamInfo {
                         optional: false,
                         by_ref: false,
                         variadic: false,
@@ -492,11 +510,11 @@ mod tests {
                     }),
                     escaped: false,
                 },
-                OxLocal {
+                CalcLocal {
                     name: "value".to_string(),
-                    ty: OxTy::Variant,
+                    ty: CalcTy::Variant,
                     array_element: None,
-                    param: Some(OxParamInfo {
+                    param: Some(CalcParamInfo {
                         optional: false,
                         by_ref: value_by_ref,
                         variadic: false,
@@ -508,7 +526,7 @@ mod tests {
             temps: Vec::new(),
             param_count: 2,
             return_local: None,
-            blocks: vec![OxBlock::new(BlockId(0), OxTerminator::Return)],
+            blocks: vec![CalcBlock::new(BlockId(0), CalcTerminator::Return)],
             entry: BlockId(0),
         }
     }
@@ -522,11 +540,11 @@ mod tests {
     #[test]
     fn verifier_catches_duplicate_class_field_token() {
         let mut p = sample_class_field_program();
-        p.classes[0].fields.push(OxClassField {
+        p.classes[0].fields.push(CalcClassField {
             externally_visible: true,
             name: "alias".to_string(),
             token: 0,
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
             dispid: None,
             get_vtable_slot: None,
@@ -605,7 +623,7 @@ mod tests {
     fn verifier_accepts_class_method_with_hidden_me_receiver() {
         let mut p = sample_class_field_program();
         p.funcs.push(class_receiver_func("Touch"));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Touch".to_string(),
             kind: ProjectMemberKind::Method,
@@ -666,7 +684,7 @@ mod tests {
     #[test]
     fn verifier_catches_bad_class_method_proc_ref() {
         let mut p = sample_class_field_program();
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Touch".to_string(),
             kind: ProjectMemberKind::Method,
@@ -696,7 +714,7 @@ mod tests {
         let mut p = sample_class_field_program();
         let mut proc_program = sample_program();
         p.funcs.push(proc_program.funcs.remove(0));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Touch".to_string(),
             kind: ProjectMemberKind::Method,
@@ -726,7 +744,7 @@ mod tests {
     fn verifier_catches_class_member_proc_kind_mismatch() {
         let mut p = sample_class_field_program();
         p.funcs.push(class_receiver_func("Value"));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Value".to_string(),
             kind: ProjectMemberKind::PropertyGet,
@@ -760,7 +778,7 @@ mod tests {
             ProcedureKind::PropertyLet,
             false,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Value".to_string(),
             kind: ProjectMemberKind::PropertyLet,
@@ -780,7 +798,7 @@ mod tests {
             "Value",
             ProcedureKind::PropertyLet,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Value".to_string(),
             kind: ProjectMemberKind::PropertyLet,
@@ -816,7 +834,7 @@ mod tests {
             ProcedureKind::PropertySet,
             true,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Child".to_string(),
             kind: ProjectMemberKind::PropertySet,
@@ -860,7 +878,7 @@ mod tests {
             ProcedureKind::PropertyGet,
         ));
         p.classes[0].methods.extend([
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "Value".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -870,7 +888,7 @@ mod tests {
                 is_default_member: true,
                 is_enumerator_member: false,
             },
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "Value".to_string(),
                 kind: ProjectMemberKind::PropertyLet,
@@ -880,7 +898,7 @@ mod tests {
                 is_default_member: true,
                 is_enumerator_member: false,
             },
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "NewEnum".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -906,7 +924,7 @@ mod tests {
             ProcedureKind::PropertyGet,
         ));
         p.classes[0].methods.extend([
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "Value".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -916,7 +934,7 @@ mod tests {
                 is_default_member: true,
                 is_enumerator_member: false,
             },
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "Caption".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -949,7 +967,7 @@ mod tests {
             "Value",
             ProcedureKind::PropertyGet,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "Value".to_string(),
             kind: ProjectMemberKind::PropertyGet,
@@ -987,7 +1005,7 @@ mod tests {
             ProcedureKind::PropertyGet,
         ));
         p.classes[0].methods.extend([
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "NewEnum".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -997,7 +1015,7 @@ mod tests {
                 is_default_member: false,
                 is_enumerator_member: true,
             },
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "OtherEnum".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -1031,7 +1049,7 @@ mod tests {
             ProcedureKind::PropertyLet,
             false,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "NewEnum".to_string(),
             kind: ProjectMemberKind::PropertyLet,
@@ -1063,7 +1081,7 @@ mod tests {
             "NewEnum",
             ProcedureKind::PropertyGet,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "NewEnum".to_string(),
             kind: ProjectMemberKind::PropertyGet,
@@ -1097,7 +1115,7 @@ mod tests {
             ProcedureKind::PropertyGet,
             false,
         ));
-        p.classes[0].methods.push(OxClassMethod {
+        p.classes[0].methods.push(CalcClassMethod {
             externally_visible: true,
             name: "NewEnum".to_string(),
             kind: ProjectMemberKind::PropertyGet,
@@ -1129,7 +1147,7 @@ mod tests {
         let mut proc_program = sample_program();
         p.funcs.push(proc_program.funcs.remove(0));
         p.classes[0].methods.extend([
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "Value".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -1139,7 +1157,7 @@ mod tests {
                 is_default_member: false,
                 is_enumerator_member: false,
             },
-            OxClassMethod {
+            CalcClassMethod {
                 externally_visible: true,
                 name: "value".to_string(),
                 kind: ProjectMemberKind::PropertyGet,
@@ -1201,7 +1219,7 @@ mod tests {
     /// A small program exercising the typed COM table: `Dim r As Excel.Range`,
     /// `result = r.Value`, with `Value` resolved through the reused
     /// `TypeLibInterfaceMetadata`/`TypeLibMemberMetadata` descriptors.
-    fn sample_com_program() -> OxProgram {
+    fn sample_com_program() -> CalcProgram {
         let recv = LocalId(0);
         let result = LocalId(1);
 
@@ -1219,43 +1237,43 @@ mod tests {
             members: vec![value_member(iid)],
         });
 
-        let entry = OxBlock {
+        let entry = CalcBlock {
             id: BlockId(0),
             instrs: vec![
-                OxInst::StmtBoundary {
+                CalcInst::StmtBoundary {
                     stmt: 0,
                     clear_temps_from: 0,
                 },
-                OxInst::ComCallEarly {
-                    dst: Some(OxPlace::Local(result)),
+                CalcInst::ComCallEarly {
+                    dst: Some(CalcPlace::Local(result)),
                     method: ComMethodRef {
                         iface: IfaceId(0),
                         member: 0,
                     },
                     invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
-                    recv: OxOperand::local(recv),
+                    recv: CalcOperand::local(recv),
                     args: vec![],
                 },
             ],
             fault_target: Some(BlockId(1)),
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         };
-        let landing = OxBlock::new(BlockId(1), OxTerminator::Return);
+        let landing = CalcBlock::new(BlockId(1), CalcTerminator::Return);
 
-        let main = OxFunc {
+        let main = CalcFunc {
             name: "Main".to_string(),
             kind: ProcedureKind::Sub,
             locals: vec![
-                OxLocal {
+                CalcLocal {
                     name: "r".to_string(),
-                    ty: OxTy::Object(ObjClass::ComIface(IfaceId(0))),
+                    ty: CalcTy::Object(ObjClass::ComIface(IfaceId(0))),
                     array_element: None,
                     param: None,
                     escaped: false,
                 },
-                OxLocal {
+                CalcLocal {
                     name: "result".to_string(),
-                    ty: OxTy::Variant,
+                    ty: CalcTy::Variant,
                     array_element: None,
                     param: None,
                     escaped: false,
@@ -1268,12 +1286,12 @@ mod tests {
             entry: BlockId(0),
         };
 
-        OxProgram {
+        CalcProgram {
             funcs: vec![main],
             entry: Some(FuncId(0)),
             unit_name: "ComSample".to_string(),
             com_interfaces: vec![range_iface],
-            ..OxProgram::empty()
+            ..CalcProgram::empty()
         }
     }
 
@@ -1297,21 +1315,21 @@ mod tests {
     fn com_program_round_trips_through_json() {
         let p = sample_com_program();
         let json = serde_json::to_string(&p).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(p, back, "typed COM table must round-trip structurally");
     }
 
     #[test]
     fn verifier_catches_dangling_com_interface() {
         let mut p = sample_com_program();
-        p.funcs[0].blocks[0].instrs[1] = OxInst::ComCallEarly {
-            dst: Some(OxPlace::Local(LocalId(1))),
+        p.funcs[0].blocks[0].instrs[1] = CalcInst::ComCallEarly {
+            dst: Some(CalcPlace::Local(LocalId(1))),
             method: ComMethodRef {
                 iface: IfaceId(9),
                 member: 0,
             },
             invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
-            recv: OxOperand::local(LocalId(0)),
+            recv: CalcOperand::local(LocalId(0)),
             args: vec![],
         };
         let errs = verify_program(&p).expect_err("dangling interface must be rejected");
@@ -1325,14 +1343,14 @@ mod tests {
     #[test]
     fn verifier_catches_bad_com_member() {
         let mut p = sample_com_program();
-        p.funcs[0].blocks[0].instrs[1] = OxInst::ComCallEarly {
-            dst: Some(OxPlace::Local(LocalId(1))),
+        p.funcs[0].blocks[0].instrs[1] = CalcInst::ComCallEarly {
+            dst: Some(CalcPlace::Local(LocalId(1))),
             method: ComMethodRef {
                 iface: IfaceId(0),
                 member: 99,
             },
             invoke_kind: TypeLibMemberInvokeKind::PropertyGet,
-            recv: OxOperand::local(LocalId(0)),
+            recv: CalcOperand::local(LocalId(0)),
             args: vec![],
         };
         let errs = verify_program(&p).expect_err("out-of-range member must be rejected");

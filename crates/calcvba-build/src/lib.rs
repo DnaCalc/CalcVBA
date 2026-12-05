@@ -238,15 +238,15 @@ fn build_artifacts(
     closure: &[calcvba_symbol::manifest::SymbolProjectManifest],
     dictionary: calcvba_symbol::DictionarySource,
     options: &calcvba_oxir::elaborate::ElaborateOptions,
-) -> Result<calcvba_oxir::OxImage, BuildError> {
+) -> Result<calcvba_oxir::CalcImage, BuildError> {
     let typelibs = BuildTypes(dictionary);
     let programs = calcvba_bind::bind_projects(closure, &typelibs)?;
-    let ox_programs: Vec<calcvba_oxir::OxProgram> = programs
+    let ox_programs: Vec<calcvba_oxir::CalcProgram> = programs
         .iter()
         .map(|program| calcvba_oxir::elaborate::elaborate_with(program, options))
         .collect::<Result<_, _>>()
         .map_err(|err| BuildError::Elaborate(err.to_string()))?;
-    Ok(calcvba_oxir::OxImage::new(ox_programs))
+    Ok(calcvba_oxir::CalcImage::new(ox_programs))
 }
 
 fn build_com_descriptor(
@@ -801,7 +801,7 @@ End Function
         .expect("WrappedComServer build should emit artifacts");
 
         let image_bytes = std::fs::read(&output.oxi_path).expect("oxi should exist");
-        let image = calcvba_oxir::OxImage::from_bytes(&image_bytes).expect("oxi should parse");
+        let image = calcvba_oxir::CalcImage::from_bytes(&image_bytes).expect("oxi should parse");
         assert_eq!(image.programs.len(), 1);
         assert_eq!(image.entry, 0);
 

@@ -9,7 +9,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn compile_plain(source: &str) -> calcvba_oxir::OxProgram {
+fn compile_plain(source: &str) -> calcvba_oxir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,
@@ -30,7 +30,7 @@ fn compile_plain(source: &str) -> calcvba_oxir::OxProgram {
     calcvba_oxir::elaborate::elaborate(&core).expect("elaborate fixture")
 }
 
-fn compile_excel(source: &str) -> calcvba_oxir::OxProgram {
+fn compile_excel(source: &str) -> calcvba_oxir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,

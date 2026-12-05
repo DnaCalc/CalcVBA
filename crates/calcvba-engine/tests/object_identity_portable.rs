@@ -21,7 +21,7 @@ use calcvba_com::platform::portable::{
 };
 use calcvba_engine::{Engine, ExecBackend, HostConfig, RuntimeProfileId};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::OxImage;
+use calcvba_oxir::CalcImage;
 use calcvba_runtime::bstr::BStr;
 use calcvba_runtime::com::{
     DISP_E_EXCEPTION, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT,
@@ -552,7 +552,7 @@ End Function
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());
         let mut session = engine
-            .prepare_image_session(OxImage::new(vec![oxp.clone()]))
+            .prepare_image_session(CalcImage::new(vec![oxp.clone()]))
             .unwrap_or_else(|err| panic!("{backend:?} prepare_image_session: {err}"));
 
         // During `RaiseEvent`, the host listener calls back into `source`'s raw `IDispatch::Invoke`
@@ -936,7 +936,7 @@ End Sub
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());
         let mut session = engine
-            .prepare_image_session(OxImage::new(vec![oxp.clone()]))
+            .prepare_image_session(CalcImage::new(vec![oxp.clone()]))
             .unwrap_or_else(|err| panic!("{backend:?} prepare_image_session: {err}"));
 
         let session_cell = Rc::new(RefCell::new(None));
@@ -1566,7 +1566,7 @@ type Widget kind=TKIND_INTERFACE flags=0x1C2 funcs=15 vars=0 impl=1 vtbl=192
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());
         let mut session = engine
-            .prepare_image_session(OxImage::new(vec![oxp.clone()]))
+            .prepare_image_session(CalcImage::new(vec![oxp.clone()]))
             .unwrap_or_else(|err| panic!("{backend:?} prepare_image_session: {err}"));
 
         for (class_name, expected) in &expectations {
@@ -1917,7 +1917,7 @@ End Sub
         let mut engine = Engine::new(HostConfig { backend });
         engine.set_host_policy(HostPolicy::native());
         let mut session = engine
-            .prepare_image_session(OxImage::new(vec![oxp.clone()]))
+            .prepare_image_session(CalcImage::new(vec![oxp.clone()]))
             .unwrap_or_else(|err| panic!("{backend:?} prepare_image_session: {err}"));
 
         let square = session
@@ -2585,7 +2585,7 @@ End Sub
             engine.set_host_policy(HostPolicy::native());
             engine.set_portable_com_projection(Some(projection));
             let mut session = engine
-                .prepare_image_session(OxImage::new(vec![program.clone()]))
+                .prepare_image_session(CalcImage::new(vec![program.clone()]))
                 .unwrap();
             let host = session.create_class_instance("PairHost").unwrap();
             let descriptor = host.class_descriptor();

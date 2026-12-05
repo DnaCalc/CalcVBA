@@ -7,7 +7,7 @@ use cranelift_frontend::Switch;
 pub(crate) struct Compiler<'p> {
     pub(crate) module: UnpublishedModule,
     pub(crate) imports: Imports,
-    pub(crate) programs: Vec<&'p OxProgram>,
+    pub(crate) programs: Vec<&'p CalcProgram>,
     pub(crate) clif_ids: Vec<Vec<ClifFuncId>>,
     scalar_entries: crate::typed::ScalarDefinitions,
     resumable_entries: crate::typed::ResumableDefinitions,
@@ -40,17 +40,19 @@ impl Drop for UnpublishedModule {
 }
 
 impl<'p> Compiler<'p> {
-    pub(crate) fn compile_image(programs: &[&'p OxProgram]) -> Result<CompiledImage<'p>, JitError> {
+    pub(crate) fn compile_image(
+        programs: &[&'p CalcProgram],
+    ) -> Result<CompiledImage<'p>, JitError> {
         Self::compile_image_with_configuration(programs, &JitConfiguration::native()?)
     }
     pub(crate) fn compile_image_with_configuration(
-        programs: &[&'p OxProgram],
+        programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
     ) -> Result<CompiledImage<'p>, JitError> {
         Self::compile_image_with_builder(programs, configuration.builder())
     }
     pub(crate) fn compile_image_with_builder(
-        programs: &[&'p OxProgram],
+        programs: &[&'p CalcProgram],
         mut builder: JITBuilder,
     ) -> Result<CompiledImage<'p>, JitError> {
         if programs.is_empty() {
@@ -277,7 +279,7 @@ impl<'p> Compiler<'p> {
             lower.return_if_not_ok(&mut builder, status);
             let mut args = vec![context_ptr];
             for (i, ty) in layout.parameters.iter().enumerate() {
-                let operand = OxOperand::local(calcvba_oxir::LocalId(i));
+                let operand = CalcOperand::local(calcvba_oxir::LocalId(i));
                 args.push(match ty {
                     ScalarType::Double => {
                         lower.lower_operand_f64(&mut builder, &mut *self.module, &operand)?
@@ -306,7 +308,7 @@ impl<'p> Compiler<'p> {
                 .call(finish, &[state, context_ptr, status, source, source_len]);
             let status = builder.inst_results(call)[0];
             lower.return_if_not_ok(&mut builder, status);
-            let dst = OxPlace::Local(func.return_local.expect("typed return"));
+            let dst = CalcPlace::Local(func.return_local.expect("typed return"));
             match layout.result {
                 ScalarType::Double => {
                     let value = builder.ins().stack_load(types::F64, result, 0);
@@ -393,14 +395,14 @@ impl<'p> Compiler<'p> {
 }
 
 pub(crate) struct LowerFunc<'a> {
-    pub(crate) programs: &'a [&'a OxProgram],
+    pub(crate) programs: &'a [&'a CalcProgram],
     pub(crate) program_index: usize,
-    pub(crate) program: &'a OxProgram,
-    pub(crate) func: &'a OxFunc,
+    pub(crate) program: &'a CalcProgram,
+    pub(crate) func: &'a CalcFunc,
     pub(crate) imports: Imports,
     pub(crate) clif_ids: &'a [ClifFuncId],
     pub(crate) blocks: HashMap<BlockId, ir::Block>,
-    pub(crate) static_proc_refs: HashMap<OxPlace, ProcRefStaticTarget>,
+    pub(crate) static_proc_refs: HashMap<CalcPlace, ProcRefStaticTarget>,
     pub(crate) has_label_error_handler: bool,
     pub(crate) run: Value,
     pub(crate) state: Value,
@@ -435,8 +437,8 @@ pub(crate) struct LoweredVariantOperand {
 }
 
 pub(crate) struct BinaryVariantOperands<'a> {
-    pub(crate) lhs: &'a OxOperand,
-    pub(crate) rhs: &'a OxOperand,
+    pub(crate) lhs: &'a CalcOperand,
+    pub(crate) rhs: &'a CalcOperand,
 }
 
 pub(crate) struct ProjectClassTarget {
@@ -445,24 +447,24 @@ pub(crate) struct ProjectClassTarget {
 }
 
 pub(crate) struct ProjectMemberCallInputs<'a> {
-    pub(crate) recv: &'a OxOperand,
+    pub(crate) recv: &'a CalcOperand,
     pub(crate) name: &'a str,
     pub(crate) early_member: Option<&'a calcvba_com::TypeLibMemberMetadata>,
     pub(crate) default_member: bool,
     pub(crate) invoke_kind: TypeLibMemberInvokeKind,
-    pub(crate) args: &'a [OxCallArg],
+    pub(crate) args: &'a [CalcCallArg],
 }
 
 pub(crate) struct CallByNameInputs<'a> {
-    pub(crate) object: &'a OxOperand,
-    pub(crate) name: &'a OxOperand,
-    pub(crate) calltype: &'a OxOperand,
-    pub(crate) args: &'a [OxCallArg],
+    pub(crate) object: &'a CalcOperand,
+    pub(crate) name: &'a CalcOperand,
+    pub(crate) calltype: &'a CalcOperand,
+    pub(crate) args: &'a [CalcCallArg],
 }
 
 pub(crate) struct ArrayRedimInputs<'a> {
-    pub(crate) upper_bounds: &'a [OxOperand],
-    pub(crate) lower_bounds: &'a [OxOperand],
+    pub(crate) upper_bounds: &'a [CalcOperand],
+    pub(crate) lower_bounds: &'a [CalcOperand],
     pub(crate) element: &'a ArrayElementType,
     pub(crate) preserve: bool,
     pub(crate) fixed: bool,
@@ -576,14 +578,14 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        inst: &OxInst,
+        inst: &CalcInst,
     ) -> Result<(), JitError> {
         match inst {
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => self.emit_stmt_boundary(builder, module, *clear_temps_from),
-            OxInst::ForEachEnd { iter } => {
-                let calcvba_oxir::OxPlace::Temp(temp) = iter else {
+            CalcInst::ForEachEnd { iter } => {
+                let calcvba_oxir::CalcPlace::Temp(temp) = iter else {
                     return Err(JitError::unsupported("ForEachEnd of a non-temporary"));
                 };
                 let temp = builder.ins().iconst(types::I32, temp.0 as i64);
@@ -593,8 +595,8 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxInst::ReleaseRef { src } => {
-                let calcvba_oxir::OxPlace::Temp(temp) = src else {
+            CalcInst::ReleaseRef { src } => {
+                let calcvba_oxir::CalcPlace::Temp(temp) = src else {
                     return Err(JitError::unsupported("ReleaseRef of a non-temporary"));
                 };
                 let temp = builder.ins().iconst(types::I32, temp.0 as i64);
@@ -604,44 +606,44 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxInst::SetLineNumber { line } => self.emit_set_line_number(builder, module, *line),
-            OxInst::DrainTerminations => self.emit_drain_terminations(builder, module),
-            OxInst::AddRef { object } => self.emit_add_ref(builder, module, object),
-            OxInst::Release { object, .. } => self.emit_release(builder, module, object),
-            OxInst::Assign { dst, value } => match place_ty(self.program, self.func, *dst)? {
-                OxTy::Long => {
+            CalcInst::SetLineNumber { line } => self.emit_set_line_number(builder, module, *line),
+            CalcInst::DrainTerminations => self.emit_drain_terminations(builder, module),
+            CalcInst::AddRef { object } => self.emit_add_ref(builder, module, object),
+            CalcInst::Release { object, .. } => self.emit_release(builder, module, object),
+            CalcInst::Assign { dst, value } => match place_ty(self.program, self.func, *dst)? {
+                CalcTy::Long => {
                     let value = self.lower_operand_i32(builder, module, value)?;
                     self.emit_store_i32(builder, module, *dst, value)
                 }
-                OxTy::LongLong => {
+                CalcTy::LongLong => {
                     let value = self.lower_operand_i64(builder, module, value)?;
                     self.emit_store_i64(builder, module, *dst, value)
                 }
-                OxTy::Currency => {
+                CalcTy::Currency => {
                     let value = self.lower_operand_currency_i64(builder, module, value)?;
                     self.emit_store_currency_i64(builder, module, *dst, value)
                 }
-                OxTy::Double => {
+                CalcTy::Double => {
                     let value = self.lower_operand_f64(builder, module, value)?;
                     self.emit_store_f64(builder, module, *dst, value)
                 }
-                OxTy::Date => {
+                CalcTy::Date => {
                     let value = self.lower_operand_date_f64(builder, module, value)?;
                     self.emit_store_date_f64(builder, module, *dst, value)
                 }
-                OxTy::Single => {
+                CalcTy::Single => {
                     let value = self.lower_operand_f32(builder, module, value)?;
                     self.emit_store_f32(builder, module, *dst, value)
                 }
-                OxTy::Byte => {
+                CalcTy::Byte => {
                     let value = self.lower_operand_u8_i32(builder, module, value)?;
                     self.emit_store_u8(builder, module, *dst, value)
                 }
-                OxTy::Integer => {
+                CalcTy::Integer => {
                     let value = self.lower_operand_i16_i32(builder, module, value)?;
                     self.emit_store_i16(builder, module, *dst, value)
                 }
-                OxTy::Bool => {
+                CalcTy::Bool => {
                     let value = self.lower_operand_bool_i32(builder, module, value)?;
                     self.emit_store_bool(builder, module, *dst, value)
                 }
@@ -652,7 +654,7 @@ impl<'a> LowerFunc<'a> {
                     "JIT Assign lowering supports fast scalars and Variant-backed carriers, got {ty:?} at {dst:?}"
                 ))),
             },
-            OxInst::ValidateAssignment {
+            CalcInst::ValidateAssignment {
                 src,
                 intent,
                 target_kind,
@@ -666,101 +668,101 @@ impl<'a> LowerFunc<'a> {
                 *target_kind,
                 target_type_name,
             ),
-            OxInst::AsNew { place, binding } => {
+            CalcInst::AsNew { place, binding } => {
                 self.emit_as_new_register(builder, module, *place, binding)
             }
-            OxInst::NewRecord { dst, fields } => {
+            CalcInst::NewRecord { dst, fields } => {
                 self.emit_new_record_to_slot(builder, module, *dst, fields)
             }
-            OxInst::RecordGet { dst, record, index } => {
+            CalcInst::RecordGet { dst, record, index } => {
                 self.emit_record_get_to_slot(builder, module, *dst, record, *index)
             }
-            OxInst::RecordSet {
+            CalcInst::RecordSet {
                 record,
                 index,
                 value,
             } => self.emit_record_set(builder, module, *record, *index, value),
-            OxInst::RecordLSet { record, value } => {
+            CalcInst::RecordLSet { record, value } => {
                 self.emit_record_lset(builder, module, *record, value)
             }
-            OxInst::RecordArrayGet {
+            CalcInst::RecordArrayGet {
                 dst,
                 record,
                 index,
                 indices,
             } => self.emit_record_array_get_to_slot(builder, module, *dst, record, *index, indices),
-            OxInst::RecordArraySet {
+            CalcInst::RecordArraySet {
                 record,
                 index,
                 indices,
                 value,
             } => self.emit_record_array_set(builder, module, *record, *index, indices, value),
-            OxInst::NewObject { dst, class } => {
+            CalcInst::NewObject { dst, class } => {
                 self.emit_new_object_to_slot(builder, module, *dst, class.0)
             }
-            OxInst::NewExtern { dst, import } => {
+            CalcInst::NewExtern { dst, import } => {
                 self.emit_new_extern_to_slot(builder, module, *dst, *import)
             }
-            OxInst::Predeclared { dst, class } => {
+            CalcInst::Predeclared { dst, class } => {
                 self.emit_predeclared_to_slot(builder, module, *dst, class.0)
             }
-            OxInst::PredeclaredExtern { dst, import } => {
+            CalcInst::PredeclaredExtern { dst, import } => {
                 self.emit_predeclared_extern_to_slot(builder, module, *dst, *import)
             }
-            OxInst::PredeclaredSet { class, value } => {
+            CalcInst::PredeclaredSet { class, value } => {
                 self.emit_predeclared_set(builder, module, class.0, value)
             }
-            OxInst::PredeclaredExternSet { import, value } => {
+            CalcInst::PredeclaredExternSet { import, value } => {
                 self.emit_predeclared_extern_set(builder, module, *import, value)
             }
-            OxInst::FieldGet { dst, object, field } => {
+            CalcInst::FieldGet { dst, object, field } => {
                 self.emit_field_get_to_slot(builder, module, *dst, object, *field)
             }
-            OxInst::FieldSet {
+            CalcInst::FieldSet {
                 object,
                 field,
                 value,
             } => self.emit_field_set(builder, module, object, *field, value),
-            OxInst::FieldArrayGet {
+            CalcInst::FieldArrayGet {
                 dst,
                 object,
                 field,
                 indices,
             } => self.emit_field_array_get_to_slot(builder, module, *dst, object, *field, indices),
-            OxInst::FieldArraySet {
+            CalcInst::FieldArraySet {
                 object,
                 field,
                 indices,
                 value,
             } => self.emit_field_array_set(builder, module, object, *field, indices, value),
-            OxInst::WithEventsGet {
+            CalcInst::WithEventsGet {
                 dst,
                 owner,
                 binding,
             } => self.emit_withevents_get_to_slot(builder, module, *dst, owner, *binding),
-            OxInst::WithEventsSet {
+            CalcInst::WithEventsSet {
                 dst,
                 owner,
                 binding,
                 value,
             } => self.emit_withevents_set_to_slot(builder, module, *dst, owner, *binding, value),
-            OxInst::WithEventsClearOwner { dst, owner } => {
+            CalcInst::WithEventsClearOwner { dst, owner } => {
                 self.emit_withevents_clear_owner_to_slot(builder, module, *dst, owner)
             }
-            OxInst::WithEventsFirstOwner {
+            CalcInst::WithEventsFirstOwner {
                 dst,
                 source,
                 binding,
             } => self.emit_withevents_first_owner_to_slot(builder, module, *dst, source, *binding),
-            OxInst::WithEventsNextOwner { dst } => {
+            CalcInst::WithEventsNextOwner { dst } => {
                 self.emit_withevents_next_owner_to_slot(builder, module, *dst)
             }
-            OxInst::RaiseEvent {
+            CalcInst::RaiseEvent {
                 source,
                 event,
                 args,
             } => self.emit_raise_event(builder, module, source, *event, args),
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst,
                 method,
                 invoke_kind,
@@ -785,7 +787,7 @@ impl<'a> LowerFunc<'a> {
                     },
                 )
             }
-            OxInst::ComCallLate {
+            CalcInst::ComCallLate {
                 dst,
                 recv,
                 name,
@@ -805,7 +807,7 @@ impl<'a> LowerFunc<'a> {
                     args,
                 },
             ),
-            OxInst::CallByName {
+            CalcInst::CallByName {
                 dst,
                 object,
                 name,
@@ -822,7 +824,7 @@ impl<'a> LowerFunc<'a> {
                     args,
                 },
             ),
-            OxInst::Box { dst, src, from } => {
+            CalcInst::Box { dst, src, from } => {
                 self.ensure_variant_place(*dst)?;
                 if !is_jit_supported_slot_ty(from) {
                     return Err(JitError::unsupported(format!(
@@ -831,13 +833,13 @@ impl<'a> LowerFunc<'a> {
                 }
                 self.emit_store_variant(builder, module, *dst, src)
             }
-            OxInst::ArrayLiteral {
+            CalcInst::ArrayLiteral {
                 dst,
                 values,
                 aliases,
                 lower_bound,
             } => self.lower_array_literal(builder, module, *dst, values, aliases, *lower_bound),
-            OxInst::ArrayRedim {
+            CalcInst::ArrayRedim {
                 dst,
                 upper_bounds,
                 lower_bounds,
@@ -858,34 +860,34 @@ impl<'a> LowerFunc<'a> {
                     explicit_element: *explicit_element,
                 },
             ),
-            OxInst::ArrayGet {
+            CalcInst::ArrayGet {
                 dst,
                 array,
                 indices,
             } => self.lower_array_get(builder, module, *dst, array, indices),
-            OxInst::ArraySet {
+            CalcInst::ArraySet {
                 array,
                 indices,
                 value,
             } => self.lower_array_set(builder, module, *array, indices, value),
-            OxInst::ArrayErase { array, element } => {
+            CalcInst::ArrayErase { array, element } => {
                 self.lower_array_erase(builder, module, *array, element)
             }
-            OxInst::Bound {
+            CalcInst::Bound {
                 dst,
                 which,
                 array,
                 dimension,
             } => self.lower_bound(builder, module, *dst, *which, array, dimension.as_ref()),
-            OxInst::ForEachInit { iter, source } => {
+            CalcInst::ForEachInit { iter, source } => {
                 self.lower_for_each_init(builder, module, *iter, source)
             }
-            OxInst::ForEachNext {
+            CalcInst::ForEachNext {
                 iter,
                 item,
                 has_value,
             } => self.lower_for_each_next(builder, module, *iter, *item, *has_value),
-            OxInst::Unbox {
+            CalcInst::Unbox {
                 dst,
                 src,
                 to,
@@ -899,7 +901,7 @@ impl<'a> LowerFunc<'a> {
                 }
                 self.emit_unbox_to_slot(builder, module, *dst, src, to, *checked)
             }
-            OxInst::VariantChanged {
+            CalcInst::VariantChanged {
                 dst,
                 current,
                 original,
@@ -907,9 +909,9 @@ impl<'a> LowerFunc<'a> {
                 self.ensure_bool_place(*dst)?;
                 self.emit_variant_changed_slot_call(builder, module, *dst, current, original)
             }
-            OxInst::Coerce { dst, src, target } => {
-                if let OxCoerceTarget::Numeric(target_ty) = target {
-                    if matches!(place_ty(self.program, self.func, *dst)?, OxTy::Variant) {
+            CalcInst::Coerce { dst, src, target } => {
+                if let CalcCoerceTarget::Numeric(target_ty) = target {
+                    if matches!(place_ty(self.program, self.func, *dst)?, CalcTy::Variant) {
                         return self.emit_variant_numeric_coerce_slot_call(
                             builder, module, *dst, *target_ty, src,
                         );
@@ -922,37 +924,37 @@ impl<'a> LowerFunc<'a> {
                     }
                 }
                 match target {
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Long) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Long) => {
                         self.ensure_long_place(*dst)?;
                         let value = self.lower_operand_i32(builder, module, src)?;
                         self.emit_store_i32(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::LongLong) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::LongLong) => {
                         self.ensure_longlong_place(*dst)?;
                         let value = self.lower_operand_i64(builder, module, src)?;
                         self.emit_store_i64(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Currency) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Currency) => {
                         self.ensure_currency_place(*dst)?;
                         let value = self.lower_operand_currency_i64(builder, module, src)?;
                         self.emit_store_currency_i64(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Double) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Double) => {
                         self.ensure_double_place(*dst)?;
                         let value = self.lower_operand_f64(builder, module, src)?;
                         self.emit_store_f64(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Date) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Date) => {
                         self.ensure_date_place(*dst)?;
                         let value = self.lower_operand_date_f64(builder, module, src)?;
                         self.emit_store_date_f64(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Single) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Single) => {
                         self.ensure_single_place(*dst)?;
                         let value = self.lower_operand_f32(builder, module, src)?;
                         self.emit_store_f32(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Byte) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte) => {
                         self.ensure_byte_place(*dst)?;
                         let value = self.lower_operand_i32(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I32, 0);
@@ -965,7 +967,7 @@ impl<'a> LowerFunc<'a> {
                             zero,
                         )
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Integer) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Integer) => {
                         self.ensure_integer_place(*dst)?;
                         let value = self.lower_operand_i32(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I32, 0);
@@ -978,22 +980,22 @@ impl<'a> LowerFunc<'a> {
                             zero,
                         )
                     }
-                    OxCoerceTarget::Numeric(NumericCoerceTarget::Boolean) => {
+                    CalcCoerceTarget::Numeric(NumericCoerceTarget::Boolean) => {
                         self.ensure_bool_place(*dst)?;
                         let value = self.lower_operand_bool_i32(builder, module, src)?;
                         self.emit_store_bool(builder, module, *dst, value)
                     }
-                    OxCoerceTarget::Str => {
+                    CalcCoerceTarget::Str => {
                         self.ensure_string_place(*dst)?;
                         // A String temp can hold the Null of `Null & Null`, which the String
                         // Let-coercion refuses (error 94), so only a declared String copies as is.
-                        let temp = matches!(src, OxOperand::Use(OxPlace::Temp(_)));
+                        let temp = matches!(src, CalcOperand::Use(CalcPlace::Temp(_)));
                         if !temp && self.operand_is_static_string_source(src)? {
                             return self.emit_store_variant(builder, module, *dst, src);
                         }
                         self.emit_variant_string_coerce_slot_call(builder, module, *dst, src)
                     }
-                    OxCoerceTarget::FixedStr(len) => {
+                    CalcCoerceTarget::FixedStr(len) => {
                         self.ensure_fixed_string_place(*dst, *len)?;
                         self.emit_variant_fixed_string_coerce_slot_call(
                             builder, module, *dst, *len, src,
@@ -1004,14 +1006,14 @@ impl<'a> LowerFunc<'a> {
                     ))),
                 }
             }
-            OxInst::Arith {
+            CalcInst::Arith {
                 dst,
                 op,
                 lhs,
                 rhs,
                 mode,
             } => match place_ty(self.program, self.func, *dst)? {
-                OxTy::Variant => self.emit_variant_arith_slot_call(
+                CalcTy::Variant => self.emit_variant_arith_slot_call(
                     builder,
                     module,
                     *dst,
@@ -1019,7 +1021,7 @@ impl<'a> LowerFunc<'a> {
                     *mode,
                     BinaryVariantOperands { lhs, rhs },
                 ),
-                OxTy::Long => {
+                CalcTy::Long => {
                     let helper = match (op, mode) {
                         (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Long)) => {
                             self.imports.add_i32_slot
@@ -1062,7 +1064,7 @@ impl<'a> LowerFunc<'a> {
                     let rhs = self.lower_operand_i32(builder, module, rhs)?;
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
-                OxTy::Integer => {
+                CalcTy::Integer => {
                     let helper = match (op, mode) {
                         (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Integer)) => {
                             self.imports.add_i16_slot
@@ -1114,7 +1116,7 @@ impl<'a> LowerFunc<'a> {
                     let rhs = self.lower_operand_i16_i32(builder, module, rhs)?;
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
-                OxTy::Byte => {
+                CalcTy::Byte => {
                     let helper = match (op, mode) {
                         (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Byte)) => {
                             self.imports.add_u8_slot
@@ -1166,7 +1168,7 @@ impl<'a> LowerFunc<'a> {
                     let rhs = self.lower_operand_u8_i32(builder, module, rhs)?;
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
-                OxTy::LongLong => {
+                CalcTy::LongLong => {
                     let helper = match (op, mode) {
                         (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::LongLong)) => {
                             self.imports.add_i64_slot
@@ -1209,7 +1211,7 @@ impl<'a> LowerFunc<'a> {
                     let rhs = self.lower_operand_i64(builder, module, rhs)?;
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
-                OxTy::Currency => {
+                CalcTy::Currency => {
                     let helper = match (op, mode) {
                         (ArithOp::Add, NumericMode::Checked(NumericCoerceTarget::Currency)) => {
                             self.imports.add_currency_slot
@@ -1246,7 +1248,7 @@ impl<'a> LowerFunc<'a> {
                     let rhs = self.lower_operand_currency_i64(builder, module, rhs)?;
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
-                OxTy::Single => {
+                CalcTy::Single => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Single)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Single add/sub/mul, got {op:?} {mode:?}",
@@ -1287,7 +1289,7 @@ impl<'a> LowerFunc<'a> {
                     self.emit_overflow_if_not_finite(builder, module, value, true)?;
                     self.emit_store_f32(builder, module, *dst, value)
                 }
-                OxTy::Double => {
+                CalcTy::Double => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Double add/sub/mul, got {op:?} {mode:?}",
@@ -1330,7 +1332,7 @@ impl<'a> LowerFunc<'a> {
                 }
                 // Date arithmetic (`dd + 1`) computes in the runtime helper, which range-checks
                 // the Date result.
-                OxTy::Date => self.emit_variant_arith_slot_call(
+                CalcTy::Date => self.emit_variant_arith_slot_call(
                     builder,
                     module,
                     *dst,
@@ -1342,7 +1344,7 @@ impl<'a> LowerFunc<'a> {
                     "M4-4 lowers checked arithmetic only for current Long/Integer/Byte/LongLong/Currency/Single/Double/Date destinations, got {ty:?} at {dst:?}"
                 ))),
             },
-            OxInst::Div { dst, lhs, rhs } => {
+            CalcInst::Div { dst, lhs, rhs } => {
                 self.ensure_double_place(*dst)?;
                 self.emit_variant_arith_raw_slot_call(
                     builder,
@@ -1353,7 +1355,7 @@ impl<'a> LowerFunc<'a> {
                     BinaryVariantOperands { lhs, rhs },
                 )
             }
-            OxInst::Pow { dst, lhs, rhs } => {
+            CalcInst::Pow { dst, lhs, rhs } => {
                 self.ensure_double_place(*dst)?;
                 self.emit_variant_arith_raw_slot_call(
                     builder,
@@ -1364,12 +1366,12 @@ impl<'a> LowerFunc<'a> {
                     BinaryVariantOperands { lhs, rhs },
                 )
             }
-            OxInst::Concat { dst, lhs, rhs } => {
+            CalcInst::Concat { dst, lhs, rhs } => {
                 self.ensure_concat_destination_place(*dst)?;
                 self.emit_variant_concat_slot_call(builder, module, *dst, lhs, rhs)
             }
-            OxInst::Neg { dst, src, mode } => match place_ty(self.program, self.func, *dst)? {
-                OxTy::Long => {
+            CalcInst::Neg { dst, src, mode } => match place_ty(self.program, self.func, *dst)? {
+                CalcTy::Long => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Long)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Long negation, got {mode:?}",
@@ -1386,7 +1388,7 @@ impl<'a> LowerFunc<'a> {
                         src,
                     )
                 }
-                OxTy::Integer => {
+                CalcTy::Integer => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Integer)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Integer negation, got {mode:?}",
@@ -1403,7 +1405,7 @@ impl<'a> LowerFunc<'a> {
                         src,
                     )
                 }
-                OxTy::Byte => {
+                CalcTy::Byte => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Byte)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Byte negation, got {mode:?}",
@@ -1420,7 +1422,7 @@ impl<'a> LowerFunc<'a> {
                         src,
                     )
                 }
-                OxTy::LongLong => {
+                CalcTy::LongLong => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::LongLong)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked LongLong negation, got {mode:?}",
@@ -1437,7 +1439,7 @@ impl<'a> LowerFunc<'a> {
                         src,
                     )
                 }
-                OxTy::Currency => {
+                CalcTy::Currency => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Currency)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Currency negation, got {mode:?}",
@@ -1454,7 +1456,7 @@ impl<'a> LowerFunc<'a> {
                         src,
                     )
                 }
-                OxTy::Single => {
+                CalcTy::Single => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Single)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Single negation, got {mode:?}",
@@ -1464,7 +1466,7 @@ impl<'a> LowerFunc<'a> {
                     let value = builder.ins().fneg(src);
                     self.emit_store_f32(builder, module, *dst, value)
                 }
-                OxTy::Double => {
+                CalcTy::Double => {
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Double negation, got {mode:?}",
@@ -1474,7 +1476,7 @@ impl<'a> LowerFunc<'a> {
                     let value = builder.ins().fneg(src);
                     self.emit_store_f64(builder, module, *dst, value)
                 }
-                OxTy::Variant => {
+                CalcTy::Variant => {
                     if !matches!(mode, NumericMode::Widening) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 Variant negation lowering requires Widening mode, got {mode:?}",
@@ -1483,21 +1485,21 @@ impl<'a> LowerFunc<'a> {
                     self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src)
                 }
                 // `-dd` of a declared Date is a Date, computed and range-checked by the helper.
-                OxTy::Date => self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src),
+                CalcTy::Date => self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src),
                 ty => Err(JitError::unsupported(format!(
                     "M4-4 lowers checked scalar negation or Widening Variant negation only for Long/Integer/Byte/LongLong/Currency/Single/Double/Date/Variant destinations, got {ty:?} at {dst:?}"
                 ))),
             },
-            OxInst::CallProc { dst, proc, args } => {
+            CalcInst::CallProc { dst, proc, args } => {
                 self.lower_call_proc(builder, module, *dst, *proc, args)
             }
-            OxInst::CallExtern { dst, import, args } => {
+            CalcInst::CallExtern { dst, import, args } => {
                 self.lower_call_extern(builder, module, *dst, *import, args)
             }
-            OxInst::CallNative { dst, callee, args } => {
+            CalcInst::CallNative { dst, callee, args } => {
                 self.lower_call_native(builder, module, *dst, callee, args)
             }
-            OxInst::LoadProcRef { dst, proc } => {
+            CalcInst::LoadProcRef { dst, proc } => {
                 self.ensure_proc_ref_place(*dst)?;
                 let (area, index) = place_addr(*dst);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -1509,18 +1511,18 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxInst::CallProcRef { dst, target, args } => {
+            CalcInst::CallProcRef { dst, target, args } => {
                 self.lower_call_proc_ref(builder, module, *dst, target, args)
             }
-            OxInst::CompareObjectIs { dst, lhs, rhs } => {
+            CalcInst::CompareObjectIs { dst, lhs, rhs } => {
                 self.emit_compare_object_is_slot_call(builder, module, *dst, lhs, rhs)
             }
-            OxInst::TypeOfIs {
+            CalcInst::TypeOfIs {
                 dst,
                 object,
                 type_name,
             } => self.lower_type_of_is(builder, module, *dst, object, type_name),
-            OxInst::Compare {
+            CalcInst::Compare {
                 dst,
                 op,
                 lhs,
@@ -1528,14 +1530,14 @@ impl<'a> LowerFunc<'a> {
                 mode,
                 coercion,
             } => match place_ty(self.program, self.func, *dst)? {
-                OxTy::Variant => self.emit_variant_compare_slot_call(
+                CalcTy::Variant => self.emit_variant_compare_slot_call(
                     builder,
                     module,
                     *dst,
                     (*op, *mode, *coercion),
                     BinaryVariantOperands { lhs, rhs },
                 ),
-                OxTy::Bool => {
+                CalcTy::Bool => {
                     if self.operand_is_static_string_source(lhs)?
                         || self.operand_is_static_string_source(rhs)?
                         || self.operand_is_object_source(lhs)?
@@ -1636,30 +1638,30 @@ impl<'a> LowerFunc<'a> {
                     "M4-4 lowers only Variant/Bool Compare places, got {ty:?} at {dst:?}"
                 ))),
             },
-            OxInst::Logical { dst, op, lhs, rhs } => {
+            CalcInst::Logical { dst, op, lhs, rhs } => {
                 match place_ty(self.program, self.func, *dst)? {
-                    OxTy::Variant => {
+                    CalcTy::Variant => {
                         self.emit_variant_logical_slot_call(builder, module, *dst, *op, lhs, rhs)
                     }
-                    OxTy::Bool => {
+                    CalcTy::Bool => {
                         let lhs = self.lower_operand_bool_i32(builder, module, lhs)?;
                         let rhs = self.lower_operand_bool_i32(builder, module, rhs)?;
                         let value = self.emit_bool_logical(builder, *op, lhs, rhs);
                         self.emit_store_bool(builder, module, *dst, value)
                     }
-                    OxTy::Long => {
+                    CalcTy::Long => {
                         let lhs = self.lower_operand_i32(builder, module, lhs)?;
                         let rhs = self.lower_operand_i32(builder, module, rhs)?;
                         let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
                         self.emit_store_i32(builder, module, *dst, value)
                     }
-                    OxTy::Integer => {
+                    CalcTy::Integer => {
                         let lhs = self.lower_operand_i16_i32(builder, module, lhs)?;
                         let rhs = self.lower_operand_i16_i32(builder, module, rhs)?;
                         let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I32);
                         self.emit_store_i16(builder, module, *dst, value)
                     }
-                    OxTy::LongLong => {
+                    CalcTy::LongLong => {
                         let lhs = self.lower_operand_i64(builder, module, lhs)?;
                         let rhs = self.lower_operand_i64(builder, module, rhs)?;
                         let value = self.emit_numeric_logical(builder, *op, lhs, rhs, types::I64);
@@ -1670,9 +1672,9 @@ impl<'a> LowerFunc<'a> {
                     ))),
                 }
             }
-            OxInst::Not { dst, src } => match place_ty(self.program, self.func, *dst)? {
-                OxTy::Variant => self.emit_variant_not_slot_call(builder, module, *dst, src),
-                OxTy::Bool => {
+            CalcInst::Not { dst, src } => match place_ty(self.program, self.func, *dst)? {
+                CalcTy::Variant => self.emit_variant_not_slot_call(builder, module, *dst, src),
+                CalcTy::Bool => {
                     let value = self.lower_operand_bool_i32(builder, module, src)?;
                     let zero = builder.ins().iconst(types::I32, 0);
                     let is_false = builder.ins().icmp(ir::condcodes::IntCC::Equal, value, zero);
@@ -1680,14 +1682,17 @@ impl<'a> LowerFunc<'a> {
                     let value = builder.ins().select(is_false, one, zero);
                     self.emit_store_bool(builder, module, *dst, value)
                 }
-                OxTy::Long => {
+                CalcTy::Long => {
                     let needs_variant_operand = match src {
-                        OxOperand::Const(
-                            OxConst::F64(_) | OxConst::Str(_) | OxConst::Currency(_),
+                        CalcOperand::Const(
+                            CalcConst::F64(_) | CalcConst::Str(_) | CalcConst::Currency(_),
                         ) => true,
                         // VBA's array allocation check (Not Not a) needs the array value.
-                        OxOperand::Use(place) => {
-                            matches!(place_ty(self.program, self.func, *place)?, OxTy::Array(..))
+                        CalcOperand::Use(place) => {
+                            matches!(
+                                place_ty(self.program, self.func, *place)?,
+                                CalcTy::Array(..)
+                            )
                         }
                         _ => false,
                     };
@@ -1698,12 +1703,12 @@ impl<'a> LowerFunc<'a> {
                     let value = self.emit_numeric_not(builder, value, types::I32);
                     self.emit_store_i32(builder, module, *dst, value)
                 }
-                OxTy::Integer => {
+                CalcTy::Integer => {
                     let value = self.lower_operand_i16_i32(builder, module, src)?;
                     let value = self.emit_numeric_not(builder, value, types::I32);
                     self.emit_store_i16(builder, module, *dst, value)
                 }
-                OxTy::LongLong => {
+                CalcTy::LongLong => {
                     let value = self.lower_operand_i64(builder, module, src)?;
                     let value = self.emit_numeric_not(builder, value, types::I64);
                     self.emit_store_i64(builder, module, *dst, value)
@@ -1712,26 +1717,29 @@ impl<'a> LowerFunc<'a> {
                     "M4-4 lowers only Variant/Bool/Long/Integer/LongLong Not places, got {ty:?} at {dst:?}"
                 ))),
             },
-            OxInst::Truthy { dst, src } => {
+            CalcInst::Truthy { dst, src } => {
                 self.ensure_bool_place(*dst)?;
                 let use_variant_truthy = match src {
-                    OxOperand::Use(place) => {
-                        matches!(place_ty(self.program, self.func, *place)?, OxTy::Variant)
+                    CalcOperand::Use(place) => {
+                        matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant)
                     }
-                    OxOperand::Const(OxConst::Empty | OxConst::Null) => true,
+                    CalcOperand::Const(CalcConst::Empty | CalcConst::Null) => true,
                     _ => false,
                 };
                 if use_variant_truthy {
                     return self.emit_variant_truthy_slot_call(builder, module, *dst, src);
                 }
                 let raw = match src {
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::Bool) =>
+                    CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Bool) =>
                     {
                         self.lower_operand_bool_i32(builder, module, src)?
                     }
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::LongLong) =>
+                    CalcOperand::Use(place)
+                        if matches!(
+                            place_ty(self.program, self.func, *place)?,
+                            CalcTy::LongLong
+                        ) =>
                     {
                         let value = self.lower_operand_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
@@ -1743,8 +1751,11 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::Currency) =>
+                    CalcOperand::Use(place)
+                        if matches!(
+                            place_ty(self.program, self.func, *place)?,
+                            CalcTy::Currency
+                        ) =>
                     {
                         let value = self.lower_operand_currency_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
@@ -1756,8 +1767,8 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::Single) =>
+                    CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Single) =>
                     {
                         let value = self.lower_operand_f32(builder, module, src)?;
                         let zero = builder.ins().f32const(Ieee32::with_float(0.0));
@@ -1769,8 +1780,8 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::Double) =>
+                    CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Double) =>
                     {
                         let value = self.lower_operand_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
@@ -1782,8 +1793,8 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Use(place)
-                        if matches!(place_ty(self.program, self.func, *place)?, OxTy::Date) =>
+                    CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Date) =>
                     {
                         let value = self.lower_operand_date_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
@@ -1795,7 +1806,7 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Const(OxConst::I64(_)) => {
+                    CalcOperand::Const(CalcConst::I64(_)) => {
                         let value = self.lower_operand_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
                         let truthy =
@@ -1806,7 +1817,7 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Const(OxConst::Currency(_)) => {
+                    CalcOperand::Const(CalcConst::Currency(_)) => {
                         let value = self.lower_operand_currency_i64(builder, module, src)?;
                         let zero = builder.ins().iconst(types::I64, 0);
                         let truthy =
@@ -1817,7 +1828,7 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Const(OxConst::F32(_)) => {
+                    CalcOperand::Const(CalcConst::F32(_)) => {
                         let value = self.lower_operand_f32(builder, module, src)?;
                         let zero = builder.ins().f32const(Ieee32::with_float(0.0));
                         let truthy =
@@ -1828,7 +1839,7 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Const(OxConst::F64(_)) => {
+                    CalcOperand::Const(CalcConst::F64(_)) => {
                         let value = self.lower_operand_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
                         let truthy =
@@ -1839,7 +1850,7 @@ impl<'a> LowerFunc<'a> {
                         let zero = builder.ins().iconst(types::I32, 0);
                         builder.ins().select(truthy, one, zero)
                     }
-                    OxOperand::Const(OxConst::Date(_)) => {
+                    CalcOperand::Const(CalcConst::Date(_)) => {
                         let value = self.lower_operand_date_f64(builder, module, src)?;
                         let zero = builder.ins().f64const(Ieee64::with_float(0.0));
                         let truthy =
@@ -1863,33 +1874,33 @@ impl<'a> LowerFunc<'a> {
                 };
                 self.emit_store_bool(builder, module, *dst, raw)
             }
-            OxInst::SetErrorHandler(handler) => {
+            CalcInst::SetErrorHandler(handler) => {
                 self.emit_set_error_handler(builder, module, handler)
             }
-            OxInst::ClearErr => self.emit_err_clear(builder, module, self.imports.err_clear),
-            OxInst::ClearErrOnExit => {
+            CalcInst::ClearErr => self.emit_err_clear(builder, module, self.imports.err_clear),
+            CalcInst::ClearErrOnExit => {
                 self.emit_err_clear(builder, module, self.imports.err_clear_on_exit)
             }
-            OxInst::ErrFieldGet { dst, field } => {
+            CalcInst::ErrFieldGet { dst, field } => {
                 self.emit_err_field_get(builder, module, *dst, *field)
             }
-            OxInst::ErlGet { dst } => self.emit_erl_get(builder, module, *dst),
-            OxInst::ErrFieldSet { field, src } => {
+            CalcInst::ErlGet { dst } => self.emit_erl_get(builder, module, *dst),
+            CalcInst::ErrFieldSet { field, src } => {
                 self.emit_err_field_set(builder, module, *field, src)
             }
-            OxInst::AddrOf {
+            CalcInst::AddrOf {
                 dst, base, path, ..
             }
-            | OxInst::MakeRef { dst, base, path } => {
+            | CalcInst::MakeRef { dst, base, path } => {
                 // The helper reads the path's shape from this instruction (the compiled
                 // image borrows the OxProgram for its entire lifetime); the object and the
                 // subscripts are evaluated here, in path order, as operand descriptors.
                 let mut operands = Vec::new();
-                if let calcvba_oxir::OxAddrBase::ObjectField { object, .. } = base {
+                if let calcvba_oxir::CalcAddrBase::ObjectField { object, .. } = base {
                     operands.push(self.lower_variant_operand(builder, object)?);
                 }
                 for step in path {
-                    if let calcvba_oxir::OxAddrStep::Index(indices) = step {
+                    if let calcvba_oxir::CalcAddrStep::Index(indices) = step {
                         for index in indices {
                             operands.push(self.lower_variant_operand(builder, index)?);
                         }
@@ -1955,7 +1966,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         field: ErrField,
     ) -> Result<(), JitError> {
         let raw_field = raw_err_field(field);
@@ -1972,8 +1983,10 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 let value = builder.ins().stack_load(types::I32, slot, 0);
                 match place_ty(self.program, self.func, dst)? {
-                    OxTy::Long => self.emit_store_i32(builder, module, dst, value),
-                    OxTy::Variant => self.emit_store_i32_variant_value(builder, module, dst, value),
+                    CalcTy::Long => self.emit_store_i32(builder, module, dst, value),
+                    CalcTy::Variant => {
+                        self.emit_store_i32_variant_value(builder, module, dst, value)
+                    }
                     ty => Err(JitError::unsupported(format!(
                         "M4-4 Err numeric field read lowers only Long/Variant destinations, got {ty:?}"
                     ))),
@@ -2002,7 +2015,7 @@ impl<'a> LowerFunc<'a> {
                 let ptr = builder.ins().stack_load(ptr_ty, ptr_slot, 0);
                 let len = builder.ins().stack_load(types::I32, len_slot, 0);
                 match place_ty(self.program, self.func, dst)? {
-                    OxTy::Str | OxTy::Variant => {
+                    CalcTy::Str | CalcTy::Variant => {
                         self.emit_store_utf16_variant_value(builder, module, dst, ptr, len)
                     }
                     ty => Err(JitError::unsupported(format!(
@@ -2031,7 +2044,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 4, 2));
@@ -2043,8 +2056,8 @@ impl<'a> LowerFunc<'a> {
         self.return_if_not_ok(builder, status);
         let value = builder.ins().stack_load(types::I32, slot, 0);
         match place_ty(self.program, self.func, dst)? {
-            OxTy::Long => self.emit_store_i32(builder, module, dst, value),
-            OxTy::Variant => self.emit_store_i32_variant_value(builder, module, dst, value),
+            CalcTy::Long => self.emit_store_i32(builder, module, dst, value),
+            CalcTy::Variant => self.emit_store_i32_variant_value(builder, module, dst, value),
             ty => Err(JitError::unsupported(format!(
                 "JIT Erl read lowers only Long/Variant destinations, got {ty:?}"
             ))),
@@ -2056,7 +2069,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         field: ErrField,
-        src: &OxOperand,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operand = self.lower_variant_operand(builder, src)?;
         let callee = self.import(builder, module, self.imports.err_set_field);
@@ -2084,7 +2097,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let zero = builder.ins().iconst(types::I32, 0);
@@ -2113,7 +2126,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         ptr: Value,
         len: Value,
     ) -> Result<(), JitError> {
@@ -2204,13 +2217,13 @@ impl<'a> LowerFunc<'a> {
         builder.ins().bxor(value, all_ones)
     }
 
-    fn compare_i64_lane(&self, operand: &OxOperand) -> Result<Option<I64CompareLane>, JitError> {
+    fn compare_i64_lane(&self, operand: &CalcOperand) -> Result<Option<I64CompareLane>, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I64(_)) => Ok(Some(I64CompareLane::Plain)),
-            OxOperand::Const(OxConst::Currency(_)) => Ok(Some(I64CompareLane::Currency)),
-            OxOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
-                OxTy::LongLong => Ok(Some(I64CompareLane::Plain)),
-                OxTy::Currency => Ok(Some(I64CompareLane::Currency)),
+            CalcOperand::Const(CalcConst::I64(_)) => Ok(Some(I64CompareLane::Plain)),
+            CalcOperand::Const(CalcConst::Currency(_)) => Ok(Some(I64CompareLane::Currency)),
+            CalcOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
+                CalcTy::LongLong => Ok(Some(I64CompareLane::Plain)),
+                CalcTy::Currency => Ok(Some(I64CompareLane::Currency)),
                 _ => Ok(None),
             },
             _ => Ok(None),
@@ -2219,16 +2232,16 @@ impl<'a> LowerFunc<'a> {
 
     fn compare_float_lane(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Option<FloatCompareLane>, JitError> {
         match operand {
-            OxOperand::Const(OxConst::F32(_)) => Ok(Some(FloatCompareLane::Single)),
-            OxOperand::Const(OxConst::F64(_)) => Ok(Some(FloatCompareLane::Double)),
-            OxOperand::Const(OxConst::Date(_)) => Ok(Some(FloatCompareLane::Date)),
-            OxOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
-                OxTy::Single => Ok(Some(FloatCompareLane::Single)),
-                OxTy::Double => Ok(Some(FloatCompareLane::Double)),
-                OxTy::Date => Ok(Some(FloatCompareLane::Date)),
+            CalcOperand::Const(CalcConst::F32(_)) => Ok(Some(FloatCompareLane::Single)),
+            CalcOperand::Const(CalcConst::F64(_)) => Ok(Some(FloatCompareLane::Double)),
+            CalcOperand::Const(CalcConst::Date(_)) => Ok(Some(FloatCompareLane::Date)),
+            CalcOperand::Use(place) => match place_ty(self.program, self.func, *place)? {
+                CalcTy::Single => Ok(Some(FloatCompareLane::Single)),
+                CalcTy::Double => Ok(Some(FloatCompareLane::Double)),
+                CalcTy::Date => Ok(Some(FloatCompareLane::Date)),
                 _ => Ok(None),
             },
             _ => Ok(None),
@@ -2237,87 +2250,91 @@ impl<'a> LowerFunc<'a> {
 
     fn numeric_coerce_requires_variant_helper(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         target: NumericCoerceTarget,
     ) -> Result<bool, JitError> {
         let direct = match target {
             NumericCoerceTarget::Long => match operand {
-                OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_))
-                | OxOperand::Const(OxConst::Bool(_)) => true,
-                OxOperand::Use(place) => matches!(
+                CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_))
+                | CalcOperand::Const(CalcConst::Bool(_)) => true,
+                CalcOperand::Use(place) => matches!(
                     place_ty(self.program, self.func, *place)?,
-                    OxTy::Long | OxTy::Byte | OxTy::Integer
+                    CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
             },
             NumericCoerceTarget::LongLong => match operand {
-                OxOperand::Const(OxConst::I64(_))
-                | OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_))
-                | OxOperand::Const(OxConst::Bool(_)) => true,
-                OxOperand::Use(place) => matches!(
+                CalcOperand::Const(CalcConst::I64(_))
+                | CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_))
+                | CalcOperand::Const(CalcConst::Bool(_)) => true,
+                CalcOperand::Use(place) => matches!(
                     place_ty(self.program, self.func, *place)?,
-                    OxTy::LongLong | OxTy::Long | OxTy::Byte | OxTy::Integer
+                    CalcTy::LongLong | CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
             },
             NumericCoerceTarget::Currency => match operand {
-                OxOperand::Const(OxConst::Currency(_))
-                | OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_)) => true,
-                OxOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, OxTy::Currency)
+                CalcOperand::Const(CalcConst::Currency(_))
+                | CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_)) => true,
+                CalcOperand::Use(place) => {
+                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Currency)
                 }
                 _ => false,
             },
             NumericCoerceTarget::Double => match operand {
-                OxOperand::Const(OxConst::F64(_))
-                | OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_)) => true,
-                OxOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, OxTy::Double)
+                CalcOperand::Const(CalcConst::F64(_))
+                | CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_)) => true,
+                CalcOperand::Use(place) => {
+                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Double)
                 }
                 _ => false,
             },
             // An integer constant stores directly only inside the Date range; the helper raises
             // Overflow for the rest (Excel: `dt = 3000000` raises 6).
             NumericCoerceTarget::Date => match operand {
-                OxOperand::Const(OxConst::Date(_)) | OxOperand::Const(OxConst::I16(_)) => true,
-                OxOperand::Const(OxConst::I32(value)) => {
+                CalcOperand::Const(CalcConst::Date(_)) | CalcOperand::Const(CalcConst::I16(_)) => {
+                    true
+                }
+                CalcOperand::Const(CalcConst::I32(value)) => {
                     calcvba_runtime::coerce::is_date_serial(f64::from(*value))
                 }
-                OxOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, OxTy::Date)
+                CalcOperand::Use(place) => {
+                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Date)
                 }
                 _ => false,
             },
             NumericCoerceTarget::Single => match operand {
-                OxOperand::Const(OxConst::F32(_))
-                | OxOperand::Const(OxConst::F64(_))
-                | OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_)) => true,
-                OxOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, OxTy::Single)
+                CalcOperand::Const(CalcConst::F32(_))
+                | CalcOperand::Const(CalcConst::F64(_))
+                | CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_)) => true,
+                CalcOperand::Use(place) => {
+                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Single)
                 }
                 _ => false,
             },
             NumericCoerceTarget::Byte | NumericCoerceTarget::Integer => match operand {
-                OxOperand::Const(OxConst::I32(_)) | OxOperand::Const(OxConst::I16(_)) => true,
+                CalcOperand::Const(CalcConst::I32(_)) | CalcOperand::Const(CalcConst::I16(_)) => {
+                    true
+                }
                 // `True` is the Byte 255 (the helper converts it), but the Integer -1.
-                OxOperand::Const(OxConst::Bool(_)) => target == NumericCoerceTarget::Integer,
-                OxOperand::Use(place) => matches!(
+                CalcOperand::Const(CalcConst::Bool(_)) => target == NumericCoerceTarget::Integer,
+                CalcOperand::Use(place) => matches!(
                     place_ty(self.program, self.func, *place)?,
-                    OxTy::Long | OxTy::Byte | OxTy::Integer
+                    CalcTy::Long | CalcTy::Byte | CalcTy::Integer
                 ),
                 _ => false,
             },
             NumericCoerceTarget::Boolean => match operand {
-                OxOperand::Const(OxConst::Bool(_))
-                | OxOperand::Const(OxConst::I32(_))
-                | OxOperand::Const(OxConst::I16(_)) => true,
-                OxOperand::Use(place) => {
-                    matches!(place_ty(self.program, self.func, *place)?, OxTy::Bool)
+                CalcOperand::Const(CalcConst::Bool(_))
+                | CalcOperand::Const(CalcConst::I32(_))
+                | CalcOperand::Const(CalcConst::I16(_)) => true,
+                CalcOperand::Use(place) => {
+                    matches!(place_ty(self.program, self.func, *place)?, CalcTy::Bool)
                 }
                 _ => false,
             },
@@ -2325,40 +2342,40 @@ impl<'a> LowerFunc<'a> {
         Ok(!direct)
     }
 
-    fn operand_is_static_string_source(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn operand_is_static_string_source(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Str(_) | OxConst::NullStr) => Ok(true),
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Const(CalcConst::Str(_) | CalcConst::NullStr) => Ok(true),
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Str | OxTy::FixedStr(_)
+                CalcTy::Str | CalcTy::FixedStr(_)
             )),
-            OxOperand::Const(_) => Ok(false),
+            CalcOperand::Const(_) => Ok(false),
         }
     }
 
-    fn operand_is_object_source(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn operand_is_object_source(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Object(_)
+                CalcTy::Object(_)
             )),
-            OxOperand::Const(_) => Ok(false),
+            CalcOperand::Const(_) => Ok(false),
         }
     }
 
-    fn operand_is_variant_source(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn operand_is_variant_source(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Variant
+                CalcTy::Variant
             )),
-            OxOperand::Const(_) => Ok(false),
+            CalcOperand::Const(_) => Ok(false),
         }
     }
 
     fn ensure_numeric_target_place(
         &self,
-        place: OxPlace,
+        place: CalcPlace,
         target: NumericCoerceTarget,
     ) -> Result<(), JitError> {
         match target {
@@ -2374,25 +2391,25 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_unbox_target_place(&self, place: OxPlace, target: &OxTy) -> Result<(), JitError> {
+    fn ensure_unbox_target_place(&self, place: CalcPlace, target: &CalcTy) -> Result<(), JitError> {
         match target {
-            OxTy::Long => self.ensure_long_place(place),
-            OxTy::LongLong => self.ensure_longlong_place(place),
-            OxTy::Currency => self.ensure_currency_place(place),
-            OxTy::Single => self.ensure_single_place(place),
-            OxTy::Double => self.ensure_double_place(place),
-            OxTy::Date => self.ensure_date_place(place),
-            OxTy::Byte => self.ensure_byte_place(place),
-            OxTy::Integer => self.ensure_integer_place(place),
-            OxTy::Bool => self.ensure_bool_place(place),
-            OxTy::Variant => self.ensure_variant_place(place),
-            OxTy::ProcRef => self.ensure_proc_ref_place(place),
-            OxTy::Decimal
-            | OxTy::Str
-            | OxTy::FixedStr(_)
-            | OxTy::Object(_)
-            | OxTy::Record(_)
-            | OxTy::Array(_, _) => {
+            CalcTy::Long => self.ensure_long_place(place),
+            CalcTy::LongLong => self.ensure_longlong_place(place),
+            CalcTy::Currency => self.ensure_currency_place(place),
+            CalcTy::Single => self.ensure_single_place(place),
+            CalcTy::Double => self.ensure_double_place(place),
+            CalcTy::Date => self.ensure_date_place(place),
+            CalcTy::Byte => self.ensure_byte_place(place),
+            CalcTy::Integer => self.ensure_integer_place(place),
+            CalcTy::Bool => self.ensure_bool_place(place),
+            CalcTy::Variant => self.ensure_variant_place(place),
+            CalcTy::ProcRef => self.ensure_proc_ref_place(place),
+            CalcTy::Decimal
+            | CalcTy::Str
+            | CalcTy::FixedStr(_)
+            | CalcTy::Object(_)
+            | CalcTy::Record(_)
+            | CalcTy::Array(_, _) => {
                 let actual = place_ty(self.program, self.func, place)?;
                 if actual == target {
                     Ok(())
@@ -2408,7 +2425,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_variant_operand(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<LoweredVariantOperand, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
@@ -2420,7 +2437,7 @@ impl<'a> LowerFunc<'a> {
                 index: zero_i32,
             };
         match operand {
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 let ty = place_ty(self.program, self.func, *place)?;
                 if !is_m4_4_variant_descriptor_operand_ty(ty) {
                     return Err(JitError::unsupported(format!(
@@ -2437,58 +2454,58 @@ impl<'a> LowerFunc<'a> {
                     index: builder.ins().iconst(types::I32, index as i64),
                 })
             }
-            OxOperand::Const(OxConst::Empty) => {
+            CalcOperand::Const(CalcConst::Empty) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_EMPTY, 0))
             }
-            OxOperand::Const(OxConst::Null) => {
+            CalcOperand::Const(CalcConst::Null) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_NULL, 0))
             }
-            OxOperand::Const(OxConst::Nothing) => {
+            CalcOperand::Const(CalcConst::Nothing) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_NOTHING, 0))
             }
-            OxOperand::Const(OxConst::NullStr) => {
+            CalcOperand::Const(CalcConst::NullStr) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_NULL_STR, 0))
             }
-            OxOperand::Const(OxConst::Missing) => {
+            CalcOperand::Const(CalcConst::Missing) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_MISSING, 0))
             }
-            OxOperand::Const(OxConst::Bool(value)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::Bool(value)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_BOOL,
                 i64::from(u8::from(*value)),
             )),
-            OxOperand::Const(OxConst::I16(value)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::I16(value)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_I16,
                 i64::from(*value),
             )),
-            OxOperand::Const(OxConst::I32(value)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::I32(value)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_I32,
                 i64::from(*value),
             )),
-            OxOperand::Const(OxConst::I64(value)) => {
+            CalcOperand::Const(CalcConst::I64(value)) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_I64, *value))
             }
-            OxOperand::Const(OxConst::F32(bits)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::F32(bits)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_F32,
                 i64::from(*bits),
             )),
-            OxOperand::Const(OxConst::F64(bits)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::F64(bits)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_F64,
                 *bits as i64,
             )),
-            OxOperand::Const(OxConst::Currency(value)) => {
+            CalcOperand::Const(CalcConst::Currency(value)) => {
                 Ok(const_operand(builder, JIT_VARIANT_OPERAND_CURRENCY, *value))
             }
-            OxOperand::Const(OxConst::Date(bits)) => Ok(const_operand(
+            CalcOperand::Const(CalcConst::Date(bits)) => Ok(const_operand(
                 builder,
                 JIT_VARIANT_OPERAND_DATE,
                 *bits as i64,
             )),
-            OxOperand::Const(OxConst::Str(value)) => {
+            CalcOperand::Const(CalcConst::Str(value)) => {
                 let len = i32::try_from(value.len()).map_err(|_| {
                     JitError::unsupported("M4-4 string literal operand length exceeds i32")
                 })?;
@@ -2583,7 +2600,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
-        aliases: &[Option<OxPlace>],
+        aliases: &[Option<CalcPlace>],
     ) -> Result<Value, JitError> {
         let ptr_ty = module.target_config().pointer_type();
         if aliases.iter().all(Option::is_none) {
@@ -2629,7 +2646,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_extern_args(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<Vec<LoweredVariantOperand>, JitError> {
         crate::library::lower_arguments(builder, args, |builder, operand| {
             self.lower_variant_operand(builder, operand)
@@ -2639,15 +2656,15 @@ impl<'a> LowerFunc<'a> {
     fn lower_call_native_arg(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &OxCallArg,
+        arg: &CalcCallArg,
     ) -> Result<LoweredVariantOperand, JitError> {
         match arg {
-            OxCallArg::Operand(operand) => self.lower_variant_operand(builder, operand),
-            OxCallArg::Omitted => {
-                self.lower_variant_operand(builder, &OxOperand::Const(OxConst::Empty))
+            CalcCallArg::Operand(operand) => self.lower_variant_operand(builder, operand),
+            CalcCallArg::Omitted => {
+                self.lower_variant_operand(builder, &CalcOperand::Const(CalcConst::Empty))
             }
-            OxCallArg::Const(value) => {
-                self.lower_variant_operand(builder, &OxOperand::Const(OxConst::I32(*value)))
+            CalcCallArg::Const(value) => {
+                self.lower_variant_operand(builder, &CalcOperand::Const(CalcConst::I32(*value)))
             }
             other => Err(JitError::unsupported(format!(
                 "M4-4 CallNative built-in subset lowers only ordinary operands and compiler-inserted integer constants, got {other:?}"
@@ -2658,7 +2675,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_call_native_args(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Vec<LoweredVariantOperand>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for arg in args {
@@ -2670,12 +2687,12 @@ impl<'a> LowerFunc<'a> {
     fn lower_project_call_arg<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &'b OxCallArg,
+        arg: &'b CalcCallArg,
     ) -> Result<(LoweredCallArg, Option<&'b str>), JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
-            OxCallArg::Operand(operand) => {
+            CalcCallArg::Operand(operand) => {
                 let operand = self.lower_variant_operand(builder, operand)?;
                 Ok((
                     LoweredCallArg {
@@ -2690,7 +2707,7 @@ impl<'a> LowerFunc<'a> {
                     None,
                 ))
             }
-            OxCallArg::ByValOverride(operand) => {
+            CalcCallArg::ByValOverride(operand) => {
                 let operand = self.lower_variant_operand(builder, operand)?;
                 Ok((
                     LoweredCallArg {
@@ -2705,7 +2722,7 @@ impl<'a> LowerFunc<'a> {
                     None,
                 ))
             }
-            OxCallArg::Named {
+            CalcCallArg::Named {
                 name,
                 by_ref: Some(place),
                 ..
@@ -2724,7 +2741,7 @@ impl<'a> LowerFunc<'a> {
                     Some(name.as_str()),
                 ))
             }
-            OxCallArg::Named {
+            CalcCallArg::Named {
                 name,
                 value,
                 by_ref: None,
@@ -2743,7 +2760,7 @@ impl<'a> LowerFunc<'a> {
                     Some(name.as_str()),
                 ))
             }
-            OxCallArg::ByRef(place) => {
+            CalcCallArg::ByRef(place) => {
                 let (area, index) = place_addr(*place);
                 Ok((
                     LoweredCallArg {
@@ -2758,7 +2775,7 @@ impl<'a> LowerFunc<'a> {
                     None,
                 ))
             }
-            OxCallArg::Omitted => Ok((
+            CalcCallArg::Omitted => Ok((
                 LoweredCallArg {
                     kind: builder
                         .ins()
@@ -2770,7 +2787,7 @@ impl<'a> LowerFunc<'a> {
                 },
                 None,
             )),
-            OxCallArg::Const(_) => Err(JitError::unsupported(
+            CalcCallArg::Const(_) => Err(JitError::unsupported(
                 "JIT project ComCallLate does not support compiler-inserted Const call arguments",
             )),
         }
@@ -2779,7 +2796,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_project_call_args<'b>(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &'b [OxCallArg],
+        args: &'b [CalcCallArg],
     ) -> Result<(Vec<LoweredCallArg>, Vec<Option<&'b str>>), JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         let mut names = Vec::with_capacity(args.len());
@@ -2795,7 +2812,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         op: ArithOp,
         mode: NumericMode,
         operands: BinaryVariantOperands<'_>,
@@ -2811,7 +2828,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         op: u32,
         mode: u32,
         operands: BinaryVariantOperands<'_>,
@@ -2836,9 +2853,9 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn ensure_concat_destination_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_concat_destination_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if !matches!(ty, OxTy::Str | OxTy::FixedStr(_) | OxTy::Variant) {
+        if !matches!(ty, CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 Concat lowering supports only String/FixedString/Variant destinations, got {ty:?} at {place:?}"
             )));
@@ -2850,9 +2867,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        lhs: &OxOperand,
-        rhs: &OxOperand,
+        dst: CalcPlace,
+        lhs: &CalcOperand,
+        rhs: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [
             self.lower_variant_operand(builder, lhs)?,
@@ -2875,9 +2892,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         mode: NumericMode,
-        src: &OxOperand,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let mode = raw_numeric_mode(mode)?;
         let operands = [self.lower_variant_operand(builder, src)?];
@@ -2900,7 +2917,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         comparison: (CmpOp, StringCompareMode, calcvba_bundle::ComparisonCoercion),
         operands: BinaryVariantOperands<'_>,
     ) -> Result<(), JitError> {
@@ -2951,9 +2968,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        lhs: &OxOperand,
-        rhs: &OxOperand,
+        dst: CalcPlace,
+        lhs: &CalcOperand,
+        rhs: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_bool_place(dst)?;
         let operands = [
@@ -2977,13 +2994,13 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        object: &OxOperand,
+        dst: CalcPlace,
+        object: &CalcOperand,
         type_name: &str,
     ) -> Result<(), JitError> {
         self.ensure_bool_place(dst)?;
         // A constant is never an object, so `TypeOf <constant> Is <type>` is False (as in VM3).
-        if matches!(object, OxOperand::Const(_)) {
+        if matches!(object, CalcOperand::Const(_)) {
             let false_value = builder.ins().iconst(types::I32, 0);
             return self.emit_store_bool(builder, module, dst, false_value);
         }
@@ -3028,7 +3045,7 @@ impl<'a> LowerFunc<'a> {
         // class-typed variable or a Variant it is False.
         let untyped = matches!(
             operand_static_ty(self.program, self.func, object)?,
-            OxTy::Object(calcvba_oxir::ObjClass::Untyped)
+            CalcTy::Object(calcvba_oxir::ObjClass::Untyped)
         );
         let nothing_raises = builder.ins().iconst(types::I32, i64::from(untyped));
         let callee = self.import(builder, module, self.imports.type_of_is_slot);
@@ -3056,10 +3073,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         op: LogicalOp,
-        lhs: &OxOperand,
-        rhs: &OxOperand,
+        lhs: &CalcOperand,
+        rhs: &CalcOperand,
     ) -> Result<(), JitError> {
         let op = raw_logical_op(op);
         let operands = [
@@ -3085,8 +3102,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        src: &OxOperand,
+        dst: CalcPlace,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, src)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
@@ -3106,8 +3123,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        src: &OxOperand,
+        dst: CalcPlace,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, src)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
@@ -3127,9 +3144,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        current: &OxOperand,
-        original: &OxOperand,
+        dst: CalcPlace,
+        current: &CalcOperand,
+        original: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [
             self.lower_variant_operand(builder, current)?,
@@ -3152,9 +3169,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         target: NumericCoerceTarget,
-        src: &OxOperand,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let target = raw_numeric_target(target)?;
         let operands = [self.lower_variant_operand(builder, src)?];
@@ -3177,8 +3194,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        src: &OxOperand,
+        dst: CalcPlace,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, src)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
@@ -3198,9 +3215,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         len: u32,
-        src: &OxOperand,
+        src: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, src)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
@@ -3222,8 +3239,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        value: &OxOperand,
+        dst: CalcPlace,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, value)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
@@ -3243,12 +3260,12 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
-        binding: &OxAsNew,
+        place: CalcPlace,
+        binding: &CalcAsNew,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(place)?;
         match binding {
-            OxAsNew::ProjectClass { class } => {
+            CalcAsNew::ProjectClass { class } => {
                 let class = i32::try_from(class.0)
                     .map_err(|_| JitError::unsupported("JIT AsNew class index is too large"))?;
                 let (area, index) = place_addr(place);
@@ -3261,7 +3278,7 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxAsNew::ExternClass { import } if self.is_vba_collection_import(*import)? => {
+            CalcAsNew::ExternClass { import } if self.is_vba_collection_import(*import)? => {
                 let (area, index) = place_addr(place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -3277,7 +3294,7 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxAsNew::ComClass { prog_id } => {
+            CalcAsNew::ComClass { prog_id } => {
                 let (area, index) = place_addr(place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
                 let index = builder.ins().iconst(types::I32, index as i64);
@@ -3294,7 +3311,7 @@ impl<'a> LowerFunc<'a> {
                 self.return_if_not_ok(builder, status);
                 Ok(())
             }
-            OxAsNew::ExternClass { .. } => Err(JitError::unsupported(
+            CalcAsNew::ExternClass { .. } => Err(JitError::unsupported(
                 "JIT AsNew external project class requires a linked constructor",
             )),
         }
@@ -3304,7 +3321,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         class_index: usize,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -3330,7 +3347,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         import: calcvba_oxir::ImportId,
     ) -> Result<(), JitError> {
         if self.is_vba_collection_import(import)? {
@@ -3368,7 +3385,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         class_index: usize,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -3394,7 +3411,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         import: calcvba_oxir::ImportId,
     ) -> Result<(), JitError> {
         let (program_index, class_index) = self.resolve_cross_project_class(import)?;
@@ -3415,7 +3432,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         target: ProjectClassTarget,
         callee_id: ClifFuncId,
         label: &'static str,
@@ -3445,7 +3462,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         class_index: usize,
-        value: &OxOperand,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         let class_index = i32::try_from(class_index)
             .map_err(|_| JitError::unsupported("JIT PredeclaredSet class index is too large"))?;
@@ -3469,7 +3486,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         import: calcvba_oxir::ImportId,
-        value: &OxOperand,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         let (program_index, class_index) = self.resolve_cross_project_class(import)?;
         let program_index = i32::try_from(program_index).map_err(|_| {
@@ -3566,8 +3583,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        object: &OxOperand,
+        dst: CalcPlace,
+        object: &CalcOperand,
         field: i32,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -3591,9 +3608,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        object: &OxOperand,
+        object: &CalcOperand,
         field: i32,
-        value: &OxOperand,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         let object = self.lower_variant_operand(builder, object)?;
         let value = self.lower_variant_operand(builder, value)?;
@@ -3613,8 +3630,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        owner: &OxOperand,
+        dst: CalcPlace,
+        owner: &CalcOperand,
         binding: i32,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -3638,10 +3655,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        owner: &OxOperand,
+        dst: CalcPlace,
+        owner: &CalcOperand,
         binding: i32,
-        value: &OxOperand,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         let owner = self.lower_variant_operand(builder, owner)?;
@@ -3666,8 +3683,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        owner: &OxOperand,
+        dst: CalcPlace,
+        owner: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         let owner = self.lower_variant_operand(builder, owner)?;
@@ -3688,8 +3705,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        source: &OxOperand,
+        dst: CalcPlace,
+        source: &CalcOperand,
         binding: i32,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -3713,7 +3730,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         let (area, index) = place_addr(dst);
@@ -3731,14 +3748,14 @@ impl<'a> LowerFunc<'a> {
     fn lower_event_args(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<Vec<LoweredCallArg>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         for arg in args {
             match arg {
-                OxArg::ByVal(arg) => {
+                CalcArg::ByVal(arg) => {
                     let operand = self.lower_variant_operand(builder, arg)?;
                     lowered.push(LoweredCallArg {
                         kind: builder
@@ -3750,7 +3767,7 @@ impl<'a> LowerFunc<'a> {
                         index: operand.index,
                     });
                 }
-                OxArg::ByRef(place) => {
+                CalcArg::ByRef(place) => {
                     let (area, index) = place_addr(*place);
                     lowered.push(LoweredCallArg {
                         kind: builder
@@ -3762,7 +3779,7 @@ impl<'a> LowerFunc<'a> {
                         index: builder.ins().iconst(types::I32, index as i64),
                     });
                 }
-                OxArg::Omitted => {
+                CalcArg::Omitted => {
                     lowered.push(LoweredCallArg {
                         kind: builder
                             .ins()
@@ -3782,9 +3799,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        source: &OxOperand,
+        source: &CalcOperand,
         event: i32,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<(), JitError> {
         let source = self.lower_variant_operand(builder, source)?;
         let source_ptr = self.emit_variant_operand_descriptors(builder, module, &[source])?;
@@ -3808,7 +3825,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         inputs: ProjectMemberCallInputs<'_>,
     ) -> Result<(), JitError> {
         let ProjectMemberCallInputs {
@@ -3825,7 +3842,7 @@ impl<'a> LowerFunc<'a> {
         }
         let internal_receiver = matches!(
             operand_static_ty(self.program, self.func, recv)?,
-            OxTy::Object(ObjClass::Class(_) | ObjClass::Iface(_))
+            CalcTy::Object(ObjClass::Class(_) | ObjClass::Iface(_))
         );
         let recv = self.lower_variant_operand(builder, recv)?;
         let recv_ptr = self.emit_variant_operand_descriptors(builder, module, &[recv])?;
@@ -3894,7 +3911,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         inputs: CallByNameInputs<'_>,
     ) -> Result<(), JitError> {
         let CallByNameInputs {
@@ -3953,8 +3970,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        object: &OxOperand,
+        dst: CalcPlace,
+        object: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         let operand = self.lower_variant_operand(builder, object)?;
@@ -3971,26 +3988,26 @@ impl<'a> LowerFunc<'a> {
         Ok(())
     }
 
-    fn should_route_project_type_name(&self, object: &OxOperand) -> Result<bool, JitError> {
+    fn should_route_project_type_name(&self, object: &CalcOperand) -> Result<bool, JitError> {
         let ty = operand_static_ty(self.program, self.func, object)?;
         // The runtime object may be a project instance even when its declared
         // place is Object or Variant. Preserve that identity through dispatch.
-        Ok(matches!(ty, OxTy::Object(_) | OxTy::Variant))
+        Ok(matches!(ty, CalcTy::Object(_) | CalcTy::Variant))
     }
 
     fn emit_validate_assignment(
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        src: &OxOperand,
+        src: &CalcOperand,
         intent: AssignmentIntent,
         target_kind: AssignmentTargetKind,
         target_type_name: &str,
     ) -> Result<(), JitError> {
         let operands = [self.lower_variant_operand(builder, src)?];
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &operands)?;
-        let variant_source = matches!(src, OxOperand::Use(_))
-            && operand_static_ty(self.program, self.func, src)? == OxTy::Variant;
+        let variant_source = matches!(src, CalcOperand::Use(_))
+            && operand_static_ty(self.program, self.func, src)? == CalcTy::Variant;
         let intent = builder.ins().iconst(
             types::I32,
             i64::from(raw_assignment_intent(intent) | if variant_source { 0x100 } else { 0 }),
@@ -4032,11 +4049,11 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         fields: &[ArrayElementType],
     ) -> Result<(), JitError> {
         let dst_ty = place_ty(self.program, self.func, dst)?;
-        if !matches!(dst_ty, OxTy::Variant | OxTy::Record(_)) {
+        if !matches!(dst_ty, CalcTy::Variant | CalcTy::Record(_)) {
             return Err(JitError::unsupported(format!(
                 "M4-4 NewRecord lowers only Variant/Record destinations, got {dst_ty:?} at {dst:?}"
             )));
@@ -4069,8 +4086,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        record: &OxOperand,
+        dst: CalcPlace,
+        record: &CalcOperand,
         index: usize,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
@@ -4096,9 +4113,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        record: OxPlace,
+        record: CalcPlace,
         index: usize,
-        value: &OxOperand,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(record)?;
         let index = i32::try_from(index)
@@ -4123,8 +4140,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        record: OxPlace,
-        value: &OxOperand,
+        record: CalcPlace,
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(record)?;
         let value = self.lower_variant_operand(builder, value)?;
@@ -4145,10 +4162,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        record: &OxOperand,
+        dst: CalcPlace,
+        record: &CalcOperand,
         index: usize,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         if indices.is_empty() {
@@ -4193,10 +4210,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        record: OxPlace,
+        record: CalcPlace,
         index: usize,
-        indices: &[OxOperand],
-        value: &OxOperand,
+        indices: &[CalcOperand],
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(record)?;
         if indices.is_empty() {
@@ -4241,10 +4258,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        object: &OxOperand,
+        dst: CalcPlace,
+        object: &CalcOperand,
         field: i32,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
     ) -> Result<(), JitError> {
         self.ensure_variant_carrier_place(dst)?;
         if indices.is_empty() {
@@ -4287,10 +4304,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        object: &OxOperand,
+        object: &CalcOperand,
         field: i32,
-        indices: &[OxOperand],
-        value: &OxOperand,
+        indices: &[CalcOperand],
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         if indices.is_empty() {
             return Err(JitError::unsupported(
@@ -4330,7 +4347,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
         label: &'static str,
     ) -> Result<Value, JitError> {
         let mut index_values = Vec::with_capacity(indices.len());
@@ -4344,9 +4361,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        src: &OxOperand,
-        to: &OxTy,
+        dst: CalcPlace,
+        src: &CalcOperand,
+        to: &CalcTy,
         checked: bool,
     ) -> Result<(), JitError> {
         let target = raw_unbox_target(to).ok_or_else(|| {
@@ -4383,7 +4400,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         helper: ClifFuncId,
         lhs: Value,
         rhs: Value,
@@ -4471,12 +4488,12 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        arg: &OxArg,
+        arg: &CalcArg,
     ) -> Result<LoweredCallArg, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
-            OxArg::ByVal(arg) => {
+            CalcArg::ByVal(arg) => {
                 let kind = builder
                     .ins()
                     .iconst(types::I32, i64::from(JIT_CALL_ARG_BYVAL_SCALAR));
@@ -4490,7 +4507,7 @@ impl<'a> LowerFunc<'a> {
                     index: zero_i32,
                 })
             }
-            OxArg::ByRef(place) => {
+            CalcArg::ByRef(place) => {
                 self.ensure_long_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let kind = builder
@@ -4516,9 +4533,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        arg: &OxArg,
+        arg: &CalcArg,
     ) -> Result<LoweredCallArg, JitError> {
-        if let OxArg::ByVal(operand) = arg
+        if let CalcArg::ByVal(operand) = arg
             && self.operand_is_variant_source(operand)?
         {
             let operand = self.lower_variant_operand(builder, operand)?;
@@ -4540,7 +4557,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<Vec<LoweredCallArg>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for arg in args {
@@ -4553,43 +4570,43 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        param_ty: &OxTy,
-        arg: &OxOperand,
+        param_ty: &CalcTy,
+        arg: &CalcOperand,
     ) -> Result<Value, JitError> {
         match param_ty {
-            OxTy::Long => {
+            CalcTy::Long => {
                 let value = self.lower_operand_i32(builder, module, arg)?;
                 Ok(builder.ins().sextend(types::I64, value))
             }
-            OxTy::LongLong => self.lower_operand_i64(builder, module, arg),
-            OxTy::Currency => self.lower_operand_currency_i64(builder, module, arg),
-            OxTy::Single => {
+            CalcTy::LongLong => self.lower_operand_i64(builder, module, arg),
+            CalcTy::Currency => self.lower_operand_currency_i64(builder, module, arg),
+            CalcTy::Single => {
                 let value = self.lower_operand_f32(builder, module, arg)?;
                 let callee = self.import(builder, module, self.imports.pack_f32_arg);
                 let call = builder.ins().call(callee, &[value]);
                 Ok(builder.inst_results(call)[0])
             }
-            OxTy::Double => {
+            CalcTy::Double => {
                 let value = self.lower_operand_f64(builder, module, arg)?;
                 let callee = self.import(builder, module, self.imports.pack_f64_arg);
                 let call = builder.ins().call(callee, &[value]);
                 Ok(builder.inst_results(call)[0])
             }
-            OxTy::Date => {
+            CalcTy::Date => {
                 let value = self.lower_operand_date_f64(builder, module, arg)?;
                 let callee = self.import(builder, module, self.imports.pack_f64_arg);
                 let call = builder.ins().call(callee, &[value]);
                 Ok(builder.inst_results(call)[0])
             }
-            OxTy::Byte => {
+            CalcTy::Byte => {
                 let value = self.lower_operand_u8_i32(builder, module, arg)?;
                 Ok(builder.ins().sextend(types::I64, value))
             }
-            OxTy::Integer => {
+            CalcTy::Integer => {
                 let value = self.lower_operand_i16_i32(builder, module, arg)?;
                 Ok(builder.ins().sextend(types::I64, value))
             }
-            OxTy::Bool => {
+            CalcTy::Bool => {
                 let value = self.lower_operand_bool_i32(builder, module, arg)?;
                 Ok(builder.ins().sextend(types::I64, value))
             }
@@ -4602,7 +4619,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_string_byval_call_arg(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &OxOperand,
+        arg: &CalcOperand,
     ) -> Result<LoweredCallArg, JitError> {
         if !self.operand_is_static_string_source(arg)? {
             return Err(JitError::unsupported(format!(
@@ -4625,7 +4642,7 @@ impl<'a> LowerFunc<'a> {
     fn lower_string_byval_candidate_call_arg(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &OxOperand,
+        arg: &CalcOperand,
     ) -> Result<LoweredCallArg, JitError> {
         if !self.operand_is_static_string_source(arg)? && !self.operand_is_variant_source(arg)? {
             return Err(JitError::unsupported(format!(
@@ -4648,13 +4665,13 @@ impl<'a> LowerFunc<'a> {
     fn lower_string_candidate_call_arg(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        arg: &OxArg,
+        arg: &CalcArg,
     ) -> Result<LoweredCallArg, JitError> {
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
-            OxArg::ByVal(operand) => self.lower_string_byval_candidate_call_arg(builder, operand),
-            OxArg::ByRef(place) => {
+            CalcArg::ByVal(operand) => self.lower_string_byval_candidate_call_arg(builder, operand),
+            CalcArg::ByRef(place) => {
                 self.ensure_string_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let kind = builder
@@ -4680,14 +4697,14 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<(Vec<LoweredCallArg>, UnknownProcRefArgShape), JitError> {
         if args.is_empty() {
             return Ok((Vec::new(), UnknownProcRefArgShape::LongOnly));
         }
         let mut string_byval_only = true;
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 string_byval_only = false;
                 break;
             };
@@ -4699,7 +4716,7 @@ impl<'a> LowerFunc<'a> {
         if string_byval_only {
             let mut lowered = Vec::with_capacity(args.len());
             for arg in args {
-                let OxArg::ByVal(operand) = arg else {
+                let CalcArg::ByVal(operand) = arg else {
                     unreachable!("checked string ByVal-only shape above");
                 };
                 lowered.push(self.lower_string_byval_call_arg(builder, operand)?);
@@ -4708,7 +4725,7 @@ impl<'a> LowerFunc<'a> {
         } else {
             let mut variant_byval_only = true;
             for arg in args {
-                let OxArg::ByVal(operand) = arg else {
+                let CalcArg::ByVal(operand) = arg else {
                     variant_byval_only = false;
                     break;
                 };
@@ -4724,7 +4741,7 @@ impl<'a> LowerFunc<'a> {
             }
             let mut string_byval_candidate = true;
             for arg in args {
-                let OxArg::ByVal(operand) = arg else {
+                let CalcArg::ByVal(operand) = arg else {
                     string_byval_candidate = false;
                     break;
                 };
@@ -4738,7 +4755,7 @@ impl<'a> LowerFunc<'a> {
             if string_byval_candidate {
                 let mut lowered = Vec::with_capacity(args.len());
                 for arg in args {
-                    let OxArg::ByVal(operand) = arg else {
+                    let CalcArg::ByVal(operand) = arg else {
                         unreachable!("checked string ByVal candidate shape above");
                     };
                     lowered.push(self.lower_string_byval_candidate_call_arg(builder, operand)?);
@@ -4748,7 +4765,7 @@ impl<'a> LowerFunc<'a> {
             let mut string_candidate = true;
             for arg in args {
                 match arg {
-                    OxArg::ByVal(operand) => {
+                    CalcArg::ByVal(operand) => {
                         if !self.operand_is_static_string_source(operand)?
                             && !self.operand_is_variant_source(operand)?
                         {
@@ -4756,8 +4773,8 @@ impl<'a> LowerFunc<'a> {
                             break;
                         }
                     }
-                    OxArg::ByRef(place) => {
-                        if !matches!(place_ty(self.program, self.func, *place)?, OxTy::Str) {
+                    CalcArg::ByRef(place) => {
+                        if !matches!(place_ty(self.program, self.func, *place)?, CalcTy::Str) {
                             string_candidate = false;
                             break;
                         }
@@ -4784,9 +4801,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        values: &[OxOperand],
-        aliases: &[Option<OxPlace>],
+        dst: CalcPlace,
+        values: &[CalcOperand],
+        aliases: &[Option<CalcPlace>],
         lower_bound: i32,
     ) -> Result<(), JitError> {
         if !aliases.is_empty() && aliases.len() != values.len() {
@@ -4837,7 +4854,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         inputs: ArrayRedimInputs<'_>,
     ) -> Result<(), JitError> {
         let ArrayRedimInputs {
@@ -4849,7 +4866,7 @@ impl<'a> LowerFunc<'a> {
             explicit_element,
         } = inputs;
         let dst_ty = place_ty(self.program, self.func, dst)?;
-        let supported_dst = if matches!(dst_ty, OxTy::Variant) {
+        let supported_dst = if matches!(dst_ty, CalcTy::Variant) {
             true
         } else {
             // Constant bound expressions can retain a conservative Dynamic
@@ -4903,8 +4920,8 @@ impl<'a> LowerFunc<'a> {
         // `ReDim` of a Variant gets a new descriptor).
         let inherit_current = builder.ins().iconst(
             types::I32,
-            i64::from(!explicit_element && matches!(dst_ty, OxTy::Variant))
-                | (i64::from(matches!(dst_ty, OxTy::Variant)) << 1),
+            i64::from(!explicit_element && matches!(dst_ty, CalcTy::Variant))
+                | (i64::from(matches!(dst_ty, CalcTy::Variant)) << 1),
         );
         let element_ptr = self.emit_array_element_metadata_ptr(builder, module, element)?;
         let callee = self.import(builder, module, self.imports.array_redim_slot);
@@ -4933,11 +4950,11 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
-        array: &OxOperand,
-        indices: &[OxOperand],
+        dst: CalcPlace,
+        array: &CalcOperand,
+        indices: &[CalcOperand],
     ) -> Result<(), JitError> {
-        let OxOperand::Use(array_place) = array else {
+        let CalcOperand::Use(array_place) = array else {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArrayGet lowering requires a place-resident array operand, got {array:?}"
             )));
@@ -4990,7 +5007,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(());
         }
 
-        let dynamic = *array_ty == OxTy::Variant || !direct_indices;
+        let dynamic = *array_ty == CalcTy::Variant || !direct_indices;
         let indices_ptr = if dynamic {
             let operands = indices
                 .iter()
@@ -5039,11 +5056,12 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        array: OxPlace,
+        array: CalcPlace,
         element: &ArrayElementType,
     ) -> Result<(), JitError> {
         let array_ty = place_ty(self.program, self.func, array)?;
-        if !matches!(array_ty, OxTy::Variant) && !is_m4_4_array_ty_for_element(array_ty, element) {
+        if !matches!(array_ty, CalcTy::Variant) && !is_m4_4_array_ty_for_element(array_ty, element)
+        {
             return Err(JitError::unsupported(format!(
                 "M4-4 ArrayErase lowers only supported array places, got {array_ty:?} with element {element:?} at {array:?}"
             )));
@@ -5079,9 +5097,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        array: OxPlace,
-        indices: &[OxOperand],
-        value: &OxOperand,
+        array: CalcPlace,
+        indices: &[CalcOperand],
+        value: &CalcOperand,
     ) -> Result<(), JitError> {
         let array_ty = place_ty(self.program, self.func, array)?;
         if !is_m4_4_array_index_carrier_ty(array_ty) {
@@ -5124,7 +5142,7 @@ impl<'a> LowerFunc<'a> {
             return Ok(());
         }
 
-        let dynamic = *array_ty == OxTy::Variant || !direct_indices;
+        let dynamic = *array_ty == CalcTy::Variant || !direct_indices;
         let indices_ptr = if dynamic {
             let operands = indices
                 .iter()
@@ -5171,13 +5189,13 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: OxPlace,
+        dst: CalcPlace,
         which: BoundWhich,
-        array: &OxOperand,
-        dimension: Option<&OxOperand>,
+        array: &CalcOperand,
+        dimension: Option<&CalcOperand>,
     ) -> Result<(), JitError> {
         self.ensure_long_place(dst)?;
-        let OxOperand::Use(place) = array else {
+        let CalcOperand::Use(place) = array else {
             return Err(JitError::unsupported(format!(
                 "M4-4 Bound lowering requires a Variant array carrier place operand, got {array:?}"
             )));
@@ -5201,7 +5219,7 @@ impl<'a> LowerFunc<'a> {
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
         let dimension = self.lower_variant_operand(
             builder,
-            dimension.unwrap_or(&OxOperand::Const(OxConst::I32(1))),
+            dimension.unwrap_or(&CalcOperand::Const(CalcConst::I32(1))),
         )?;
         let dimension = self.emit_variant_operand_descriptors(builder, module, &[dimension])?;
         let which = match which {
@@ -5234,11 +5252,11 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        iter: OxPlace,
-        source: &OxOperand,
+        iter: CalcPlace,
+        source: &CalcOperand,
     ) -> Result<(), JitError> {
         self.ensure_variant_place(iter)?;
-        let OxOperand::Use(source_place) = source else {
+        let CalcOperand::Use(source_place) = source else {
             return Err(JitError::unsupported(format!(
                 "M4-4 ForEachInit lowers only place-resident array sources, got {source:?}"
             )));
@@ -5268,9 +5286,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        iter: OxPlace,
-        item: OxPlace,
-        has_value: OxPlace,
+        iter: CalcPlace,
+        item: CalcPlace,
+        has_value: CalcPlace,
     ) -> Result<(), JitError> {
         self.ensure_variant_place(iter)?;
         self.ensure_variant_place(item)?;
@@ -5301,14 +5319,14 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        arg: &OxArg,
-        param: &OxLocal,
+        arg: &CalcArg,
+        param: &CalcLocal,
     ) -> Result<LoweredCallArg, JitError> {
         let param_ty = &param.ty;
         let zero_i32 = builder.ins().iconst(types::I32, 0);
         let zero_i64 = builder.ins().iconst(types::I64, 0);
         match arg {
-            OxArg::ByVal(arg) => {
+            CalcArg::ByVal(arg) => {
                 if param.param.as_ref().is_some_and(|info| info.by_ref) {
                     // A computed argument gets a private ByRef cell. Preserve its
                     // runtime type so the callee can coerce property results and
@@ -5326,7 +5344,7 @@ impl<'a> LowerFunc<'a> {
                     });
                 }
                 if param.param.as_ref().is_some_and(|info| info.variadic) {
-                    let OxOperand::Use(place) = arg else {
+                    let CalcOperand::Use(place) = arg else {
                         return Err(JitError::unsupported(format!(
                             "M4-4 ParamArray support requires a packed dynamic Variant-array carrier for {}, got {arg:?}",
                             param.name
@@ -5353,7 +5371,7 @@ impl<'a> LowerFunc<'a> {
                 }
                 if is_jit_variant_carrier_ty(param_ty)
                     || (numeric_call_target(param_ty).is_some()
-                        && matches!(arg, OxOperand::Use(place) if place_ty(self.program, self.func, *place)? == &OxTy::Variant))
+                        && matches!(arg, CalcOperand::Use(place) if place_ty(self.program, self.func, *place)? == &CalcTy::Variant))
                 {
                     let operand = self.lower_variant_operand(builder, arg)?;
                     let kind = builder
@@ -5380,23 +5398,23 @@ impl<'a> LowerFunc<'a> {
                     index: zero_i32,
                 })
             }
-            OxArg::ByRef(place) => {
+            CalcArg::ByRef(place) => {
                 let actual = place_ty(self.program, self.func, *place)?;
                 // A fixed array passed to an array parameter is the same SAFEARRAY* cell; VBA
                 // accepts it, and the callee cannot ReDim it (the descriptor is fixed-size).
                 let same_array_element = matches!(
                     (actual, param_ty),
-                    (OxTy::Array(given, _), OxTy::Array(wanted, _)) if given == wanted
+                    (CalcTy::Array(given, _), CalcTy::Array(wanted, _)) if given == wanted
                 );
                 // A typed variable bound to a ByRef Variant parameter becomes a `VT_BYREF`
                 // reference when the frame is seeded (`byref_variant_reference`).
                 let variant_reference =
-                    *param_ty == OxTy::Variant && actual.is_byref_variant_reference();
+                    *param_ty == CalcTy::Variant && actual.is_byref_variant_reference();
                 // A record field passed ByRef to a UDT parameter is copied into a Variant-carried
                 // temp holding the record (written back after the call); the slot is the same.
-                let record_field_copy = matches!(place, OxPlace::Temp(_))
-                    && *actual == OxTy::Variant
-                    && matches!(param_ty, OxTy::Record(_));
+                let record_field_copy = matches!(place, CalcPlace::Temp(_))
+                    && *actual == CalcTy::Variant
+                    && matches!(param_ty, CalcTy::Record(_));
                 if actual != param_ty
                     && !same_array_element
                     && !variant_reference
@@ -5420,7 +5438,7 @@ impl<'a> LowerFunc<'a> {
                     index,
                 })
             }
-            OxArg::Omitted => {
+            CalcArg::Omitted => {
                 let kind = builder
                     .ins()
                     .iconst(types::I32, i64::from(JIT_CALL_ARG_OMITTED));
@@ -5439,8 +5457,8 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        callee: &OxFunc,
-        args: &[OxArg],
+        callee: &CalcFunc,
+        args: &[CalcArg],
     ) -> Result<Vec<LoweredCallArg>, JitError> {
         let mut lowered = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
@@ -5550,11 +5568,11 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
-        target: &OxOperand,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        target: &CalcOperand,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
-        let OxOperand::Use(target_place) = target else {
+        let CalcOperand::Use(target_place) = target else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallProcRef subset requires a ProcRef place target, got {target:?}"
             )));
@@ -5620,26 +5638,26 @@ impl<'a> LowerFunc<'a> {
             let (dst_area, dst_index, ret_kind) = if let Some(dst) = dst {
                 let dst_ty = place_ty(self.program, self.func, dst)?;
                 let ret_kind = match dst_ty {
-                    OxTy::Long => {
+                    CalcTy::Long => {
                         self.ensure_long_place(dst)?;
                         JIT_PROC_REF_RET_LONG
                     }
-                    OxTy::Str => {
+                    CalcTy::Str => {
                         self.ensure_string_place(dst)?;
                         JIT_PROC_REF_RET_STRING
                     }
-                    OxTy::Variant => {
+                    CalcTy::Variant => {
                         self.ensure_variant_place(dst)?;
                         JIT_PROC_REF_RET_VARIANT
                     }
-                    OxTy::LongLong
-                    | OxTy::Currency
-                    | OxTy::Single
-                    | OxTy::Double
-                    | OxTy::Date
-                    | OxTy::Byte
-                    | OxTy::Integer
-                    | OxTy::Bool => unknown_proc_ref_exact_return_kind(dst_ty).ok_or_else(
+                    CalcTy::LongLong
+                    | CalcTy::Currency
+                    | CalcTy::Single
+                    | CalcTy::Double
+                    | CalcTy::Date
+                    | CalcTy::Byte
+                    | CalcTy::Integer
+                    | CalcTy::Bool => unknown_proc_ref_exact_return_kind(dst_ty).ok_or_else(
                         || {
                             JitError::unsupported(format!(
                                 "M4-4 unknown-signature CallProcRef cannot encode exact return kind for {dst_ty:?}"
@@ -5761,9 +5779,9 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_signature_known_proc_ref_call(
         &self,
-        callee: &OxFunc,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         if let Some(dst) = dst {
             let Some(ret) = callee.return_local else {
@@ -5832,18 +5850,18 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_noarg_sub_call(
         &self,
-        callee: &OxFunc,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         dst.is_none() && args.is_empty() && callee.param_count == 0 && callee.return_local.is_none()
     }
 
     fn can_lower_direct_noarg_function_call(
         &self,
-        callee: &OxFunc,
-        dst: OxPlace,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: CalcPlace,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if !args.is_empty() || callee.param_count != 0 {
             return Ok(false);
@@ -5866,17 +5884,17 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_ignored_noarg_function_call(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         args.is_empty() && callee.param_count == 0 && callee.return_local.is_some()
     }
 
     fn can_lower_direct_one_i32_sub_call(
         &self,
-        callee: &OxFunc,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         if dst.is_some()
             || args.len() != 1
@@ -5888,40 +5906,40 @@ impl<'a> LowerFunc<'a> {
         let Some(param) = callee.locals.first() else {
             return false;
         };
-        matches!(param.ty, OxTy::Long)
+        matches!(param.ty, CalcTy::Long)
             && param
                 .param
                 .as_ref()
                 .is_some_and(|info| !info.by_ref && !info.variadic)
             && matches!(
                 args.first(),
-                Some(OxArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
+                Some(CalcArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
             )
     }
 
     fn can_lower_direct_two_i32_sub_call(
         &self,
-        callee: &OxFunc,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         dst.is_none()
             && callee.return_local.is_none()
             && self.can_lower_direct_i32_byval_args(callee, args, 2)
     }
 
-    fn can_lower_direct_i32_operand(&self, operand: &OxOperand) -> bool {
+    fn can_lower_direct_i32_operand(&self, operand: &CalcOperand) -> bool {
         match operand {
-            OxOperand::Const(OxConst::I32(_) | OxConst::I16(_) | OxConst::Bool(_)) => true,
-            OxOperand::Use(place) => self.ensure_i32_numeric_place(*place).is_ok(),
+            CalcOperand::Const(CalcConst::I32(_) | CalcConst::I16(_) | CalcConst::Bool(_)) => true,
+            CalcOperand::Use(place) => self.ensure_i32_numeric_place(*place).is_ok(),
             _ => false,
         }
     }
 
     fn can_lower_direct_i32_byval_args(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
         count: usize,
     ) -> bool {
         if args.len() != count || callee.param_count != count {
@@ -5931,12 +5949,12 @@ impl<'a> LowerFunc<'a> {
             let Some(param) = callee.locals.get(index) else {
                 return false;
             };
-            if !matches!(param.ty, OxTy::Long)
+            if !matches!(param.ty, CalcTy::Long)
                 || !param
                     .param
                     .as_ref()
                     .is_some_and(|info| !info.by_ref && !info.variadic)
-                || !matches!(arg, OxArg::ByVal(operand) if self.can_lower_direct_i32_operand(operand))
+                || !matches!(arg, CalcArg::ByVal(operand) if self.can_lower_direct_i32_operand(operand))
             {
                 return false;
             }
@@ -5946,8 +5964,8 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_one_i32_byref_arg(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         if args.len() != 1 || callee.param_count != 1 {
             return false;
@@ -5955,22 +5973,22 @@ impl<'a> LowerFunc<'a> {
         let Some(param) = callee.locals.first() else {
             return false;
         };
-        matches!(param.ty, OxTy::Long)
+        matches!(param.ty, CalcTy::Long)
             && param
                 .param
                 .as_ref()
                 .is_some_and(|info| info.by_ref && !info.variadic)
             && matches!(
                 args.first(),
-                Some(OxArg::ByRef(place)) if self.ensure_long_place(*place).is_ok()
+                Some(CalcArg::ByRef(place)) if self.ensure_long_place(*place).is_ok()
             )
     }
 
     fn can_lower_direct_one_i32_byref_sub_call(
         &self,
-        callee: &OxFunc,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
     ) -> bool {
         dst.is_none()
             && callee.return_local.is_none()
@@ -5979,9 +5997,9 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_one_i32_function_call(
         &self,
-        callee: &OxFunc,
-        dst: OxPlace,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: CalcPlace,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if args.len() != 1 || callee.param_count != 1 {
             return Ok(false);
@@ -5989,14 +6007,14 @@ impl<'a> LowerFunc<'a> {
         let Some(param) = callee.locals.first() else {
             return Ok(false);
         };
-        if !matches!(param.ty, OxTy::Long)
+        if !matches!(param.ty, CalcTy::Long)
             || !param
                 .param
                 .as_ref()
                 .is_some_and(|info| !info.by_ref && !info.variadic)
             || !matches!(
                 args.first(),
-                Some(OxArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
+                Some(CalcArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
             )
         {
             return Ok(false);
@@ -6019,9 +6037,9 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_one_i32_byref_function_call(
         &self,
-        callee: &OxFunc,
-        dst: OxPlace,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: CalcPlace,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_one_i32_byref_arg(callee, args) {
             return Ok(false);
@@ -6044,9 +6062,9 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_two_i32_function_call(
         &self,
-        callee: &OxFunc,
-        dst: OxPlace,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        dst: CalcPlace,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_i32_byval_args(callee, args, 2) {
             return Ok(false);
@@ -6069,8 +6087,8 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_ignored_one_i32_function_call(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if args.len() != 1 || callee.param_count != 1 {
             return Ok(false);
@@ -6078,14 +6096,14 @@ impl<'a> LowerFunc<'a> {
         let Some(param) = callee.locals.first() else {
             return Ok(false);
         };
-        if !matches!(param.ty, OxTy::Long)
+        if !matches!(param.ty, CalcTy::Long)
             || !param
                 .param
                 .as_ref()
                 .is_some_and(|info| !info.by_ref && !info.variadic)
             || !matches!(
                 args.first(),
-                Some(OxArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
+                Some(CalcArg::ByVal(operand)) if self.can_lower_direct_i32_operand(operand)
             )
         {
             return Ok(false);
@@ -6104,8 +6122,8 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_ignored_one_i32_byref_function_call(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_one_i32_byref_arg(callee, args) {
             return Ok(false);
@@ -6124,8 +6142,8 @@ impl<'a> LowerFunc<'a> {
 
     fn can_lower_direct_ignored_two_i32_function_call(
         &self,
-        callee: &OxFunc,
-        args: &[calcvba_oxir::OxArg],
+        callee: &CalcFunc,
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<bool, JitError> {
         if !self.can_lower_direct_i32_byval_args(callee, args, 2) {
             return Ok(false);
@@ -6180,7 +6198,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6188,7 +6206,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let Some(OxArg::ByVal(arg)) = args.first() else {
+        let Some(CalcArg::ByVal(arg)) = args.first() else {
             return Err(JitError::Compile(
                 "direct one-i32 Sub call was selected without a ByVal arg".to_string(),
             ));
@@ -6220,7 +6238,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6228,7 +6246,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByRef(place)] = args else {
+        let [CalcArg::ByRef(place)] = args else {
             return Err(JitError::Compile(
                 "direct one-i32 ByRef Sub call was selected without one ByRef arg".to_string(),
             ));
@@ -6263,7 +6281,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6271,7 +6289,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByVal(arg0), OxArg::ByVal(arg1)] = args else {
+        let [CalcArg::ByVal(arg0), CalcArg::ByVal(arg1)] = args else {
             return Err(JitError::Compile(
                 "direct two-i32 Sub call was selected without two ByVal args".to_string(),
             ));
@@ -6304,8 +6322,8 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
-        dst: OxPlace,
+        args: &[calcvba_oxir::CalcArg],
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6313,7 +6331,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let Some(OxArg::ByVal(arg)) = args.first() else {
+        let Some(CalcArg::ByVal(arg)) = args.first() else {
             return Err(JitError::Compile(
                 "direct one-i32 Function call was selected without a ByVal arg".to_string(),
             ));
@@ -6356,8 +6374,8 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
-        dst: OxPlace,
+        args: &[calcvba_oxir::CalcArg],
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6365,7 +6383,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByRef(place)] = args else {
+        let [CalcArg::ByRef(place)] = args else {
             return Err(JitError::Compile(
                 "direct one-i32 ByRef Function call was selected without one ByRef arg".to_string(),
             ));
@@ -6415,8 +6433,8 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
-        dst: OxPlace,
+        args: &[calcvba_oxir::CalcArg],
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6424,7 +6442,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByVal(arg0), OxArg::ByVal(arg1)] = args else {
+        let [CalcArg::ByVal(arg0), CalcArg::ByVal(arg1)] = args else {
             return Err(JitError::Compile(
                 "direct two-i32 Function call was selected without two ByVal args".to_string(),
             ));
@@ -6501,7 +6519,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6509,7 +6527,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let Some(OxArg::ByVal(arg)) = args.first() else {
+        let Some(CalcArg::ByVal(arg)) = args.first() else {
             return Err(JitError::Compile(
                 "direct ignored one-i32 Function call was selected without a ByVal arg".to_string(),
             ));
@@ -6541,7 +6559,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6549,7 +6567,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByRef(place)] = args else {
+        let [CalcArg::ByRef(place)] = args else {
             return Err(JitError::Compile(
                 "direct ignored one-i32 ByRef Function call was selected without one ByRef arg"
                     .to_string(),
@@ -6589,7 +6607,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6597,7 +6615,7 @@ impl<'a> LowerFunc<'a> {
                 proc.0
             )));
         };
-        let [OxArg::ByVal(arg0), OxArg::ByVal(arg1)] = args else {
+        let [CalcArg::ByVal(arg0), CalcArg::ByVal(arg1)] = args else {
             return Err(JitError::Compile(
                 "direct ignored two-i32 Function call was selected without two ByVal args"
                     .to_string(),
@@ -6631,7 +6649,7 @@ impl<'a> LowerFunc<'a> {
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
         proc: FuncId,
-        dst: OxPlace,
+        dst: CalcPlace,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6678,7 +6696,7 @@ impl<'a> LowerFunc<'a> {
         proc: FuncId,
         args_len: usize,
         args_ptr: Value,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
     ) -> Result<(), JitError> {
         let Some(callee_id) = self.clif_ids.get(proc.0).copied() else {
             return Err(JitError::Compile(format!(
@@ -6734,14 +6752,14 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<(), JitError> {
         let places = args.iter().filter_map(|argument| match argument {
-            OxCallArg::ByRef(place)
-            | OxCallArg::Operand(OxOperand::Use(place))
-            | OxCallArg::ByValOverride(OxOperand::Use(place))
-            | OxCallArg::Named {
-                value: OxOperand::Use(place),
+            CalcCallArg::ByRef(place)
+            | CalcCallArg::Operand(CalcOperand::Use(place))
+            | CalcCallArg::ByValOverride(CalcOperand::Use(place))
+            | CalcCallArg::Named {
+                value: CalcOperand::Use(place),
                 ..
             } => Some(*place),
             _ => None,
@@ -6752,22 +6770,22 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        places: impl IntoIterator<Item = OxPlace>,
+        places: impl IntoIterator<Item = CalcPlace>,
     ) -> Result<(), JitError> {
         for place in places {
-            if !matches!(place_ty(self.program, self.func, place)?, OxTy::Object(_)) {
+            if !matches!(place_ty(self.program, self.func, place)?, CalcTy::Object(_)) {
                 continue;
             }
             // Only As New storage and possible caller aliases need activation
             // before argument descriptors are read. Ordinary object arguments
             // do not need an extra owning copy into their existing slot.
-            let caller_alias = matches!(place,OxPlace::Local(id) if self.func.locals[id.0].param.as_ref().is_some_and(|parameter|parameter.by_ref));
-            let global = matches!(place, OxPlace::Global(_));
-            let local_binding=self.func.blocks.iter().flat_map(|block|&block.instrs).any(|instruction|matches!(instruction,OxInst::AsNew {place:registered,..} if *registered==place));
+            let caller_alias = matches!(place,CalcPlace::Local(id) if self.func.locals[id.0].param.as_ref().is_some_and(|parameter|parameter.by_ref));
+            let global = matches!(place, CalcPlace::Global(_));
+            let local_binding=self.func.blocks.iter().flat_map(|block|&block.instrs).any(|instruction|matches!(instruction,CalcInst::AsNew {place:registered,..} if *registered==place));
             if !(caller_alias || global || local_binding) {
                 continue;
             }
-            let operand = self.lower_variant_operand(builder, &OxOperand::Use(place))?;
+            let operand = self.lower_variant_operand(builder, &CalcOperand::Use(place))?;
             let pointer = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
             let (area, index) = place_addr(place);
             let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -6786,16 +6804,16 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         self.ensure_object_places(
             builder,
             module,
             args.iter().filter_map(|arg| match arg {
-                calcvba_oxir::OxArg::ByVal(OxOperand::Use(place))
-                | calcvba_oxir::OxArg::ByRef(place) => Some(*place),
+                calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(place))
+                | calcvba_oxir::CalcArg::ByRef(place) => Some(*place),
                 _ => None,
             }),
         )?;
@@ -6898,9 +6916,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         import: calcvba_oxir::ImportId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         if let Some((target_program, target_proc)) =
             resolve_cross_project_proc_import(self.programs, self.program, import)?
@@ -6918,7 +6936,7 @@ impl<'a> LowerFunc<'a> {
             resolve_vba_library_import(self.program, import)?;
         if native_impl == NativeImplId::TypeName
             && let Some(dst) = dst
-            && let [OxArg::ByVal(object)] = args
+            && let [CalcArg::ByVal(object)] = args
             && self.should_route_project_type_name(object)?
         {
             return self.emit_project_type_name_to_slot(builder, module, dst, object);
@@ -6982,10 +7000,10 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         target_program: usize,
         target_proc: FuncId,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
     ) -> Result<(), JitError> {
         let callee = self
             .programs
@@ -7035,7 +7053,7 @@ impl<'a> LowerFunc<'a> {
         // Retain one checked native descriptor per formal parameter, including
         // private omitted ByRef Variant cells.
         let mut prepared_args = args.to_vec();
-        prepared_args.resize(callee.param_count, OxArg::Omitted);
+        prepared_args.resize(callee.param_count, CalcArg::Omitted);
         let args = prepared_args.as_slice();
         for (index, arg) in args.iter().enumerate() {
             validate_static_scalar_call_arg(callee, index, arg)?;
@@ -7087,15 +7105,15 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
-        callee: &OxNativeCallee,
-        args: &[OxCallArg],
+        dst: Option<CalcPlace>,
+        callee: &CalcNativeCallee,
+        args: &[CalcCallArg],
     ) -> Result<(), JitError> {
         match callee {
-            OxNativeCallee::Builtin(native_impl) => {
+            CalcNativeCallee::Builtin(native_impl) => {
                 self.lower_call_native_builtin(builder, module, dst, *native_impl, args)
             }
-            OxNativeCallee::Declare { descriptor_id } => {
+            CalcNativeCallee::Declare { descriptor_id } => {
                 self.lower_call_native_declare(builder, module, dst, *descriptor_id, args)
             }
         }
@@ -7105,14 +7123,14 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         native_impl: NativeImplId,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<(), JitError> {
         self.ensure_call_object_arguments(builder, module, args)?;
         if native_impl == NativeImplId::TypeName
             && let Some(dst) = dst
-            && let [OxCallArg::Operand(object)] = args
+            && let [CalcCallArg::Operand(object)] = args
             && self.should_route_project_type_name(object)?
         {
             return self.emit_project_type_name_to_slot(builder, module, dst, object);
@@ -7170,9 +7188,9 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         descriptor_id: u32,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<(), JitError> {
         // Every platform lowers the call; the runtime helper verifies the plan and the host
         // dynlink policy decides at run time (off Windows or x64 it raises, as the interpreter does).
@@ -7220,8 +7238,8 @@ impl<'a> LowerFunc<'a> {
     /// is admitted in any shape the typed shape checks below do not name.
     fn validate_call_extern_library_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
     ) -> Result<(), JitError> {
         use calcvba_bundle::native::LibraryModule as M;
@@ -7240,16 +7258,16 @@ impl<'a> LowerFunc<'a> {
                 let variant_destination = match dst {
                     None => true,
                     Some(dst) => {
-                        matches!(place_ty(self.program, self.func, dst), Ok(OxTy::Variant))
+                        matches!(place_ty(self.program, self.func, dst), Ok(CalcTy::Variant))
                     }
                 };
                 // A record argument has no Variant form the native library ABI can carry (the
                 // typed checks name the record shapes they lower); keep their refusal.
                 let record_argument = args.iter().any(|arg| match arg {
-                    calcvba_oxir::OxArg::ByRef(place)
-                    | calcvba_oxir::OxArg::ByVal(OxOperand::Use(place)) => matches!(
+                    calcvba_oxir::CalcArg::ByRef(place)
+                    | calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(place)) => matches!(
                         place_ty(self.program, self.func, *place),
-                        Ok(OxTy::Record(_))
+                        Ok(CalcTy::Record(_))
                     ),
                     _ => false,
                 });
@@ -7264,8 +7282,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_library_shape_typed(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
     ) -> Result<(), JitError> {
         // File expressions and parser-bound file statements use the existing
@@ -7392,8 +7410,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_native_builtin_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[OxCallArg],
+        dst: Option<CalcPlace>,
+        args: &[CalcCallArg],
         native_impl: NativeImplId,
     ) -> Result<(), JitError> {
         // Bound library builtins use this same runtime entry regardless of
@@ -7430,7 +7448,7 @@ impl<'a> LowerFunc<'a> {
                     )));
                 }
                 for arg in &args[..2] {
-                    let OxCallArg::Operand(operand) = arg else {
+                    let CalcCallArg::Operand(operand) = arg else {
                         return Err(JitError::unsupported(format!(
                             "M4-4 CallNative {shape} subset lowers only Variant operands followed by a compare constant"
                         )));
@@ -7442,7 +7460,7 @@ impl<'a> LowerFunc<'a> {
                     }
                 }
                 match args[2] {
-                    OxCallArg::Const(0 | 1) => Ok(()),
+                    CalcCallArg::Const(0 | 1) => Ok(()),
                     ref other => Err(JitError::unsupported(format!(
                         "M4-4 CallNative {shape} subset requires a binary/text compare constant, got {other:?}"
                     ))),
@@ -7457,7 +7475,7 @@ impl<'a> LowerFunc<'a> {
                     )));
                 }
                 for arg in args {
-                    let OxCallArg::Operand(operand) = arg else {
+                    let CalcCallArg::Operand(operand) = arg else {
                         return Err(JitError::unsupported(format!(
                             "M4-4 CallNative {shape} subset lowers only ordinary operands"
                         )));
@@ -7481,7 +7499,7 @@ impl<'a> LowerFunc<'a> {
                 // The Variant descriptor ABI supports scalar/object/array operands; the
                 // library applies VBA coercion. Names have already been ordered by the binder.
                 for arg in args {
-                    if !matches!(arg, OxCallArg::Operand(_) | OxCallArg::Omitted) {
+                    if !matches!(arg, CalcCallArg::Operand(_) | CalcCallArg::Omitted) {
                         return Err(JitError::unsupported(format!(
                             "CallNative {shape} requires operands or omitted arguments, got {arg:?}"
                         )));
@@ -7496,7 +7514,7 @@ impl<'a> LowerFunc<'a> {
                     )));
                 }
                 for arg in args {
-                    let OxCallArg::Operand(operand) = arg else {
+                    let CalcCallArg::Operand(operand) = arg else {
                         return Err(JitError::unsupported(format!(
                             "M4-4 CallNative {shape} subset lowers only ordinary operands"
                         )));
@@ -7518,7 +7536,7 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_native_mid_stmt_destination(
         &self,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         shape: &'static str,
     ) -> Result<(), JitError> {
         let Some(dst) = dst else {
@@ -7527,7 +7545,7 @@ impl<'a> LowerFunc<'a> {
             )));
         };
         let dst_ty = place_ty(self.program, self.func, dst)?;
-        if !matches!(dst_ty, OxTy::Str | OxTy::FixedStr(_) | OxTy::Variant) {
+        if !matches!(dst_ty, CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallNative {shape} subset requires a String/FixedString/Variant destination, got {dst_ty:?}"
             )));
@@ -7537,24 +7555,24 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_call_native_mid_stmt_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(
-                OxConst::Empty
-                | OxConst::Null
-                | OxConst::Bool(_)
-                | OxConst::I16(_)
-                | OxConst::I32(_)
-                | OxConst::I64(_)
-                | OxConst::F32(_)
-                | OxConst::F64(_)
-                | OxConst::Currency(_)
-                | OxConst::Date(_),
+            CalcOperand::Const(
+                CalcConst::Empty
+                | CalcConst::Null
+                | CalcConst::Bool(_)
+                | CalcConst::I16(_)
+                | CalcConst::I32(_)
+                | CalcConst::I64(_)
+                | CalcConst::F32(_)
+                | CalcConst::F64(_)
+                | CalcConst::Currency(_)
+                | CalcConst::Date(_),
             ) => Ok(true),
-            OxOperand::Const(OxConst::NullStr) => Ok(true),
-            OxOperand::Const(OxConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
-            OxOperand::Use(place) => Ok(is_m4_4_variant_descriptor_operand_ty(place_ty(
+            CalcOperand::Const(CalcConst::NullStr) => Ok(true),
+            CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
+            CalcOperand::Use(place) => Ok(is_m4_4_variant_descriptor_operand_ty(place_ty(
                 self.program,
                 self.func,
                 *place,
@@ -7565,7 +7583,7 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_destination(
         &self,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         shape: &'static str,
     ) -> Result<(), JitError> {
         let Some(dst) = dst else {
@@ -7574,7 +7592,7 @@ impl<'a> LowerFunc<'a> {
             )));
         };
         let dst_ty = place_ty(self.program, self.func, dst)?;
-        if !matches!(dst_ty, OxTy::Variant) {
+        if !matches!(dst_ty, CalcTy::Variant) {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset requires a Variant destination, got {dst_ty:?}"
             )));
@@ -7584,8 +7602,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_scalar_unary_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7596,7 +7614,7 @@ impl<'a> LowerFunc<'a> {
                 args.len()
             )));
         }
-        let OxArg::ByVal(arg) = &args[0] else {
+        let CalcArg::ByVal(arg) = &args[0] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only supported ByVal scalar arguments"
             )));
@@ -7611,8 +7629,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_scalar_double_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7624,7 +7642,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal scalar, String, or Variant arguments"
                 )));
@@ -7640,8 +7658,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_scalar_optional_fixed_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7652,7 +7670,7 @@ impl<'a> LowerFunc<'a> {
                 args.len()
             )));
         }
-        let OxArg::ByVal(value) = &args[0] else {
+        let CalcArg::ByVal(value) = &args[0] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only a ByVal scalar numeric argument"
             )));
@@ -7667,8 +7685,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_date_name_optional_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7706,8 +7724,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_date_part_optional_fixed_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7723,7 +7741,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 CallExtern optional date-part subset does not cover {native_impl:?}"
             )));
         }
-        let OxArg::ByVal(date) = &args[0] else {
+        let CalcArg::ByVal(date) = &args[0] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only a ByVal Date first argument"
             )));
@@ -7738,8 +7756,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_random_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7753,7 +7771,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         if let Some(arg) = args.first() {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only an optional ByVal Variant argument"
                 )));
@@ -7769,8 +7787,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_double_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7782,7 +7800,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal Variant arguments"
                 )));
@@ -7790,8 +7808,8 @@ impl<'a> LowerFunc<'a> {
             // Join's first argument is the array to join (a String or Variant array local).
             let join_array = native_impl == NativeImplId::Join
                 && std::ptr::eq(arg, &args[0])
-                && matches!(operand, OxOperand::Use(place)
-                    if matches!(place_ty(self.program, self.func, *place)?, OxTy::Array(_, _)));
+                && matches!(operand, CalcOperand::Use(place)
+                    if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Array(_, _)));
             if !join_array && !self.is_supported_variant_extern_operand(operand)? {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal Variant arguments, got {operand:?}"
@@ -7803,8 +7821,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_triple_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7816,7 +7834,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal Variant arguments"
                 )));
@@ -7832,8 +7850,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_quad_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         shape: &'static str,
     ) -> Result<(), JitError> {
         self.validate_call_extern_variant_destination(dst, shape)?;
@@ -7844,7 +7862,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal Variant arguments"
                 )));
@@ -7860,8 +7878,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_string_optional_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7959,8 +7977,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_fixed_double_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -7971,7 +7989,7 @@ impl<'a> LowerFunc<'a> {
                 args.len()
             )));
         }
-        let OxArg::ByVal(source) = &args[0] else {
+        let CalcArg::ByVal(source) = &args[0] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only a ByVal descriptor-supported Variant/string source"
             )));
@@ -7981,7 +7999,7 @@ impl<'a> LowerFunc<'a> {
                 "M4-4 CallExtern {shape} subset lowers only a ByVal descriptor-supported Variant/string source, got {source:?}"
             )));
         }
-        let OxArg::ByVal(count) = &args[1] else {
+        let CalcArg::ByVal(count) = &args[1] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only a ByVal fixed-integer index/count operand"
             )));
@@ -7996,8 +8014,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_variant_fixed_triple_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8008,7 +8026,7 @@ impl<'a> LowerFunc<'a> {
                 args.len()
             )));
         }
-        let OxArg::ByVal(source) = &args[0] else {
+        let CalcArg::ByVal(source) = &args[0] else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only a ByVal descriptor-supported Variant/string source"
             )));
@@ -8019,7 +8037,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in &args[1..] {
-            let OxArg::ByVal(count) = arg else {
+            let CalcArg::ByVal(count) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only ByVal fixed-integer index/count operands"
                 )));
@@ -8035,8 +8053,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_date_interval_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8081,11 +8099,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_byval_string_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        let OxArg::ByVal(operand) = arg else {
+        let CalcArg::ByVal(operand) = arg else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only ByVal descriptor-supported string operands for {role}"
             )));
@@ -8100,11 +8118,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_byval_variant_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        let OxArg::ByVal(operand) = arg else {
+        let CalcArg::ByVal(operand) = arg else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only ByVal descriptor-supported Variant operands for {role}"
             )));
@@ -8119,11 +8137,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_byval_date_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        let OxArg::ByVal(operand) = arg else {
+        let CalcArg::ByVal(operand) = arg else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only ByVal Date/Variant operands for {role}"
             )));
@@ -8138,11 +8156,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_byval_fixed_integer_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        let OxArg::ByVal(operand) = arg else {
+        let CalcArg::ByVal(operand) = arg else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only ByVal fixed-integer operands for {role}"
             )));
@@ -8157,11 +8175,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_byval_bool_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        let OxArg::ByVal(operand) = arg else {
+        let CalcArg::ByVal(operand) = arg else {
             return Err(JitError::unsupported(format!(
                 "M4-4 CallExtern {shape} subset lowers only ByVal Boolean operands for {role}"
             )));
@@ -8176,11 +8194,11 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_optional_fixed_integer_operand(
         &self,
-        arg: &OxArg,
+        arg: &CalcArg,
         shape: &'static str,
         role: &'static str,
     ) -> Result<(), JitError> {
-        if matches!(arg, OxArg::Omitted) {
+        if matches!(arg, CalcArg::Omitted) {
             return Ok(());
         }
         self.validate_call_extern_byval_fixed_integer_operand(arg, shape, role)
@@ -8188,8 +8206,8 @@ impl<'a> LowerFunc<'a> {
 
     fn validate_call_extern_scalar_triple_shape(
         &self,
-        dst: Option<OxPlace>,
-        args: &[calcvba_oxir::OxArg],
+        dst: Option<CalcPlace>,
+        args: &[calcvba_oxir::CalcArg],
         native_impl: NativeImplId,
         shape: &'static str,
     ) -> Result<(), JitError> {
@@ -8201,7 +8219,7 @@ impl<'a> LowerFunc<'a> {
             )));
         }
         for arg in args {
-            let OxArg::ByVal(operand) = arg else {
+            let CalcArg::ByVal(operand) = arg else {
                 return Err(JitError::unsupported(format!(
                     "M4-4 CallExtern {shape} subset lowers only supported ByVal fixed-integer scalar arguments"
                 )));
@@ -8217,7 +8235,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_scalar_unary_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8231,8 +8249,8 @@ impl<'a> LowerFunc<'a> {
             NativeImplId::CVErr => self.is_supported_numeric_unary_extern_operand(operand, false),
             NativeImplId::Hex | NativeImplId::Oct | NativeImplId::Str => {
                 // A Byte (an element of a Byte array) takes the same runtime path as Integer.
-                if let OxOperand::Use(place) = operand
-                    && matches!(place_ty(self.program, self.func, *place)?, OxTy::Byte)
+                if let CalcOperand::Use(place) = operand
+                    && matches!(place_ty(self.program, self.func, *place)?, CalcTy::Byte)
                 {
                     return Ok(true);
                 }
@@ -8280,19 +8298,19 @@ impl<'a> LowerFunc<'a> {
                 // library helper as on VM3 (VBA's `Len`/`LenB` of a UDT, `LenB(p)` of a
                 // `LongPtr` is 8).
                 Ok(self.is_supported_variant_extern_operand(operand)?
-                    || matches!(operand, OxOperand::Use(place)
+                    || matches!(operand, CalcOperand::Use(place)
                     if matches!(
                         place_ty(self.program, self.func, *place)?,
-                        OxTy::Record(_)
-                            | OxTy::Long
-                            | OxTy::LongLong
-                            | OxTy::Integer
-                            | OxTy::Byte
-                            | OxTy::Bool
-                            | OxTy::Single
-                            | OxTy::Double
-                            | OxTy::Currency
-                            | OxTy::Date
+                        CalcTy::Record(_)
+                            | CalcTy::Long
+                            | CalcTy::LongLong
+                            | CalcTy::Integer
+                            | CalcTy::Byte
+                            | CalcTy::Bool
+                            | CalcTy::Single
+                            | CalcTy::Double
+                            | CalcTy::Currency
+                            | CalcTy::Date
                     )))
             }
             NativeImplId::Format => self.is_supported_variant_extern_operand(operand),
@@ -8330,7 +8348,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_scalar_double_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8343,7 +8361,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_scalar_optional_fixed_value(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8352,12 +8370,12 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn is_supported_bool_extern_operand(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn is_supported_bool_extern_operand(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Bool(_)) => Ok(true),
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Const(CalcConst::Bool(_)) => Ok(true),
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Bool
+                CalcTy::Bool
             )),
             _ => Ok(false),
         }
@@ -8365,7 +8383,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_variant_fixed_double_extern_count(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8381,7 +8399,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_variant_fixed_triple_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8392,7 +8410,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_scalar_triple_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8405,7 +8423,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_variant_triple_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8418,7 +8436,7 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_random_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
@@ -8431,33 +8449,33 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_conversion_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         if native_impl == NativeImplId::CVar && self.is_supported_variant_extern_operand(operand)? {
             return Ok(true);
         }
         match operand {
-            OxOperand::Const(OxConst::Str(_) | OxConst::NullStr) => {
+            CalcOperand::Const(CalcConst::Str(_) | CalcConst::NullStr) => {
                 Ok(native_impl != NativeImplId::CVar)
             }
-            OxOperand::Const(
-                OxConst::Null
-                | OxConst::Empty
-                | OxConst::Bool(_)
-                | OxConst::I16(_)
-                | OxConst::I32(_)
-                | OxConst::I64(_)
-                | OxConst::F32(_)
-                | OxConst::F64(_)
-                | OxConst::Currency(_)
-                | OxConst::Date(_),
+            CalcOperand::Const(
+                CalcConst::Null
+                | CalcConst::Empty
+                | CalcConst::Bool(_)
+                | CalcConst::I16(_)
+                | CalcConst::I32(_)
+                | CalcConst::I64(_)
+                | CalcConst::F32(_)
+                | CalcConst::F64(_)
+                | CalcConst::Currency(_)
+                | CalcConst::Date(_),
             ) => Ok(true),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 let ty = place_ty(self.program, self.func, *place)?;
                 Ok(is_m4_4_variant_operand_ty(ty)
-                    || matches!(ty, OxTy::Object(_))
-                    || (native_impl != NativeImplId::CVar && matches!(ty, OxTy::Str)))
+                    || matches!(ty, CalcTy::Object(_))
+                    || (native_impl != NativeImplId::CVar && matches!(ty, CalcTy::Str)))
             }
             _ => Ok(false),
         }
@@ -8465,34 +8483,34 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_numeric_unary_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         allow_date: bool,
     ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(
-                OxConst::Null
-                | OxConst::Empty
-                | OxConst::Bool(_)
-                | OxConst::I16(_)
-                | OxConst::I32(_)
-                | OxConst::I64(_)
-                | OxConst::F32(_)
-                | OxConst::F64(_)
-                | OxConst::Currency(_),
+            CalcOperand::Const(
+                CalcConst::Null
+                | CalcConst::Empty
+                | CalcConst::Bool(_)
+                | CalcConst::I16(_)
+                | CalcConst::I32(_)
+                | CalcConst::I64(_)
+                | CalcConst::F32(_)
+                | CalcConst::F64(_)
+                | CalcConst::Currency(_),
             ) => Ok(true),
-            OxOperand::Const(OxConst::Date(_)) => Ok(allow_date),
-            OxOperand::Use(place) => {
+            CalcOperand::Const(CalcConst::Date(_)) => Ok(allow_date),
+            CalcOperand::Use(place) => {
                 let ty = place_ty(self.program, self.func, *place)?;
                 Ok(matches!(
                     ty,
-                    OxTy::Bool
-                        | OxTy::Integer
-                        | OxTy::Long
-                        | OxTy::LongLong
-                        | OxTy::Single
-                        | OxTy::Double
-                        | OxTy::Currency
-                ) || (allow_date && matches!(ty, OxTy::Date)))
+                    CalcTy::Bool
+                        | CalcTy::Integer
+                        | CalcTy::Long
+                        | CalcTy::LongLong
+                        | CalcTy::Single
+                        | CalcTy::Double
+                        | CalcTy::Currency
+                ) || (allow_date && matches!(ty, CalcTy::Date)))
             }
             _ => Ok(false),
         }
@@ -8500,30 +8518,30 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_non_null_numeric_unary_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(
-                OxConst::I16(_)
-                | OxConst::I32(_)
-                | OxConst::I64(_)
-                | OxConst::F32(_)
-                | OxConst::F64(_)
-                | OxConst::Currency(_),
+            CalcOperand::Const(
+                CalcConst::I16(_)
+                | CalcConst::I32(_)
+                | CalcConst::I64(_)
+                | CalcConst::F32(_)
+                | CalcConst::F64(_)
+                | CalcConst::Currency(_),
             ) => Ok(true),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 let ty = place_ty(self.program, self.func, *place)?;
                 Ok(matches!(
                     ty,
-                    OxTy::Integer
-                        | OxTy::Long
-                        | OxTy::LongLong
-                        | OxTy::Single
-                        | OxTy::Double
-                        | OxTy::Currency
+                    CalcTy::Integer
+                        | CalcTy::Long
+                        | CalcTy::LongLong
+                        | CalcTy::Single
+                        | CalcTy::Double
+                        | CalcTy::Currency
                         // A Variant temp (a nested expression or a library result such as
                         // CInt) goes through the same runtime coercion as VM3.
-                        | OxTy::Variant
+                        | CalcTy::Variant
                 ))
             }
             _ => Ok(false),
@@ -8532,27 +8550,30 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_numeric_or_variant_unary_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         allow_date: bool,
     ) -> Result<bool, JitError> {
         if self.is_supported_numeric_unary_extern_operand(operand, allow_date)? {
             return Ok(true);
         }
         match operand {
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Variant
+                CalcTy::Variant
             )),
             _ => Ok(false),
         }
     }
 
-    fn is_supported_date_part_extern_operand(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn is_supported_date_part_extern_operand(
+        &self,
+        operand: &CalcOperand,
+    ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Date(_)) => Ok(true),
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Const(CalcConst::Date(_)) => Ok(true),
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Date | OxTy::Variant
+                CalcTy::Date | CalcTy::Variant
             )),
             _ => Ok(false),
         }
@@ -8560,49 +8581,51 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_date_value_time_value_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(OxConst::NullStr) => Ok(true),
-            OxOperand::Const(OxConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
+            CalcOperand::Const(CalcConst::NullStr) => Ok(true),
+            CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
             _ => self.is_supported_date_part_extern_operand(operand),
         }
     }
 
     fn is_supported_fixed_integer_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I16(_) | OxConst::I32(_) | OxConst::I64(_)) => Ok(true),
+            CalcOperand::Const(CalcConst::I16(_) | CalcConst::I32(_) | CalcConst::I64(_)) => {
+                Ok(true)
+            }
             // A Variant temp (Len(x) - 1, CInt(..)) is coerced by the runtime library as in VM3.
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Byte | OxTy::Integer | OxTy::Long | OxTy::LongLong | OxTy::Variant
+                CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::LongLong | CalcTy::Variant
             )),
             _ => Ok(false),
         }
     }
 
-    fn is_supported_variant_extern_operand(&self, operand: &OxOperand) -> Result<bool, JitError> {
+    fn is_supported_variant_extern_operand(&self, operand: &CalcOperand) -> Result<bool, JitError> {
         match operand {
-            OxOperand::Const(
-                OxConst::Empty
-                | OxConst::Null
-                | OxConst::Bool(_)
-                | OxConst::I16(_)
-                | OxConst::I32(_)
-                | OxConst::I64(_)
-                | OxConst::F32(_)
-                | OxConst::F64(_)
-                | OxConst::Currency(_)
-                | OxConst::Date(_),
+            CalcOperand::Const(
+                CalcConst::Empty
+                | CalcConst::Null
+                | CalcConst::Bool(_)
+                | CalcConst::I16(_)
+                | CalcConst::I32(_)
+                | CalcConst::I64(_)
+                | CalcConst::F32(_)
+                | CalcConst::F64(_)
+                | CalcConst::Currency(_)
+                | CalcConst::Date(_),
             ) => Ok(true),
-            OxOperand::Const(OxConst::NullStr) => Ok(true),
-            OxOperand::Const(OxConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
-            OxOperand::Use(place) => Ok(matches!(
+            CalcOperand::Const(CalcConst::NullStr) => Ok(true),
+            CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
+            CalcOperand::Use(place) => Ok(matches!(
                 place_ty(self.program, self.func, *place)?,
-                OxTy::Variant | OxTy::Str | OxTy::FixedStr(_)
+                CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_)
             )),
             _ => Ok(false),
         }
@@ -8610,23 +8633,23 @@ impl<'a> LowerFunc<'a> {
 
     fn is_supported_information_extern_operand(
         &self,
-        operand: &OxOperand,
+        operand: &CalcOperand,
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         if self.is_supported_conversion_extern_operand(operand, NativeImplId::CVar)? {
             return Ok(true);
         }
         match operand {
-            OxOperand::Const(OxConst::NullStr) => Ok(true),
-            OxOperand::Const(OxConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
-            OxOperand::Use(place) => {
+            CalcOperand::Const(CalcConst::NullStr) => Ok(true),
+            CalcOperand::Const(CalcConst::Str(value)) => Ok(i32::try_from(value.len()).is_ok()),
+            CalcOperand::Use(place) => {
                 let ty = place_ty(self.program, self.func, *place)?;
-                Ok((matches!(ty, OxTy::Object(_))
+                Ok((matches!(ty, CalcTy::Object(_))
                     && matches!(
                         native_impl,
                         NativeImplId::TypeName | NativeImplId::IsObject | NativeImplId::VarType
                     ))
-                    || matches!(ty, OxTy::Array(_, _)))
+                    || matches!(ty, CalcTy::Array(_, _)))
             }
             _ => Ok(false),
         }
@@ -8636,24 +8659,24 @@ impl<'a> LowerFunc<'a> {
         &mut self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        term: &OxTerminator,
+        term: &CalcTerminator,
     ) -> Result<(), JitError> {
         match term {
-            OxTerminator::Jump(target) => {
+            CalcTerminator::Jump(target) => {
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
-            OxTerminator::Return => {
+            CalcTerminator::Return => {
                 let ok = builder.ins().iconst(types::I32, i64::from(ST_OK));
                 builder.ins().return_(&[ok]);
                 Ok(())
             }
-            OxTerminator::Halt => {
+            CalcTerminator::Halt => {
                 let halt = builder.ins().iconst(types::I32, i64::from(ST_HALT));
                 builder.ins().return_(&[halt]);
                 Ok(())
             }
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond,
                 then_blk,
                 else_blk,
@@ -8672,7 +8695,7 @@ impl<'a> LowerFunc<'a> {
                 );
                 Ok(())
             }
-            OxTerminator::FaultDispatch {
+            CalcTerminator::FaultDispatch {
                 resume,
                 resume_next,
             } => {
@@ -8794,12 +8817,12 @@ impl<'a> LowerFunc<'a> {
                 self.jump_to_runtime_block(builder, block);
                 Ok(())
             }
-            OxTerminator::Resume => self.emit_resume(builder, module, RT_RESUME_SAME, 0),
-            OxTerminator::ResumeNext => self.emit_resume(builder, module, RT_RESUME_NEXT, 0),
-            OxTerminator::ResumeLabel(label) => {
+            CalcTerminator::Resume => self.emit_resume(builder, module, RT_RESUME_SAME, 0),
+            CalcTerminator::ResumeNext => self.emit_resume(builder, module, RT_RESUME_NEXT, 0),
+            CalcTerminator::ResumeLabel(label) => {
                 self.emit_resume(builder, module, RT_RESUME_LABEL, label.0)
             }
-            OxTerminator::GoSub { target, ret } => {
+            CalcTerminator::GoSub { target, ret } => {
                 let ret = builder.ins().iconst(types::I32, ret.0 as i64);
                 let callee = self.import(builder, module, self.imports.gosub_push);
                 let call = builder.ins().call(callee, &[self.run, ret]);
@@ -8808,8 +8831,8 @@ impl<'a> LowerFunc<'a> {
                 builder.ins().jump(self.clif_block(*target)?, &[]);
                 Ok(())
             }
-            OxTerminator::GoSubReturn => self.emit_gosub_return(builder, module),
-            OxTerminator::Raise {
+            CalcTerminator::GoSubReturn => self.emit_gosub_return(builder, module),
+            CalcTerminator::Raise {
                 number,
                 source,
                 description,
@@ -8817,7 +8840,7 @@ impl<'a> LowerFunc<'a> {
                 help_context,
                 inherit,
             } => {
-                let empty = OxOperand::Const(OxConst::Empty);
+                let empty = CalcOperand::Const(CalcConst::Empty);
                 let fields = [
                     Some(number),
                     source.as_ref(),
@@ -8922,20 +8945,20 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::I16(value)) => {
+            CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::Bool(value)) => {
+            CalcOperand::Const(CalcConst::Bool(value)) => {
                 let raw = if *value { -1 } else { 0 };
                 Ok(builder.ins().iconst(types::I32, raw))
             }
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_i32_numeric_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -8954,21 +8977,23 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I64(value)) => Ok(builder.ins().iconst(types::I64, *value)),
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I64(value)) => {
+                Ok(builder.ins().iconst(types::I64, *value))
+            }
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I64, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::I16(value)) => {
+            CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I64, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::Bool(value)) => {
+            CalcOperand::Const(CalcConst::Bool(value)) => {
                 let raw = if *value { -1 } else { 0 };
                 Ok(builder.ins().iconst(types::I64, raw))
             }
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_i64_numeric_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -8987,19 +9012,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Currency(value)) => {
+            CalcOperand::Const(CalcConst::Currency(value)) => {
                 Ok(builder.ins().iconst(types::I64, *value))
             }
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I64, i64::from(*value) * 10_000))
             }
-            OxOperand::Const(OxConst::I16(value)) => {
+            CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I64, i64::from(*value) * 10_000))
             }
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_currency_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -9018,19 +9043,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::F64(bits)) => {
+            CalcOperand::Const(CalcConst::F64(bits)) => {
                 Ok(builder.ins().f64const(Ieee64::with_bits(*bits)))
             }
-            OxOperand::Const(OxConst::I32(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I32(value)) => Ok(builder
                 .ins()
                 .f64const(Ieee64::with_float(f64::from(*value)))),
-            OxOperand::Const(OxConst::I16(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I16(value)) => Ok(builder
                 .ins()
                 .f64const(Ieee64::with_float(f64::from(*value)))),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_double_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -9049,19 +9074,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Date(bits)) => {
+            CalcOperand::Const(CalcConst::Date(bits)) => {
                 Ok(builder.ins().f64const(Ieee64::with_bits(*bits)))
             }
-            OxOperand::Const(OxConst::I32(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I32(value)) => Ok(builder
                 .ins()
                 .f64const(Ieee64::with_float(f64::from(*value)))),
-            OxOperand::Const(OxConst::I16(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I16(value)) => Ok(builder
                 .ins()
                 .f64const(Ieee64::with_float(f64::from(*value)))),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_date_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -9080,23 +9105,23 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::F32(bits)) => {
+            CalcOperand::Const(CalcConst::F32(bits)) => {
                 Ok(builder.ins().f32const(Ieee32::with_bits(*bits)))
             }
-            OxOperand::Const(OxConst::F64(bits)) => {
+            CalcOperand::Const(CalcConst::F64(bits)) => {
                 let value = f64::from_bits(*bits) as f32;
                 Ok(builder.ins().f32const(Ieee32::with_float(value)))
             }
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().f32const(Ieee32::with_float(*value as f32)))
             }
-            OxOperand::Const(OxConst::I16(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I16(value)) => Ok(builder
                 .ins()
                 .f32const(Ieee32::with_float(f32::from(*value)))),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_single_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -9115,18 +9140,18 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I16(value)) => {
+            CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 match place_ty(self.program, self.func, *place)? {
-                    OxTy::Byte | OxTy::Integer => {}
+                    CalcTy::Byte | CalcTy::Integer => {}
                     ty => {
                         return Err(JitError::unsupported(format!(
                             "M4-4 Integer operand lowering accepts only Byte/Integer places, got {ty:?} at {place:?}"
@@ -9145,16 +9170,16 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::I16(value)) => {
+            CalcOperand::Const(CalcConst::I16(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Const(OxConst::I32(value)) => {
+            CalcOperand::Const(CalcConst::I32(value)) => {
                 Ok(builder.ins().iconst(types::I32, i64::from(*value)))
             }
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_byte_place(*place)?;
                 self.lower_operand_i32(builder, module, operand)
             }
@@ -9168,19 +9193,19 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        operand: &OxOperand,
+        operand: &CalcOperand,
     ) -> Result<Value, JitError> {
         match operand {
-            OxOperand::Const(OxConst::Bool(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::Bool(value)) => Ok(builder
                 .ins()
                 .iconst(types::I32, i64::from(u8::from(*value)))),
-            OxOperand::Const(OxConst::I32(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I32(value)) => Ok(builder
                 .ins()
                 .iconst(types::I32, i64::from(u8::from(*value != 0)))),
-            OxOperand::Const(OxConst::I16(value)) => Ok(builder
+            CalcOperand::Const(CalcConst::I16(value)) => Ok(builder
                 .ins()
                 .iconst(types::I32, i64::from(u8::from(*value != 0)))),
-            OxOperand::Use(place) => {
+            CalcOperand::Use(place) => {
                 self.ensure_bool_place(*place)?;
                 let (area, index) = place_addr(*place);
                 let area = builder.ins().iconst(types::I32, i64::from(area));
@@ -9199,7 +9224,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9216,7 +9241,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9233,7 +9258,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9250,7 +9275,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9267,7 +9292,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9284,7 +9309,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9301,7 +9326,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9318,7 +9343,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9335,7 +9360,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        place: OxPlace,
+        place: CalcPlace,
         value: Value,
     ) -> Result<(), JitError> {
         let (area, index) = place_addr(place);
@@ -9381,7 +9406,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        object: &OxOperand,
+        object: &CalcOperand,
     ) -> Result<(), JitError> {
         let operand = self.lower_variant_operand(builder, object)?;
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
@@ -9398,7 +9423,7 @@ impl<'a> LowerFunc<'a> {
         &self,
         builder: &mut FunctionBuilder<'_>,
         module: &mut impl Module,
-        object: &OxOperand,
+        object: &CalcOperand,
     ) -> Result<(), JitError> {
         let operand = self.lower_variant_operand(builder, object)?;
         let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
@@ -9449,9 +9474,9 @@ impl<'a> LowerFunc<'a> {
         module.declare_func_in_func(id, builder.func)
     }
 
-    fn ensure_long_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_long_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Long) {
+        if matches!(ty, CalcTy::Long) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9460,9 +9485,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_longlong_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_longlong_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::LongLong) {
+        if matches!(ty, CalcTy::LongLong) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9471,9 +9496,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_currency_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_currency_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Currency) {
+        if matches!(ty, CalcTy::Currency) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9482,9 +9507,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_double_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_double_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Double) {
+        if matches!(ty, CalcTy::Double) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9493,9 +9518,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_date_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_date_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Date) {
+        if matches!(ty, CalcTy::Date) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9504,9 +9529,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_single_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_single_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Single) {
+        if matches!(ty, CalcTy::Single) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9515,9 +9540,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_integer_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_integer_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Integer) {
+        if matches!(ty, CalcTy::Integer) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9526,9 +9551,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_byte_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_byte_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Byte) {
+        if matches!(ty, CalcTy::Byte) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9537,9 +9562,12 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_i32_numeric_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_i32_numeric_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Long | OxTy::Byte | OxTy::Integer | OxTy::Bool) {
+        if matches!(
+            ty,
+            CalcTy::Long | CalcTy::Byte | CalcTy::Integer | CalcTy::Bool
+        ) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9548,9 +9576,12 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_i64_numeric_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_i64_numeric_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::LongLong | OxTy::Long | OxTy::Byte | OxTy::Integer) {
+        if matches!(
+            ty,
+            CalcTy::LongLong | CalcTy::Long | CalcTy::Byte | CalcTy::Integer
+        ) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9559,9 +9590,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_bool_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_bool_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Bool) {
+        if matches!(ty, CalcTy::Bool) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9570,9 +9601,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_variant_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_variant_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Variant) {
+        if matches!(ty, CalcTy::Variant) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9581,7 +9612,7 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_variant_carrier_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_variant_carrier_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
         if is_jit_variant_carrier_ty(ty) {
             Ok(())
@@ -9592,9 +9623,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_string_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_string_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::Str) {
+        if matches!(ty, CalcTy::Str) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9603,9 +9634,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_fixed_string_place(&self, place: OxPlace, len: u32) -> Result<(), JitError> {
+    fn ensure_fixed_string_place(&self, place: CalcPlace, len: u32) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::FixedStr(actual) if *actual == len) {
+        if matches!(ty, CalcTy::FixedStr(actual) if *actual == len) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9614,9 +9645,9 @@ impl<'a> LowerFunc<'a> {
         }
     }
 
-    fn ensure_proc_ref_place(&self, place: OxPlace) -> Result<(), JitError> {
+    fn ensure_proc_ref_place(&self, place: CalcPlace) -> Result<(), JitError> {
         let ty = place_ty(self.program, self.func, place)?;
-        if matches!(ty, OxTy::ProcRef) {
+        if matches!(ty, CalcTy::ProcRef) {
             Ok(())
         } else {
             Err(JitError::unsupported(format!(
@@ -9629,7 +9660,7 @@ impl<'a> LowerFunc<'a> {
 pub(crate) fn declare_program_functions(
     module: &mut impl Module,
     program_index: usize,
-    program: &OxProgram,
+    program: &CalcProgram,
 ) -> Result<Vec<ClifFuncId>, JitError> {
     let sig = entry_signature(module);
     program
@@ -9670,13 +9701,13 @@ pub(crate) fn sanitize_symbol(name: &str) -> String {
 }
 
 pub(crate) fn collect_static_proc_refs(
-    program: &OxProgram,
-    func: &OxFunc,
-) -> HashMap<OxPlace, ProcRefStaticTarget> {
+    program: &CalcProgram,
+    func: &CalcFunc,
+) -> HashMap<CalcPlace, ProcRefStaticTarget> {
     let mut refs = HashMap::new();
     for block in &func.blocks {
         for inst in &block.instrs {
-            if let OxInst::LoadProcRef { dst, proc } = inst {
+            if let CalcInst::LoadProcRef { dst, proc } = inst {
                 match refs.get_mut(dst) {
                     None => {
                         refs.insert(*dst, ProcRefStaticTarget::Unique(*proc));
@@ -9691,17 +9722,17 @@ pub(crate) fn collect_static_proc_refs(
     refs
 }
 
-pub(crate) fn func_has_label_error_handler(func: &OxFunc) -> bool {
+pub(crate) fn func_has_label_error_handler(func: &CalcFunc) -> bool {
     func.blocks.iter().any(|block| {
         block
             .instrs
             .iter()
-            .any(|inst| matches!(inst, OxInst::SetErrorHandler(ErrorHandler::GotoLabel(_))))
+            .any(|inst| matches!(inst, CalcInst::SetErrorHandler(ErrorHandler::GotoLabel(_))))
     })
 }
 
 pub(crate) fn merge_proc_ref_static_target(
-    program: &OxProgram,
+    program: &CalcProgram,
     current: ProcRefStaticTarget,
     next: FuncId,
 ) -> ProcRefStaticTarget {
@@ -9719,7 +9750,7 @@ pub(crate) fn merge_proc_ref_static_target(
     }
 }
 
-pub(crate) fn proc_ref_signatures_match(program: &OxProgram, lhs: FuncId, rhs: FuncId) -> bool {
+pub(crate) fn proc_ref_signatures_match(program: &CalcProgram, lhs: FuncId, rhs: FuncId) -> bool {
     let (Some(lhs), Some(rhs)) = (program.funcs.get(lhs.0), program.funcs.get(rhs.0)) else {
         return false;
     };
@@ -9746,13 +9777,13 @@ pub(crate) fn proc_ref_signatures_match(program: &OxProgram, lhs: FuncId, rhs: F
     proc_return_ty(lhs) == proc_return_ty(rhs)
 }
 
-pub(crate) fn proc_return_ty(func: &OxFunc) -> Option<&OxTy> {
+pub(crate) fn proc_return_ty(func: &CalcFunc) -> Option<&CalcTy> {
     func.return_local
         .and_then(|ret| func.locals.get(ret.0).map(|local| &local.ty))
 }
 
 pub(crate) fn resolve_vba_library_import(
-    program: &OxProgram,
+    program: &CalcProgram,
     import: calcvba_oxir::ImportId,
 ) -> Result<(u32, NativeImplId, bool), JitError> {
     let resolved =
@@ -9765,8 +9796,8 @@ pub(crate) fn resolve_vba_library_import(
 }
 
 pub(crate) fn resolve_cross_project_proc_import(
-    programs: &[&OxProgram],
-    program: &OxProgram,
+    programs: &[&CalcProgram],
+    program: &CalcProgram,
     import: calcvba_oxir::ImportId,
 ) -> Result<Option<(usize, FuncId)>, JitError> {
     let imp = program

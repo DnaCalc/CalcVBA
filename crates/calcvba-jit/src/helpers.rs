@@ -2949,7 +2949,7 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_project_class_slot(
         };
         run.as_new_slots.insert(
             alias,
-            OxAsNew::ProjectClass {
+            CalcAsNew::ProjectClass {
                 class: ClassId(class_index as usize),
             },
         );
@@ -2983,7 +2983,7 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_com_class_slot(
         };
         run.as_new_slots.insert(
             alias,
-            OxAsNew::ComClass {
+            CalcAsNew::ComClass {
                 prog_id: prog_id.to_owned(),
             },
         );
@@ -3010,7 +3010,7 @@ pub(crate) unsafe extern "C" fn rt_jit_as_new_collection_slot(
         };
         run.as_new_slots.insert(
             alias,
-            OxAsNew::ComClass {
+            CalcAsNew::ComClass {
                 prog_id: format!("__jit_vba_collection:{program_index}"),
             },
         );
@@ -4246,7 +4246,7 @@ pub(crate) unsafe fn invoke_project_default_member_values(
     let frame = JitFrame {
         program_index,
         local_types: Vec::new(),
-        temp_types: vec![OxTy::Variant; temps.len()],
+        temp_types: vec![CalcTy::Variant; temps.len()],
         locals: Vec::new(),
         temps,
         pointer_strings: Vec::new(),
@@ -5062,7 +5062,7 @@ unsafe fn invoke_com_member_for_jit(
 fn com_reference_for_jit(run: &mut JitRun, area: u32, index: u32) -> Option<Variant> {
     let alias =
         current_frame_slot(run, area, index).and_then(|alias| resolve_slot_alias(run, alias))?;
-    if let Some(reference) = byref_variant_reference(run, alias, &OxTy::Variant) {
+    if let Some(reference) = byref_variant_reference(run, alias, &CalcTy::Variant) {
         return Some(reference);
     }
     let cell = slot_alias_mut(run, alias)?;
@@ -5284,12 +5284,12 @@ pub(crate) unsafe extern "C" fn rt_jit_declare_call_to_slot(
 pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
     state: *mut RawExecState,
     run: *mut JitRun,
-    inst: *const calcvba_oxir::OxInst,
+    inst: *const calcvba_oxir::CalcInst,
     operands: *const JitVariantOperandDesc,
     dst_area: i32,
     dst_index: i32,
 ) -> i32 {
-    use calcvba_oxir::{OxAddrBase, OxAddrStep, PtrKind};
+    use calcvba_oxir::{CalcAddrBase, CalcAddrStep, PtrKind};
     use calcvba_runtime::address::{self, AddressKind, AddressStep, Location};
     status_guard(|| {
         if state.is_null() || run.is_null() || inst.is_null() || dst_area < 0 || dst_index < 0 {
@@ -5297,19 +5297,19 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
         }
         // SAFETY: compiled code passes an instruction of the program it borrows.
         let (kind, base, path) = match unsafe { &*inst } {
-            calcvba_oxir::OxInst::AddrOf {
+            calcvba_oxir::CalcInst::AddrOf {
                 kind, base, path, ..
             } => (Some(kind), base, path),
             // `MakeRef`: the same storage, stored as a `VT_BYREF` reference.
-            calcvba_oxir::OxInst::MakeRef { base, path, .. } => (None, base, path),
+            calcvba_oxir::CalcInst::MakeRef { base, path, .. } => (None, base, path),
             _ => return ST_FAULT,
         };
-        let operand_count = usize::from(matches!(base, OxAddrBase::ObjectField { .. }))
+        let operand_count = usize::from(matches!(base, CalcAddrBase::ObjectField { .. }))
             + path
                 .iter()
                 .map(|step| match step {
-                    OxAddrStep::Index(indices) => indices.len(),
-                    OxAddrStep::Field(_) => 0,
+                    CalcAddrStep::Index(indices) => indices.len(),
+                    CalcAddrStep::Field(_) => 0,
                 })
                 .sum::<usize>();
         if operand_count > 0 && operands.is_null() {
@@ -5329,7 +5329,7 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
         // `v(i)` passed ByRef where the Variant `v` holds an object: the default member's
         // value is passed, as VM3 passes it.
         if kind.is_none()
-            && let (OxAddrBase::Place(place), [OxAddrStep::Index(_)]) = (base, path.as_slice())
+            && let (CalcAddrBase::Place(place), [CalcAddrStep::Index(_)]) = (base, path.as_slice())
         {
             let (area, index) = place_addr(*place);
             // SAFETY: the active run is live; no typed borrow spans this read.
@@ -5369,13 +5369,13 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
         }
         let mut values = values.into_iter();
         let object = match base {
-            OxAddrBase::ObjectField { .. } => values.next(),
-            OxAddrBase::Place(_) => None,
+            CalcAddrBase::ObjectField { .. } => values.next(),
+            CalcAddrBase::Place(_) => None,
         };
         let mut steps = Vec::with_capacity(path.len());
         for step in path {
             steps.push(match step {
-                OxAddrStep::Index(indices) => {
+                CalcAddrStep::Index(indices) => {
                     let mut subscripts = Vec::with_capacity(indices.len());
                     for value in values.by_ref().take(indices.len()) {
                         match calcvba_eval::arith::int(&value) {
@@ -5392,11 +5392,11 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
                     }
                     AddressStep::Index(subscripts)
                 }
-                OxAddrStep::Field(index) => AddressStep::Field(*index),
+                CalcAddrStep::Field(index) => AddressStep::Field(*index),
             });
         }
         let root = match (base, object) {
-            (OxAddrBase::Place(place), _) => {
+            (CalcAddrBase::Place(place), _) => {
                 let (area, index) = place_addr(*place);
                 // SAFETY: the active run is unique outside host calls.
                 match slot_mut(unsafe { &mut *run }, area, index) {
@@ -5404,7 +5404,7 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
                     None => return ST_FAULT,
                 }
             }
-            (OxAddrBase::ObjectField { field, .. }, Some(object)) => {
+            (CalcAddrBase::ObjectField { field, .. }, Some(object)) => {
                 let Some(object) = object.as_object_ref() else {
                     // SAFETY: only the active owning entry's error state is updated.
                     return unsafe { rt_raise_runtime_error_number(state, 91) };
@@ -5415,7 +5415,7 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
                     None => return unsafe { rt_raise_runtime_error_number(state, 13) },
                 }
             }
-            (OxAddrBase::ObjectField { .. }, None) => return ST_FAULT,
+            (CalcAddrBase::ObjectField { .. }, None) => return ST_FAULT,
         };
         let Some(kind) = kind else {
             // A ByRef element or field argument: the callee reads and writes the storage
@@ -5778,7 +5778,7 @@ pub(crate) unsafe extern "C" fn rt_jit_new_record_to_slot(
                 AREA_TEMP => frame.temp_types.get(index)?,
                 _ => return None,
             };
-            let OxTy::Record(id) = ty else {
+            let CalcTy::Record(id) = ty else {
                 return None;
             };
             calcvba_rt_abi::vba_record_layout_for_program_record(program, *id).ok()
@@ -9046,7 +9046,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_sub(
         };
         if func.param_count != 1
             || func.return_local.is_some()
-            || !matches!(param.ty, OxTy::Long)
+            || !matches!(param.ty, CalcTy::Long)
             || param_info.by_ref
             || param_info.variadic
         {
@@ -9112,7 +9112,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_func(
         };
         if func.param_count != 1
             || !is_m4_4_call_scalar_ty(ret_ty)
-            || !matches!(param.ty, OxTy::Long)
+            || !matches!(param.ty, CalcTy::Long)
             || param_info.by_ref
             || param_info.variadic
         {
@@ -9173,7 +9173,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_sub(
         };
         if func.param_count != 1
             || func.return_local.is_some()
-            || !matches!(param.ty, OxTy::Long)
+            || !matches!(param.ty, CalcTy::Long)
             || !param_info.by_ref
             || param_info.variadic
         {
@@ -9246,7 +9246,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_one_i32_byref_func(
         };
         if func.param_count != 1
             || !is_m4_4_call_scalar_ty(ret_ty)
-            || !matches!(param.ty, OxTy::Long)
+            || !matches!(param.ty, CalcTy::Long)
             || !param_info.by_ref
             || param_info.variadic
         {
@@ -9315,7 +9315,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_sub(
             let Some(param_info) = param.param.as_ref() else {
                 return ST_FAULT;
             };
-            if !matches!(param.ty, OxTy::Long) || param_info.by_ref || param_info.variadic {
+            if !matches!(param.ty, CalcTy::Long) || param_info.by_ref || param_info.variadic {
                 return ST_FAULT;
             }
         }
@@ -9383,7 +9383,7 @@ pub(crate) unsafe extern "C" fn rt_jit_direct_enter_two_i32_func(
             let Some(param_info) = param.param.as_ref() else {
                 return ST_FAULT;
             };
-            if !matches!(param.ty, OxTy::Long) || param_info.by_ref || param_info.variadic {
+            if !matches!(param.ty, CalcTy::Long) || param_info.by_ref || param_info.variadic {
                 return ST_FAULT;
             }
         }
@@ -10270,7 +10270,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_ref_i32(
                 };
                 let ret_matches = match dynamic_ret_kind {
                     JIT_PROC_REF_RET_LONG if arg_shape == UnknownProcRefArgShape::LongOnly => {
-                        matches!(ret_ty, OxTy::Long)
+                        matches!(ret_ty, CalcTy::Long)
                     }
                     JIT_PROC_REF_RET_STRING
                         if argc_usize == 0
@@ -10280,13 +10280,13 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_ref_i32(
                                     | UnknownProcRefArgShape::StringCandidate
                             ) =>
                     {
-                        matches!(ret_ty, OxTy::Str)
+                        matches!(ret_ty, CalcTy::Str)
                     }
                     JIT_PROC_REF_RET_VARIANT if argc_usize == 0 => {
                         is_m4_4_unknown_proc_ref_variant_return_ty(ret_ty)
                     }
                     JIT_PROC_REF_RET_VARIANT if arg_shape == UnknownProcRefArgShape::LongOnly => {
-                        matches!(ret_ty, OxTy::Long | OxTy::Variant)
+                        matches!(ret_ty, CalcTy::Long | CalcTy::Variant)
                     }
                     JIT_PROC_REF_RET_VARIANT
                         if matches!(
@@ -10295,7 +10295,7 @@ pub(crate) unsafe extern "C" fn rt_jit_call_proc_ref_i32(
                                 | UnknownProcRefArgShape::StringCandidate
                         ) =>
                     {
-                        matches!(ret_ty, OxTy::Str | OxTy::Variant)
+                        matches!(ret_ty, CalcTy::Str | CalcTy::Variant)
                     }
                     kind if argc_usize == 0 => unknown_proc_ref_exact_return_matches(kind, ret_ty),
                     _ => false,

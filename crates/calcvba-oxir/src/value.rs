@@ -14,7 +14,7 @@ use crate::ids::{GlobalId, LocalId, TempId};
 /// A typed literal. Floats/date/currency are stored as bit patterns so the IR stays
 /// `Eq`/`Hash` and round-trips losslessly (mirrors `calcvba_bundle::coreir::CoreConst`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxConst {
+pub enum CalcConst {
     Empty,
     Null,
     Nothing,
@@ -43,7 +43,7 @@ pub enum OxConst {
 /// are the read/write targets of ops; everything else (fields, array elements,
 /// record fields, WithEvents sinks) is reached through an explicit instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxPlace {
+pub enum CalcPlace {
     Local(LocalId),
     Global(GlobalId),
     Temp(TempId),
@@ -51,19 +51,19 @@ pub enum OxPlace {
 
 /// An operand: a constant, or a pure read of a simple place.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxOperand {
-    Const(OxConst),
-    Use(OxPlace),
+pub enum CalcOperand {
+    Const(CalcConst),
+    Use(CalcPlace),
 }
 
-impl OxOperand {
+impl CalcOperand {
     /// Convenience: a `Use` of a local.
     pub fn local(id: LocalId) -> Self {
-        OxOperand::Use(OxPlace::Local(id))
+        CalcOperand::Use(CalcPlace::Local(id))
     }
     /// Convenience: a `Use` of a temporary.
     pub fn temp(id: TempId) -> Self {
-        OxOperand::Use(OxPlace::Temp(id))
+        CalcOperand::Use(CalcPlace::Temp(id))
     }
 }
 
@@ -105,7 +105,7 @@ pub enum LogicalOp {
 /// not coercions. `ImplicitVariant` widens to the [`crate::ty::OxTy`] `Variant` top
 /// type without changing the value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxCoerceTarget {
+pub enum CalcCoerceTarget {
     Numeric(calcvba_bundle::NumericCoerceTarget),
     Str,
     FixedStr(u32),
@@ -116,9 +116,9 @@ pub enum OxCoerceTarget {
 /// `CallExtern`). VBA passes `ByRef` by default — a true alias of the caller's
 /// place; `ByVal` copies the value in; `Omitted` leaves an optional parameter unset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxArg {
-    ByVal(OxOperand),
-    ByRef(OxPlace),
+pub enum CalcArg {
+    ByVal(CalcOperand),
+    ByRef(CalcPlace),
     Omitted,
 }
 
@@ -127,18 +127,18 @@ pub enum OxArg {
 /// argument; `Const` is a compile-time integer threaded as a trailing argument
 /// (e.g. an `Option Compare` mode).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OxCallArg {
-    Operand(OxOperand),
+pub enum CalcCallArg {
+    Operand(CalcOperand),
     /// Explicit call-site `ByVal` overriding a `ByRef` `Declare` parameter.
-    ByValOverride(OxOperand),
-    ByRef(OxPlace),
+    ByValOverride(CalcOperand),
+    ByRef(CalcPlace),
     Omitted,
     /// `by_ref` is the place a late-bound named argument aliases, passed ByRef like
     /// [`OxCallArg::ByRef`]; `value` is then `Use` of that place.
     Named {
         name: String,
-        value: OxOperand,
-        by_ref: Option<OxPlace>,
+        value: CalcOperand,
+        by_ref: Option<CalcPlace>,
     },
     Const(i32),
 }
@@ -148,7 +148,7 @@ pub enum OxCallArg {
 /// method-descriptor tables (next sub-section); `CallNative` covers only the
 /// base-library built-ins and `Declare Lib` external calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxNativeCallee {
+pub enum CalcNativeCallee {
     /// A base-library built-in with a native body.
     Builtin(calcvba_bundle::NativeImplId),
     /// A `Declare Lib` external call; the marshalling descriptor lives in the
@@ -159,16 +159,16 @@ pub enum OxNativeCallee {
 /// Where an [`OxInst::AddrOf`](crate::OxInst::AddrOf) path starts: a variable or
 /// temporary's cell, or a field of a class instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxAddrBase {
-    Place(OxPlace),
-    ObjectField { object: OxOperand, field: i32 },
+pub enum CalcAddrBase {
+    Place(CalcPlace),
+    ObjectField { object: CalcOperand, field: i32 },
 }
 
 /// One step of an [`OxInst::AddrOf`](crate::OxInst::AddrOf) path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OxAddrStep {
+pub enum CalcAddrStep {
     /// An element of the array held here, by declared subscripts.
-    Index(Vec<OxOperand>),
+    Index(Vec<CalcOperand>),
     /// Positional field of the UDT record held here.
     Field(usize),
 }
@@ -180,3 +180,10 @@ pub enum OxAddrStep {
 // re-model them. They carry `serde` (added on the canonical definitions), so they
 // serialize into the `.oxi` image directly.
 pub use calcvba_bundle::coreir::{BoundWhich, ErrField, PtrKind};
+
+#[doc(hidden)]
+pub use self::{
+    CalcAddrBase as OxAddrBase, CalcAddrStep as OxAddrStep, CalcArg as OxArg,
+    CalcCallArg as OxCallArg, CalcCoerceTarget as OxCoerceTarget, CalcConst as OxConst,
+    CalcNativeCallee as OxNativeCallee, CalcOperand as OxOperand, CalcPlace as OxPlace,
+};

@@ -185,7 +185,7 @@ impl Session<'_> {
                 .iter()
                 .flat_map(|block| &block.instrs)
             {
-                if let calcvba_oxir::OxInst::WithEventsSet { binding, .. } = inst {
+                if let calcvba_oxir::CalcInst::WithEventsSet { binding, .. } = inst {
                     pending.extend(
                         self.programs[unit]
                             .event_routes

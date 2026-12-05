@@ -101,7 +101,7 @@ End Function
         calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
     let program = calcvba_oxir::elaborate::elaborate(&core).unwrap();
     Engine::new(config)
-        .prepare_image_session(calcvba_oxir::OxImage::new(vec![program]))
+        .prepare_image_session(calcvba_oxir::CalcImage::new(vec![program]))
         .unwrap()
 }
 fn invoke(session: &mut ProjectRuntimeSession, object: &ObjectRef, name: &str) -> Variant {

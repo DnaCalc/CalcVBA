@@ -19,12 +19,12 @@ use calcvba_eval::{
 };
 use calcvba_hal::HostServices;
 use calcvba_hal::traits::DynLinkDescriptorView;
-use calcvba_oxir::inst::OxAsNew;
+use calcvba_oxir::inst::CalcAsNew;
 use calcvba_oxir::ty::ClassId;
 use calcvba_oxir::{
-    ArithOp, ArrayShape, BlockId, BoundWhich, CmpOp, ErrField, ErrorHandler, FuncId, LogicalOp,
-    ObjClass, OxArg, OxCallArg, OxCoerceTarget, OxConst, OxFunc, OxInst, OxLocal, OxNativeCallee,
-    OxOperand, OxPlace, OxProgram, OxTerminator, OxTy,
+    ArithOp, ArrayShape, BlockId, BoundWhich, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst,
+    CalcFunc, CalcInst, CalcLocal, CalcNativeCallee, CalcOperand, CalcPlace, CalcProgram,
+    CalcTerminator, CalcTy, CmpOp, ErrField, ErrorHandler, FuncId, LogicalOp, ObjClass,
 };
 use calcvba_rt_abi::{
     EventBinding, ExecState, Fault, LoadedProgram, RT_ARITH_ADD, RT_ARITH_DIV, RT_ARITH_INT_DIV,

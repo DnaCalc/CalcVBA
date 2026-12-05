@@ -1,8 +1,8 @@
 //! Shared OxIR analyses used by both verification and backends.
 
-use crate::inst::OxInst;
-use crate::program::OxFunc;
-use crate::value::{OxAddrBase, OxAddrStep, OxArg, OxCallArg, OxOperand, OxPlace};
+use crate::inst::CalcInst;
+use crate::program::CalcFunc;
+use crate::value::{CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcOperand, CalcPlace};
 
 /// Addressability facts for locals and compiler temporaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub struct EscapeFacts {
 }
 
 /// Compute the M4-1 address-escape facts for a function.
-pub fn escape_facts(func: &OxFunc) -> EscapeFacts {
+pub fn escape_facts(func: &CalcFunc) -> EscapeFacts {
     let mut facts = EscapeFacts {
         locals: vec![false; func.locals.len()],
         temps: vec![false; func.temps.len()],
@@ -28,53 +28,53 @@ pub fn escape_facts(func: &OxFunc) -> EscapeFacts {
 }
 
 /// Refresh [`crate::program::OxLocal::escaped`] flags from the shared escape analysis.
-pub fn apply_escape_analysis(func: &mut OxFunc) {
+pub fn apply_escape_analysis(func: &mut CalcFunc) {
     let facts = escape_facts(func);
     for (local, escaped) in func.locals.iter_mut().zip(facts.locals) {
         local.escaped = escaped;
     }
 }
 
-fn mark_inst(inst: &OxInst, facts: &mut EscapeFacts) {
+fn mark_inst(inst: &CalcInst, facts: &mut EscapeFacts) {
     match inst {
-        OxInst::AsNew { place, .. } => mark_place(place, facts),
-        OxInst::CallProc { args, .. }
-        | OxInst::CallProcRef { args, .. }
-        | OxInst::CallExtern { args, .. }
-        | OxInst::RaiseEvent { args, .. } => {
+        CalcInst::AsNew { place, .. } => mark_place(place, facts),
+        CalcInst::CallProc { args, .. }
+        | CalcInst::CallProcRef { args, .. }
+        | CalcInst::CallExtern { args, .. }
+        | CalcInst::RaiseEvent { args, .. } => {
             for arg in args {
                 mark_proc_arg(arg, facts);
             }
         }
-        OxInst::CallNative { args, .. } => {
+        CalcInst::CallNative { args, .. } => {
             for arg in args {
                 mark_call_arg(arg, facts);
             }
         }
-        OxInst::CallByName { args, .. }
-        | OxInst::ComCallEarly { args, .. }
-        | OxInst::ComCallLate { args, .. } => {
+        CalcInst::CallByName { args, .. }
+        | CalcInst::ComCallEarly { args, .. }
+        | CalcInst::ComCallLate { args, .. } => {
             for arg in args {
                 mark_call_arg(arg, facts);
             }
         }
-        OxInst::ArrayLiteral { aliases, .. } => {
+        CalcInst::ArrayLiteral { aliases, .. } => {
             for place in aliases.iter().flatten() {
                 mark_place(place, facts);
             }
         }
-        OxInst::ForEachInit { iter, .. }
-        | OxInst::ForEachNext { iter, .. }
-        | OxInst::ForEachEnd { iter } => {
+        CalcInst::ForEachInit { iter, .. }
+        | CalcInst::ForEachNext { iter, .. }
+        | CalcInst::ForEachEnd { iter } => {
             mark_place(iter, facts);
         }
-        OxInst::AddrOf { base, path, .. } | OxInst::MakeRef { base, path, .. } => {
+        CalcInst::AddrOf { base, path, .. } | CalcInst::MakeRef { base, path, .. } => {
             match base {
-                OxAddrBase::Place(place) => mark_place(place, facts),
-                OxAddrBase::ObjectField { object, .. } => mark_operand(object, facts),
+                CalcAddrBase::Place(place) => mark_place(place, facts),
+                CalcAddrBase::ObjectField { object, .. } => mark_operand(object, facts),
             }
             for step in path {
-                if let OxAddrStep::Index(indices) = step {
+                if let CalcAddrStep::Index(indices) = step {
                     for index in indices {
                         mark_operand(index, facts);
                     }
@@ -85,15 +85,15 @@ fn mark_inst(inst: &OxInst, facts: &mut EscapeFacts) {
     }
 }
 
-fn mark_proc_arg(arg: &OxArg, facts: &mut EscapeFacts) {
-    if let OxArg::ByRef(place) = arg {
+fn mark_proc_arg(arg: &CalcArg, facts: &mut EscapeFacts) {
+    if let CalcArg::ByRef(place) = arg {
         mark_place(place, facts);
     }
 }
 
-fn mark_call_arg(arg: &OxCallArg, facts: &mut EscapeFacts) {
-    if let OxCallArg::ByRef(place)
-    | OxCallArg::Named {
+fn mark_call_arg(arg: &CalcCallArg, facts: &mut EscapeFacts) {
+    if let CalcCallArg::ByRef(place)
+    | CalcCallArg::Named {
         by_ref: Some(place),
         ..
     } = arg
@@ -102,25 +102,25 @@ fn mark_call_arg(arg: &OxCallArg, facts: &mut EscapeFacts) {
     }
 }
 
-fn mark_operand(operand: &OxOperand, facts: &mut EscapeFacts) {
-    if let OxOperand::Use(place) = operand {
+fn mark_operand(operand: &CalcOperand, facts: &mut EscapeFacts) {
+    if let CalcOperand::Use(place) = operand {
         mark_place(place, facts);
     }
 }
 
-fn mark_place(place: &OxPlace, facts: &mut EscapeFacts) {
+fn mark_place(place: &CalcPlace, facts: &mut EscapeFacts) {
     match place {
-        OxPlace::Local(local) => {
+        CalcPlace::Local(local) => {
             if let Some(escaped) = facts.locals.get_mut(local.0) {
                 *escaped = true;
             }
         }
-        OxPlace::Temp(temp) => {
+        CalcPlace::Temp(temp) => {
             if let Some(escaped) = facts.temps.get_mut(temp.0) {
                 *escaped = true;
             }
         }
-        OxPlace::Global(_) => {}
+        CalcPlace::Global(_) => {}
     }
 }
 
@@ -130,36 +130,37 @@ mod tests {
     use calcvba_bundle::ProcedureKind;
 
     use crate::ids::{BlockId, FuncId, LocalId, TempId};
-    use crate::inst::{OxAsNew, OxBlock, OxInst, OxTerminator};
-    use crate::program::{OxFunc, OxLocal};
-    use crate::ty::{ClassId, OxTy};
+    use crate::inst::{CalcAsNew, CalcBlock, CalcInst, CalcTerminator};
+    use crate::program::{CalcFunc, CalcLocal};
+    use crate::ty::{CalcTy, ClassId};
     use crate::value::{
-        OxAddrBase, OxArg, OxCallArg, OxConst, OxNativeCallee, OxOperand, OxPlace, PtrKind,
+        CalcAddrBase, CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcOperand, CalcPlace,
+        PtrKind,
     };
 
-    fn local(name: &str) -> OxLocal {
-        OxLocal {
+    fn local(name: &str) -> CalcLocal {
+        CalcLocal {
             name: name.into(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
             param: None,
             escaped: false,
         }
     }
 
-    fn func(instrs: Vec<OxInst>) -> OxFunc {
-        OxFunc {
+    fn func(instrs: Vec<CalcInst>) -> CalcFunc {
+        CalcFunc {
             name: "F".into(),
             kind: ProcedureKind::Sub,
             locals: vec![local("a"), local("b")],
-            temps: vec![OxTy::Long, OxTy::Long],
+            temps: vec![CalcTy::Long, CalcTy::Long],
             param_count: 0,
             return_local: None,
-            blocks: vec![OxBlock {
+            blocks: vec![CalcBlock {
                 id: BlockId(0),
                 instrs,
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             }],
             entry: BlockId(0),
         }
@@ -168,30 +169,30 @@ mod tests {
     #[test]
     fn local_escape_rules_are_recomputed_from_ir() {
         let facts = escape_facts(&func(vec![
-            OxInst::CallProc {
+            CalcInst::CallProc {
                 dst: None,
                 proc: FuncId(0),
-                args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+                args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
             },
-            OxInst::AddrOf {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::AddrOf {
+                dst: CalcPlace::Temp(TempId(0)),
                 kind: PtrKind::Var,
-                base: OxAddrBase::Place(OxPlace::Local(LocalId(1))),
+                base: CalcAddrBase::Place(CalcPlace::Local(LocalId(1))),
                 path: Vec::new(),
             },
-            OxInst::ArrayLiteral {
-                dst: OxPlace::Temp(TempId(0)),
-                values: vec![OxOperand::Const(OxConst::I32(1))],
-                aliases: vec![Some(OxPlace::Local(LocalId(1)))],
+            CalcInst::ArrayLiteral {
+                dst: CalcPlace::Temp(TempId(0)),
+                values: vec![CalcOperand::Const(CalcConst::I32(1))],
+                aliases: vec![Some(CalcPlace::Local(LocalId(1)))],
                 lower_bound: 0,
             },
-            OxInst::ForEachInit {
-                iter: OxPlace::Local(LocalId(0)),
-                source: OxOperand::Use(OxPlace::Local(LocalId(1))),
+            CalcInst::ForEachInit {
+                iter: CalcPlace::Local(LocalId(0)),
+                source: CalcOperand::Use(CalcPlace::Local(LocalId(1))),
             },
-            OxInst::AsNew {
-                place: OxPlace::Local(LocalId(1)),
-                binding: OxAsNew::ProjectClass { class: ClassId(0) },
+            CalcInst::AsNew {
+                place: CalcPlace::Local(LocalId(1)),
+                binding: CalcAsNew::ProjectClass { class: ClassId(0) },
             },
         ]));
         assert_eq!(facts.locals, vec![true, true]);
@@ -200,21 +201,21 @@ mod tests {
     #[test]
     fn temp_escape_rules_are_analysis_only() {
         let facts = escape_facts(&func(vec![
-            OxInst::CallNative {
+            CalcInst::CallNative {
                 dst: None,
-                callee: OxNativeCallee::Declare { descriptor_id: 0 },
-                args: vec![OxCallArg::ByRef(OxPlace::Temp(TempId(0)))],
+                callee: CalcNativeCallee::Declare { descriptor_id: 0 },
+                args: vec![CalcCallArg::ByRef(CalcPlace::Temp(TempId(0)))],
             },
-            OxInst::AddrOf {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::AddrOf {
+                dst: CalcPlace::Local(LocalId(0)),
                 kind: PtrKind::Var,
-                base: OxAddrBase::Place(OxPlace::Temp(TempId(1))),
+                base: CalcAddrBase::Place(CalcPlace::Temp(TempId(1))),
                 path: Vec::new(),
             },
-            OxInst::ForEachNext {
-                iter: OxPlace::Temp(TempId(0)),
-                item: OxPlace::Local(LocalId(0)),
-                has_value: OxPlace::Local(LocalId(1)),
+            CalcInst::ForEachNext {
+                iter: CalcPlace::Temp(TempId(0)),
+                item: CalcPlace::Local(LocalId(0)),
+                has_value: CalcPlace::Local(LocalId(1)),
             },
         ]));
         assert_eq!(facts.locals, vec![false, false]);

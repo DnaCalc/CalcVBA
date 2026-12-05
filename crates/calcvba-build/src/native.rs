@@ -108,7 +108,7 @@ struct NativeBodyImports {
 
 fn native_body_imports(
     module: &mut calcvba_aot::PeModule,
-    program: &calcvba_oxir::OxProgram,
+    program: &calcvba_oxir::CalcProgram,
 ) -> Result<NativeBodyImports, BuildError> {
     let ptr = module.target_config().pointer_type();
     let mut math_signature = module.make_signature();
@@ -171,8 +171,8 @@ fn native_body_imports(
             for (index, instruction) in block.instrs.iter().enumerate() {
                 if !matches!(
                     instruction,
-                    calcvba_oxir::OxInst::CallNative {
-                        callee: calcvba_oxir::OxNativeCallee::Declare { .. },
+                    calcvba_oxir::CalcInst::CallNative {
+                        callee: calcvba_oxir::CalcNativeCallee::Declare { .. },
                         ..
                     }
                 ) {
@@ -200,7 +200,7 @@ fn native_body_imports(
 /// Compile procedure bodies without publishing a DLL. The conformance census
 /// uses exactly the same compiler and runtime imports as NativeLibrary builds.
 pub fn check_native_program(
-    program: &calcvba_oxir::OxProgram,
+    program: &calcvba_oxir::CalcProgram,
     roots: &[calcvba_oxir::FuncId],
 ) -> Result<(), BuildError> {
     let mut module = native_module()?;
@@ -225,7 +225,7 @@ pub fn check_native_program(
 
 /// As [`check_native_program`] for a project closure: links the programs the way
 /// the native build does, then checks every function of the linked program.
-pub fn check_native_image(programs: &[calcvba_oxir::OxProgram]) -> Result<(), BuildError> {
+pub fn check_native_image(programs: &[calcvba_oxir::CalcProgram]) -> Result<(), BuildError> {
     let linked = crate::native_link::link(programs).map_err(native_error)?;
     let roots: Vec<_> = (0..linked.funcs.len()).map(calcvba_oxir::FuncId).collect();
     check_native_program(&linked, &roots)

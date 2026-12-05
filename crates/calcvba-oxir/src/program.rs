@@ -17,13 +17,13 @@ use calcvba_com::TypeLibMemberMetadata;
 
 use crate::com::{ComInterface, ComMethodRef};
 use crate::ids::{BlockId, FuncId, LocalId};
-use crate::inst::{OxAsNew, OxBlock};
-use crate::ty::{IfaceId, OxTy, RecordLayoutId};
-use crate::value::OxConst;
+use crate::inst::{CalcAsNew, CalcBlock};
+use crate::ty::{CalcTy, IfaceId, RecordLayoutId};
+use crate::value::CalcConst;
 
 /// Parameter-specific facts for a [`OxLocal`] that is a procedure parameter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxParamInfo {
+pub struct CalcParamInfo {
     /// Source-level `Optional` marker. Omitted defaults are bound by the caller,
     /// but package/runtime descriptor consumers still need the signature fact.
     #[serde(default)]
@@ -39,10 +39,10 @@ pub struct OxParamInfo {
     /// parameter's store conversion as the binder's fill is. An omitted Variant parameter
     /// without one is Missing; a typed one is its type's zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<OxConst>,
+    pub default: Option<CalcConst>,
 }
 
-impl OxParamInfo {
+impl CalcParamInfo {
     /// The parameter declares a default value.
     pub fn has_default(&self) -> bool {
         self.default.is_some()
@@ -52,16 +52,16 @@ impl OxParamInfo {
 /// A frame-local typed variable (indexed by [`LocalId`]). Parameters occupy the
 /// first `param_count` locals of a function, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxLocal {
+pub struct CalcLocal {
     pub name: String,
-    pub ty: OxTy,
+    pub ty: CalcTy,
     /// Element layout for declared array slots. This comes from the binder's
     /// target-aware metadata and preserves source-level array facts that are not
     /// otherwise represented by a scalar `OxTy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_element: Option<ArrayElementType>,
     /// `Some` if this local is a parameter.
-    pub param: Option<OxParamInfo>,
+    pub param: Option<CalcParamInfo>,
     /// Address-taken (`VarPtr`/`StrPtr`) or aliased ByRef into a project proc — must
     /// stay in an addressable memory cell (a backend must not SSA-promote it). Set
     /// by the elaboration pass.
@@ -70,9 +70,9 @@ pub struct OxLocal {
 
 /// A module-level typed global (indexed by [`crate::ids::GlobalId`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxGlobal {
+pub struct CalcGlobal {
     pub name: String,
-    pub ty: OxTy,
+    pub ty: CalcTy,
     /// Element layout for declared array slots; see [`OxLocal::array_element`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_element: Option<ArrayElementType>,
@@ -80,27 +80,27 @@ pub struct OxGlobal {
 
 /// A compiled procedure: its typed frame and its basic-block CFG.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxFunc {
+pub struct CalcFunc {
     pub name: String,
     pub kind: ProcedureKind,
     /// Frame locals (parameters first), indexed by [`LocalId`].
-    pub locals: Vec<OxLocal>,
+    pub locals: Vec<CalcLocal>,
     /// Compiler temporaries, indexed by [`crate::ids::TempId`].
     #[serde(default)]
-    pub temps: Vec<OxTy>,
+    pub temps: Vec<CalcTy>,
     /// How many of `locals` are parameters.
     pub param_count: usize,
     /// The local holding the function/property-get result (`None` for a `Sub`).
     pub return_local: Option<LocalId>,
     /// Basic blocks, indexed by [`BlockId`].
-    pub blocks: Vec<OxBlock>,
+    pub blocks: Vec<CalcBlock>,
     /// The entry block.
     pub entry: BlockId,
 }
 
 /// A late-bound-callable member of a project class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxClassMethod {
+pub struct CalcClassMethod {
     #[serde(default)]
     pub externally_visible: bool,
     pub name: String,
@@ -120,21 +120,21 @@ pub struct OxClassMethod {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxClassAsNewField {
+pub struct CalcClassAsNewField {
     /// Stable per-class instance-field token.
     pub field: i32,
     /// Activation target for this field's `As New` declaration.
-    pub binding: OxAsNew,
+    pub binding: CalcAsNew,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxClassField {
+pub struct CalcClassField {
     #[serde(default)]
     pub externally_visible: bool,
     pub name: String,
     /// Stable per-class instance-field token used by field get/set instructions.
     pub token: i32,
-    pub ty: OxTy,
+    pub ty: CalcTy,
     /// Element layout for declared array fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_element: Option<ArrayElementType>,
@@ -154,7 +154,7 @@ pub struct OxClassField {
 
 /// A declared `Event` member on a project class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxClassEvent {
+pub struct CalcClassEvent {
     pub name: String,
     pub event_id: i32,
     pub callback_arity: u8,
@@ -163,7 +163,7 @@ pub struct OxClassEvent {
 
 /// A project class: lifecycle hooks, late-bound member table, implemented interfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OxClass {
+pub struct CalcClass {
     pub name: String,
     /// Public type name of an engine-supplied class; ordinary classes use `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,18 +175,18 @@ pub struct OxClass {
     pub initialize: Option<FuncId>,
     pub terminate: Option<FuncId>,
     #[serde(default)]
-    pub fields: Vec<OxClassField>,
-    pub methods: Vec<OxClassMethod>,
+    pub fields: Vec<CalcClassField>,
+    pub methods: Vec<CalcClassMethod>,
     #[serde(default)]
-    pub events: Vec<OxClassEvent>,
+    pub events: Vec<CalcClassEvent>,
     #[serde(default)]
-    pub as_new_fields: Vec<OxClassAsNewField>,
+    pub as_new_fields: Vec<CalcClassAsNewField>,
     /// Display names of `Implements`ed interfaces (for `TypeOf`/`Set` and typed
     /// interface dispatch).
     pub implements: Vec<String>,
 }
 
-impl OxClass {
+impl CalcClass {
     pub fn type_name(&self) -> &str {
         self.runtime_type_name.as_deref().unwrap_or(&self.name)
     }
@@ -195,13 +195,13 @@ impl OxClass {
 /// A complete compilation unit in OxIR — the typed, CFG-structured program shape.
 /// vm3 interprets it; the Cranelift backend lowers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct OxProgram {
+pub struct CalcProgram {
     /// Procedures, indexed by [`FuncId`].
-    pub funcs: Vec<OxFunc>,
+    pub funcs: Vec<CalcFunc>,
     /// Module globals, indexed by [`crate::ids::GlobalId`].
-    pub globals: Vec<OxGlobal>,
+    pub globals: Vec<CalcGlobal>,
     /// Project classes, indexed by [`crate::ty::ClassId`].
-    pub classes: Vec<OxClass>,
+    pub classes: Vec<CalcClass>,
     /// UDT record layouts, indexed by [`RecordLayoutId`]. Each entry is the recursive
     /// field layout used by the runtime `VbaRecord` carrier.
     #[serde(default)]
@@ -239,7 +239,7 @@ pub struct OxProgram {
     pub codepage: Option<u16>,
 }
 
-impl OxProgram {
+impl CalcProgram {
     /// The exact imported interface identity for a retained nominal type name.
     pub fn named_interface_iid(&self, name: &str) -> Option<[u8; 16]> {
         let exact = self
@@ -308,3 +308,11 @@ impl OxProgram {
             .filter(|name| !name.is_empty())
     }
 }
+
+#[doc(hidden)]
+pub use self::{
+    CalcClass as OxClass, CalcClassAsNewField as OxClassAsNewField, CalcClassEvent as OxClassEvent,
+    CalcClassField as OxClassField, CalcClassMethod as OxClassMethod, CalcFunc as OxFunc,
+    CalcGlobal as OxGlobal, CalcLocal as OxLocal, CalcParamInfo as OxParamInfo,
+    CalcProgram as OxProgram,
+};

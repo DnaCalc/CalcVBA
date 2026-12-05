@@ -1,7 +1,7 @@
 //! Resolve a source-project closure to one native address space. Calls and
 //! constructors become ordinary typed instructions before Cranelift sees them.
 use calcvba_bundle::ExportTarget;
-use calcvba_oxir::{inst::OxAsNew, *};
+use calcvba_oxir::{inst::CalcAsNew, *};
 
 #[derive(Clone, Copy, Default)]
 struct Base {
@@ -15,7 +15,7 @@ struct Base {
 }
 
 struct Link<'a> {
-    programs: &'a [OxProgram],
+    programs: &'a [CalcProgram],
     bases: Vec<Base>,
 }
 impl Link<'_> {
@@ -83,50 +83,50 @@ impl Link<'_> {
             );
         }
     }
-    fn ty(&self, unit: usize, ty: &mut OxTy) {
+    fn ty(&self, unit: usize, ty: &mut CalcTy) {
         let base = self.bases[unit];
         match ty {
-            OxTy::Object(ObjClass::Class(c)) => c.0 += base.classes,
-            OxTy::Object(ObjClass::Iface(i)) => {
+            CalcTy::Object(ObjClass::Class(c)) => c.0 += base.classes,
+            CalcTy::Object(ObjClass::Iface(i)) => {
                 if let Some((u, c)) =
                     self.source_class(unit, self.programs[unit].com_interfaces[i.0].name())
                 {
-                    *ty = OxTy::Object(ObjClass::Class(ClassId(self.bases[u].classes + c)));
+                    *ty = CalcTy::Object(ObjClass::Class(ClassId(self.bases[u].classes + c)));
                 } else {
                     i.0 += base.interfaces;
                 }
             }
-            OxTy::Object(ObjClass::ComIface(i)) => i.0 += base.interfaces,
-            OxTy::Record(r) => r.0 += base.records,
-            OxTy::Array(element, _) => self.ty(unit, element),
+            CalcTy::Object(ObjClass::ComIface(i)) => i.0 += base.interfaces,
+            CalcTy::Record(r) => r.0 += base.records,
+            CalcTy::Array(element, _) => self.ty(unit, element),
             _ => {}
         }
     }
-    fn binding(&self, unit: usize, binding: &mut OxAsNew) -> Result<(), String> {
+    fn binding(&self, unit: usize, binding: &mut CalcAsNew) -> Result<(), String> {
         match binding {
-            OxAsNew::ProjectClass { class } => class.0 += self.bases[unit].classes,
-            OxAsNew::ExternClass { import } => {
+            CalcAsNew::ProjectClass { class } => class.0 += self.bases[unit].classes,
+            CalcAsNew::ExternClass { import } => {
                 if let Some(class) = self.class(unit, *import)? {
-                    *binding = OxAsNew::ProjectClass { class };
+                    *binding = CalcAsNew::ProjectClass { class };
                 } else {
                     import.0 += self.bases[unit].imports;
                 }
             }
-            OxAsNew::ComClass { .. } => {}
+            CalcAsNew::ComClass { .. } => {}
         }
         Ok(())
     }
-    fn inst(&self, unit: usize, inst: &mut OxInst) -> Result<(), String> {
+    fn inst(&self, unit: usize, inst: &mut CalcInst) -> Result<(), String> {
         let base = self.bases[unit];
-        let allocating = matches!(inst, OxInst::NewExtern { .. });
+        let allocating = matches!(inst, CalcInst::NewExtern { .. });
         // Resolve imports before relocating the remaining table indices.
         match inst {
-            OxInst::CallExtern { dst, import, args } => {
+            CalcInst::CallExtern { dst, import, args } => {
                 if let Some((u, target)) = self.target(unit, *import)? {
                     let ExportTarget::Proc(p) = target else {
                         return Err("native procedure import names a class".into());
                     };
-                    *inst = OxInst::CallProc {
+                    *inst = CalcInst::CallProc {
                         dst: *dst,
                         proc: FuncId(self.bases[u].funcs + p),
                         args: std::mem::take(args),
@@ -135,20 +135,20 @@ impl Link<'_> {
                     return Ok(());
                 }
             }
-            OxInst::NewExtern { dst, import } | OxInst::PredeclaredExtern { dst, import } => {
+            CalcInst::NewExtern { dst, import } | CalcInst::PredeclaredExtern { dst, import } => {
                 if let Some(class) = self.class(unit, *import)? {
                     *inst = if allocating {
-                        OxInst::NewObject { dst: *dst, class }
+                        CalcInst::NewObject { dst: *dst, class }
                     } else {
-                        OxInst::Predeclared { dst: *dst, class }
+                        CalcInst::Predeclared { dst: *dst, class }
                     };
                     relocate_places(inst, base.globals);
                     return Ok(());
                 }
             }
-            OxInst::PredeclaredExternSet { import, value } => {
+            CalcInst::PredeclaredExternSet { import, value } => {
                 if let Some(class) = self.class(unit, *import)? {
-                    *inst = OxInst::PredeclaredSet {
+                    *inst = CalcInst::PredeclaredSet {
                         class,
                         value: value.clone(),
                     };
@@ -160,28 +160,28 @@ impl Link<'_> {
         }
         relocate_places(inst, base.globals);
         match inst {
-            OxInst::AsNew { binding, .. } => self.binding(unit, binding)?,
-            OxInst::CallProc { proc, .. } | OxInst::LoadProcRef { proc, .. } => {
+            CalcInst::AsNew { binding, .. } => self.binding(unit, binding)?,
+            CalcInst::CallProc { proc, .. } | CalcInst::LoadProcRef { proc, .. } => {
                 proc.0 += base.funcs
             }
-            OxInst::CallExtern { import, .. }
-            | OxInst::NewExtern { import, .. }
-            | OxInst::PredeclaredExtern { import, .. }
-            | OxInst::PredeclaredExternSet { import, .. } => import.0 += base.imports,
-            OxInst::NewObject { class, .. }
-            | OxInst::Predeclared { class, .. }
-            | OxInst::PredeclaredSet { class, .. } => class.0 += base.classes,
-            OxInst::Box { from, .. } => self.ty(unit, from),
-            OxInst::Unbox { to, .. } => self.ty(unit, to),
-            OxInst::ComCallEarly { method, .. } => method.iface.0 += base.interfaces,
-            OxInst::CallNative {
-                callee: OxNativeCallee::Declare { descriptor_id, .. },
+            CalcInst::CallExtern { import, .. }
+            | CalcInst::NewExtern { import, .. }
+            | CalcInst::PredeclaredExtern { import, .. }
+            | CalcInst::PredeclaredExternSet { import, .. } => import.0 += base.imports,
+            CalcInst::NewObject { class, .. }
+            | CalcInst::Predeclared { class, .. }
+            | CalcInst::PredeclaredSet { class, .. } => class.0 += base.classes,
+            CalcInst::Box { from, .. } => self.ty(unit, from),
+            CalcInst::Unbox { to, .. } => self.ty(unit, to),
+            CalcInst::ComCallEarly { method, .. } => method.iface.0 += base.interfaces,
+            CalcInst::CallNative {
+                callee: CalcNativeCallee::Declare { descriptor_id, .. },
                 ..
             } => *descriptor_id += base.declares,
-            OxInst::ValidateAssignment {
+            CalcInst::ValidateAssignment {
                 target_type_name, ..
             }
-            | OxInst::TypeOfIs {
+            | CalcInst::TypeOfIs {
                 type_name: target_type_name,
                 ..
             } => self.name(unit, target_type_name),
@@ -191,41 +191,41 @@ impl Link<'_> {
     }
 }
 
-fn place(place: &mut OxPlace, base: usize) {
-    if let OxPlace::Global(id) = place {
+fn place(place: &mut CalcPlace, base: usize) {
+    if let CalcPlace::Global(id) = place {
         id.0 += base;
     }
 }
-fn operand(op: &mut OxOperand, base: usize) {
-    if let OxOperand::Use(p) = op {
+fn operand(op: &mut CalcOperand, base: usize) {
+    if let CalcOperand::Use(p) = op {
         place(p, base);
     }
 }
-fn args(args: &mut [OxArg], base: usize) {
+fn args(args: &mut [CalcArg], base: usize) {
     for arg in args {
         match arg {
-            OxArg::ByVal(op) => operand(op, base),
-            OxArg::ByRef(p) => place(p, base),
-            OxArg::Omitted => {}
+            CalcArg::ByVal(op) => operand(op, base),
+            CalcArg::ByRef(p) => place(p, base),
+            CalcArg::Omitted => {}
         }
     }
 }
-fn call_args(args: &mut [OxCallArg], base: usize) {
+fn call_args(args: &mut [CalcCallArg], base: usize) {
     for arg in args {
         match arg {
-            OxCallArg::Operand(op)
-            | OxCallArg::ByValOverride(op)
-            | OxCallArg::Named { value: op, .. } => operand(op, base),
-            OxCallArg::ByRef(p) => place(p, base),
-            OxCallArg::Omitted | OxCallArg::Const(_) => {}
+            CalcCallArg::Operand(op)
+            | CalcCallArg::ByValOverride(op)
+            | CalcCallArg::Named { value: op, .. } => operand(op, base),
+            CalcCallArg::ByRef(p) => place(p, base),
+            CalcCallArg::Omitted | CalcCallArg::Const(_) => {}
         }
     }
 }
 
 // Exhaustive on purpose: adding an instruction must account for every global
 // operand, including aliases, writebacks and operands of error terminators.
-fn relocate_places(inst: &mut OxInst, base: usize) {
-    use OxInst::*;
+fn relocate_places(inst: &mut CalcInst, base: usize) {
+    use CalcInst::*;
     match inst {
         AsNew { place: p, .. } => place(p, base),
         Assign { dst, value: src }
@@ -252,11 +252,11 @@ fn relocate_places(inst: &mut OxInst, base: usize) {
         } => {
             place(dst, base);
             match address_base {
-                calcvba_oxir::OxAddrBase::Place(p) => place(p, base),
-                calcvba_oxir::OxAddrBase::ObjectField { object, .. } => operand(object, base),
+                calcvba_oxir::CalcAddrBase::Place(p) => place(p, base),
+                calcvba_oxir::CalcAddrBase::ObjectField { object, .. } => operand(object, base),
             }
             for step in path {
-                if let calcvba_oxir::OxAddrStep::Index(indices) = step {
+                if let calcvba_oxir::CalcAddrStep::Index(indices) = step {
                     for index in indices {
                         operand(index, base);
                     }
@@ -497,7 +497,7 @@ fn relocate_places(inst: &mut OxInst, base: usize) {
     }
 }
 
-pub(super) fn link(programs: &[OxProgram]) -> Result<OxProgram, String> {
+pub(super) fn link(programs: &[CalcProgram]) -> Result<CalcProgram, String> {
     if programs.len() == 1 {
         return Ok(programs[0].clone());
     }
@@ -527,9 +527,9 @@ pub(super) fn link(programs: &[OxProgram]) -> Result<OxProgram, String> {
             .ok_or("native Declare table overflow")?;
     }
     let link = Link { programs, bases };
-    let mut out = OxProgram {
+    let mut out = CalcProgram {
         unit_name: root.unit_name.clone(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     let mut initializers = Vec::new();
     for (unit, original) in programs.iter().enumerate() {
@@ -548,8 +548,8 @@ pub(super) fn link(programs: &[OxProgram]) -> Result<OxProgram, String> {
                     link.inst(unit, inst)?;
                 }
                 match &mut block.terminator {
-                    OxTerminator::Branch { cond, .. } => operand(cond, base.globals),
-                    OxTerminator::Raise {
+                    CalcTerminator::Branch { cond, .. } => operand(cond, base.globals),
+                    CalcTerminator::Raise {
                         number,
                         source,
                         description,
@@ -633,23 +633,23 @@ pub(super) fn link(programs: &[OxProgram]) -> Result<OxProgram, String> {
         let id = FuncId(out.funcs.len());
         let mut blocks = Vec::new();
         for (index, proc) in initializers.into_iter().enumerate() {
-            blocks.push(OxBlock {
+            blocks.push(CalcBlock {
                 id: BlockId(index),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst: None,
                     proc,
                     args: vec![],
                 }],
                 fault_target: Some(BlockId(usize::MAX)),
-                terminator: OxTerminator::Jump(BlockId(index + 1)),
+                terminator: CalcTerminator::Jump(BlockId(index + 1)),
             });
         }
         let end = blocks.len();
-        blocks.push(OxBlock::new(BlockId(end), OxTerminator::Return));
+        blocks.push(CalcBlock::new(BlockId(end), CalcTerminator::Return));
         let fail = blocks.len();
-        blocks.push(OxBlock::new(
+        blocks.push(CalcBlock::new(
             BlockId(fail),
-            OxTerminator::FaultDispatch {
+            CalcTerminator::FaultDispatch {
                 resume: BlockId(0),
                 resume_next: BlockId(end),
             },
@@ -657,7 +657,7 @@ pub(super) fn link(programs: &[OxProgram]) -> Result<OxProgram, String> {
         for block in &mut blocks[..end] {
             block.fault_target = Some(BlockId(fail));
         }
-        out.funcs.push(OxFunc {
+        out.funcs.push(CalcFunc {
             name: "__NativeProjectInitializers".into(),
             kind: calcvba_bundle::ProcedureKind::Sub,
             locals: vec![],

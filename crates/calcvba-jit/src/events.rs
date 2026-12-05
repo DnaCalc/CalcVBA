@@ -71,7 +71,7 @@ impl EventExecutor for JitEventExecutor {
         let frame = JitFrame {
             program_index: call.program,
             local_types: Vec::new(),
-            temp_types: vec![OxTy::Variant; temps.len()],
+            temp_types: vec![CalcTy::Variant; temps.len()],
             locals: Vec::new(),
             temps,
             pointer_strings: Vec::new(),
@@ -296,7 +296,7 @@ impl EventExecutor for JitEventExecutor {
                 let frame = JitFrame {
                     program_index,
                     local_types: Vec::new(),
-                    temp_types: vec![OxTy::Variant; temps.len()],
+                    temp_types: vec![CalcTy::Variant; temps.len()],
                     locals: Vec::new(),
                     temps,
                     pointer_strings: Vec::new(),

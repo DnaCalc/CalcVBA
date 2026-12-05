@@ -4,31 +4,31 @@ use calcvba_host_api::{
     TypedContext, Value,
     object::{DynamicArgument, DynamicMemberCall, DynamicMemberKind},
 };
-use calcvba_oxir::{OxInst, OxOperand, OxPlace};
+use calcvba_oxir::{CalcInst, CalcOperand, CalcPlace};
 use calcvba_runtime::{
     ObjectRefExt, Variant,
     safe_array::{SafeArray, SafeArrayBound},
     vba_record::VbaRecord,
 };
 
-pub(super) fn is_aggregate(inst: &OxInst) -> bool {
+pub(super) fn is_aggregate(inst: &CalcInst) -> bool {
     matches!(
         inst,
-        OxInst::NewRecord { .. }
-            | OxInst::RecordGet { .. }
-            | OxInst::RecordSet { .. }
-            | OxInst::RecordLSet { .. }
-            | OxInst::RecordArrayGet { .. }
-            | OxInst::RecordArraySet { .. }
-            | OxInst::ArrayLiteral { .. }
-            | OxInst::ArrayRedim { .. }
-            | OxInst::ArrayAppend { .. }
-            | OxInst::ArrayGet { .. }
-            | OxInst::ArraySet { .. }
-            | OxInst::Bound { .. }
+        CalcInst::NewRecord { .. }
+            | CalcInst::RecordGet { .. }
+            | CalcInst::RecordSet { .. }
+            | CalcInst::RecordLSet { .. }
+            | CalcInst::RecordArrayGet { .. }
+            | CalcInst::RecordArraySet { .. }
+            | CalcInst::ArrayLiteral { .. }
+            | CalcInst::ArrayRedim { .. }
+            | CalcInst::ArrayAppend { .. }
+            | CalcInst::ArrayGet { .. }
+            | CalcInst::ArraySet { .. }
+            | CalcInst::Bound { .. }
     )
 }
-pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String> {
+pub(super) fn admit(layout: &ScalarLayout, inst: &CalcInst) -> Result<bool, String> {
     if !is_aggregate(inst) {
         return Ok(false);
     }
@@ -47,7 +47,7 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
         }
     };
     match inst {
-        OxInst::ArrayRedim {
+        CalcInst::ArrayRedim {
             dst,
             upper_bounds,
             lower_bounds,
@@ -59,12 +59,12 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
             {
                 return Err("invalid fixed array bound descriptor".into());
             }
-            array(&OxOperand::Use(*dst))?;
+            array(&CalcOperand::Use(*dst))?;
             for bound in upper_bounds.iter().chain(lower_bounds) {
                 operand(bound)?;
             }
         }
-        OxInst::NewRecord { dst, fields } => {
+        CalcInst::NewRecord { dst, fields } => {
             let slot = layout.slot(*dst)?;
             let expected = layout
                 .record_slots
@@ -74,7 +74,7 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
                 return Err("record initializer layout mismatch".into());
             }
         }
-        OxInst::RecordGet {
+        CalcInst::RecordGet {
             dst,
             record: source,
             ..
@@ -82,19 +82,19 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
             record(source)?;
             place(*dst)?;
         }
-        OxInst::RecordSet {
+        CalcInst::RecordSet {
             record: target,
             value,
             ..
         }
-        | OxInst::RecordLSet {
+        | CalcInst::RecordLSet {
             record: target,
             value,
         } => {
-            record(&OxOperand::Use(*target))?;
+            record(&CalcOperand::Use(*target))?;
             operand(value)?;
         }
-        OxInst::RecordArrayGet {
+        CalcInst::RecordArrayGet {
             dst,
             record: source,
             indices,
@@ -106,25 +106,25 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
                 operand(index)?;
             }
         }
-        OxInst::RecordArraySet {
+        CalcInst::RecordArraySet {
             record: target,
             indices,
             value,
             ..
         } => {
-            record(&OxOperand::Use(*target))?;
+            record(&CalcOperand::Use(*target))?;
             operand(value)?;
             for index in indices {
                 operand(index)?;
             }
         }
-        OxInst::ArrayLiteral {
+        CalcInst::ArrayLiteral {
             dst,
             values,
             aliases,
             ..
         } => {
-            array(&OxOperand::Use(*dst))?;
+            array(&CalcOperand::Use(*dst))?;
             if !aliases.is_empty() && aliases.len() != values.len() {
                 return Err("array alias extent mismatch".into());
             }
@@ -135,16 +135,16 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
                 place(*alias)?;
             }
         }
-        OxInst::ArrayAppend {
+        CalcInst::ArrayAppend {
             dst,
             array: source,
             item,
         } => {
             array(source)?;
-            array(&OxOperand::Use(*dst))?;
+            array(&CalcOperand::Use(*dst))?;
             operand(item)?;
         }
-        OxInst::ArrayGet {
+        CalcInst::ArrayGet {
             dst,
             array: source,
             indices,
@@ -155,18 +155,18 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
                 operand(index)?;
             }
         }
-        OxInst::ArraySet {
+        CalcInst::ArraySet {
             array: target,
             indices,
             value,
         } => {
-            array(&OxOperand::Use(*target))?;
+            array(&CalcOperand::Use(*target))?;
             operand(value)?;
             for index in indices {
                 operand(index)?;
             }
         }
-        OxInst::Bound {
+        CalcInst::Bound {
             dst,
             array: source,
             dimension,
@@ -191,19 +191,19 @@ pub fn array_flat_index(bounds: &[SafeArrayBound], indices: &[i64]) -> Result<us
 // activation and original admitted instruction. No borrowed carrier escapes.
 pub(super) unsafe fn evaluate(
     raw: *mut RawActivation,
-    inst: &OxInst,
+    inst: &CalcInst,
     context: &mut TypedContext,
 ) -> Result<(), i32> {
     // SAFETY: retained immutable admission facts span this operation.
     let layout = unsafe { &*(*raw).layout };
     // SAFETY: operand_value snapshots leased carriers and never runs a callback.
-    let read = |op: &OxOperand| unsafe { operand_value(raw, layout, op) };
-    let indices = |ops: &[OxOperand]| {
+    let read = |op: &CalcOperand| unsafe { operand_value(raw, layout, op) };
+    let indices = |ops: &[CalcOperand]| {
         ops.iter()
             .map(|op| calcvba_eval::arith::int(&read(op)?).map_err(|e| e.code))
             .collect::<Result<Vec<_>, i32>>()
     };
-    let store = |dst: OxPlace, value: Variant| {
+    let store = |dst: CalcPlace, value: Variant| {
         let index = layout.slot(dst).map_err(|_| 5)?;
         let ty = layout.slots[index];
         let value = from_variant(ty, value)?;
@@ -211,7 +211,7 @@ pub(super) unsafe fn evaluate(
         unsafe { write_owned(raw, index, ty, value) }
     };
     match inst {
-        OxInst::ArrayRedim {
+        CalcInst::ArrayRedim {
             dst,
             upper_bounds,
             lower_bounds,
@@ -220,12 +220,15 @@ pub(super) unsafe fn evaluate(
             fixed,
             explicit_element,
         } => {
-            let previous = read(&OxOperand::Use(*dst))?;
+            let previous = read(&CalcOperand::Use(*dst))?;
             let selected = calcvba_bundle::array_runtime::resolve_redim_element(
                 &previous,
                 element,
                 !*explicit_element
-                    && layout.operand_type(&OxOperand::Use(*dst)).map_err(|_| 5)? == T::Variant,
+                    && layout
+                        .operand_type(&CalcOperand::Use(*dst))
+                        .map_err(|_| 5)?
+                        == T::Variant,
                 *preserve,
             )?;
             let element = &selected;
@@ -306,38 +309,38 @@ pub(super) unsafe fn evaluate(
             .map_err(|_| 13)?;
             store(*dst, Variant::from_safearray(array))
         }
-        OxInst::NewRecord { dst, .. } => {
+        CalcInst::NewRecord { dst, .. } => {
             let index = layout.slot(*dst).map_err(|_| 5)?;
             let record = VbaRecord::new_default(layout.record_slots.get(&index).ok_or(5)?.clone())
                 .map_err(|_| 7)?;
             // SAFETY: the checked destination owns one exact record carrier.
             unsafe { write_owned(raw, index, T::Record, Value::Record(record)) }
         }
-        OxInst::RecordGet { dst, record, index } => store(
+        CalcInst::RecordGet { dst, record, index } => store(
             *dst,
             read(record)?
                 .read_record_field_variant(*index)
                 .map_err(|_| 13)?,
         ),
-        OxInst::RecordSet {
+        CalcInst::RecordSet {
             record,
             index,
             value,
         } => {
             let value = read(value)?;
-            let mut target = read(&OxOperand::Use(*record))?;
+            let mut target = read(&CalcOperand::Use(*record))?;
             target
                 .write_record_field_variant(*index, &value)
                 .map_err(|_| 13)?;
             store(*record, target)
         }
-        OxInst::RecordLSet { record, value } => {
+        CalcInst::RecordLSet { record, value } => {
             let value = read(value)?;
-            let mut target = read(&OxOperand::Use(*record))?;
+            let mut target = read(&CalcOperand::Use(*record))?;
             target.lset_record_from(&value).map_err(|_| 13)?;
             store(*record, target)
         }
-        OxInst::RecordArrayGet {
+        CalcInst::RecordArrayGet {
             dst,
             record,
             index,
@@ -355,7 +358,7 @@ pub(super) unsafe fn evaluate(
                 .ok_or(9)?;
             store(*dst, item)
         }
-        OxInst::RecordArraySet {
+        CalcInst::RecordArraySet {
             record,
             index,
             indices: subscripts,
@@ -363,7 +366,7 @@ pub(super) unsafe fn evaluate(
         } => {
             let indices = indices(subscripts)?;
             let value = read(value)?;
-            let mut target = read(&OxOperand::Use(*record))?;
+            let mut target = read(&CalcOperand::Use(*record))?;
             let (bounds, _) = target
                 .record_array_field_bounds_len(*index)
                 .map_err(|_| 13)?
@@ -378,7 +381,7 @@ pub(super) unsafe fn evaluate(
                 .ok_or(9)?;
             store(*record, target)
         }
-        OxInst::ArrayLiteral {
+        CalcInst::ArrayLiteral {
             dst,
             values,
             lower_bound,
@@ -416,7 +419,7 @@ pub(super) unsafe fn evaluate(
             }
             Ok(())
         }
-        OxInst::ArrayAppend { dst, array, item } => {
+        CalcInst::ArrayAppend { dst, array, item } => {
             let array = read(array)?.as_safearray().ok_or(13)?;
             let mut values = array.variant_elements().ok_or(13)?;
             values.push(read(item)?);
@@ -425,7 +428,7 @@ pub(super) unsafe fn evaluate(
                 Variant::from_safearray(SafeArray::from_variants(values)),
             )
         }
-        OxInst::Bound {
+        CalcInst::Bound {
             dst,
             which,
             array,
@@ -452,7 +455,7 @@ pub(super) unsafe fn evaluate(
             };
             store(*dst, Variant::from_i32(value))
         }
-        OxInst::ArrayGet {
+        CalcInst::ArrayGet {
             dst,
             array,
             indices: subscripts,
@@ -488,7 +491,7 @@ pub(super) unsafe fn evaluate(
             }
             let (bounds, _) = value.safearray_bounds_len().ok_or(9)?;
             let flat = array_flat_index(&bounds, &indices(subscripts)?)?;
-            let alias = if let OxOperand::Use(place) = array {
+            let alias = if let CalcOperand::Use(place) = array {
                 // SAFETY: alias metadata is retained by this boxed stack.
                 unsafe { array_aliases(raw, layout.slot(*place).map_err(|_| 5)?) }
                     .and_then(|v| v.get(flat).copied().flatten())
@@ -503,13 +506,13 @@ pub(super) unsafe fn evaluate(
             };
             store(*dst, item)
         }
-        OxInst::ArraySet {
+        CalcInst::ArraySet {
             array,
             indices: subscripts,
             value,
         } => {
             let value = read(value)?;
-            let mut target = read(&OxOperand::Use(*array))?;
+            let mut target = read(&CalcOperand::Use(*array))?;
             if !target.holds_array()
                 && let Some(reference) = target.as_object_ref()
             {

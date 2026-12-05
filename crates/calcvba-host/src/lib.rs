@@ -2,7 +2,7 @@
 //! Spreadsheet glue belongs to the host (DNA Calc's `calc-vba`), not to this engine.
 use calcvba_bundle::{ArrayElementType, coreir::CoreConst};
 use calcvba_hal::{HostServices, adapters::builder::HostBuilder};
-use calcvba_oxir::{FuncId, OxProgram, OxTy};
+use calcvba_oxir::{CalcProgram, CalcTy, FuncId};
 use calcvba_rt_abi::host_entry::LinkedTarget;
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::Variant;
@@ -43,7 +43,7 @@ pub enum Backend {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
     pub name: String,
-    pub ty: OxTy,
+    pub ty: CalcTy,
     pub array_element: Option<ArrayElementType>,
     pub by_ref: bool,
     pub optional: bool,
@@ -60,7 +60,7 @@ pub struct Procedure {
     pub visibility: Visibility,
     pub option_private_module: bool,
     pub parameters: Vec<Parameter>,
-    pub return_type: Option<OxTy>,
+    pub return_type: Option<CalcTy>,
     id: FuncId,
 }
 
@@ -96,8 +96,8 @@ pub enum Error {
 
 #[derive(Clone)]
 pub struct Module {
-    program: OxProgram,
-    reference_programs: Vec<OxProgram>,
+    program: CalcProgram,
+    reference_programs: Vec<CalcProgram>,
     procedures: Vec<Procedure>,
     host: Arc<dyn HostServices>,
     documents: Vec<DocumentModule>,
@@ -216,7 +216,7 @@ impl Module {
         if program.funcs.iter().any(|f| {
             f.blocks
                 .iter()
-                .any(|b| matches!(b.terminator, calcvba_oxir::OxTerminator::Halt))
+                .any(|b| matches!(b.terminator, calcvba_oxir::CalcTerminator::Halt))
         }) {
             return Err(Error::UnsupportedSignature(
                 "End requires whole-project reset semantics".into(),
@@ -331,7 +331,7 @@ impl Module {
         }
         total
     }
-    fn programs(&self) -> Vec<&OxProgram> {
+    fn programs(&self) -> Vec<&CalcProgram> {
         self.reference_programs
             .iter()
             .chain(std::iter::once(&self.program))
@@ -398,7 +398,7 @@ fn effective_codepage(host: &dyn HostServices, module: &Module) -> Option<u16> {
 
 pub struct Session<'a> {
     module: &'a Module,
-    programs: Vec<&'a OxProgram>,
+    programs: Vec<&'a CalcProgram>,
     host: &'a dyn HostServices,
     executable: Executable<'a>,
     typed: Vec<Result<calcvba_vm3::typed::TypedInterpreter<'a>, String>>,
@@ -891,7 +891,7 @@ impl<'a> Session<'a> {
                 .return_type
                 .as_ref()
                 .and_then(|ty| {
-                    let OxTy::Object(calcvba_oxir::ObjClass::ComIface(id)) = ty else {
+                    let CalcTy::Object(calcvba_oxir::ObjClass::ComIface(id)) = ty else {
                         return None;
                     };
                     let calcvba_oxir::ComInterface::Com(meta) =
@@ -1265,26 +1265,26 @@ impl<'a> Session<'a> {
     }
 }
 
-fn prepared_argument_matches(value: &Variant, ty: &OxTy) -> bool {
+fn prepared_argument_matches(value: &Variant, ty: &CalcTy) -> bool {
     use calcvba_runtime::VarType as V;
     let tag = value.vtype();
     match ty {
-        OxTy::Variant => true,
-        OxTy::Bool => tag == V::Boolean,
-        OxTy::Byte => tag == V::Byte,
-        OxTy::Integer => tag == V::Integer,
-        OxTy::Long => tag == V::Long,
-        OxTy::LongLong => tag == V::LongLong,
-        OxTy::Single => tag == V::Single,
-        OxTy::Double => tag == V::Double,
-        OxTy::Currency => tag == V::Currency,
-        OxTy::Date => tag == V::Date,
-        OxTy::Decimal => tag == V::Decimal,
-        OxTy::Str | OxTy::FixedStr(_) => tag == V::String,
-        OxTy::Object(_) => tag == V::Object,
-        OxTy::Array(_, _) => tag == V::ArrayVariant,
-        OxTy::Record(_) => tag == V::Record,
-        OxTy::ProcRef => tag == V::ProcRef,
+        CalcTy::Variant => true,
+        CalcTy::Bool => tag == V::Boolean,
+        CalcTy::Byte => tag == V::Byte,
+        CalcTy::Integer => tag == V::Integer,
+        CalcTy::Long => tag == V::Long,
+        CalcTy::LongLong => tag == V::LongLong,
+        CalcTy::Single => tag == V::Single,
+        CalcTy::Double => tag == V::Double,
+        CalcTy::Currency => tag == V::Currency,
+        CalcTy::Date => tag == V::Date,
+        CalcTy::Decimal => tag == V::Decimal,
+        CalcTy::Str | CalcTy::FixedStr(_) => tag == V::String,
+        CalcTy::Object(_) => tag == V::Object,
+        CalcTy::Array(_, _) => tag == V::ArrayVariant,
+        CalcTy::Record(_) => tag == V::Record,
+        CalcTy::ProcRef => tag == V::ProcRef,
     }
 }
 

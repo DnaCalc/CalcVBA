@@ -1,11 +1,11 @@
 //! Serialized source-free execution must preserve the artifact's entry and faults.
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn program(name: &str, source: &str) -> OxProgram {
+fn program(name: &str, source: &str) -> CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: name.into(),
         project_kind: ProjectKind::Source,
@@ -28,7 +28,7 @@ fn program(name: &str, source: &str) -> OxProgram {
 
 #[test]
 fn source_free_image_honors_nonfinal_entry_and_preserves_runtime_error_number() {
-    let mut image = OxImage::new(vec![
+    let mut image = CalcImage::new(vec![
         program(
             "Entry",
             "Public result As Long\nSub Main()\nresult = 42\nEnd Sub\n",
@@ -40,7 +40,7 @@ fn source_free_image_honors_nonfinal_entry_and_preserves_runtime_error_number() 
     ]);
     image.entry = 0;
     let bytes = image.to_bytes().unwrap();
-    let fault = OxImage::new(vec![program(
+    let fault = CalcImage::new(vec![program(
         "Fault",
         "Sub Main()\nErr.Raise 13\nEnd Sub\n",
     )])
@@ -64,7 +64,7 @@ fn source_free_image_honors_nonfinal_entry_and_preserves_runtime_error_number() 
 fn dependency_initializer_runs_before_the_entry_and_can_fail() {
     let mut dependency = program("Dependency", "Sub Main()\nErr.Raise 13\nEnd Sub\n");
     dependency.global_initializer = dependency.entry.take();
-    let image = OxImage::new(vec![dependency, program("Entry", "Sub Main()\nEnd Sub\n")]);
+    let image = CalcImage::new(vec![dependency, program("Entry", "Sub Main()\nEnd Sub\n")]);
     for config in [HostConfig::vm3(), HostConfig::jit()] {
         let error = Engine::new(config)
             .execute_image_with_variant_snapshot(&image)

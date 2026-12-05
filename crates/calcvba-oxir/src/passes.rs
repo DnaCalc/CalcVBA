@@ -3,15 +3,15 @@
 use calcvba_bundle::NumericCoerceTarget;
 
 use crate::ids::TempId;
-use crate::inst::OxInst;
-use crate::program::OxProgram;
-use crate::ty::{ObjClass, OxTy};
-use crate::value::{OxCoerceTarget, OxConst, OxOperand, OxPlace};
+use crate::inst::CalcInst;
+use crate::program::CalcProgram;
+use crate::ty::{CalcTy, ObjClass};
+use crate::value::{CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace};
 
 /// Normalize `Assign` so representation-changing/value-changing copies go through
 /// explicit `Box`/`Unbox`/`Coerce` instructions before the final representation-preserving
 /// assignment.
-pub fn normalize_assigns(program: &mut OxProgram) {
+pub fn normalize_assigns(program: &mut CalcProgram) {
     let global_tys = program
         .globals
         .iter()
@@ -28,7 +28,7 @@ pub fn normalize_assigns(program: &mut OxProgram) {
             let mut out = Vec::with_capacity(block.instrs.len());
             for inst in std::mem::take(&mut block.instrs) {
                 match inst {
-                    OxInst::Assign { dst, value } => {
+                    CalcInst::Assign { dst, value } => {
                         let dst_ty = place_ty(&dst, &local_tys, &global_tys, &temps);
                         let src_ty = operand_ty(&value, &local_tys, &global_tys, &temps);
                         normalize_assign_inst(&mut out, &mut temps, dst, value, dst_ty, src_ty);
@@ -43,78 +43,78 @@ pub fn normalize_assigns(program: &mut OxProgram) {
 }
 
 fn normalize_assign_inst(
-    out: &mut Vec<OxInst>,
-    temps: &mut Vec<OxTy>,
-    dst: OxPlace,
-    value: OxOperand,
-    dst_ty: Option<OxTy>,
-    src_ty: Option<OxTy>,
+    out: &mut Vec<CalcInst>,
+    temps: &mut Vec<CalcTy>,
+    dst: CalcPlace,
+    value: CalcOperand,
+    dst_ty: Option<CalcTy>,
+    src_ty: Option<CalcTy>,
 ) {
     // The lowerer uses raw `Empty` stores as VM-visible reset/finalization sentinels
     // (notably `For Each` exhaustion). Preserve them; normal user coercions should arrive as
     // explicit `Coerce`.
-    if matches!(value, OxOperand::Const(OxConst::Empty)) {
-        out.push(OxInst::Assign { dst, value });
+    if matches!(value, CalcOperand::Const(CalcConst::Empty)) {
+        out.push(CalcInst::Assign { dst, value });
         return;
     }
     let (Some(dst_ty), Some(src_ty)) = (dst_ty, src_ty) else {
-        out.push(OxInst::Assign { dst, value });
+        out.push(CalcInst::Assign { dst, value });
         return;
     };
     if assign_repr_preserving(&dst_ty, &src_ty) {
-        out.push(OxInst::Assign { dst, value });
+        out.push(CalcInst::Assign { dst, value });
         return;
     }
     let tmp = fresh_temp(temps, dst_ty.clone());
     let Some(convert) = conversion_for_target(tmp, value.clone(), &dst_ty, &src_ty) else {
-        out.push(OxInst::Assign { dst, value });
+        out.push(CalcInst::Assign { dst, value });
         return;
     };
     out.push(convert);
-    out.push(OxInst::Assign {
+    out.push(CalcInst::Assign {
         dst,
-        value: OxOperand::Use(tmp),
+        value: CalcOperand::Use(tmp),
     });
 }
 
-fn fresh_temp(temps: &mut Vec<OxTy>, ty: OxTy) -> OxPlace {
+fn fresh_temp(temps: &mut Vec<CalcTy>, ty: CalcTy) -> CalcPlace {
     let id = TempId(temps.len());
     temps.push(ty);
-    OxPlace::Temp(id)
+    CalcPlace::Temp(id)
 }
 
 fn conversion_for_target(
-    dst: OxPlace,
-    src: OxOperand,
-    dst_ty: &OxTy,
-    src_ty: &OxTy,
-) -> Option<OxInst> {
+    dst: CalcPlace,
+    src: CalcOperand,
+    dst_ty: &CalcTy,
+    src_ty: &CalcTy,
+) -> Option<CalcInst> {
     if dst_ty.is_variant() && !src_ty.is_variant() {
-        return Some(OxInst::Box {
+        return Some(CalcInst::Box {
             dst,
             src,
             from: src_ty.clone(),
         });
     }
     if let Some(target) = numeric_target(dst_ty) {
-        return Some(OxInst::Coerce {
+        return Some(CalcInst::Coerce {
             dst,
             src,
-            target: OxCoerceTarget::Numeric(target),
+            target: CalcCoerceTarget::Numeric(target),
         });
     }
     match dst_ty {
-        OxTy::Str => Some(OxInst::Coerce {
+        CalcTy::Str => Some(CalcInst::Coerce {
             dst,
             src,
-            target: OxCoerceTarget::Str,
+            target: CalcCoerceTarget::Str,
         }),
-        OxTy::FixedStr(n) => Some(OxInst::Coerce {
+        CalcTy::FixedStr(n) => Some(CalcInst::Coerce {
             dst,
             src,
-            target: OxCoerceTarget::FixedStr(*n),
+            target: CalcCoerceTarget::FixedStr(*n),
         }),
-        _ if src_ty.is_variant() => Some(OxInst::Unbox {
+        _ if src_ty.is_variant() => Some(CalcInst::Unbox {
             dst,
             src,
             to: dst_ty.clone(),
@@ -124,73 +124,73 @@ fn conversion_for_target(
     }
 }
 
-pub(crate) fn assign_repr_preserving(dst_ty: &OxTy, src_ty: &OxTy) -> bool {
+pub(crate) fn assign_repr_preserving(dst_ty: &CalcTy, src_ty: &CalcTy) -> bool {
     if dst_ty == src_ty {
         return true;
     }
     match (dst_ty, src_ty) {
-        (OxTy::Object(_), OxTy::Object(_)) => true,
+        (CalcTy::Object(_), CalcTy::Object(_)) => true,
         // A fixed array assigned to a dynamic array (a typed dynamic-array function result,
         // a dynamic local) is the same SAFEARRAY representation; the executors copy it.
-        (OxTy::Array(dst_el, _), OxTy::Array(src_el, _)) => dst_el == src_el,
+        (CalcTy::Array(dst_el, _), CalcTy::Array(src_el, _)) => dst_el == src_el,
         _ => false,
     }
 }
 
 pub(crate) fn place_ty(
-    place: &OxPlace,
-    locals: &[OxTy],
-    globals: &[OxTy],
-    temps: &[OxTy],
-) -> Option<OxTy> {
+    place: &CalcPlace,
+    locals: &[CalcTy],
+    globals: &[CalcTy],
+    temps: &[CalcTy],
+) -> Option<CalcTy> {
     match place {
-        OxPlace::Local(id) => locals.get(id.0).cloned(),
-        OxPlace::Global(id) => globals.get(id.0).cloned(),
-        OxPlace::Temp(id) => temps.get(id.0).cloned(),
+        CalcPlace::Local(id) => locals.get(id.0).cloned(),
+        CalcPlace::Global(id) => globals.get(id.0).cloned(),
+        CalcPlace::Temp(id) => temps.get(id.0).cloned(),
     }
 }
 
 pub(crate) fn operand_ty(
-    operand: &OxOperand,
-    locals: &[OxTy],
-    globals: &[OxTy],
-    temps: &[OxTy],
-) -> Option<OxTy> {
+    operand: &CalcOperand,
+    locals: &[CalcTy],
+    globals: &[CalcTy],
+    temps: &[CalcTy],
+) -> Option<CalcTy> {
     match operand {
-        OxOperand::Const(c) => Some(const_ty(c)),
-        OxOperand::Use(place) => place_ty(place, locals, globals, temps),
+        CalcOperand::Const(c) => Some(const_ty(c)),
+        CalcOperand::Use(place) => place_ty(place, locals, globals, temps),
     }
 }
 
-fn const_ty(c: &OxConst) -> OxTy {
+fn const_ty(c: &CalcConst) -> CalcTy {
     match c {
-        OxConst::Empty | OxConst::Null | OxConst::Missing => OxTy::Variant,
-        OxConst::Nothing => OxTy::Object(ObjClass::Untyped),
-        OxConst::Bool(_) => OxTy::Bool,
-        OxConst::I16(_) => OxTy::Integer,
-        OxConst::I32(_) => OxTy::Long,
-        OxConst::I64(_) => OxTy::LongLong,
-        OxConst::F32(_) => OxTy::Single,
-        OxConst::F64(_) => OxTy::Double,
-        OxConst::Currency(_) => OxTy::Currency,
-        OxConst::Date(_) => OxTy::Date,
-        OxConst::Str(_) | OxConst::NullStr => OxTy::Str,
+        CalcConst::Empty | CalcConst::Null | CalcConst::Missing => CalcTy::Variant,
+        CalcConst::Nothing => CalcTy::Object(ObjClass::Untyped),
+        CalcConst::Bool(_) => CalcTy::Bool,
+        CalcConst::I16(_) => CalcTy::Integer,
+        CalcConst::I32(_) => CalcTy::Long,
+        CalcConst::I64(_) => CalcTy::LongLong,
+        CalcConst::F32(_) => CalcTy::Single,
+        CalcConst::F64(_) => CalcTy::Double,
+        CalcConst::Currency(_) => CalcTy::Currency,
+        CalcConst::Date(_) => CalcTy::Date,
+        CalcConst::Str(_) | CalcConst::NullStr => CalcTy::Str,
     }
 }
 
 /// The checked numeric coercion a store into a slot of type `ty` applies (`None` for String,
 /// Variant, object, record and array types).
-pub fn numeric_target(ty: &OxTy) -> Option<NumericCoerceTarget> {
+pub fn numeric_target(ty: &CalcTy) -> Option<NumericCoerceTarget> {
     match ty {
-        OxTy::Bool => Some(NumericCoerceTarget::Boolean),
-        OxTy::Byte => Some(NumericCoerceTarget::Byte),
-        OxTy::Integer => Some(NumericCoerceTarget::Integer),
-        OxTy::Long => Some(NumericCoerceTarget::Long),
-        OxTy::LongLong => Some(NumericCoerceTarget::LongLong),
-        OxTy::Single => Some(NumericCoerceTarget::Single),
-        OxTy::Double => Some(NumericCoerceTarget::Double),
-        OxTy::Currency => Some(NumericCoerceTarget::Currency),
-        OxTy::Date => Some(NumericCoerceTarget::Date),
+        CalcTy::Bool => Some(NumericCoerceTarget::Boolean),
+        CalcTy::Byte => Some(NumericCoerceTarget::Byte),
+        CalcTy::Integer => Some(NumericCoerceTarget::Integer),
+        CalcTy::Long => Some(NumericCoerceTarget::Long),
+        CalcTy::LongLong => Some(NumericCoerceTarget::LongLong),
+        CalcTy::Single => Some(NumericCoerceTarget::Single),
+        CalcTy::Double => Some(NumericCoerceTarget::Double),
+        CalcTy::Currency => Some(NumericCoerceTarget::Currency),
+        CalcTy::Date => Some(NumericCoerceTarget::Date),
         _ => None,
     }
 }
@@ -201,11 +201,11 @@ mod tests {
     use calcvba_bundle::ProcedureKind;
 
     use crate::ids::{BlockId, LocalId};
-    use crate::inst::{OxBlock, OxTerminator};
-    use crate::program::{OxFunc, OxLocal};
+    use crate::inst::{CalcBlock, CalcTerminator};
+    use crate::program::{CalcFunc, CalcLocal};
 
-    fn local(name: &str, ty: OxTy) -> OxLocal {
-        OxLocal {
+    fn local(name: &str, ty: CalcTy) -> CalcLocal {
+        CalcLocal {
             name: name.into(),
             ty,
             array_element: None,
@@ -217,74 +217,74 @@ mod tests {
     #[test]
     fn object_untyped_from_variant_is_not_repr_preserving() {
         assert!(!assign_repr_preserving(
-            &OxTy::Object(ObjClass::Untyped),
-            &OxTy::Variant
+            &CalcTy::Object(ObjClass::Untyped),
+            &CalcTy::Variant
         ));
     }
 
     #[test]
     fn normalize_assigns_boxes_typed_to_variant() {
-        let mut program = OxProgram {
-            funcs: vec![OxFunc {
+        let mut program = CalcProgram {
+            funcs: vec![CalcFunc {
                 name: "Main".into(),
                 kind: ProcedureKind::Sub,
-                locals: vec![local("x", OxTy::Variant), local("y", OxTy::Long)],
+                locals: vec![local("x", CalcTy::Variant), local("y", CalcTy::Long)],
                 temps: Vec::new(),
                 param_count: 0,
                 return_local: None,
-                blocks: vec![OxBlock {
+                blocks: vec![CalcBlock {
                     id: BlockId(0),
-                    instrs: vec![OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Use(OxPlace::Local(LocalId(1))),
+                    instrs: vec![CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Use(CalcPlace::Local(LocalId(1))),
                     }],
                     fault_target: None,
-                    terminator: OxTerminator::Return,
+                    terminator: CalcTerminator::Return,
                 }],
                 entry: BlockId(0),
             }],
-            ..OxProgram::default()
+            ..CalcProgram::default()
         };
         normalize_assigns(&mut program);
         let instrs = &program.funcs[0].blocks[0].instrs;
-        assert!(matches!(instrs[0], OxInst::Box { .. }));
-        assert!(matches!(instrs[1], OxInst::Assign { .. }));
-        assert_eq!(program.funcs[0].temps, vec![OxTy::Variant]);
+        assert!(matches!(instrs[0], CalcInst::Box { .. }));
+        assert!(matches!(instrs[1], CalcInst::Assign { .. }));
+        assert_eq!(program.funcs[0].temps, vec![CalcTy::Variant]);
     }
 
     #[test]
     fn normalize_assigns_coerces_numeric_to_destination_type() {
-        let mut program = OxProgram {
-            funcs: vec![OxFunc {
+        let mut program = CalcProgram {
+            funcs: vec![CalcFunc {
                 name: "Main".into(),
                 kind: ProcedureKind::Sub,
-                locals: vec![local("x", OxTy::Integer)],
+                locals: vec![local("x", CalcTy::Integer)],
                 temps: Vec::new(),
                 param_count: 0,
                 return_local: None,
-                blocks: vec![OxBlock {
+                blocks: vec![CalcBlock {
                     id: BlockId(0),
-                    instrs: vec![OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(7)),
+                    instrs: vec![CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(7)),
                     }],
                     fault_target: None,
-                    terminator: OxTerminator::Return,
+                    terminator: CalcTerminator::Return,
                 }],
                 entry: BlockId(0),
             }],
-            ..OxProgram::default()
+            ..CalcProgram::default()
         };
         normalize_assigns(&mut program);
         let instrs = &program.funcs[0].blocks[0].instrs;
         assert!(matches!(
             instrs[0],
-            OxInst::Coerce {
-                target: OxCoerceTarget::Numeric(NumericCoerceTarget::Integer),
+            CalcInst::Coerce {
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Integer),
                 ..
             }
         ));
-        assert!(matches!(instrs[1], OxInst::Assign { .. }));
-        assert_eq!(program.funcs[0].temps, vec![OxTy::Integer]);
+        assert!(matches!(instrs[1], CalcInst::Assign { .. }));
+        assert_eq!(program.funcs[0].temps, vec![CalcTy::Integer]);
     }
 }

@@ -2,7 +2,8 @@
 //! Each backend still executes its original OxFunc arithmetic and host calls.
 use calcvba_host_api::{ScalarBits, TypedContext, Value, ValueType as ScalarType};
 use calcvba_oxir::{
-    BlockId, ErrField, FuncId, OxConst, OxInst, OxOperand, OxPlace, OxProgram, OxTerminator,
+    BlockId, CalcConst, CalcInst, CalcOperand, CalcPlace, CalcProgram, CalcTerminator, ErrField,
+    FuncId,
 };
 use calcvba_rt_abi::host_entry::LinkedTarget;
 use calcvba_rt_abi::host_entry::activation::{Activation, CONTROL, SUSPENDED};
@@ -15,11 +16,11 @@ struct Frame {
     activation: Box<Activation<'static>>,
     procedure: FuncId,
     program: usize,
-    destination: Option<OxPlace>,
+    destination: Option<CalcPlace>,
     saved_error: SavedErrState,
     line: i32,
     finished: bool,
-    initialized: Option<(OxPlace, Value)>,
+    initialized: Option<(CalcPlace, Value)>,
     termination: Option<i32>,
 }
 pub(crate) struct TypedStack {
@@ -35,7 +36,7 @@ pub(crate) struct TypedStack {
 impl TypedStack {
     fn abort_event_fault(
         &mut self,
-        programs: &[&OxProgram],
+        programs: &[&CalcProgram],
         context: &TypedContext,
     ) -> Result<(), i32> {
         if let Some(fault) = calcvba_host_api::take_unhandled_event_fault(context) {
@@ -59,11 +60,11 @@ impl TypedStack {
     }
     fn dynamic_field(
         &mut self,
-        program: &OxProgram,
-        inst: &OxInst,
+        program: &CalcProgram,
+        inst: &CalcInst,
         context: &mut TypedContext,
     ) -> Result<bool, i32> {
-        let OxInst::ComCallLate {
+        let CalcInst::ComCallLate {
             dst,
             recv,
             name,
@@ -97,12 +98,12 @@ impl TypedStack {
             return Ok(false);
         };
         let carrier = match field.ty {
-            calcvba_oxir::OxTy::Long => ScalarType::Long,
-            calcvba_oxir::OxTy::Double => ScalarType::Double,
-            calcvba_oxir::OxTy::Bool => ScalarType::Boolean,
-            calcvba_oxir::OxTy::Str => ScalarType::String,
-            calcvba_oxir::OxTy::Object(_) => ScalarType::HostObject,
-            calcvba_oxir::OxTy::Variant => ScalarType::Variant,
+            calcvba_oxir::CalcTy::Long => ScalarType::Long,
+            calcvba_oxir::CalcTy::Double => ScalarType::Double,
+            calcvba_oxir::CalcTy::Bool => ScalarType::Boolean,
+            calcvba_oxir::CalcTy::Str => ScalarType::String,
+            calcvba_oxir::CalcTy::Object(_) => ScalarType::HostObject,
+            calcvba_oxir::CalcTy::Variant => ScalarType::Variant,
             _ => return Err(13),
         };
         match invoke_kind {
@@ -124,7 +125,7 @@ impl TypedStack {
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
@@ -137,8 +138,8 @@ impl TypedStack {
                 if args.len() == 1 =>
             {
                 let mut value = match &args[0] {
-                    calcvba_oxir::OxCallArg::Operand(op) => self.operand(op)?,
-                    calcvba_oxir::OxCallArg::ByRef(p) => self.operand(&OxOperand::Use(*p))?,
+                    calcvba_oxir::CalcCallArg::Operand(op) => self.operand(op)?,
+                    calcvba_oxir::CalcCallArg::ByRef(p) => self.operand(&CalcOperand::Use(*p))?,
                     _ => return Err(450),
                 };
                 if *invoke_kind == calcvba_com::TypeLibMemberInvokeKind::PropertyPut {
@@ -327,7 +328,7 @@ impl TypedStack {
         self.err().restore(frame.saved_error);
         frame
     }
-    fn goto(&mut self, programs: &[&OxProgram], target: BlockId) -> Result<(), i32> {
+    fn goto(&mut self, programs: &[&CalcProgram], target: BlockId) -> Result<(), i32> {
         let frame = self.frames.last_mut().ok_or(5)?;
         let func = &programs[frame.program].funcs[frame.procedure.0];
         let mut pc = 0u32;
@@ -342,7 +343,7 @@ impl TypedStack {
         }
         Err(5)
     }
-    fn position(&self, programs: &[&OxProgram]) -> Result<(usize, usize), i32> {
+    fn position(&self, programs: &[&CalcProgram]) -> Result<(usize, usize), i32> {
         let frame = self.frames.last().ok_or(5)?;
         let mut start = 0u32;
         for (i, block) in programs[frame.program].funcs[frame.procedure.0]
@@ -360,7 +361,7 @@ impl TypedStack {
         }
         Err(5)
     }
-    fn route(&mut self, programs: &[&OxProgram], fault: Fault) -> Result<(), i32> {
+    fn route(&mut self, programs: &[&CalcProgram], fault: Fault) -> Result<(), i32> {
         let (block, _) = self.position(programs)?;
         let frame = self.frames.last().ok_or(5)?;
         let program = programs[frame.program];
@@ -370,7 +371,7 @@ impl TypedStack {
         self.err().raise(fault, program.unit_name.clone());
         self.goto(programs, pad)
     }
-    fn operand(&mut self, operand: &OxOperand) -> Result<calcvba_runtime::Variant, i32> {
+    fn operand(&mut self, operand: &CalcOperand) -> Result<calcvba_runtime::Variant, i32> {
         let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
         let ty = frame.layout().operand_type(operand).map_err(|_| 5)?;
         let bits = frame.read(operand, ty)?;
@@ -379,7 +380,7 @@ impl TypedStack {
             calcvba_host_api::value::retain_bits(ty, bits)
         }?))
     }
-    fn project_object(&mut self, operand: &OxOperand) -> Result<calcvba_runtime::ObjectRef, i32> {
+    fn project_object(&mut self, operand: &CalcOperand) -> Result<calcvba_runtime::ObjectRef, i32> {
         let value = self.operand(operand)?;
         if value.vtype() != calcvba_runtime::VarType::Object {
             return Err(424);
@@ -451,7 +452,7 @@ impl TypedStack {
     }
     fn drive_drain(
         &mut self,
-        programs: &[&OxProgram],
+        programs: &[&CalcProgram],
         entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
     ) -> Result<bool, i32> {
         self.automatic.collect();
@@ -503,7 +504,7 @@ impl TypedStack {
     }
     pub(crate) fn resume(
         &mut self,
-        programs: &[&OxProgram],
+        programs: &[&CalcProgram],
         entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
         context: &mut TypedContext,
         mut operations: u64,
@@ -567,7 +568,7 @@ impl TypedStack {
                         let parent = &self.frames.last().ok_or(5)?.activation;
                         let target = parent
                             .layout()
-                            .operand_type(&OxOperand::Use(dst))
+                            .operand_type(&CalcOperand::Use(dst))
                             .map_err(|_| 5)?;
                         if target != value.ty() {
                             value = calcvba_rt_abi::host_entry::value::from_variant(
@@ -661,7 +662,7 @@ impl TypedStack {
     }
     fn control(
         &mut self,
-        programs: &[&OxProgram],
+        programs: &[&CalcProgram],
         entries: &[Vec<Result<TypedInterpreter<'_>, String>>],
         context: &mut TypedContext,
         host: &dyn calcvba_hal::HostServices,
@@ -673,7 +674,7 @@ impl TypedStack {
         let block = &program.funcs[procedure.0].blocks[block_id];
         if let Some(inst) = offset.checked_sub(1).and_then(|i| block.instrs.get(i)) {
             match inst {
-                OxInst::NewExtern { dst, .. } => {
+                CalcInst::NewExtern { dst, .. } => {
                     let object = calcvba_rt_abi::host_entry::collection::new_collection();
                     self.frames
                         .last_mut()
@@ -681,15 +682,15 @@ impl TypedStack {
                         .activation
                         .write_owned_value(*dst, Value::RuntimeObject(object))?;
                 }
-                OxInst::CallNative {
+                CalcInst::CallNative {
                     dst,
-                    callee: calcvba_oxir::OxNativeCallee::Builtin(id),
+                    callee: calcvba_oxir::CalcNativeCallee::Builtin(id),
                     args,
                 } => {
                     // `IsObject(v)` (every Let from a Variant source asks it): answered from
                     // the value's type, with no argument list built.
                     if *id == calcvba_bundle::NativeImplId::IsObject
-                        && let [calcvba_oxir::OxCallArg::Operand(op)] = args.as_slice()
+                        && let [calcvba_oxir::CalcCallArg::Operand(op)] = args.as_slice()
                     {
                         let is_object =
                             self.operand(op)?.vtype() == calcvba_runtime::VarType::Object;
@@ -697,7 +698,7 @@ impl TypedStack {
                         if let Some(dst) = dst {
                             let ty = frame
                                 .layout()
-                                .operand_type(&OxOperand::Use(*dst))
+                                .operand_type(&CalcOperand::Use(*dst))
                                 .map_err(|_| 5)?;
                             frame.write_owned_value(
                                 *dst,
@@ -713,14 +714,14 @@ impl TypedStack {
                     let mut values = Vec::with_capacity(args.len());
                     for arg in args {
                         values.push(match arg {
-                            calcvba_oxir::OxCallArg::Operand(op) => self.operand(op)?,
-                            calcvba_oxir::OxCallArg::ByRef(p) => {
-                                self.operand(&OxOperand::Use(*p))?
+                            calcvba_oxir::CalcCallArg::Operand(op) => self.operand(op)?,
+                            calcvba_oxir::CalcCallArg::ByRef(p) => {
+                                self.operand(&CalcOperand::Use(*p))?
                             }
-                            calcvba_oxir::OxCallArg::Const(v) => {
+                            calcvba_oxir::CalcCallArg::Const(v) => {
                                 calcvba_runtime::Variant::from_i32(*v)
                             }
-                            calcvba_oxir::OxCallArg::Omitted => {
+                            calcvba_oxir::CalcCallArg::Omitted => {
                                 calcvba_runtime::Variant::from_error_code(0x80020004u32 as i32)
                             }
                             _ => return Err(13),
@@ -740,7 +741,7 @@ impl TypedStack {
                     if let Some(dst) = dst {
                         let ty = frame
                             .layout()
-                            .operand_type(&OxOperand::Use(*dst))
+                            .operand_type(&CalcOperand::Use(*dst))
                             .map_err(|_| 5)?;
                         frame.write_owned_value(
                             *dst,
@@ -750,7 +751,7 @@ impl TypedStack {
                     frame.set_pc(frame.pc() + 1);
                     return Ok(());
                 }
-                OxInst::Predeclared { dst, class } => {
+                CalcInst::Predeclared { dst, class } => {
                     let classes = self.classes.as_ref().ok_or(5)?;
                     // SAFETY: the canonical singleton map is leased by this stack.
                     let value = unsafe { classes.predeclared(current, class.0) }.ok_or(91)?;
@@ -763,7 +764,7 @@ impl TypedStack {
                             Value::RuntimeObject(value.as_object_ref().ok_or(91)?),
                         )?;
                 }
-                OxInst::WithEventsGet {
+                CalcInst::WithEventsGet {
                     dst,
                     owner,
                     binding,
@@ -773,14 +774,14 @@ impl TypedStack {
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
                         calcvba_rt_abi::host_entry::value::from_variant(ty, value)?,
                     )?;
                 }
-                OxInst::WithEventsSet {
+                CalcInst::WithEventsSet {
                     dst,
                     owner,
                     binding,
@@ -799,20 +800,20 @@ impl TypedStack {
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
                         calcvba_rt_abi::host_entry::value::from_variant(ty, value)?,
                     )?;
                 }
-                OxInst::WithEventsClearOwner { dst, owner } => {
+                CalcInst::WithEventsClearOwner { dst, owner } => {
                     let owner = self.project_object(owner)?;
                     self.automatic.clear_owner(current, &owner);
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
@@ -822,10 +823,10 @@ impl TypedStack {
                         )?,
                     )?;
                 }
-                OxInst::CallProc { args, dst, .. } | OxInst::CallExtern { args, dst, .. } => {
+                CalcInst::CallProc { args, dst, .. } | CalcInst::CallExtern { args, dst, .. } => {
                     let (unit, proc) = match inst {
-                        OxInst::CallProc { proc, .. } => (current, *proc),
-                        OxInst::CallExtern { import, .. } => {
+                        CalcInst::CallProc { proc, .. } => (current, *proc),
+                        CalcInst::CallExtern { import, .. } => {
                             let parent = entries[current][procedure.0].as_ref().map_err(|_| 5)?;
                             let target = parent.layout().extern_calls.get(import).ok_or(5)?;
                             if let LinkedTarget::Builtin(native) = target.target {
@@ -833,11 +834,11 @@ impl TypedStack {
                                 let mut values = Vec::with_capacity(args.len());
                                 for arg in args.iter() {
                                     values.push(match arg {
-                                        calcvba_oxir::OxArg::ByVal(op) => self.operand(op)?,
-                                        calcvba_oxir::OxArg::ByRef(p) => {
-                                            self.operand(&OxOperand::Use(*p))?
+                                        calcvba_oxir::CalcArg::ByVal(op) => self.operand(op)?,
+                                        calcvba_oxir::CalcArg::ByRef(p) => {
+                                            self.operand(&CalcOperand::Use(*p))?
                                         }
-                                        calcvba_oxir::OxArg::Omitted => {
+                                        calcvba_oxir::CalcArg::Omitted => {
                                             calcvba_runtime::Variant::from_error_code(
                                                 0x80020004u32 as i32,
                                             )
@@ -865,7 +866,7 @@ impl TypedStack {
                                 if let Some(dst) = dst {
                                     let ty = frame
                                         .layout()
-                                        .operand_type(&OxOperand::Use(*dst))
+                                        .operand_type(&CalcOperand::Use(*dst))
                                         .map_err(|_| 5)?;
                                     frame.write_owned_value(
                                         *dst,
@@ -919,7 +920,7 @@ impl TypedStack {
                     });
                     return Ok(());
                 }
-                OxInst::ComCallLate {
+                CalcInst::ComCallLate {
                     dst, recv, args, ..
                 } => {
                     if self.dynamic_field(program, inst, context)? {
@@ -968,22 +969,22 @@ impl TypedStack {
                     }
                     let typed = entries[current][proc.0].as_ref().map_err(|_| 5)?;
                     let mut operands = Vec::with_capacity(args.len() + 1);
-                    operands.push(calcvba_oxir::OxArg::ByVal(recv.clone()));
+                    operands.push(calcvba_oxir::CalcArg::ByVal(recv.clone()));
                     for (index, arg) in args.iter().enumerate() {
                         operands.push(match arg {
-                            calcvba_oxir::OxCallArg::Operand(op) => {
-                                calcvba_oxir::OxArg::ByVal(op.clone())
+                            calcvba_oxir::CalcCallArg::Operand(op) => {
+                                calcvba_oxir::CalcArg::ByVal(op.clone())
                             }
-                            calcvba_oxir::OxCallArg::ByRef(place)
+                            calcvba_oxir::CalcCallArg::ByRef(place)
                                 if typed.layout().by_ref_parameters.get(index + 1)
                                     == Some(&true) =>
                             {
-                                calcvba_oxir::OxArg::ByRef(*place)
+                                calcvba_oxir::CalcArg::ByRef(*place)
                             }
-                            calcvba_oxir::OxCallArg::ByRef(place) => {
-                                calcvba_oxir::OxArg::ByVal(OxOperand::Use(*place))
+                            calcvba_oxir::CalcCallArg::ByRef(place) => {
+                                calcvba_oxir::CalcArg::ByVal(CalcOperand::Use(*place))
                             }
-                            calcvba_oxir::OxCallArg::Omitted => calcvba_oxir::OxArg::Omitted,
+                            calcvba_oxir::CalcCallArg::Omitted => calcvba_oxir::CalcArg::Omitted,
                             _ => return Err(13),
                         });
                     }
@@ -1015,7 +1016,7 @@ impl TypedStack {
                     });
                     return Ok(());
                 }
-                OxInst::NewObject { dst, class } => {
+                CalcInst::NewObject { dst, class } => {
                     let plan = program.classes.get(class.0).ok_or(5)?;
                     let classes = self.classes.as_ref().ok_or(5)?;
                     // SAFETY: the typed stack holds the originating session execution lease.
@@ -1033,7 +1034,7 @@ impl TypedStack {
                         .activation
                         .write_owned_value(*dst, Value::RuntimeObject(object))?;
                 }
-                OxInst::FieldGet { dst, object, field } => {
+                CalcInst::FieldGet { dst, object, field } => {
                     let object = self.project_object(object)?;
                     let class = programs
                         .get(object.bundle_id() as usize)
@@ -1045,20 +1046,22 @@ impl TypedStack {
                         .unwrap_or_else(calcvba_runtime::Variant::empty);
                     if value.vtype() == calcvba_runtime::VarType::Empty {
                         value = match declaration.ty {
-                            calcvba_oxir::OxTy::Long => calcvba_runtime::Variant::from_i32(0),
-                            calcvba_oxir::OxTy::Double => calcvba_runtime::Variant::from_f64(0.0),
-                            calcvba_oxir::OxTy::Bool => calcvba_runtime::Variant::from_bool(false),
-                            calcvba_oxir::OxTy::Str => calcvba_runtime::Variant::from_string(""),
-                            calcvba_oxir::OxTy::Object(_) => calcvba_runtime::Variant::nothing(),
-                            calcvba_oxir::OxTy::Variant => value,
-                            calcvba_oxir::OxTy::Array(_, _) => {
+                            calcvba_oxir::CalcTy::Long => calcvba_runtime::Variant::from_i32(0),
+                            calcvba_oxir::CalcTy::Double => calcvba_runtime::Variant::from_f64(0.0),
+                            calcvba_oxir::CalcTy::Bool => {
+                                calcvba_runtime::Variant::from_bool(false)
+                            }
+                            calcvba_oxir::CalcTy::Str => calcvba_runtime::Variant::from_string(""),
+                            calcvba_oxir::CalcTy::Object(_) => calcvba_runtime::Variant::nothing(),
+                            calcvba_oxir::CalcTy::Variant => value,
+                            calcvba_oxir::CalcTy::Array(_, _) => {
                                 calcvba_runtime::Variant::unallocated_array(
                                     calcvba_bundle::safearray_vartype_for_element(
                                         declaration.array_element.as_ref().ok_or(13)?,
                                     ),
                                 )
                             }
-                            calcvba_oxir::OxTy::Record(id) => {
+                            calcvba_oxir::CalcTy::Record(id) => {
                                 let fields = programs[object.bundle_id() as usize]
                                     .record_layouts
                                     .get(id.0)
@@ -1076,14 +1079,14 @@ impl TypedStack {
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
                         calcvba_rt_abi::host_entry::value::from_variant(ty, value)?,
                     )?;
                 }
-                OxInst::FieldSet {
+                CalcInst::FieldSet {
                     object,
                     field,
                     value,
@@ -1094,7 +1097,7 @@ impl TypedStack {
                         return Err(438);
                     }
                 }
-                OxInst::FieldArrayGet {
+                CalcInst::FieldArrayGet {
                     dst,
                     object,
                     field,
@@ -1114,14 +1117,14 @@ impl TypedStack {
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame
                         .layout()
-                        .operand_type(&OxOperand::Use(*dst))
+                        .operand_type(&CalcOperand::Use(*dst))
                         .map_err(|_| 5)?;
                     frame.write_owned_value(
                         *dst,
                         calcvba_rt_abi::host_entry::value::from_variant(ty, value)?,
                     )?;
                 }
-                OxInst::FieldArraySet {
+                CalcInst::FieldArraySet {
                     object,
                     field,
                     indices,
@@ -1144,8 +1147,8 @@ impl TypedStack {
                         return Err(438);
                     }
                 }
-                OxInst::StmtBoundary { .. } | OxInst::DrainTerminations => {
-                    if let OxInst::StmtBoundary {
+                CalcInst::StmtBoundary { .. } | CalcInst::DrainTerminations => {
+                    if let CalcInst::StmtBoundary {
                         clear_temps_from, ..
                     } = inst
                     {
@@ -1159,11 +1162,11 @@ impl TypedStack {
                         return Ok(());
                     }
                 }
-                OxInst::SetErrorHandler(handler) => self.err().set_error_handler(handler),
-                OxInst::ClearErr => self.err().clear_err(),
-                OxInst::ClearErrOnExit => self.err().clear_err_on_exit(),
-                OxInst::SetLineNumber { line } => self.frames.last_mut().ok_or(5)?.line = *line,
-                OxInst::ErrFieldGet { dst, field } => {
+                CalcInst::SetErrorHandler(handler) => self.err().set_error_handler(handler),
+                CalcInst::ClearErr => self.err().clear_err(),
+                CalcInst::ClearErrOnExit => self.err().clear_err_on_exit(),
+                CalcInst::SetLineNumber { line } => self.frames.last_mut().ok_or(5)?.line = *line,
+                CalcInst::ErrFieldGet { dst, field } => {
                     let err = self.err();
                     let value = match field {
                         ErrField::Number => Value::Long(err.err.number),
@@ -1179,7 +1182,7 @@ impl TypedStack {
                         .activation
                         .write_owned_value(*dst, value)?;
                 }
-                OxInst::ErlGet { dst } => {
+                CalcInst::ErlGet { dst } => {
                     let value = self.err().erl_line;
                     // SAFETY: Erl's destination is an admitted Long.
                     unsafe {
@@ -1197,7 +1200,7 @@ impl TypedStack {
             return Ok(());
         }
         match &block.terminator {
-            OxTerminator::FaultDispatch {
+            CalcTerminator::FaultDispatch {
                 resume,
                 resume_next,
             } => {
@@ -1228,11 +1231,13 @@ impl TypedStack {
                     }
                 }
             }
-            OxTerminator::Resume | OxTerminator::ResumeNext | OxTerminator::ResumeLabel(_) => {
+            CalcTerminator::Resume
+            | CalcTerminator::ResumeNext
+            | CalcTerminator::ResumeLabel(_) => {
                 let target = match block.terminator {
-                    OxTerminator::Resume => ResumeTarget::Same,
-                    OxTerminator::ResumeNext => ResumeTarget::Next,
-                    OxTerminator::ResumeLabel(label) => ResumeTarget::Label(label),
+                    CalcTerminator::Resume => ResumeTarget::Same,
+                    CalcTerminator::ResumeNext => ResumeTarget::Next,
+                    CalcTerminator::ResumeLabel(label) => ResumeTarget::Label(label),
                     _ => unreachable!(),
                 };
                 match self.err().resume(target) {
@@ -1240,7 +1245,7 @@ impl TypedStack {
                     Err(fault) => self.route(programs, fault),
                 }
             }
-            OxTerminator::Raise {
+            CalcTerminator::Raise {
                 number,
                 source,
                 description,
@@ -1254,11 +1259,11 @@ impl TypedStack {
                     .as_ref()
                     .map(|op| frame.read(op, ScalarType::Long).map(ScalarBits::as_long))
                     .transpose()?;
-                let text = |op: &Option<OxOperand>| match op {
-                    Some(OxOperand::Const(OxConst::Str(s))) => {
+                let text = |op: &Option<CalcOperand>| match op {
+                    Some(CalcOperand::Const(CalcConst::Str(s))) => {
                         Some(calcvba_runtime::Utf16String::from(s))
                     }
-                    Some(OxOperand::Const(OxConst::NullStr)) => {
+                    Some(CalcOperand::Const(CalcConst::NullStr)) => {
                         Some(calcvba_runtime::Utf16String::new())
                     }
                     _ => None,

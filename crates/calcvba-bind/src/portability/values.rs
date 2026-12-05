@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use calcvba_bundle::NativeImplId;
-use calcvba_oxir::OxProgram;
+use calcvba_oxir::CalcProgram;
 use calcvba_oxir::analysis::{EscapeFacts, escape_facts};
 use calcvba_oxir::ids::FuncId;
-use calcvba_oxir::inst::OxInst;
-use calcvba_oxir::program::OxFunc;
-use calcvba_oxir::value::{OxCoerceTarget, OxConst, OxOperand, OxPlace};
+use calcvba_oxir::inst::CalcInst;
+use calcvba_oxir::program::CalcFunc;
+use calcvba_oxir::value::{CalcCoerceTarget, CalcConst, CalcOperand, CalcPlace};
 
 use super::{builtin_call, effects};
 
@@ -59,23 +59,23 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Values(HashMap<OxPlace, Value>);
+pub(super) struct Values(HashMap<CalcPlace, Value>);
 
 impl Values {
-    pub fn get(&self, operand: &OxOperand) -> Option<Value> {
+    pub fn get(&self, operand: &CalcOperand) -> Option<Value> {
         match operand {
-            OxOperand::Const(OxConst::Str(text)) => Some(Value::Text(text.clone())),
-            OxOperand::Const(OxConst::NullStr) => Some(Value::Text(String::new())),
-            OxOperand::Use(place) => self.0.get(place).cloned(),
+            CalcOperand::Const(CalcConst::Str(text)) => Some(Value::Text(text.clone())),
+            CalcOperand::Const(CalcConst::NullStr) => Some(Value::Text(String::new())),
+            CalcOperand::Use(place) => self.0.get(place).cloned(),
             _ => None,
         }
     }
 
-    pub fn at(&self, place: OxPlace) -> Option<Value> {
+    pub fn at(&self, place: CalcPlace) -> Option<Value> {
         self.0.get(&place).cloned()
     }
 
-    fn set(&mut self, place: OxPlace, value: Option<Value>) {
+    fn set(&mut self, place: CalcPlace, value: Option<Value>) {
         if let Some(value) = value {
             self.0.insert(place, value);
         } else {
@@ -92,17 +92,17 @@ impl Values {
 }
 
 pub(super) struct Flow<'a> {
-    program: &'a OxProgram,
+    program: &'a CalcProgram,
     library: &'a calcvba_bundle::Bundle,
-    function: &'a OxFunc,
+    function: &'a CalcFunc,
     escape: EscapeFacts,
 }
 
 impl<'a> Flow<'a> {
     pub fn new(
-        program: &'a OxProgram,
+        program: &'a CalcProgram,
         library: &'a calcvba_bundle::Bundle,
-        function: &'a OxFunc,
+        function: &'a CalcFunc,
     ) -> Self {
         Self {
             program,
@@ -139,11 +139,11 @@ impl<'a> Flow<'a> {
         entries.into_iter().map(Option::unwrap_or_default).collect()
     }
 
-    pub fn step(&self, values: &mut Values, inst: &OxInst) {
+    pub fn step(&self, values: &mut Values, inst: &CalcInst) {
         if matches!(
             inst,
-            OxInst::CallNative {
-                callee: calcvba_oxir::value::OxNativeCallee::Declare { .. },
+            CalcInst::CallNative {
+                callee: calcvba_oxir::value::CalcNativeCallee::Declare { .. },
                 ..
             }
         ) {
@@ -151,27 +151,27 @@ impl<'a> Flow<'a> {
             return;
         }
         let (dst, value) = match inst {
-            OxInst::Assign { dst, value }
-            | OxInst::Box {
+            CalcInst::Assign { dst, value }
+            | CalcInst::Box {
                 dst, src: value, ..
             }
-            | OxInst::Unbox {
+            | CalcInst::Unbox {
                 dst, src: value, ..
             }
-            | OxInst::Coerce {
+            | CalcInst::Coerce {
                 dst,
                 src: value,
-                target: OxCoerceTarget::Str | OxCoerceTarget::ImplicitVariant,
+                target: CalcCoerceTarget::Str | CalcCoerceTarget::ImplicitVariant,
             } => (*dst, values.get(value)),
-            OxInst::Concat { dst, lhs, rhs } => (
+            CalcInst::Concat { dst, lhs, rhs } => (
                 *dst,
                 values
                     .get(lhs)
                     .and_then(|lhs| lhs.concat(&values.get(rhs)?)),
             ),
-            OxInst::LoadProcRef { dst, proc } => (*dst, Some(Value::Procedure(*proc))),
-            OxInst::CallNative { dst: Some(dst), .. }
-            | OxInst::CallExtern { dst: Some(dst), .. } => {
+            CalcInst::LoadProcRef { dst, proc } => (*dst, Some(Value::Procedure(*proc))),
+            CalcInst::CallNative { dst: Some(dst), .. }
+            | CalcInst::CallExtern { dst: Some(dst), .. } => {
                 let value = builtin_call(self.program, self.library, inst).and_then(|call| {
                     let args = call.arguments(values);
                     let arg = args.first()?.literal()?;
@@ -197,7 +197,7 @@ impl<'a> Flow<'a> {
                 });
                 (*dst, value)
             }
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst: Some(dst),
                 recv,
                 method,
@@ -209,54 +209,54 @@ impl<'a> Flow<'a> {
                     .map(|method| method.name.as_str());
                 (*dst, self.object_result(values, recv, member))
             }
-            OxInst::ComCallLate {
+            CalcInst::ComCallLate {
                 dst: Some(dst),
                 recv,
                 name,
                 default_member: false,
                 ..
             } => (*dst, self.object_result(values, recv, Some(name))),
-            OxInst::AsNew { place: dst, .. }
-            | OxInst::Coerce { dst, .. }
-            | OxInst::Truthy { dst, .. }
-            | OxInst::VariantChanged { dst, .. }
-            | OxInst::Arith { dst, .. }
-            | OxInst::Div { dst, .. }
-            | OxInst::Pow { dst, .. }
-            | OxInst::Neg { dst, .. }
-            | OxInst::Compare { dst, .. }
-            | OxInst::CompareObjectIs { dst, .. }
-            | OxInst::Logical { dst, .. }
-            | OxInst::Not { dst, .. }
-            | OxInst::TypeOfIs { dst, .. }
-            | OxInst::CallProc { dst: Some(dst), .. }
-            | OxInst::CallProcRef { dst: Some(dst), .. }
-            | OxInst::CallByName { dst: Some(dst), .. }
-            | OxInst::ComCallLate { dst: Some(dst), .. }
-            | OxInst::NewObject { dst, .. }
-            | OxInst::NewExtern { dst, .. }
-            | OxInst::Predeclared { dst, .. }
-            | OxInst::PredeclaredExtern { dst, .. }
-            | OxInst::NewRecord { dst, .. }
-            | OxInst::FieldGet { dst, .. }
-            | OxInst::RecordGet { dst, .. }
-            | OxInst::RecordArrayGet { dst, .. }
-            | OxInst::ArrayLiteral { dst, .. }
-            | OxInst::ArrayAppend { dst, .. }
-            | OxInst::ArrayRedim { dst, .. }
-            | OxInst::ArrayGet { dst, .. }
-            | OxInst::FieldArrayGet { dst, .. }
-            | OxInst::Bound { dst, .. }
-            | OxInst::AddrOf { dst, .. }
-            | OxInst::MakeRef { dst, .. }
-            | OxInst::WithEventsGet { dst, .. }
-            | OxInst::WithEventsSet { dst, .. }
-            | OxInst::WithEventsFirstOwner { dst, .. }
-            | OxInst::WithEventsNextOwner { dst, .. }
-            | OxInst::WithEventsClearOwner { dst, .. }
-            | OxInst::ErrFieldGet { dst, .. }
-            | OxInst::ErlGet { dst, .. } => (*dst, None),
-            OxInst::ForEachNext {
+            CalcInst::AsNew { place: dst, .. }
+            | CalcInst::Coerce { dst, .. }
+            | CalcInst::Truthy { dst, .. }
+            | CalcInst::VariantChanged { dst, .. }
+            | CalcInst::Arith { dst, .. }
+            | CalcInst::Div { dst, .. }
+            | CalcInst::Pow { dst, .. }
+            | CalcInst::Neg { dst, .. }
+            | CalcInst::Compare { dst, .. }
+            | CalcInst::CompareObjectIs { dst, .. }
+            | CalcInst::Logical { dst, .. }
+            | CalcInst::Not { dst, .. }
+            | CalcInst::TypeOfIs { dst, .. }
+            | CalcInst::CallProc { dst: Some(dst), .. }
+            | CalcInst::CallProcRef { dst: Some(dst), .. }
+            | CalcInst::CallByName { dst: Some(dst), .. }
+            | CalcInst::ComCallLate { dst: Some(dst), .. }
+            | CalcInst::NewObject { dst, .. }
+            | CalcInst::NewExtern { dst, .. }
+            | CalcInst::Predeclared { dst, .. }
+            | CalcInst::PredeclaredExtern { dst, .. }
+            | CalcInst::NewRecord { dst, .. }
+            | CalcInst::FieldGet { dst, .. }
+            | CalcInst::RecordGet { dst, .. }
+            | CalcInst::RecordArrayGet { dst, .. }
+            | CalcInst::ArrayLiteral { dst, .. }
+            | CalcInst::ArrayAppend { dst, .. }
+            | CalcInst::ArrayRedim { dst, .. }
+            | CalcInst::ArrayGet { dst, .. }
+            | CalcInst::FieldArrayGet { dst, .. }
+            | CalcInst::Bound { dst, .. }
+            | CalcInst::AddrOf { dst, .. }
+            | CalcInst::MakeRef { dst, .. }
+            | CalcInst::WithEventsGet { dst, .. }
+            | CalcInst::WithEventsSet { dst, .. }
+            | CalcInst::WithEventsFirstOwner { dst, .. }
+            | CalcInst::WithEventsNextOwner { dst, .. }
+            | CalcInst::WithEventsClearOwner { dst, .. }
+            | CalcInst::ErrFieldGet { dst, .. }
+            | CalcInst::ErlGet { dst, .. } => (*dst, None),
+            CalcInst::ForEachNext {
                 iter,
                 item,
                 has_value,
@@ -266,22 +266,22 @@ impl<'a> Flow<'a> {
                 }
                 return;
             }
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => {
                 values.0.retain(
-                    |place, _| !matches!(place, OxPlace::Temp(id) if id.0 >= *clear_temps_from),
+                    |place, _| !matches!(place, CalcPlace::Temp(id) if id.0 >= *clear_temps_from),
                 );
                 return;
             }
             _ => return,
         };
         let track = match dst {
-            OxPlace::Local(id) => {
+            CalcPlace::Local(id) => {
                 id.0 >= self.function.param_count && self.escape.locals.get(id.0) == Some(&false)
             }
-            OxPlace::Temp(id) => self.escape.temps.get(id.0) == Some(&false),
-            OxPlace::Global(_) => false,
+            CalcPlace::Temp(id) => self.escape.temps.get(id.0) == Some(&false),
+            CalcPlace::Global(_) => false,
         };
         if track {
             values.set(dst, value);
@@ -291,7 +291,7 @@ impl<'a> Flow<'a> {
     fn object_result(
         &self,
         values: &Values,
-        recv: &OxOperand,
+        recv: &CalcOperand,
         name: Option<&str>,
     ) -> Option<Value> {
         let name = name?;

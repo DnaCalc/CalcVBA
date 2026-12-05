@@ -403,7 +403,7 @@ End Function
         "the vm3 OxImage artifact (.oxi) is emitted"
     );
     let image =
-        calcvba_oxir::OxImage::from_bytes(&std::fs::read(&output.oxi_path).expect("read .oxi"))
+        calcvba_oxir::CalcImage::from_bytes(&std::fs::read(&output.oxi_path).expect("read .oxi"))
             .expect("the .oxi parses as a valid OxImage");
     assert!(
         !image.programs.is_empty(),

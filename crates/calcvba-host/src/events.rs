@@ -109,7 +109,7 @@ impl AutomaticEvents {
         owner: calcvba_runtime::ObjectRef,
         binding: i32,
         source: Variant,
-        program: &OxProgram,
+        program: &CalcProgram,
         entries: &[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>],
     ) -> Result<(), i32> {
         let key = (unit, owner.raw(), binding);

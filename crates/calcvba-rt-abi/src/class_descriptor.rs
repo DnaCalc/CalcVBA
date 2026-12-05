@@ -10,7 +10,7 @@ use calcvba_com::{
     TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType,
 };
 use calcvba_eval::arith;
-use calcvba_oxir::{ComInterface, OxProgram, OxTy, inst::OxAsNew, program::OxClassMethod};
+use calcvba_oxir::{CalcProgram, CalcTy, ComInterface, inst::CalcAsNew, program::CalcClassMethod};
 use calcvba_runtime::{
     Guid, RuntimeClassActivationSpec, RuntimeClassAsNewFieldSpec, RuntimeClassDescriptor,
     RuntimeClassFieldSpec, RuntimeClassLifecycleDescriptor, RuntimeClassSpec,
@@ -31,7 +31,7 @@ const NATIVE_METADATA_VERSION: u32 = 5;
 /// Build a [`calcvba_runtime::VbaRecordLayout`] for `program.record_layouts[id.0]`, stamped with
 /// its nominal `(name, Guid)` identity when `program.record_name(id)` is recorded.
 pub fn vba_record_layout_for_program_record(
-    program: &OxProgram,
+    program: &CalcProgram,
     id: calcvba_oxir::RecordLayoutId,
 ) -> Result<std::sync::Arc<calcvba_runtime::VbaRecordLayout>, String> {
     let fields = program
@@ -232,7 +232,7 @@ pub fn coerce_value_for_runtime_type(
 
 /// Build (or return cached) `'static RuntimeClassDescriptor`s for every class in `program`.
 pub fn runtime_class_descriptors_for_program(
-    program: &OxProgram,
+    program: &CalcProgram,
 ) -> Vec<&'static RuntimeClassDescriptor> {
     program
         .classes
@@ -246,7 +246,10 @@ pub fn runtime_class_descriptors_for_program(
 }
 
 /// Convert `program.classes[class_index]` into the shared [`RuntimeClassSpec`].
-pub fn runtime_class_spec_for_program(program: &OxProgram, class_index: usize) -> RuntimeClassSpec {
+pub fn runtime_class_spec_for_program(
+    program: &CalcProgram,
+    class_index: usize,
+) -> RuntimeClassSpec {
     let class = &program.classes[class_index];
     let (unit_name, display_name) = match class.name.rsplit_once('.') {
         Some((unit, display)) if !unit.is_empty() => (unit.to_string(), display.to_string()),
@@ -275,13 +278,13 @@ pub fn runtime_class_spec_for_program(program: &OxProgram, class_index: usize) -
         .map(|field| RuntimeClassAsNewFieldSpec {
             field_token: field.field,
             activation: match &field.binding {
-                OxAsNew::ProjectClass { class } => RuntimeClassActivationSpec::ProjectClass {
+                CalcAsNew::ProjectClass { class } => RuntimeClassActivationSpec::ProjectClass {
                     class_index: class.0,
                 },
-                OxAsNew::ExternClass { import } => RuntimeClassActivationSpec::ExternClass {
+                CalcAsNew::ExternClass { import } => RuntimeClassActivationSpec::ExternClass {
                     import_index: import.0,
                 },
-                OxAsNew::ComClass { prog_id } => RuntimeClassActivationSpec::ComClass {
+                CalcAsNew::ComClass { prog_id } => RuntimeClassActivationSpec::ComClass {
                     prog_id: prog_id.clone(),
                 },
             },
@@ -341,9 +344,9 @@ pub fn runtime_class_spec_for_program(program: &OxProgram, class_index: usize) -
             .map(|local| (None, &local.ty));
         for (parameter, ty) in parameters.chain(result) {
             let (record_id, is_array) = match ty {
-                OxTy::Record(id) => (Some(*id), false),
-                OxTy::Array(element, _) => match element.as_ref() {
-                    OxTy::Record(id) => (Some(*id), true),
+                CalcTy::Record(id) => (Some(*id), false),
+                CalcTy::Array(element, _) => match element.as_ref() {
+                    CalcTy::Record(id) => (Some(*id), true),
                     _ => (None, false),
                 },
                 _ => (None, false),
@@ -413,8 +416,8 @@ pub fn runtime_class_spec_for_program(program: &OxProgram, class_index: usize) -
 
 #[allow(clippy::too_many_arguments)]
 fn member_spec(
-    program: &OxProgram,
-    method: &OxClassMethod,
+    program: &CalcProgram,
+    method: &CalcClassMethod,
     display_name: &str,
     dispatch_id: Option<i32>,
     vtable_slot: Option<u16>,
@@ -439,9 +442,9 @@ fn member_spec(
 }
 
 fn implemented_interface_spec(
-    program: &OxProgram,
+    program: &CalcProgram,
     unit_name: &str,
-    class: &calcvba_oxir::OxClass,
+    class: &calcvba_oxir::CalcClass,
     interface_name: &str,
 ) -> Option<RuntimeImplementedInterfaceSpec> {
     let bare_interface = interface_name.rsplit('.').next().unwrap_or(interface_name);
@@ -719,7 +722,7 @@ fn runtime_member_invoke_kind(kind: ProjectMemberKind) -> RuntimeMemberInvokeKin
     }
 }
 
-pub fn hidden_me_receiver_param_count(func: &calcvba_oxir::OxFunc) -> usize {
+pub fn hidden_me_receiver_param_count(func: &calcvba_oxir::CalcFunc) -> usize {
     usize::from(
         func.param_count > 0
             && func.locals.first().is_some_and(|local| {
@@ -728,7 +731,7 @@ pub fn hidden_me_receiver_param_count(func: &calcvba_oxir::OxFunc) -> usize {
     )
 }
 
-pub fn runtime_member_params(func: &calcvba_oxir::OxFunc) -> Vec<RuntimeParamSpec> {
+pub fn runtime_member_params(func: &calcvba_oxir::CalcFunc) -> Vec<RuntimeParamSpec> {
     func.locals
         .iter()
         .take(func.param_count)
@@ -746,29 +749,29 @@ pub fn runtime_member_params(func: &calcvba_oxir::OxFunc) -> Vec<RuntimeParamSpe
         .collect()
 }
 
-fn runtime_return_type(func: &calcvba_oxir::OxFunc) -> Option<RuntimeValueType> {
+fn runtime_return_type(func: &calcvba_oxir::CalcFunc) -> Option<RuntimeValueType> {
     func.return_local
         .and_then(|local| func.locals.get(local.0))
         .map(|local| runtime_value_type(&local.ty))
 }
 
-fn runtime_value_type(ty: &OxTy) -> RuntimeValueType {
+fn runtime_value_type(ty: &CalcTy) -> RuntimeValueType {
     match ty {
-        OxTy::Bool => RuntimeValueType::Boolean,
-        OxTy::Byte => RuntimeValueType::Byte,
-        OxTy::Integer => RuntimeValueType::Integer,
-        OxTy::Long => RuntimeValueType::Long,
-        OxTy::LongLong => RuntimeValueType::LongLong,
-        OxTy::Currency => RuntimeValueType::Currency,
-        OxTy::Single => RuntimeValueType::Single,
-        OxTy::Double => RuntimeValueType::Double,
-        OxTy::Date => RuntimeValueType::Date,
-        OxTy::Decimal => RuntimeValueType::Decimal,
-        OxTy::Str | OxTy::FixedStr(_) => RuntimeValueType::String,
-        OxTy::Object(_) => RuntimeValueType::Object,
-        OxTy::Record(_) => RuntimeValueType::Record,
-        OxTy::Array(_, _) => RuntimeValueType::Array,
-        OxTy::Variant | OxTy::ProcRef => RuntimeValueType::Variant,
+        CalcTy::Bool => RuntimeValueType::Boolean,
+        CalcTy::Byte => RuntimeValueType::Byte,
+        CalcTy::Integer => RuntimeValueType::Integer,
+        CalcTy::Long => RuntimeValueType::Long,
+        CalcTy::LongLong => RuntimeValueType::LongLong,
+        CalcTy::Currency => RuntimeValueType::Currency,
+        CalcTy::Single => RuntimeValueType::Single,
+        CalcTy::Double => RuntimeValueType::Double,
+        CalcTy::Date => RuntimeValueType::Date,
+        CalcTy::Decimal => RuntimeValueType::Decimal,
+        CalcTy::Str | CalcTy::FixedStr(_) => RuntimeValueType::String,
+        CalcTy::Object(_) => RuntimeValueType::Object,
+        CalcTy::Record(_) => RuntimeValueType::Record,
+        CalcTy::Array(_, _) => RuntimeValueType::Array,
+        CalcTy::Variant | CalcTy::ProcRef => RuntimeValueType::Variant,
     }
 }
 
@@ -952,7 +955,7 @@ fn encode_member_spec(out: &mut Vec<u8>, member: &RuntimeMemberSpec) {
 
 /// Encode class metadata for AOT (`cvb_class_new` / `cvb_as_new`).
 pub fn encode_native_class_metadata(
-    program: &OxProgram,
+    program: &CalcProgram,
     class_index: usize,
     field_kinds: &[u32],
 ) -> Vec<u8> {
@@ -1483,21 +1486,21 @@ mod tests {
     use super::*;
     use calcvba_bundle::ProcedureKind;
     use calcvba_oxir::{
-        BlockId, FuncId, LocalId, OxBlock, OxClass, OxClassField, OxFunc, OxLocal, OxParamInfo,
-        OxTerminator,
+        BlockId, CalcBlock, CalcClass, CalcClassField, CalcFunc, CalcLocal, CalcParamInfo,
+        CalcTerminator, FuncId, LocalId,
     };
 
     #[test]
     fn native_class_metadata_roundtrip_builds_identical_descriptor_as_vm3_and_jit() {
-        let twice = OxFunc {
+        let twice = CalcFunc {
             name: "Twice".into(),
             kind: ProcedureKind::Function,
             locals: vec![
-                OxLocal {
+                CalcLocal {
                     name: "Me".into(),
-                    ty: OxTy::Variant,
+                    ty: CalcTy::Variant,
                     array_element: None,
-                    param: Some(OxParamInfo {
+                    param: Some(CalcParamInfo {
                         optional: false,
                         by_ref: false,
                         variadic: false,
@@ -1505,9 +1508,9 @@ mod tests {
                     }),
                     escaped: false,
                 },
-                OxLocal {
+                CalcLocal {
                     name: "Twice".into(),
-                    ty: OxTy::Long,
+                    ty: CalcTy::Long,
                     array_element: None,
                     param: None,
                     escaped: false,
@@ -1516,17 +1519,17 @@ mod tests {
             temps: Vec::new(),
             param_count: 1,
             return_local: Some(LocalId(1)),
-            blocks: vec![OxBlock::new(BlockId(0), OxTerminator::Return)],
+            blocks: vec![CalcBlock::new(BlockId(0), CalcTerminator::Return)],
             entry: BlockId(0),
         };
-        let terminate = OxFunc {
+        let terminate = CalcFunc {
             name: "Class_Terminate".into(),
             kind: ProcedureKind::Sub,
-            locals: vec![OxLocal {
+            locals: vec![CalcLocal {
                 name: "Me".into(),
-                ty: OxTy::Variant,
+                ty: CalcTy::Variant,
                 array_element: None,
-                param: Some(OxParamInfo {
+                param: Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -1537,30 +1540,30 @@ mod tests {
             temps: Vec::new(),
             param_count: 1,
             return_local: None,
-            blocks: vec![OxBlock::new(BlockId(0), OxTerminator::Return)],
+            blocks: vec![CalcBlock::new(BlockId(0), CalcTerminator::Return)],
             entry: BlockId(0),
         };
-        let program = OxProgram {
+        let program = CalcProgram {
             unit_name: "ProbeProj".into(),
             funcs: vec![twice, terminate],
-            classes: vec![OxClass {
+            classes: vec![CalcClass {
                 name: "Widget".into(),
                 runtime_type_name: None,
                 predeclared: false,
                 initialize: None,
                 terminate: Some(FuncId(1)),
-                fields: vec![OxClassField {
+                fields: vec![CalcClassField {
                     externally_visible: true,
                     name: "Value".into(),
                     token: 0,
-                    ty: OxTy::Long,
+                    ty: CalcTy::Long,
                     array_element: None,
                     dispid: Some(0x4003_0000),
                     get_vtable_slot: Some(7),
                     put_vtable_slot: Some(8),
                     putref_vtable_slot: None,
                 }],
-                methods: vec![OxClassMethod {
+                methods: vec![CalcClassMethod {
                     externally_visible: true,
                     name: "Twice".into(),
                     kind: ProjectMemberKind::Method,
@@ -1574,7 +1577,7 @@ mod tests {
                 as_new_fields: Vec::new(),
                 implements: Vec::new(),
             }],
-            ..OxProgram::empty()
+            ..CalcProgram::empty()
         };
 
         let vm_jit_descriptors = runtime_class_descriptors_for_program(&program);
@@ -1623,15 +1626,15 @@ mod tests {
         use calcvba_bundle::ArrayElementType;
         use calcvba_oxir::{ArrayShape, RecordLayoutId};
 
-        let mut_proc = OxFunc {
+        let mut_proc = CalcFunc {
             name: "PairHost::Mutate".into(),
             kind: ProcedureKind::Sub,
             locals: vec![
-                OxLocal {
+                CalcLocal {
                     name: "Me".into(),
-                    ty: OxTy::Variant,
+                    ty: CalcTy::Variant,
                     array_element: None,
-                    param: Some(OxParamInfo {
+                    param: Some(CalcParamInfo {
                         optional: false,
                         by_ref: false,
                         variadic: false,
@@ -1639,14 +1642,14 @@ mod tests {
                     }),
                     escaped: false,
                 },
-                OxLocal {
+                CalcLocal {
                     name: "items".into(),
-                    ty: OxTy::Array(
-                        Box::new(OxTy::Record(RecordLayoutId(0))),
+                    ty: CalcTy::Array(
+                        Box::new(CalcTy::Record(RecordLayoutId(0))),
                         ArrayShape::Dynamic,
                     ),
                     array_element: None,
-                    param: Some(OxParamInfo {
+                    param: Some(CalcParamInfo {
                         optional: false,
                         by_ref: true,
                         variadic: false,
@@ -1658,20 +1661,20 @@ mod tests {
             temps: Vec::new(),
             param_count: 2,
             return_local: None,
-            blocks: vec![OxBlock::new(BlockId(0), OxTerminator::Return)],
+            blocks: vec![CalcBlock::new(BlockId(0), CalcTerminator::Return)],
             entry: BlockId(0),
         };
-        let program = OxProgram {
+        let program = CalcProgram {
             unit_name: "UdtMetaProj".into(),
             funcs: vec![mut_proc],
-            classes: vec![OxClass {
+            classes: vec![CalcClass {
                 name: "PairHost".into(),
                 runtime_type_name: None,
                 predeclared: false,
                 initialize: None,
                 terminate: None,
                 fields: Vec::new(),
-                methods: vec![OxClassMethod {
+                methods: vec![CalcClassMethod {
                     externally_visible: true,
                     name: "Mutate".into(),
                     kind: ProjectMemberKind::Method,
@@ -1690,7 +1693,7 @@ mod tests {
                 vec![ArrayElementType::Long, ArrayElementType::String],
             ],
             record_names: vec!["SlotPair".into(), "OtherPair".into()],
-            ..OxProgram::empty()
+            ..CalcProgram::empty()
         };
 
         let vm_jit = runtime_class_descriptors_for_program(&program)[0];

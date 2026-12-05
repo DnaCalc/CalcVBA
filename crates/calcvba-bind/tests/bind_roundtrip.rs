@@ -2747,7 +2747,7 @@ fn class_descriptor_carries_instance_field_table() {
         .find(|field| field.name == "count")
         .expect("OxIR count field");
     assert_eq!(ox_count.token, 0);
-    assert_eq!(ox_count.ty, calcvba_oxir::OxTy::Long);
+    assert_eq!(ox_count.ty, calcvba_oxir::CalcTy::Long);
     let ox_current = ox_class
         .fields
         .iter()
@@ -2755,7 +2755,7 @@ fn class_descriptor_carries_instance_field_table() {
         .expect("OxIR current field");
     assert_eq!(
         ox_current.ty,
-        calcvba_oxir::OxTy::Object(calcvba_oxir::ObjClass::Class(calcvba_oxir::ClassId(0)))
+        calcvba_oxir::CalcTy::Object(calcvba_oxir::ObjClass::Class(calcvba_oxir::ClassId(0)))
     );
 }
 

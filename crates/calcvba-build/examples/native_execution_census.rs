@@ -4,7 +4,7 @@
 use calcvba_build::{NativeLibraryBuildOptions, build_native_library, build_oximage};
 use calcvba_bundle::{VarTypeRef, coreir::CoreProc};
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_oxir::{OxImage, OxInst, OxNativeCallee};
+use calcvba_oxir::{CalcImage, CalcInst, CalcNativeCallee};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -611,7 +611,7 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
                     .flat_map(move |b| b.instrs.iter().map(move |i| (program, i)))
             })
             .find_map(|(program, inst)| match inst {
-                OxInst::CallExtern { import, .. } => {
+                CalcInst::CallExtern { import, .. } => {
                     match calcvba_rt_abi::library::resolve_import(program, *import) {
                         Ok(resolved) if !pure_builtin(resolved.implementation) => Some(format!(
                             "host-dependent or nondeterministic builtin {:?}",
@@ -623,8 +623,8 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
                         _ => None,
                     }
                 }
-                OxInst::CallNative {
-                    callee: OxNativeCallee::Builtin(id),
+                CalcInst::CallNative {
+                    callee: CalcNativeCallee::Builtin(id),
                     ..
                 } if !pure_builtin(*id) => {
                     Some(format!("host-dependent or nondeterministic builtin {id:?}"))
@@ -725,7 +725,7 @@ fn worker(path: &Path, directory: &Path) -> Result<Vec<Row>, Box<dyn std::error:
         let result = (|| -> Result<(), String> {
             let image_path = build_oximage(&project, &case).map_err(|e| e.to_string())?;
             let mut image =
-                OxImage::from_bytes(&std::fs::read(image_path).map_err(|e| e.to_string())?)
+                CalcImage::from_bytes(&std::fs::read(image_path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             let program = &mut image.programs[image.entry];
             program.entry = Some(calcvba_oxir::FuncId(

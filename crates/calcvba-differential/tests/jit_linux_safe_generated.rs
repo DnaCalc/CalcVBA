@@ -2,7 +2,7 @@ use calcvba_differential::{
     Executor, RunOutcome, canon, run, run_manifest, run_modules, run_ox_programs,
     run_project_closure,
 };
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 use calcvba_symbol::manifest::{
@@ -112,15 +112,15 @@ fn library_project(reference: &ReferencedProjectManifest) -> SymbolProjectManife
     }
 }
 
-fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface, OxProgram) {
+fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface, CalcProgram) {
     let core = calcvba_bind::bind_program(manifest, &calcvba_symbol::CatalogTypeLibResolver)
         .expect("reference bind");
     let surface = synthesize_export_surface_from_core_program(&core);
     let ox = calcvba_oxir::elaborate::elaborate(&core).expect("reference elaborate");
-    let bytes = OxImage::new(vec![ox])
+    let bytes = CalcImage::new(vec![ox])
         .to_bytes()
         .expect("reference image serialize");
-    let mut image = OxImage::from_bytes(&bytes).expect("reference image load");
+    let mut image = CalcImage::from_bytes(&bytes).expect("reference image load");
     (
         surface,
         image.programs.pop().expect("single reference program"),
@@ -130,7 +130,7 @@ fn compiled_reference(manifest: &SymbolProjectManifest) -> (ProjectExportSurface
 fn compile_bundle_only_app(
     app: &SymbolProjectManifest,
     surfaces: &[ProjectExportSurface],
-) -> OxProgram {
+) -> CalcProgram {
     let core = calcvba_bind::bind_program_with_project_surfaces(
         app,
         &calcvba_symbol::CatalogTypeLibResolver,

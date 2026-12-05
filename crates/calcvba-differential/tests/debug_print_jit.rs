@@ -10,7 +10,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-fn compile(source: &str) -> calcvba_oxir::OxProgram {
+fn compile(source: &str) -> calcvba_oxir::CalcProgram {
     let manifest = SymbolProjectManifest {
         project_name: "VBAProject".into(),
         project_kind: ProjectKind::Source,

@@ -433,13 +433,13 @@ impl<'a> Activation<'a> {
     }
     pub fn read(
         &mut self,
-        operand: &calcvba_oxir::OxOperand,
+        operand: &calcvba_oxir::CalcOperand,
         to: ScalarType,
     ) -> Result<ScalarBits, i32> {
         // SAFETY: this method uniquely owns the admitted frame during the read.
         unsafe { super::value::read_operand(&mut self.raw, &self.layout, operand, to) }
     }
-    pub fn write_value(&mut self, dst: calcvba_oxir::OxPlace, value: &Value) -> Result<(), i32> {
+    pub fn write_value(&mut self, dst: calcvba_oxir::CalcPlace, value: &Value) -> Result<(), i32> {
         let index = self.layout.slot(dst).map_err(|_| 5)?;
         if self.layout.slots[index] != value.ty() {
             return Err(13);
@@ -450,7 +450,7 @@ impl<'a> Activation<'a> {
     }
     pub fn write_owned_value(
         &mut self,
-        dst: calcvba_oxir::OxPlace,
+        dst: calcvba_oxir::CalcPlace,
         value: Value,
     ) -> Result<(), i32> {
         let index = self.layout.slot(dst).map_err(|_| 5)?;
@@ -462,7 +462,7 @@ impl<'a> Activation<'a> {
     /// live factory tables retained through this synchronous assignment.
     pub unsafe fn write(
         &mut self,
-        dst: calcvba_oxir::OxPlace,
+        dst: calcvba_oxir::CalcPlace,
         value: ScalarBits,
     ) -> Result<(), i32> {
         let index = self.layout.slot(dst).expect("admitted destination");
@@ -547,7 +547,7 @@ impl<'a> Activation<'a> {
     pub unsafe fn child(
         parent: &mut Activation<'_>,
         layout: &ScalarLayout,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
         entry_pc: u32,
     ) -> Result<Activation<'static>, i32> {
         // SAFETY: share the parent's leased unit store for an internal call.
@@ -568,19 +568,19 @@ impl<'a> Activation<'a> {
     pub unsafe fn child_with_globals(
         parent: &mut Activation<'_>,
         layout: &ScalarLayout,
-        args: &[calcvba_oxir::OxArg],
+        args: &[calcvba_oxir::CalcArg],
         entry_pc: u32,
         globals: *mut Variant,
         global_len: usize,
     ) -> Result<Activation<'static>, i32> {
-        use calcvba_oxir::{OxArg, OxOperand};
+        use calcvba_oxir::{CalcArg, CalcOperand};
         if args.len() > layout.parameters.len() {
             return Err(13);
         }
         let mut owners = Vec::with_capacity(args.len());
         for (i, ty) in layout.parameters.iter().enumerate() {
-            let arg = args.get(i).unwrap_or(&OxArg::Omitted);
-            if matches!(arg, OxArg::Omitted)
+            let arg = args.get(i).unwrap_or(&CalcArg::Omitted);
+            if matches!(arg, CalcArg::Omitted)
                 && layout.optional_parameters[i]
                 && *ty == ScalarType::Variant
             {
@@ -590,17 +590,17 @@ impl<'a> Activation<'a> {
                 continue;
             }
             let operand = match arg {
-                OxArg::ByVal(op) => op.clone(),
-                OxArg::ByRef(p) => OxOperand::Use(*p),
+                CalcArg::ByVal(op) => op.clone(),
+                CalcArg::ByRef(p) => CalcOperand::Use(*p),
                 _ => return Err(13),
             };
             let source_type = parent.layout.operand_type(&operand).map_err(|_| 13)?;
             let bits = parent.read(&operand, source_type)?;
             // SAFETY: the parent retains every exact source carrier through cloning.
             let value = unsafe { calcvba_host_api::value::retain_bits(source_type, bits) }?;
-            let by_value = !matches!(arg, OxArg::ByRef(_));
+            let by_value = !matches!(arg, CalcArg::ByRef(_));
             let mut value = if *ty == ScalarType::Variant && source_type != *ty {
-                if matches!(arg, OxArg::ByRef(_)) {
+                if matches!(arg, CalcArg::ByRef(_)) {
                     return Err(13);
                 }
                 Value::Variant(super::value::to_variant(value))
@@ -639,14 +639,14 @@ impl<'a> Activation<'a> {
         // Multiple aliases must reuse it rather than retagging the ancestor.
         let parent_raw = std::ptr::addr_of_mut!(parent.raw);
         for (i, arg) in args.iter().enumerate() {
-            if let OxArg::ByVal(OxOperand::Use(place)) = arg {
+            if let CalcArg::ByVal(CalcOperand::Use(place)) = arg {
                 let index = parent.layout.slot(*place).map_err(|_| 5)?;
                 // SAFETY: all recorded aliases refer to retained ancestors.
                 if let Some(aliases) = unsafe { array_aliases(parent_raw, index) } {
                     child.raw.param_arrays.insert(i, aliases);
                 }
             }
-            if let OxArg::ByRef(place) = arg {
+            if let CalcArg::ByRef(place) = arg {
                 if !layout.by_ref_parameters[i] {
                     return Err(13);
                 }
@@ -1493,7 +1493,7 @@ pub unsafe extern "C" fn constant_variant(
     // 0 Empty, 1 Null, 2 Missing (DISP_E_PARAMNOTFOUND).
     let value = match null {
         0 => Variant::empty(),
-        2 => crate::ox_const_variant(&calcvba_oxir::OxConst::Missing),
+        2 => crate::ox_const_variant(&calcvba_oxir::CalcConst::Missing),
         _ => Variant::null(),
     };
     // SAFETY: frame owns the actual inline Variant until instruction completion.

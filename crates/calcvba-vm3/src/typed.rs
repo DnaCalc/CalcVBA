@@ -1,39 +1,39 @@
 //! Typed execution of the original OxFunc with unboxed owning physical slots.
-use calcvba_oxir::{ArithOp, CmpOp, OxFunc, OxInst, OxOperand, OxTerminator};
+use calcvba_oxir::{ArithOp, CalcFunc, CalcInst, CalcOperand, CalcTerminator, CmpOp};
 use calcvba_rt_abi::host_entry::{
     ScalarBits, ScalarLayout, ScalarType, TypedContext,
     activation::{Activation, CONTROL, FINISHED_PC, SUSPENDED},
 };
 
 pub struct TypedInterpreter<'p> {
-    func: &'p OxFunc,
+    func: &'p CalcFunc,
     layout: ScalarLayout,
     blocks: Vec<(calcvba_oxir::BlockId, usize, u32)>,
 }
 impl<'p> TypedInterpreter<'p> {
-    pub fn bind(func: &'p OxFunc) -> Result<Self, String> {
+    pub fn bind(func: &'p CalcFunc) -> Result<Self, String> {
         Self::bind_with_interfaces(func, &[])
     }
     pub fn bind_with_interfaces(
-        func: &'p OxFunc,
+        func: &'p CalcFunc,
         interfaces: &[calcvba_oxir::ComInterface],
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_interfaces(func, interfaces)?)
     }
     pub fn bind_with_program(
-        func: &'p OxFunc,
-        program: &calcvba_oxir::OxProgram,
+        func: &'p CalcFunc,
+        program: &calcvba_oxir::CalcProgram,
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_program(func, program)?)
     }
     pub fn bind_with_programs(
-        func: &'p OxFunc,
-        program: &calcvba_oxir::OxProgram,
-        programs: &[&calcvba_oxir::OxProgram],
+        func: &'p CalcFunc,
+        program: &calcvba_oxir::CalcProgram,
+        programs: &[&calcvba_oxir::CalcProgram],
     ) -> Result<Self, String> {
         Self::with_layout(func, ScalarLayout::with_programs(func, program, programs)?)
     }
-    fn with_layout(func: &'p OxFunc, layout: ScalarLayout) -> Result<Self, String> {
+    fn with_layout(func: &'p CalcFunc, layout: ScalarLayout) -> Result<Self, String> {
         let mut pc = 0u32;
         let mut blocks = Vec::new();
         for (i, block) in func.blocks.iter().enumerate() {
@@ -156,7 +156,7 @@ impl<'p> TypedInterpreter<'p> {
                 frame.set_pc(frame.pc() + 1);
             } else if let Some(inst) = block.instrs.get(offset - 1) {
                 if calcvba_rt_abi::host_entry::stack_instruction(inst, &self.layout)
-                    || self.layout.owns_values() && matches!(inst, OxInst::StmtBoundary { .. })
+                    || self.layout.owns_values() && matches!(inst, CalcInst::StmtBoundary { .. })
                 {
                     return Ok(CONTROL);
                 }
@@ -167,8 +167,8 @@ impl<'p> TypedInterpreter<'p> {
                     return Ok(CONTROL);
                 }
                 let next_pc = match &block.terminator {
-                    OxTerminator::Jump(next) => self.target(*next),
-                    OxTerminator::Branch {
+                    CalcTerminator::Jump(next) => self.target(*next),
+                    CalcTerminator::Branch {
                         cond,
                         then_blk,
                         else_blk,
@@ -177,7 +177,7 @@ impl<'p> TypedInterpreter<'p> {
                     } else {
                         *else_blk
                     }),
-                    OxTerminator::Return => {
+                    CalcTerminator::Return => {
                         frame.set_pc(FINISHED_PC);
                         frame.clear_scratch();
                         return Ok(0);
@@ -196,7 +196,7 @@ impl<'p> TypedInterpreter<'p> {
         &self,
         frame: &mut Activation<'_>,
         context: &mut TypedContext,
-        inst: &OxInst,
+        inst: &CalcInst,
     ) -> Result<(), i32> {
         if calcvba_rt_abi::host_entry::value::needs_helper(inst, &self.layout) {
             // SAFETY: frame and original instruction share this checked layout;
@@ -207,14 +207,14 @@ impl<'p> TypedInterpreter<'p> {
             return if status == 0 { Ok(()) } else { Err(status) };
         }
         let (dst, value) = match inst {
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => {
                 frame.clear_temps(*clear_temps_from);
                 return Ok(());
             }
-            OxInst::DrainTerminations => return Ok(()),
-            OxInst::ValidateAssignment {
+            CalcInst::DrainTerminations => return Ok(()),
+            CalcInst::ValidateAssignment {
                 src,
                 target_type_name,
                 ..
@@ -228,15 +228,15 @@ impl<'p> TypedInterpreter<'p> {
                 }
                 return Ok(());
             }
-            OxInst::Assign { dst, value }
-            | OxInst::Coerce {
+            CalcInst::Assign { dst, value }
+            | CalcInst::Coerce {
                 dst, src: value, ..
             } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted place")];
                 let bits = frame.read(value, ty)?;
                 (*dst, bits)
             }
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst,
                 method,
                 recv,
@@ -248,11 +248,11 @@ impl<'p> TypedInterpreter<'p> {
                 let mut values = [ScalarBits::ZERO; calcvba_host_api::MAX_TYPED_ARGS];
                 for (i, (arg, ty)) in args.iter().zip(&plan.parameters).enumerate() {
                     values[i] = match arg {
-                        calcvba_oxir::OxCallArg::Operand(op) => frame.read(op, ty.carrier())?,
-                        calcvba_oxir::OxCallArg::ByRef(place) => {
-                            frame.read(&OxOperand::Use(*place), ty.carrier())?
+                        calcvba_oxir::CalcCallArg::Operand(op) => frame.read(op, ty.carrier())?,
+                        calcvba_oxir::CalcCallArg::ByRef(place) => {
+                            frame.read(&CalcOperand::Use(*place), ty.carrier())?
                         }
-                        calcvba_oxir::OxCallArg::Const(value) => ScalarBits::long(*value),
+                        calcvba_oxir::CalcCallArg::Const(value) => ScalarBits::long(*value),
                         _ => unreachable!("admitted argument"),
                     };
                 }
@@ -279,7 +279,7 @@ impl<'p> TypedInterpreter<'p> {
                 }
                 return Ok(());
             }
-            OxInst::Arith {
+            CalcInst::Arith {
                 dst, op, lhs, rhs, ..
             } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted place")];
@@ -322,7 +322,7 @@ impl<'p> TypedInterpreter<'p> {
                 };
                 (*dst, value)
             }
-            OxInst::Div { dst, lhs, rhs } => {
+            CalcInst::Div { dst, lhs, rhs } => {
                 let a = frame.read(lhs, ScalarType::Double)?.as_double();
                 let b = frame.read(rhs, ScalarType::Double)?.as_double();
                 if b == 0.0 {
@@ -336,7 +336,7 @@ impl<'p> TypedInterpreter<'p> {
                 }
                 return Ok(());
             }
-            OxInst::Neg { dst, src, .. } => {
+            CalcInst::Neg { dst, src, .. } => {
                 let ty = self.layout.slots[self.layout.slot(*dst).expect("admitted place")];
                 let bits = frame.read(src, ty)?;
                 (
@@ -348,7 +348,7 @@ impl<'p> TypedInterpreter<'p> {
                     },
                 )
             }
-            OxInst::Compare {
+            CalcInst::Compare {
                 dst, op, lhs, rhs, ..
             } => {
                 let ty = self
@@ -379,7 +379,7 @@ impl<'p> TypedInterpreter<'p> {
                 };
                 (*dst, ScalarBits::long(if result { -1 } else { 0 }))
             }
-            OxInst::Truthy { dst, src } => {
+            CalcInst::Truthy { dst, src } => {
                 let ty = self.layout.operand_type(src).expect("admitted operand");
                 let bits = frame.read(src, ty)?;
                 let truth = if ty == ScalarType::Double {
@@ -389,11 +389,11 @@ impl<'p> TypedInterpreter<'p> {
                 };
                 (*dst, ScalarBits::long(if truth { -1 } else { 0 }))
             }
-            OxInst::Not { dst, src } => {
+            CalcInst::Not { dst, src } => {
                 let ty = self.layout.operand_type(src).expect("admitted Not");
                 (*dst, ScalarBits::long(!frame.read(src, ty)?.as_long()))
             }
-            OxInst::Logical { dst, op, lhs, rhs } => {
+            CalcInst::Logical { dst, op, lhs, rhs } => {
                 let left = self
                     .layout
                     .operand_type(lhs)

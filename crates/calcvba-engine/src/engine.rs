@@ -329,7 +329,7 @@ enum SessionBackend {
 
 /// A compiled image and its session, retained for the process as vm3's linked programs are.
 struct JitImageSession {
-    programs: &'static [calcvba_oxir::OxProgram],
+    programs: &'static [calcvba_oxir::CalcProgram],
     image: &'static calcvba_jit::CompiledImage<'static>,
     session: calcvba_jit::JitSession<'static>,
 }
@@ -1104,7 +1104,7 @@ impl Engine {
 
     fn check_image_portability(
         &self,
-        image: &calcvba_oxir::OxImage,
+        image: &calcvba_oxir::CalcImage,
     ) -> Result<(), PhaseDiagnostic> {
         use calcvba_symbol::portability::{BrowserServices, Mode};
         let Some(mode) = self.portability_mode else {
@@ -1190,7 +1190,7 @@ impl Engine {
         &self,
         bytes: &[u8],
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
-        let image = calcvba_oxir::OxImage::from_bytes(bytes).map_err(|err| {
+        let image = calcvba_oxir::CalcImage::from_bytes(bytes).map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
                 "RUN-E-IMAGE",
                 OxDiagnosticPhase::Host,
@@ -1204,7 +1204,7 @@ impl Engine {
     /// linking and honor its entry index rather than assuming the last program.
     pub fn execute_image_with_variant_snapshot(
         &self,
-        image: &calcvba_oxir::OxImage,
+        image: &calcvba_oxir::CalcImage,
     ) -> Result<Vec<Variant>, PhaseDiagnostic> {
         image.validate().map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
@@ -1259,7 +1259,7 @@ impl Engine {
     /// project — the image's `entry`).
     pub fn prepare_image_session(
         &self,
-        image: calcvba_oxir::OxImage,
+        image: calcvba_oxir::CalcImage,
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
         image.validate().map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
@@ -1283,9 +1283,10 @@ impl Engine {
         let object_owner = calcvba_runtime::object_owner::RuntimeObjectOwner::fresh()
             .unwrap_or_else(calcvba_runtime::object_owner::RuntimeObjectOwner::current);
         let _owner_scope = object_owner.enter();
-        let leaked_programs: &'static [calcvba_oxir::OxProgram] =
+        let leaked_programs: &'static [calcvba_oxir::CalcProgram] =
             Box::leak(image.programs.into_boxed_slice());
-        let program_refs: Vec<&'static calcvba_oxir::OxProgram> = leaked_programs.iter().collect();
+        let program_refs: Vec<&'static calcvba_oxir::CalcProgram> =
+            leaked_programs.iter().collect();
         let leaked_host_services: &'static mut Arc<dyn HostServices> =
             Box::leak(Box::new(self.host_services.clone()));
         let host_services: &'static dyn HostServices = &**leaked_host_services;
@@ -1323,7 +1324,7 @@ impl Engine {
         &self,
         bytes: &[u8],
     ) -> Result<ProjectRuntimeSession, PhaseDiagnostic> {
-        let image = calcvba_oxir::OxImage::from_bytes(bytes).map_err(|err| {
+        let image = calcvba_oxir::CalcImage::from_bytes(bytes).map_err(|err| {
             PhaseDiagnostic::from_diagnostic(OxDiagnostic::error(
                 "VM3-E-IMAGE",
                 OxDiagnosticPhase::Host,
@@ -1406,7 +1407,7 @@ impl Engine {
                 }
             }
         }
-        let refs: Vec<&calcvba_oxir::OxProgram> = ox_programs.iter().collect();
+        let refs: Vec<&calcvba_oxir::CalcProgram> = ox_programs.iter().collect();
         let engine = JitEngine;
         let compiled = match engine.compile_image(&refs) {
             Ok(compiled) => compiled,
@@ -1489,7 +1490,7 @@ impl Engine {
                 Err(e) => return Vm3Snapshot::Failed(format!("elaborate: {e}")),
             }
         }
-        let refs: Vec<&calcvba_oxir::OxProgram> = ox_programs.iter().collect();
+        let refs: Vec<&calcvba_oxir::CalcProgram> = ox_programs.iter().collect();
         let mut vm = match calcvba_vm3::Vm3::link(&refs, &*self.host_services) {
             Ok(v) => v,
             Err(calcvba_vm3::Vm3Error::Unimplemented { what }) => {
@@ -1868,7 +1869,7 @@ impl TypeLibResolver for BindTypes<'_> {
 mod tests {
     use super::{Engine, HostConfig};
     use calcvba_bundle::ProjectMemberKind;
-    use calcvba_oxir::OxImage;
+    use calcvba_oxir::CalcImage;
     use calcvba_runtime::ObjectRefExt;
     use calcvba_runtime::Variant;
     use calcvba_symbol::manifest::{
@@ -1885,7 +1886,7 @@ mod tests {
         let program = calcvba_bind::bind_program(manifest, &typelibs).expect("bind");
         let oxp = calcvba_oxir::elaborate::elaborate(&program).expect("elaborate");
         engine
-            .prepare_image_session(OxImage::new(vec![oxp]))
+            .prepare_image_session(CalcImage::new(vec![oxp]))
             .expect("prepare image session")
     }
 

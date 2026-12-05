@@ -1,6 +1,6 @@
 use calcvba_differential::{Executor, run, run_modules};
 use calcvba_engine::{Engine, HostConfig, RuntimeProfileId};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -39,8 +39,8 @@ fn exposed_class_module(name: &str, source: &str) -> ModuleUnit {
     module
 }
 
-fn jit_status_for_programs(label: &str, programs: &[OxProgram]) -> String {
-    let refs: Vec<&OxProgram> = programs.iter().collect();
+fn jit_status_for_programs(label: &str, programs: &[CalcProgram]) -> String {
+    let refs: Vec<&CalcProgram> = programs.iter().collect();
     let compiled = match calcvba_jit::JitEngine.compile_image(&refs) {
         Ok(compiled) => compiled,
         Err(err) if err.unsupported_message().is_some() => {
@@ -57,7 +57,7 @@ fn jit_status_for_programs(label: &str, programs: &[OxProgram]) -> String {
     }
 }
 
-fn bundle_only_reference_fixture_programs() -> Vec<OxProgram> {
+fn bundle_only_reference_fixture_programs() -> Vec<CalcProgram> {
     let lib = SymbolProjectManifest {
         project_name: "Lib".to_string(),
         project_kind: ProjectKind::Library,
@@ -76,10 +76,10 @@ fn bundle_only_reference_fixture_programs() -> Vec<OxProgram> {
     let surface = synthesize_export_surface_from_core_program(&lib_core);
     let lib_program =
         calcvba_oxir::elaborate::elaborate(&lib_core).expect("bundle reference elaborate");
-    let bytes = OxImage::new(vec![lib_program])
+    let bytes = CalcImage::new(vec![lib_program])
         .to_bytes()
         .expect("reference image serialize");
-    let mut image = OxImage::from_bytes(&bytes).expect("reference image load");
+    let mut image = CalcImage::from_bytes(&bytes).expect("reference image load");
     let lib_program = image.programs.pop().expect("single reference program");
 
     let app = SymbolProjectManifest {

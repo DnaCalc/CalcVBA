@@ -1,14 +1,14 @@
 //! Library identity shared by the JIT and direct native compiler.
 use calcvba_bundle::native::STRCONV_LIBRARY_ARGUMENTS;
 use calcvba_bundle::{ExportTarget, NativeBody, NativeImplId, vba_library_bundle};
-use calcvba_oxir::{ImportId, OxArg, OxProgram};
+use calcvba_oxir::{CalcArg, CalcProgram, ImportId};
 use std::borrow::Cow;
 
 /// Mark exported StrConv calls without changing the encoding of existing Byte() assignments.
-pub fn public_arguments(implementation: NativeImplId, args: &[OxArg]) -> Cow<'_, [OxArg]> {
+pub fn public_arguments(implementation: NativeImplId, args: &[CalcArg]) -> Cow<'_, [CalcArg]> {
     if implementation == NativeImplId::StrConv && args.len() < STRCONV_LIBRARY_ARGUMENTS {
         let mut args = args.to_vec();
-        args.resize(STRCONV_LIBRARY_ARGUMENTS, OxArg::Omitted);
+        args.resize(STRCONV_LIBRARY_ARGUMENTS, CalcArg::Omitted);
         Cow::Owned(args)
     } else {
         Cow::Borrowed(args)
@@ -21,7 +21,7 @@ pub struct Import {
     pub string_typed_alias: bool,
 }
 
-pub fn resolve_import(program: &OxProgram, import: ImportId) -> Result<Import, String> {
+pub fn resolve_import(program: &CalcProgram, import: ImportId) -> Result<Import, String> {
     let request = program
         .imports
         .get(import.0)

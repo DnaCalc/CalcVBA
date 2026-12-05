@@ -4,7 +4,7 @@ pub use calcvba_bind::portability::*;
 
 #[cfg(test)]
 mod tests {
-    use calcvba_oxir::OxImage;
+    use calcvba_oxir::CalcImage;
     use calcvba_symbol::portability::Mode;
 
     use crate::{Engine, ExecBackend, HostConfig, RuntimeProfileId};
@@ -32,7 +32,7 @@ mod tests {
         let core =
             calcvba_bind::bind_program(&manifest, &calcvba_symbol::CatalogTypeLibResolver).unwrap();
         let ox = calcvba_oxir::elaborate::elaborate(&core).unwrap();
-        let bytes = OxImage::new(vec![ox]).to_bytes().unwrap();
+        let bytes = CalcImage::new(vec![ox]).to_bytes().unwrap();
 
         let mut engine = Engine::new(HostConfig {
             backend: ExecBackend::Vm3,

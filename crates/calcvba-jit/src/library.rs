@@ -4,15 +4,15 @@ use super::*;
 
 pub(crate) fn lower_arguments<T>(
     builder: &mut FunctionBuilder<'_>,
-    args: &[OxArg],
-    mut operand: impl FnMut(&mut FunctionBuilder<'_>, &OxOperand) -> Result<T, JitError>,
+    args: &[CalcArg],
+    mut operand: impl FnMut(&mut FunctionBuilder<'_>, &CalcOperand) -> Result<T, JitError>,
 ) -> Result<Vec<T>, JitError> {
     args.iter()
         .map(|argument| match argument {
-            OxArg::ByVal(value) => operand(builder, value),
-            OxArg::ByRef(place) => operand(builder, &OxOperand::Use(*place)),
+            CalcArg::ByVal(value) => operand(builder, value),
+            CalcArg::ByRef(place) => operand(builder, &CalcOperand::Use(*place)),
             // Library optionals use Empty, matching the existing JIT library ABI.
-            OxArg::Omitted => operand(builder, &OxOperand::Const(OxConst::Empty)),
+            CalcArg::Omitted => operand(builder, &CalcOperand::Const(CalcConst::Empty)),
         })
         .collect()
 }

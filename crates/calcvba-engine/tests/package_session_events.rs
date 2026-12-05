@@ -7,7 +7,7 @@
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_engine::{Engine, HostConfig, ProjectRuntimeSession};
 use calcvba_hal::model::HostPolicy;
-use calcvba_oxir::OxImage;
+use calcvba_oxir::CalcImage;
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
@@ -42,7 +42,7 @@ fn package_session_for(modules: Vec<ModuleUnit>) -> ProjectRuntimeSession {
     let mut engine = Engine::new(HostConfig::default());
     engine.set_host_policy(HostPolicy::native());
     engine
-        .prepare_image_session(OxImage::new(vec![oxp]))
+        .prepare_image_session(CalcImage::new(vec![oxp]))
         .expect("prepare vm3 session")
 }
 

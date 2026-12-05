@@ -1,15 +1,15 @@
 //! Live For Each operations over host-owned enumerators, shared by VM3/JIT.
 use super::{ScalarLayout, ScalarType as T, activation::*, value::*};
 use calcvba_host_api::{TypedContext, Value};
-use calcvba_oxir::OxInst;
+use calcvba_oxir::CalcInst;
 
-pub(super) fn is_iteration(inst: &OxInst) -> bool {
+pub(super) fn is_iteration(inst: &CalcInst) -> bool {
     matches!(
         inst,
-        OxInst::ForEachInit { .. } | OxInst::ForEachNext { .. } | OxInst::ForEachEnd { .. }
+        CalcInst::ForEachInit { .. } | CalcInst::ForEachNext { .. } | CalcInst::ForEachEnd { .. }
     )
 }
-pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String> {
+pub(super) fn admit(layout: &ScalarLayout, inst: &CalcInst) -> Result<bool, String> {
     let variant = |p| -> Result<(), String> {
         let index = layout.slot(p)?;
         if index >= layout.global_base || layout.slots[index] != T::Variant {
@@ -18,13 +18,13 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
         Ok(())
     };
     match inst {
-        OxInst::ForEachInit { iter, source } => {
+        CalcInst::ForEachInit { iter, source } => {
             variant(*iter)?;
             if !matches!(layout.operand_type(source)?, T::HostObject | T::Variant) {
                 return Err("typed host enumeration requires an object carrier".into());
             }
         }
-        OxInst::ForEachNext {
+        CalcInst::ForEachNext {
             iter,
             item,
             has_value,
@@ -36,7 +36,7 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
             }
         }
         // Host enumeration holds no array lock, so the loop's end has nothing to release.
-        OxInst::ForEachEnd { iter } => variant(*iter)?,
+        CalcInst::ForEachEnd { iter } => variant(*iter)?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -46,13 +46,13 @@ pub(super) fn admit(layout: &ScalarLayout, inst: &OxInst) -> Result<bool, String
 /// reference spans a host iterator callback or a native event reentry.
 pub(super) unsafe fn evaluate(
     raw: *mut RawActivation,
-    inst: &OxInst,
+    inst: &CalcInst,
     context: &mut TypedContext,
 ) -> Result<(), i32> {
     // SAFETY: the activation retains its immutable admission facts.
     let layout = unsafe { &*(*raw).layout };
     match inst {
-        OxInst::ForEachInit { iter, source } => {
+        CalcInst::ForEachInit { iter, source } => {
             // SAFETY: read retains the actual source in frame-owned scratch.
             let value = unsafe { operand_value(raw, layout, source) }?;
             let index = layout.slot(*iter).map_err(|_| 5)?;
@@ -94,7 +94,7 @@ pub(super) unsafe fn evaluate(
             drop(unsafe { (*raw).iterators.insert(index, iterator) });
             Ok(())
         }
-        OxInst::ForEachNext {
+        CalcInst::ForEachNext {
             iter,
             item,
             has_value,
@@ -118,7 +118,7 @@ pub(super) unsafe fn evaluate(
             // SAFETY: the admitted condition slot owns one Boolean value.
             unsafe { write_owned(raw, dst, T::Boolean, Value::Boolean(present)) }
         }
-        OxInst::ForEachEnd { .. } => Ok(()),
+        CalcInst::ForEachEnd { .. } => Ok(()),
         _ => Err(5),
     }
 }

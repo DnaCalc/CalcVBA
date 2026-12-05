@@ -11,7 +11,7 @@
 use calcvba_bundle::coreir::CoreLongPtrWidth;
 use calcvba_bundle::{BuiltinType, VarTypeRef};
 
-use crate::ty::{ArrayShape, ClassId, IfaceId, ObjClass, OxTy, RecordLayoutId};
+use crate::ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
 
 /// What a declared type *name* (folded) resolves to. The elaboration pass classifies
 /// each `Object`/`Udt` name against the tables it has built.
@@ -44,16 +44,16 @@ pub fn lower_var_type_with_longptr_width(
     ty: &VarTypeRef,
     r: &impl NameResolver,
     long_ptr_width: CoreLongPtrWidth,
-) -> OxTy {
+) -> CalcTy {
     match ty {
         VarTypeRef::Builtin(b) => lower_builtin(*b, long_ptr_width),
-        VarTypeRef::FixedString(n) => OxTy::FixedStr(*n),
-        VarTypeRef::Variant => OxTy::Variant,
+        VarTypeRef::FixedString(n) => CalcTy::FixedStr(*n),
+        VarTypeRef::Variant => CalcTy::Variant,
         VarTypeRef::Array(elem) => {
             // `VarTypeRef` carries no rank/bounds, so the shape is the conservative
             // dynamic (ReDim-able) form; a fixed-rank refinement needs the
             // declaration's bounds, recovered later from the binding's array metadata.
-            OxTy::Array(
+            CalcTy::Array(
                 Box::new(lower_var_type_with_longptr_width(elem, r, long_ptr_width)),
                 ArrayShape::Dynamic,
             )
@@ -62,7 +62,7 @@ pub fn lower_var_type_with_longptr_width(
         // is *not* `OxTy::Array` (a `*mut SAFEARRAY`). Its precise shape is owned by
         // `ArrayElementType::FixedArray` inside the enclosing record layout; there is
         // intentionally no standalone slot `OxTy` for that inline field payload.
-        VarTypeRef::FixedArray { .. } => OxTy::Variant,
+        VarTypeRef::FixedArray { .. } => CalcTy::Variant,
         // Name-driven (tag-agnostic): an `Object(name)` may denote a class, a COM or
         // project interface, a UDT, or an Enum — `Udt(name)` is the already-normalized
         // form of the same.
@@ -80,9 +80,9 @@ pub fn lower_declared_var_type_with_longptr_width(
     ty: &VarTypeRef,
     r: &impl NameResolver,
     long_ptr_width: CoreLongPtrWidth,
-) -> OxTy {
+) -> CalcTy {
     match ty {
-        VarTypeRef::FixedArray { element, bounds } => OxTy::Array(
+        VarTypeRef::FixedArray { element, bounds } => CalcTy::Array(
             Box::new(lower_var_type_with_longptr_width(
                 element,
                 r,
@@ -100,33 +100,33 @@ fn fixed_array_rank(rank: usize) -> u8 {
     u8::try_from(rank).unwrap_or(u8::MAX)
 }
 
-fn lower_builtin(b: BuiltinType, long_ptr_width: CoreLongPtrWidth) -> OxTy {
+fn lower_builtin(b: BuiltinType, long_ptr_width: CoreLongPtrWidth) -> CalcTy {
     match b {
-        BuiltinType::Boolean => OxTy::Bool,
-        BuiltinType::Byte => OxTy::Byte,
-        BuiltinType::Integer => OxTy::Integer,
-        BuiltinType::Long => OxTy::Long,
-        BuiltinType::LongLong => OxTy::LongLong,
+        BuiltinType::Boolean => CalcTy::Bool,
+        BuiltinType::Byte => CalcTy::Byte,
+        BuiltinType::Integer => CalcTy::Integer,
+        BuiltinType::Long => CalcTy::Long,
+        BuiltinType::LongLong => CalcTy::LongLong,
         BuiltinType::LongPtr => match long_ptr_width {
-            CoreLongPtrWidth::Bits32 => OxTy::Long,
-            CoreLongPtrWidth::Bits64 => OxTy::LongLong,
+            CoreLongPtrWidth::Bits32 => CalcTy::Long,
+            CoreLongPtrWidth::Bits64 => CalcTy::LongLong,
         },
-        BuiltinType::Single => OxTy::Single,
-        BuiltinType::Double => OxTy::Double,
-        BuiltinType::Currency => OxTy::Currency,
-        BuiltinType::Date => OxTy::Date,
-        BuiltinType::String => OxTy::Str,
+        BuiltinType::Single => CalcTy::Single,
+        BuiltinType::Double => CalcTy::Double,
+        BuiltinType::Currency => CalcTy::Currency,
+        BuiltinType::Date => CalcTy::Date,
+        BuiltinType::String => CalcTy::Str,
     }
 }
 
-fn lower_named(name: &str, r: &impl NameResolver) -> OxTy {
+fn lower_named(name: &str, r: &impl NameResolver) -> CalcTy {
     match r.resolve_type_name(name) {
-        ResolvedTypeName::Class(id) => OxTy::Object(ObjClass::Class(id)),
-        ResolvedTypeName::ProjectIface(id) => OxTy::Object(ObjClass::Iface(id)),
-        ResolvedTypeName::ComIface(id) => OxTy::Object(ObjClass::ComIface(id)),
-        ResolvedTypeName::Record(id) => OxTy::Record(id),
-        ResolvedTypeName::Enum => OxTy::Long,
-        ResolvedTypeName::Untyped => OxTy::Object(ObjClass::Untyped),
+        ResolvedTypeName::Class(id) => CalcTy::Object(ObjClass::Class(id)),
+        ResolvedTypeName::ProjectIface(id) => CalcTy::Object(ObjClass::Iface(id)),
+        ResolvedTypeName::ComIface(id) => CalcTy::Object(ObjClass::ComIface(id)),
+        ResolvedTypeName::Record(id) => CalcTy::Record(id),
+        ResolvedTypeName::Enum => CalcTy::Long,
+        ResolvedTypeName::Untyped => CalcTy::Object(ObjClass::Untyped),
     }
 }
 
@@ -157,11 +157,11 @@ mod tests {
         ]))
     }
 
-    fn lower_var_type_win64(ty: &VarTypeRef, r: &impl NameResolver) -> OxTy {
+    fn lower_var_type_win64(ty: &VarTypeRef, r: &impl NameResolver) -> CalcTy {
         lower_var_type_with_longptr_width(ty, r, CoreLongPtrWidth::Bits64)
     }
 
-    fn lower_declared_var_type_win64(ty: &VarTypeRef, r: &impl NameResolver) -> OxTy {
+    fn lower_declared_var_type_win64(ty: &VarTypeRef, r: &impl NameResolver) -> CalcTy {
         lower_declared_var_type_with_longptr_width(ty, r, CoreLongPtrWidth::Bits64)
     }
 
@@ -170,23 +170,23 @@ mod tests {
         let r = resolver();
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Builtin(BuiltinType::Long), &r),
-            OxTy::Long
+            CalcTy::Long
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Builtin(BuiltinType::Boolean), &r),
-            OxTy::Bool
+            CalcTy::Bool
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Builtin(BuiltinType::String), &r),
-            OxTy::Str
+            CalcTy::Str
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::FixedString(16), &r),
-            OxTy::FixedStr(16)
+            CalcTy::FixedStr(16)
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Variant, &r),
-            OxTy::Variant
+            CalcTy::Variant
         );
     }
 
@@ -196,11 +196,11 @@ mod tests {
         let ty = VarTypeRef::Builtin(BuiltinType::LongPtr);
         assert_eq!(
             lower_var_type_with_longptr_width(&ty, &r, CoreLongPtrWidth::Bits32),
-            OxTy::Long
+            CalcTy::Long
         );
         assert_eq!(
             lower_var_type_with_longptr_width(&ty, &r, CoreLongPtrWidth::Bits64),
-            OxTy::LongLong
+            CalcTy::LongLong
         );
     }
 
@@ -209,20 +209,20 @@ mod tests {
         let r = resolver();
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("widget".into()), &r),
-            OxTy::Object(ObjClass::Class(ClassId(2)))
+            CalcTy::Object(ObjClass::Class(ClassId(2)))
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("ishape".into()), &r),
-            OxTy::Object(ObjClass::Iface(IfaceId(1)))
+            CalcTy::Object(ObjClass::Iface(IfaceId(1)))
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("excel.range".into()), &r),
-            OxTy::Object(ObjClass::ComIface(IfaceId(5)))
+            CalcTy::Object(ObjClass::ComIface(IfaceId(5)))
         );
         // An unresolvable / bare object name → untyped (late-bound).
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("object".into()), &r),
-            OxTy::Object(ObjClass::Untyped)
+            CalcTy::Object(ObjClass::Untyped)
         );
     }
 
@@ -232,16 +232,16 @@ mod tests {
         // A UDT named via either tag lowers to the same record type.
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Udt("point".into()), &r),
-            OxTy::Record(RecordLayoutId(3))
+            CalcTy::Record(RecordLayoutId(3))
         );
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("point".into()), &r),
-            OxTy::Record(RecordLayoutId(3))
+            CalcTy::Record(RecordLayoutId(3))
         );
         // An Enum lowers to Long whether tagged Object or already a Builtin.
         assert_eq!(
             lower_var_type_win64(&VarTypeRef::Object("color".into()), &r),
-            OxTy::Long
+            CalcTy::Long
         );
     }
 
@@ -251,14 +251,14 @@ mod tests {
         let ty = VarTypeRef::Array(Box::new(VarTypeRef::Builtin(BuiltinType::Double)));
         assert_eq!(
             lower_var_type_win64(&ty, &r),
-            OxTy::Array(Box::new(OxTy::Double), ArrayShape::Dynamic)
+            CalcTy::Array(Box::new(CalcTy::Double), ArrayShape::Dynamic)
         );
         // Array of a typed object.
         let ty = VarTypeRef::Array(Box::new(VarTypeRef::Object("widget".into())));
         assert_eq!(
             lower_var_type_win64(&ty, &r),
-            OxTy::Array(
-                Box::new(OxTy::Object(ObjClass::Class(ClassId(2)))),
+            CalcTy::Array(
+                Box::new(CalcTy::Object(ObjClass::Class(ClassId(2)))),
                 ArrayShape::Dynamic
             )
         );
@@ -274,7 +274,7 @@ mod tests {
             element: Box::new(VarTypeRef::Builtin(BuiltinType::Long)),
             bounds: vec![calcvba_bundle::FixedArrayBound { lower: 0, len: 4 }],
         };
-        assert_eq!(lower_var_type_win64(&ty, &r), OxTy::Variant);
+        assert_eq!(lower_var_type_win64(&ty, &r), CalcTy::Variant);
     }
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
         };
         assert_eq!(
             lower_declared_var_type_win64(&ty, &r),
-            OxTy::Array(Box::new(OxTy::Long), ArrayShape::Fixed { rank: 2 })
+            CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Fixed { rank: 2 })
         );
     }
 }

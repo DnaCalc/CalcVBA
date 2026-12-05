@@ -18,7 +18,7 @@ impl JitEngine {
     /// function in that program up front.
     pub fn compile_image<'p>(
         &self,
-        programs: &[&'p OxProgram],
+        programs: &[&'p CalcProgram],
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
         decline_marked(programs)?;
@@ -27,7 +27,7 @@ impl JitEngine {
 
     pub fn compile_image_with_configuration<'p>(
         &self,
-        programs: &[&'p OxProgram],
+        programs: &[&'p CalcProgram],
         configuration: &JitConfiguration,
     ) -> Result<CompiledImage<'p>, JitError> {
         #[cfg(feature = "test-decline")]
@@ -39,7 +39,7 @@ impl JitEngine {
 /// Test-only (feature `test-decline`): decline any program holding a procedure whose name
 /// contains `JitDeclineMarker`, so host tests can exercise a failed JIT reload.
 #[cfg(feature = "test-decline")]
-fn decline_marked(programs: &[&OxProgram]) -> Result<(), JitError> {
+fn decline_marked(programs: &[&CalcProgram]) -> Result<(), JitError> {
     for func in programs.iter().flat_map(|p| p.funcs.iter()) {
         if func.name.contains("JitDeclineMarker") {
             return Err(JitError::Unsupported(format!(
@@ -96,7 +96,7 @@ impl JitConfiguration {
 pub struct CompiledImage<'p> {
     #[allow(dead_code)]
     pub(crate) module: Option<JITModule>,
-    pub(crate) programs: Vec<&'p OxProgram>,
+    pub(crate) programs: Vec<&'p CalcProgram>,
     pub(crate) functions: Vec<Vec<JitEntryFn>>,
     pub(crate) typed_functions: Vec<Vec<Option<crate::typed::ScalarEntry>>>,
     pub(crate) resumable_functions: Vec<Vec<Option<crate::typed::ResumableEntry>>>,
@@ -323,7 +323,7 @@ impl<'p> CompiledImage<'p> {
             let frame = JitFrame {
                 program_index,
                 local_types: Vec::new(),
-                temp_types: vec![OxTy::Variant; temps.len()],
+                temp_types: vec![CalcTy::Variant; temps.len()],
                 locals: Vec::new(),
                 temps,
                 pointer_strings: Vec::new(),
@@ -409,7 +409,7 @@ impl<'p> CompiledImage<'p> {
             .iter()
             .zip(self.functions.iter())
             .map(|(program, functions)| JitProgramImage {
-                program: *program as *const OxProgram,
+                program: *program as *const CalcProgram,
                 functions: functions.as_ptr(),
                 function_count: functions.len(),
             })
@@ -729,7 +729,7 @@ pub struct JitSession<'p> {
     exec: ExecState<'p>,
     initialized: bool,
     initialization_failed: bool,
-    as_new_slots: HashMap<SlotAlias, OxAsNew>,
+    as_new_slots: HashMap<SlotAlias, CalcAsNew>,
     next_collection_instance_id: i32,
 }
 
@@ -807,7 +807,7 @@ pub(crate) struct JitRun {
     pub(crate) frames: Vec<JitFrame>,
     pub(crate) explicit_refs: Vec<Variant>,
     pub(crate) for_each: HashMap<SlotAlias, JitForEachState>,
-    pub(crate) as_new_slots: HashMap<SlotAlias, OxAsNew>,
+    pub(crate) as_new_slots: HashMap<SlotAlias, CalcAsNew>,
     pub(crate) param_array_aliases: HashMap<SlotAlias, Vec<Option<SlotAlias>>>,
     pub(crate) next_collection_instance_id: i32,
     pub(crate) programs: *const JitProgramImage,
@@ -834,7 +834,7 @@ impl Drop for ProcInvokerRegistration {
 
 #[derive(Clone, Copy)]
 pub(crate) struct JitProgramImage {
-    pub(crate) program: *const OxProgram,
+    pub(crate) program: *const CalcProgram,
     pub(crate) functions: *const JitEntryFn,
     pub(crate) function_count: usize,
 }
@@ -959,8 +959,8 @@ pub(crate) struct JitForEachState {
 
 pub(crate) struct JitFrame {
     pub(crate) program_index: usize,
-    pub(crate) local_types: Vec<OxTy>,
-    pub(crate) temp_types: Vec<OxTy>,
+    pub(crate) local_types: Vec<CalcTy>,
+    pub(crate) temp_types: Vec<CalcTy>,
     pub(crate) locals: Vec<Variant>,
     pub(crate) temps: Vec<Variant>,
     /// Strings `StrPtr` converted from non-String operands, kept for the statement.
@@ -1020,9 +1020,9 @@ pub(crate) struct JitSlotAliasDesc {
 }
 
 pub(crate) fn new_jit_frame(
-    program: &OxProgram,
+    program: &CalcProgram,
     program_index: usize,
-    func: &OxFunc,
+    func: &CalcFunc,
 ) -> Result<JitFrame, JitError> {
     let locals = func
         .locals
@@ -1052,7 +1052,7 @@ pub(crate) fn new_jit_frame(
     })
 }
 
-pub(crate) fn build_loaded<'p>(program: &'p OxProgram) -> Result<LoadedProgram<'p>, JitError> {
+pub(crate) fn build_loaded<'p>(program: &'p CalcProgram) -> Result<LoadedProgram<'p>, JitError> {
     let globals = program
         .globals
         .iter()
@@ -1078,31 +1078,31 @@ pub(crate) fn build_loaded<'p>(program: &'p OxProgram) -> Result<LoadedProgram<'
     })
 }
 
-pub(crate) fn default_slot_value(program: &OxProgram, ty: &OxTy) -> Result<Variant, JitError> {
+pub(crate) fn default_slot_value(program: &CalcProgram, ty: &CalcTy) -> Result<Variant, JitError> {
     default_slot_value_with_array_element(program, ty, None)
 }
 
 pub(crate) fn default_slot_value_with_array_element(
-    program: &OxProgram,
-    ty: &OxTy,
+    program: &CalcProgram,
+    ty: &CalcTy,
     array_element: Option<&ArrayElementType>,
 ) -> Result<Variant, JitError> {
     match ty {
-        OxTy::Bool => Ok(Variant::from_bool(false)),
-        OxTy::Byte => Ok(Variant::from_u8(0)),
-        OxTy::Integer => Ok(Variant::from_i16(0)),
-        OxTy::Long => Ok(Variant::from_i32(0)),
-        OxTy::LongLong => Ok(Variant::from_i64(0)),
-        OxTy::Currency => Ok(Variant::from_currency_scaled_i64(0)),
-        OxTy::Single => Ok(Variant::from_f32(0.0)),
-        OxTy::Double => Ok(Variant::from_f64(0.0)),
-        OxTy::Date => Ok(Variant::from_date_f64(0.0)),
-        OxTy::Decimal => Ok(Variant::from_decimal96(Decimal96::default())),
-        OxTy::Variant | OxTy::ProcRef => Ok(Variant::empty()),
-        OxTy::Str => Ok(Variant::from_string(String::new())),
-        OxTy::FixedStr(len) => Ok(Variant::from_string("\0".repeat(*len as usize))),
-        OxTy::Object(_) => Ok(Variant::nothing()),
-        OxTy::Record(id) => {
+        CalcTy::Bool => Ok(Variant::from_bool(false)),
+        CalcTy::Byte => Ok(Variant::from_u8(0)),
+        CalcTy::Integer => Ok(Variant::from_i16(0)),
+        CalcTy::Long => Ok(Variant::from_i32(0)),
+        CalcTy::LongLong => Ok(Variant::from_i64(0)),
+        CalcTy::Currency => Ok(Variant::from_currency_scaled_i64(0)),
+        CalcTy::Single => Ok(Variant::from_f32(0.0)),
+        CalcTy::Double => Ok(Variant::from_f64(0.0)),
+        CalcTy::Date => Ok(Variant::from_date_f64(0.0)),
+        CalcTy::Decimal => Ok(Variant::from_decimal96(Decimal96::default())),
+        CalcTy::Variant | CalcTy::ProcRef => Ok(Variant::empty()),
+        CalcTy::Str => Ok(Variant::from_string(String::new())),
+        CalcTy::FixedStr(len) => Ok(Variant::from_string("\0".repeat(*len as usize))),
+        CalcTy::Object(_) => Ok(Variant::nothing()),
+        CalcTy::Record(id) => {
             let layout = calcvba_rt_abi::vba_record_layout_for_program_record(program, *id)
                 .map_err(|err| {
                     JitError::unsupported(format!("JIT record slot layout is invalid: {err}"))
@@ -1112,8 +1112,8 @@ pub(crate) fn default_slot_value_with_array_element(
             })?;
             Ok(Variant::from_vba_record(record))
         }
-        OxTy::Array(element, _) => {
-            if let OxTy::Record(id) = element.as_ref() {
+        CalcTy::Array(element, _) => {
+            if let CalcTy::Record(id) = element.as_ref() {
                 if let Ok(layout) =
                     calcvba_rt_abi::vba_record_layout_for_program_record(program, *id)
                 {
@@ -1140,7 +1140,7 @@ pub(crate) fn default_slot_value_with_array_element(
 }
 
 pub(crate) fn array_slot_vartype_for_slot(
-    element: &OxTy,
+    element: &CalcTy,
     metadata: Option<&ArrayElementType>,
 ) -> u16 {
     match metadata {
@@ -1149,22 +1149,22 @@ pub(crate) fn array_slot_vartype_for_slot(
     }
 }
 
-pub(crate) fn array_slot_vartype(element: &OxTy) -> u16 {
+pub(crate) fn array_slot_vartype(element: &CalcTy) -> u16 {
     match element {
-        OxTy::Bool => VT_BOOL_VALUE,
-        OxTy::Byte => VT_UI1_VALUE,
-        OxTy::Integer => VT_I2_VALUE,
-        OxTy::Long => VT_I4_VALUE,
-        OxTy::LongLong => VT_I8_VALUE,
-        OxTy::Currency => VT_CY_VALUE,
-        OxTy::Single => VT_R4_VALUE,
-        OxTy::Double => VT_R8_VALUE,
-        OxTy::Date => VT_DATE_VALUE,
-        OxTy::Decimal => VT_DECIMAL_VALUE,
-        OxTy::Str | OxTy::FixedStr(_) => VT_BSTR_VALUE,
-        OxTy::Object(_) => VT_DISPATCH_VALUE,
-        OxTy::Record(_) => VT_RECORD_VALUE,
-        OxTy::Variant | OxTy::ProcRef | OxTy::Array(_, _) => VT_VARIANT_VALUE,
+        CalcTy::Bool => VT_BOOL_VALUE,
+        CalcTy::Byte => VT_UI1_VALUE,
+        CalcTy::Integer => VT_I2_VALUE,
+        CalcTy::Long => VT_I4_VALUE,
+        CalcTy::LongLong => VT_I8_VALUE,
+        CalcTy::Currency => VT_CY_VALUE,
+        CalcTy::Single => VT_R4_VALUE,
+        CalcTy::Double => VT_R8_VALUE,
+        CalcTy::Date => VT_DATE_VALUE,
+        CalcTy::Decimal => VT_DECIMAL_VALUE,
+        CalcTy::Str | CalcTy::FixedStr(_) => VT_BSTR_VALUE,
+        CalcTy::Object(_) => VT_DISPATCH_VALUE,
+        CalcTy::Record(_) => VT_RECORD_VALUE,
+        CalcTy::Variant | CalcTy::ProcRef | CalcTy::Array(_, _) => VT_VARIANT_VALUE,
     }
 }
 
@@ -1267,9 +1267,9 @@ pub(crate) fn resolve_slot_alias(run: &JitRun, mut alias: SlotAlias) -> Option<S
 pub(crate) fn byref_variant_reference(
     run: &mut JitRun,
     alias: SlotAlias,
-    param_ty: &OxTy,
+    param_ty: &CalcTy,
 ) -> Option<Variant> {
-    if *param_ty != OxTy::Variant {
+    if *param_ty != CalcTy::Variant {
         return None;
     }
     let owner = alias.frame?;
@@ -1526,7 +1526,7 @@ pub(crate) unsafe fn variant_operand_value(
         JIT_VARIANT_OPERAND_NOTHING => Some(Variant::nothing()),
         JIT_VARIANT_OPERAND_NULL_STR => Some(Variant::null_string()),
         JIT_VARIANT_OPERAND_MISSING => Some(calcvba_rt_abi::ox_const_variant(
-            &calcvba_oxir::OxConst::Missing,
+            &calcvba_oxir::CalcConst::Missing,
         )),
         JIT_VARIANT_OPERAND_STR_UTF8 => {
             let len = usize::try_from(operand.index).ok()?;
@@ -1630,13 +1630,13 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
     run: *mut JitRun,
     state: *mut RawExecState,
     program_index: i32,
-    binding: OxAsNew,
+    binding: CalcAsNew,
 ) -> Result<Variant, i32> {
     if run.is_null() {
         return Err(ST_FAULT);
     }
     match binding {
-        OxAsNew::ProjectClass { class } => {
+        CalcAsNew::ProjectClass { class } => {
             let mut value = Variant::empty();
             // SAFETY: the enclosing JIT boundary validated the live state; the Variant output is initialized, uniquely borrowed storage.
             let status = unsafe {
@@ -1648,7 +1648,7 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
                 Err(status)
             }
         }
-        OxAsNew::ComClass { prog_id } => {
+        CalcAsNew::ComClass { prog_id } => {
             if !prog_id.starts_with("__jit_vba_collection:") {
                 let argument = Variant::from_string(prog_id.as_str());
                 let mut result = Variant::empty();
@@ -1674,7 +1674,7 @@ pub(crate) unsafe fn instantiate_as_new_for_jit(
             // this short mutable borrow is confined to local ID allocation.
             new_collection_variant_for_jit(unsafe { &mut *run }, program_index)
         }
-        OxAsNew::ExternClass { .. } => Err(ST_FAULT),
+        CalcAsNew::ExternClass { .. } => Err(ST_FAULT),
     }
 }
 
@@ -1704,7 +1704,7 @@ pub(crate) fn class_field_as_new_binding_for_jit(
     run: &JitRun,
     object: &calcvba_runtime::object_ref::ObjectRef,
     field: i32,
-) -> Option<OxAsNew> {
+) -> Option<CalcAsNew> {
     if !object.is_project_instance() {
         return None;
     }
@@ -1759,19 +1759,19 @@ pub(crate) unsafe fn project_field_get_with_as_new_for_jit(
     }
 }
 
-pub(crate) fn scalar_arg_variant(ty: &OxTy, value: i64) -> Option<Variant> {
+pub(crate) fn scalar_arg_variant(ty: &CalcTy, value: i64) -> Option<Variant> {
     match ty {
-        OxTy::Long => i32::try_from(value).ok().map(Variant::from_i32),
-        OxTy::LongLong => Some(Variant::from_i64(value)),
-        OxTy::Currency => Some(Variant::from_currency_scaled_i64(value)),
-        OxTy::Single => u32::try_from(value)
+        CalcTy::Long => i32::try_from(value).ok().map(Variant::from_i32),
+        CalcTy::LongLong => Some(Variant::from_i64(value)),
+        CalcTy::Currency => Some(Variant::from_currency_scaled_i64(value)),
+        CalcTy::Single => u32::try_from(value)
             .ok()
             .map(|bits| Variant::from_f32(f32::from_bits(bits))),
-        OxTy::Double => Some(Variant::from_f64(f64::from_bits(value as u64))),
-        OxTy::Date => Some(Variant::from_date_f64(f64::from_bits(value as u64))),
-        OxTy::Byte => u8::try_from(value).ok().map(Variant::from_u8),
-        OxTy::Integer => i16::try_from(value).ok().map(Variant::from_i16),
-        OxTy::Bool => Some(Variant::from_bool(value != 0)),
+        CalcTy::Double => Some(Variant::from_f64(f64::from_bits(value as u64))),
+        CalcTy::Date => Some(Variant::from_date_f64(f64::from_bits(value as u64))),
+        CalcTy::Byte => u8::try_from(value).ok().map(Variant::from_u8),
+        CalcTy::Integer => i16::try_from(value).ok().map(Variant::from_i16),
+        CalcTy::Bool => Some(Variant::from_bool(value != 0)),
         _ => None,
     }
 }
@@ -1841,7 +1841,7 @@ pub(crate) unsafe fn coerce_string_call_arg(
 // SAFETY CONTRACT: `state` is the live same-thread execution-state handle.
 pub(crate) unsafe fn coerce_call_arg_for_param(
     state: *mut RawExecState,
-    param_ty: &OxTy,
+    param_ty: &CalcTy,
     value: &Variant,
 ) -> Result<Variant, i32> {
     calcvba_rt_abi::coerce_declared_value(value, param_ty)
@@ -1892,7 +1892,7 @@ pub(crate) unsafe fn call_arg_name_preserved(
 // by their typed parameters for the complete synchronous call.
 pub(crate) unsafe fn order_project_member_call_args(
     state: *mut RawExecState,
-    func: &OxFunc,
+    func: &CalcFunc,
     args: &[JitCallArgDesc],
     names: &[JitCallArgNameDesc],
 ) -> Result<Vec<JitCallArgDesc>, i32> {
@@ -1924,7 +1924,7 @@ pub(crate) unsafe fn order_project_member_call_args(
 pub(crate) unsafe fn seed_jit_member_frame_args(
     state: *mut RawExecState,
     run: &mut JitRun,
-    func: &OxFunc,
+    func: &CalcFunc,
     frame: &mut JitFrame,
     caller_frame: usize,
     args: &[JitCallArgDesc],
@@ -2009,7 +2009,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                     && !param_info.variadic
                     && (is_jit_variant_carrier_ty(&param.ty)
                         || numeric_call_target(&param.ty).is_some()
-                        || matches!(param.ty, OxTy::Str | OxTy::FixedStr(_))) =>
+                        || matches!(param.ty, CalcTy::Str | CalcTy::FixedStr(_))) =>
             {
                 let Some(value) = call_arg_variant_value(run, arg) else {
                     return ST_FAULT;
@@ -2083,7 +2083,7 @@ pub(crate) unsafe fn seed_jit_member_frame_args(
                 ST_OK => {}
                 status => return status,
             }
-        } else if matches!(param.ty, OxTy::Variant) {
+        } else if matches!(param.ty, CalcTy::Variant) {
             frame.locals[param_index] = Variant::from_error_code(MISSING_ARG);
         }
     }
@@ -2096,7 +2096,7 @@ pub(crate) unsafe fn seed_omitted_argument(
     state: *mut RawExecState,
     frame: &mut JitFrame,
     index: usize,
-    param: &calcvba_oxir::OxLocal,
+    param: &calcvba_oxir::CalcLocal,
 ) -> i32 {
     let Some(info) = param
         .param
@@ -2113,7 +2113,7 @@ pub(crate) unsafe fn seed_omitted_argument(
         return ST_FAULT;
     }
     // The private local already has its declared type's initial value.
-    if param.ty == OxTy::Variant {
+    if param.ty == CalcTy::Variant {
         frame.locals[index] = Variant::from_error_code(MISSING_ARG);
     }
     ST_OK
@@ -2129,7 +2129,7 @@ unsafe fn seed_omitted_param_default(
     state: *mut RawExecState,
     frame: &mut JitFrame,
     param_index: usize,
-    param: &calcvba_oxir::OxLocal,
+    param: &calcvba_oxir::CalcLocal,
 ) -> i32 {
     let Some(default) = param.param.as_ref().and_then(|info| info.default.as_ref()) else {
         return ST_FAULT;
@@ -2152,7 +2152,7 @@ unsafe fn seed_omitted_param_default(
 pub(crate) unsafe fn unknown_proc_ref_arg_shape(
     state: *mut RawExecState,
     run: &JitRun,
-    func: &OxFunc,
+    func: &CalcFunc,
     args: &[JitCallArgDesc],
 ) -> Result<UnknownProcRefArgShape, i32> {
     if args.len() != func.param_count {
@@ -2169,7 +2169,7 @@ pub(crate) unsafe fn unknown_proc_ref_arg_shape(
         let Some(param_info) = param.param.as_ref() else {
             return false;
         };
-        matches!(param.ty, OxTy::Long)
+        matches!(param.ty, CalcTy::Long)
             && !param_info.variadic
             && if param_info.by_ref {
                 arg.kind == JIT_CALL_ARG_BYREF_ALIAS
@@ -2189,7 +2189,7 @@ pub(crate) unsafe fn unknown_proc_ref_arg_shape(
         let Some(param_info) = param.param.as_ref() else {
             return false;
         };
-        if !matches!(param.ty, OxTy::Str)
+        if !matches!(param.ty, CalcTy::Str)
             || param_info.by_ref
             || param_info.variadic
             || arg.kind != JIT_CALL_ARG_BYVAL_VARIANT
@@ -2218,7 +2218,7 @@ pub(crate) unsafe fn unknown_proc_ref_arg_shape(
             let Some(param_info) = param.param.as_ref() else {
                 return false;
             };
-            if !matches!(param.ty, OxTy::Str) || param_info.variadic {
+            if !matches!(param.ty, CalcTy::Str) || param_info.variadic {
                 return false;
             }
             if param_info.by_ref {
@@ -2282,35 +2282,37 @@ pub(crate) unsafe fn object_identity_for_is(
         .unwrap_or(0))
 }
 
-pub(crate) fn call_return_variant(ty: &OxTy, value: &Variant) -> Option<Variant> {
+pub(crate) fn call_return_variant(ty: &CalcTy, value: &Variant) -> Option<Variant> {
     match ty {
-        OxTy::Variant => Some(value.clone()),
-        OxTy::Long => value
+        CalcTy::Variant => Some(value.clone()),
+        CalcTy::Long => value
             .as_i32()
             .or_else(|| value.as_i16().map(i32::from))
             .or_else(|| value.as_u8().map(i32::from))
             .map(Variant::from_i32),
-        OxTy::LongLong => value
+        CalcTy::LongLong => value
             .as_i64()
             .or_else(|| value.as_i32().map(i64::from))
             .or_else(|| value.as_i16().map(i64::from))
             .or_else(|| value.as_u8().map(i64::from))
             .map(Variant::from_i64),
-        OxTy::Currency => value
+        CalcTy::Currency => value
             .as_currency_scaled_i64()
             .map(Variant::from_currency_scaled_i64),
-        OxTy::Single => value.as_f32().map(Variant::from_f32),
-        OxTy::Double => value.as_f64().map(Variant::from_f64),
-        OxTy::Date => value.as_date_f64().map(Variant::from_date_f64),
-        OxTy::Byte => value.as_u8().map(Variant::from_u8),
-        OxTy::Integer => value.as_i16().map(Variant::from_i16),
-        OxTy::Bool => value.as_bool().map(Variant::from_bool),
-        OxTy::Str | OxTy::FixedStr(_) => value.as_bstr().map(Variant::from_string),
-        OxTy::Decimal => value.as_decimal96().map(Variant::from_decimal96),
-        OxTy::Object(_) if matches!(value.vtype(), VarType::Object) => Some(value.clone()),
-        OxTy::Record(_) if matches!(value.vtype(), VarType::Record) => Some(value.clone()),
-        OxTy::Array(_, _) if matches!(value.vtype(), VarType::ArrayVariant) => Some(value.clone()),
-        OxTy::ProcRef => value.as_proc_ref().map(Variant::from_proc_ref),
+        CalcTy::Single => value.as_f32().map(Variant::from_f32),
+        CalcTy::Double => value.as_f64().map(Variant::from_f64),
+        CalcTy::Date => value.as_date_f64().map(Variant::from_date_f64),
+        CalcTy::Byte => value.as_u8().map(Variant::from_u8),
+        CalcTy::Integer => value.as_i16().map(Variant::from_i16),
+        CalcTy::Bool => value.as_bool().map(Variant::from_bool),
+        CalcTy::Str | CalcTy::FixedStr(_) => value.as_bstr().map(Variant::from_string),
+        CalcTy::Decimal => value.as_decimal96().map(Variant::from_decimal96),
+        CalcTy::Object(_) if matches!(value.vtype(), VarType::Object) => Some(value.clone()),
+        CalcTy::Record(_) if matches!(value.vtype(), VarType::Record) => Some(value.clone()),
+        CalcTy::Array(_, _) if matches!(value.vtype(), VarType::ArrayVariant) => {
+            Some(value.clone())
+        }
+        CalcTy::ProcRef => value.as_proc_ref().map(Variant::from_proc_ref),
         _ => None,
     }
 }

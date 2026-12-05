@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use calcvba_bundle::NumericMode;
-use calcvba_oxir::{OxInst, OxProgram};
+use calcvba_oxir::{CalcInst, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest as sym;
 
@@ -19,16 +19,16 @@ struct Counts {
 }
 
 impl Counts {
-    fn add_program(&mut self, program: &OxProgram) {
+    fn add_program(&mut self, program: &CalcProgram) {
         self.programs += 1;
         for func in &program.funcs {
             for block in &func.blocks {
                 for inst in &block.instrs {
                     match inst {
-                        OxInst::Arith { mode, .. } | OxInst::Neg { mode, .. } => {
+                        CalcInst::Arith { mode, .. } | CalcInst::Neg { mode, .. } => {
                             self.add_numeric_mode(*mode);
                         }
-                        OxInst::Compare { .. } | OxInst::CompareObjectIs { .. } => {
+                        CalcInst::Compare { .. } | CalcInst::CompareObjectIs { .. } => {
                             self.compare += 1;
                         }
                         _ => {}

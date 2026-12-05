@@ -18,7 +18,7 @@ use calcvba_hal::{
     Capability, CapabilitySet, HostOutputChannel, HostPolicy, HostServices, PolicyHost, PolicyMode,
     adapters::builder::HostBuilder, callbacks::HostCallbacks, install_thread_output_tap,
 };
-use calcvba_oxir::OxProgram;
+use calcvba_oxir::CalcProgram;
 use calcvba_runtime::{Variant, variant::VarType};
 
 use crate::{Canon, Executor, RunOutcome, canon, run_ox_programs_on_host, vm3_oracle_engine};
@@ -233,7 +233,7 @@ impl HostCallbacks for RecordedOutput {
 
 fn observe(
     executor: Executor,
-    programs: &[OxProgram],
+    programs: &[CalcProgram],
     mode: HostMode<'_>,
 ) -> io::Result<Observation> {
     let mut engine = vm3_oracle_engine();
@@ -358,7 +358,7 @@ impl Comparison {
 }
 
 /// Capture entry locals, project globals, Err and host output for a reviewed project.
-pub fn compare_entry(programs: &[OxProgram]) -> Comparison {
+pub fn compare_entry(programs: &[CalcProgram]) -> Comparison {
     Comparison {
         vm3: observe(Executor::Vm3, programs, HostMode::Default).expect("in-memory observation"),
         jit: observe(Executor::Jit, programs, HostMode::Default).expect("in-memory observation"),
@@ -366,7 +366,7 @@ pub fn compare_entry(programs: &[OxProgram]) -> Comparison {
 }
 
 /// Compare a reviewed fixture writing to the portable CalcVBA.ParitySheet host object.
-pub fn compare_entry_with_cells(programs: &[OxProgram]) -> Comparison {
+pub fn compare_entry_with_cells(programs: &[CalcProgram]) -> Comparison {
     Comparison {
         vm3: observe(Executor::Vm3, programs, HostMode::Cells).expect("in-memory observation"),
         jit: observe(Executor::Jit, programs, HostMode::Cells).expect("in-memory observation"),
@@ -374,7 +374,7 @@ pub fn compare_entry_with_cells(programs: &[OxProgram]) -> Comparison {
 }
 
 /// Compare a reviewed fixture against the portable in-memory Excel host stub.
-pub fn compare_entry_with_excel(programs: &[OxProgram]) -> Comparison {
+pub fn compare_entry_with_excel(programs: &[CalcProgram]) -> Comparison {
     Comparison {
         vm3: observe(Executor::Vm3, programs, HostMode::Excel).expect("in-memory observation"),
         jit: observe(Executor::Jit, programs, HostMode::Excel).expect("in-memory observation"),
@@ -382,7 +382,7 @@ pub fn compare_entry_with_excel(programs: &[OxProgram]) -> Comparison {
 }
 
 /// Compare a reviewed fixture with C: mapped to a fresh scratch folder per engine.
-pub fn compare_entry_with_files(programs: &[OxProgram]) -> io::Result<Comparison> {
+pub fn compare_entry_with_files(programs: &[CalcProgram]) -> io::Result<Comparison> {
     if !cfg!(target_os = "linux") {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

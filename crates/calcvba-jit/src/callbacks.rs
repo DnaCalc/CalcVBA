@@ -90,13 +90,13 @@ pub(crate) unsafe fn register_callbacks(
 }
 
 /// A raw callback argument as the parameter's type.
-fn callback_arg(raw: isize, ty: &OxTy) -> Variant {
+fn callback_arg(raw: isize, ty: &CalcTy) -> Variant {
     match ty {
-        OxTy::Byte => Variant::from_u8(raw as u8),
-        OxTy::Integer => Variant::from_i16(raw as i16),
-        OxTy::Long => Variant::from_i32(raw as i32),
-        OxTy::LongLong => Variant::from_i64(raw as i64),
-        OxTy::Bool => Variant::from_bool(raw != 0),
+        CalcTy::Byte => Variant::from_u8(raw as u8),
+        CalcTy::Integer => Variant::from_i16(raw as i16),
+        CalcTy::Long => Variant::from_i32(raw as i32),
+        CalcTy::LongLong => Variant::from_i64(raw as i64),
+        CalcTy::Bool => Variant::from_bool(raw != 0),
         _ => Variant::from_i64(raw as i64),
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use calcvba_bundle::coreir::CoreConst;
 use calcvba_differential::{Canon, Executor, run_ox_programs};
-use calcvba_oxir::{OxImage, OxProgram};
+use calcvba_oxir::{CalcImage, CalcProgram};
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -55,7 +55,7 @@ fn lib_reference() -> Vec<ProjectReference> {
     }]
 }
 
-fn compiled_lib() -> (ProjectExportSurface, OxProgram) {
+fn compiled_lib() -> (ProjectExportSurface, CalcProgram) {
     let lib = manifest(
         "Lib",
         vec![module("Tools", ModuleKind::Procedural, LIB)],
@@ -76,8 +76,10 @@ fn compiled_lib() -> (ProjectExportSurface, OxProgram) {
         });
     }
     let ox = calcvba_oxir::elaborate::elaborate(&core).expect("Lib elaborates");
-    let bytes = OxImage::new(vec![ox]).to_bytes().expect("image serializes");
-    let mut image = OxImage::from_bytes(&bytes).expect("image deserializes");
+    let bytes = CalcImage::new(vec![ox])
+        .to_bytes()
+        .expect("image serializes");
+    let mut image = CalcImage::from_bytes(&bytes).expect("image deserializes");
     (surface, image.programs.pop().expect("one program"))
 }
 

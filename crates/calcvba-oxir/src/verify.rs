@@ -11,11 +11,11 @@ use std::collections::HashSet;
 
 use crate::analysis::escape_facts;
 use crate::com::{ComInterface, ComMethodRef};
-use crate::inst::{ErrorHandler, OxAsNew, OxInst, terminator_operands, terminator_successors};
+use crate::inst::{CalcAsNew, CalcInst, ErrorHandler, terminator_operands, terminator_successors};
 use crate::passes::{assign_repr_preserving, operand_ty, place_ty};
-use crate::program::{OxFunc, OxProgram};
-use crate::ty::OxTy;
-use crate::value::{OxAddrBase, OxAddrStep, OxArg, OxCallArg, OxOperand, OxPlace};
+use crate::program::{CalcFunc, CalcProgram};
+use crate::ty::CalcTy;
+use crate::value::{CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcOperand, CalcPlace};
 use calcvba_bundle::{ProcedureKind, ProjectMemberKind};
 
 /// A single structural defect found by [`verify_program`].
@@ -137,8 +137,8 @@ pub enum VerifyError {
         func: usize,
         block: usize,
         inst: usize,
-        dst: OxTy,
-        src: OxTy,
+        dst: CalcTy,
+        src: CalcTy,
     },
     /// A `CallProc` names a function that does not exist.
     BadProcRef {
@@ -744,7 +744,7 @@ impl std::fmt::Display for VerifyError {
 impl std::error::Error for VerifyError {}
 
 /// Verify an entire program. Returns every structural defect found (empty ⇒ valid).
-pub fn verify_program(program: &OxProgram) -> Result<(), Vec<VerifyError>> {
+pub fn verify_program(program: &CalcProgram) -> Result<(), Vec<VerifyError>> {
     let mut errors = Vec::new();
     let funcs = program.funcs.len();
     // The program-level entry and global-initializer `FuncId`s are dereferenced
@@ -792,7 +792,7 @@ pub fn verify_program(program: &OxProgram) -> Result<(), Vec<VerifyError>> {
     }
 }
 
-fn verify_event_routes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
+fn verify_event_routes(program: &CalcProgram, errors: &mut Vec<VerifyError>) {
     let mut seen = HashSet::new();
     for (index, route) in program.event_routes.iter().enumerate() {
         let mut fail = |reason| {
@@ -864,42 +864,45 @@ fn verify_event_routes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
 }
 
 fn event_parameter_matches(
-    program: &OxProgram,
+    program: &CalcProgram,
     native: &calcvba_com::TypeLibParamType,
     iid: Option<calcvba_com::ComInterfaceIid>,
-    ty: &OxTy,
+    ty: &CalcTy,
 ) -> bool {
     use calcvba_com::TypeLibParamType as P;
     if matches!(native, P::Object | P::ByRefObject) {
         return match (ty, iid) {
-            (OxTy::Object(crate::ObjClass::ComIface(interface)), Some(iid)) => {
+            (CalcTy::Object(crate::ObjClass::ComIface(interface)), Some(iid)) => {
                 matches!(program.com_interfaces.get(interface.0),Some(ComInterface::Com(metadata)) if metadata.iid==Some(iid))
             }
-            (OxTy::Object(_), None) => true,
+            (CalcTy::Object(_), None) => true,
             _ => false,
         };
     }
     iid.is_none()
         && matches!(
             (native, ty),
-            (P::Variant | P::ByRefVariant, OxTy::Variant)
-                | (P::Boolean | P::ByRefBoolean, OxTy::Bool)
-                | (P::Byte | P::ByRefByte, OxTy::Byte)
-                | (P::Integer | P::ByRefInteger, OxTy::Integer)
-                | (P::Long | P::ByRefLong, OxTy::Long)
-                | (P::LongLong | P::ByRefLongLong, OxTy::LongLong)
-                | (P::LongPtr | P::ByRefLongPtr, OxTy::Long | OxTy::LongLong)
-                | (P::Single | P::ByRefSingle, OxTy::Single)
-                | (P::Double | P::ByRefDouble, OxTy::Double)
-                | (P::String | P::ByRefString, OxTy::Str)
-                | (P::Currency | P::ByRefCurrency, OxTy::Currency)
-                | (P::Date | P::ByRefDate, OxTy::Date)
-                | (P::Decimal | P::ByRefDecimal, OxTy::Decimal)
-                | (P::Record | P::ByRefRecord, OxTy::Record(_))
+            (P::Variant | P::ByRefVariant, CalcTy::Variant)
+                | (P::Boolean | P::ByRefBoolean, CalcTy::Bool)
+                | (P::Byte | P::ByRefByte, CalcTy::Byte)
+                | (P::Integer | P::ByRefInteger, CalcTy::Integer)
+                | (P::Long | P::ByRefLong, CalcTy::Long)
+                | (P::LongLong | P::ByRefLongLong, CalcTy::LongLong)
+                | (
+                    P::LongPtr | P::ByRefLongPtr,
+                    CalcTy::Long | CalcTy::LongLong
+                )
+                | (P::Single | P::ByRefSingle, CalcTy::Single)
+                | (P::Double | P::ByRefDouble, CalcTy::Double)
+                | (P::String | P::ByRefString, CalcTy::Str)
+                | (P::Currency | P::ByRefCurrency, CalcTy::Currency)
+                | (P::Date | P::ByRefDate, CalcTy::Date)
+                | (P::Decimal | P::ByRefDecimal, CalcTy::Decimal)
+                | (P::Record | P::ByRefRecord, CalcTy::Record(_))
         )
 }
 
-fn verify_classes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
+fn verify_classes(program: &CalcProgram, errors: &mut Vec<VerifyError>) {
     let imports = program.imports.len();
     let classes = program.classes.len();
     let funcs = program.funcs.len();
@@ -1051,7 +1054,7 @@ fn verify_classes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
                 });
             }
             match &field.binding {
-                OxAsNew::ExternClass { import } if import.0 >= imports => {
+                CalcAsNew::ExternClass { import } if import.0 >= imports => {
                     errors.push(VerifyError::BadClassFieldAsNewImportRef {
                         class_index,
                         field: field.field,
@@ -1059,7 +1062,7 @@ fn verify_classes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
                         imports,
                     });
                 }
-                OxAsNew::ProjectClass { class } if class.0 >= classes => {
+                CalcAsNew::ProjectClass { class } if class.0 >= classes => {
                     errors.push(VerifyError::BadClassFieldAsNewClassRef {
                         class_index,
                         field: field.field,
@@ -1076,7 +1079,7 @@ fn verify_classes(program: &OxProgram, errors: &mut Vec<VerifyError>) {
 fn verify_class_default_member_metadata(
     class_index: usize,
     method_index: usize,
-    method: &crate::program::OxClassMethod,
+    method: &crate::program::CalcClassMethod,
     default_member_name: &mut Option<(String, String)>,
     errors: &mut Vec<VerifyError>,
 ) {
@@ -1109,8 +1112,8 @@ fn verify_class_default_member_metadata(
 fn verify_class_enumerator_member_metadata(
     class_index: usize,
     method_index: usize,
-    method: &crate::program::OxClassMethod,
-    func: Option<&OxFunc>,
+    method: &crate::program::CalcClassMethod,
+    func: Option<&CalcFunc>,
     enumerator_member_index: &mut Option<usize>,
     errors: &mut Vec<VerifyError>,
 ) {
@@ -1169,7 +1172,7 @@ fn verify_class_property_setter_value_param(
     method_index: usize,
     proc: usize,
     member_kind: ProjectMemberKind,
-    func: &OxFunc,
+    func: &CalcFunc,
     errors: &mut Vec<VerifyError>,
 ) {
     let visible_params = func.param_count.saturating_sub(1);
@@ -1233,7 +1236,7 @@ fn verify_class_property_setter_value_param(
     }
 }
 
-fn func_has_hidden_me_receiver(func: &OxFunc) -> bool {
+fn func_has_hidden_me_receiver(func: &CalcFunc) -> bool {
     if func.param_count == 0 {
         return false;
     }
@@ -1297,7 +1300,7 @@ fn check_com_call_early(
     }
 }
 
-fn verify_func(program: &OxProgram, fi: usize, func: &OxFunc, errors: &mut Vec<VerifyError>) {
+fn verify_func(program: &CalcProgram, fi: usize, func: &CalcFunc, errors: &mut Vec<VerifyError>) {
     let blocks = func.blocks.len();
     let locals = func.locals.len();
     let temps = func.temps.len();
@@ -1433,7 +1436,7 @@ fn verify_inst_refs(
     fi: usize,
     bi: usize,
     ii: usize,
-    inst: &OxInst,
+    inst: &CalcInst,
     funcs: usize,
     imports: usize,
     classes: usize,
@@ -1442,7 +1445,7 @@ fn verify_inst_refs(
     errors: &mut Vec<VerifyError>,
 ) {
     match inst {
-        OxInst::CallProc { proc, .. } | OxInst::LoadProcRef { proc, .. } if proc.0 >= funcs => {
+        CalcInst::CallProc { proc, .. } | CalcInst::LoadProcRef { proc, .. } if proc.0 >= funcs => {
             errors.push(VerifyError::BadProcRef {
                 func: fi,
                 block: bi,
@@ -1451,10 +1454,10 @@ fn verify_inst_refs(
                 funcs,
             })
         }
-        OxInst::CallExtern { import, .. }
-        | OxInst::NewExtern { import, .. }
-        | OxInst::PredeclaredExtern { import, .. }
-        | OxInst::PredeclaredExternSet { import, .. }
+        CalcInst::CallExtern { import, .. }
+        | CalcInst::NewExtern { import, .. }
+        | CalcInst::PredeclaredExtern { import, .. }
+        | CalcInst::PredeclaredExternSet { import, .. }
             if import.0 >= imports =>
         {
             errors.push(VerifyError::BadImportRef {
@@ -1465,9 +1468,9 @@ fn verify_inst_refs(
                 imports,
             })
         }
-        OxInst::NewObject { class, .. }
-        | OxInst::Predeclared { class, .. }
-        | OxInst::PredeclaredSet { class, .. }
+        CalcInst::NewObject { class, .. }
+        | CalcInst::Predeclared { class, .. }
+        | CalcInst::PredeclaredSet { class, .. }
             if class.0 >= classes =>
         {
             errors.push(VerifyError::BadClassRef {
@@ -1478,7 +1481,7 @@ fn verify_inst_refs(
                 classes,
             })
         }
-        OxInst::SetErrorHandler(ErrorHandler::GotoLabel(target)) if target.0 >= blocks => errors
+        CalcInst::SetErrorHandler(ErrorHandler::GotoLabel(target)) if target.0 >= blocks => errors
             .push(VerifyError::BadLabelTarget {
                 func: fi,
                 block: bi,
@@ -1486,8 +1489,8 @@ fn verify_inst_refs(
                 target: target.0,
                 blocks,
             }),
-        OxInst::AsNew {
-            binding: OxAsNew::ExternClass { import },
+        CalcInst::AsNew {
+            binding: CalcAsNew::ExternClass { import },
             ..
         } if import.0 >= imports => errors.push(VerifyError::BadImportRef {
             func: fi,
@@ -1496,8 +1499,8 @@ fn verify_inst_refs(
             import: import.0,
             imports,
         }),
-        OxInst::AsNew {
-            binding: OxAsNew::ProjectClass { class },
+        CalcInst::AsNew {
+            binding: CalcAsNew::ProjectClass { class },
             ..
         } if class.0 >= classes => errors.push(VerifyError::BadClassRef {
             func: fi,
@@ -1506,7 +1509,7 @@ fn verify_inst_refs(
             class: class.0,
             classes,
         }),
-        OxInst::ComCallEarly { method, .. } => {
+        CalcInst::ComCallEarly { method, .. } => {
             check_com_call_early(fi, bi, ii, *method, com_interfaces, errors);
         }
         _ => {}
@@ -1517,20 +1520,20 @@ struct VerifyAssignContext<'a> {
     func_index: usize,
     block_index: usize,
     inst_index: usize,
-    local_tys: &'a [OxTy],
-    global_tys: &'a [OxTy],
-    func: &'a OxFunc,
+    local_tys: &'a [CalcTy],
+    global_tys: &'a [CalcTy],
+    func: &'a CalcFunc,
 }
 
 fn verify_assign_representation(
     context: VerifyAssignContext<'_>,
-    inst: &OxInst,
+    inst: &CalcInst,
     errors: &mut Vec<VerifyError>,
 ) {
-    let OxInst::Assign { dst, value } = inst else {
+    let CalcInst::Assign { dst, value } = inst else {
         return;
     };
-    if matches!(value, OxOperand::Const(crate::value::OxConst::Empty)) {
+    if matches!(value, CalcOperand::Const(crate::value::CalcConst::Empty)) {
         return;
     }
     let Some(dst_ty) = place_ty(
@@ -1565,7 +1568,7 @@ fn verify_inst_places(
     fi: usize,
     bi: usize,
     ii: usize,
-    inst: &OxInst,
+    inst: &CalcInst,
     locals: usize,
     globals: usize,
     temps: usize,
@@ -1573,69 +1576,69 @@ fn verify_inst_places(
 ) {
     let site = Some(ii);
     match inst {
-        OxInst::AsNew { place, .. } => {
+        CalcInst::AsNew { place, .. } => {
             check_place(fi, bi, site, place, locals, globals, temps, errors);
         }
-        OxInst::Assign { dst, value } => {
+        CalcInst::Assign { dst, value } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
         }
-        OxInst::Box { dst, src, .. }
-        | OxInst::Unbox { dst, src, .. }
-        | OxInst::Coerce { dst, src, .. }
-        | OxInst::Truthy { dst, src }
-        | OxInst::Neg { dst, src, .. }
-        | OxInst::Not { dst, src }
-        | OxInst::TypeOfIs {
+        CalcInst::Box { dst, src, .. }
+        | CalcInst::Unbox { dst, src, .. }
+        | CalcInst::Coerce { dst, src, .. }
+        | CalcInst::Truthy { dst, src }
+        | CalcInst::Neg { dst, src, .. }
+        | CalcInst::Not { dst, src }
+        | CalcInst::TypeOfIs {
             dst, object: src, ..
         } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, src, locals, globals, temps, errors);
         }
-        OxInst::AddrOf {
+        CalcInst::AddrOf {
             dst, base, path, ..
         }
-        | OxInst::MakeRef { dst, base, path } => {
+        | CalcInst::MakeRef { dst, base, path } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             match base {
-                OxAddrBase::Place(place) => {
+                CalcAddrBase::Place(place) => {
                     check_place(fi, bi, site, place, locals, globals, temps, errors);
                 }
-                OxAddrBase::ObjectField { object, .. } => {
+                CalcAddrBase::ObjectField { object, .. } => {
                     check_operand(fi, bi, site, object, locals, globals, temps, errors);
                 }
             }
             for step in path {
-                if let OxAddrStep::Index(indices) = step {
+                if let CalcAddrStep::Index(indices) = step {
                     for index in indices {
                         check_operand(fi, bi, site, index, locals, globals, temps, errors);
                     }
                 }
             }
         }
-        OxInst::ReleaseRef { src } | OxInst::ForEachEnd { iter: src } => {
+        CalcInst::ReleaseRef { src } | CalcInst::ForEachEnd { iter: src } => {
             check_place(fi, bi, site, src, locals, globals, temps, errors);
         }
-        OxInst::ValidateAssignment { src, .. }
-        | OxInst::PredeclaredSet { value: src, .. }
-        | OxInst::PredeclaredExternSet { value: src, .. }
-        | OxInst::AddRef { object: src }
-        | OxInst::Release { object: src, .. }
-        | OxInst::ErrFieldSet { src, .. } => {
+        CalcInst::ValidateAssignment { src, .. }
+        | CalcInst::PredeclaredSet { value: src, .. }
+        | CalcInst::PredeclaredExternSet { value: src, .. }
+        | CalcInst::AddRef { object: src }
+        | CalcInst::Release { object: src, .. }
+        | CalcInst::ErrFieldSet { src, .. } => {
             check_operand(fi, bi, site, src, locals, globals, temps, errors);
         }
-        OxInst::LoadProcRef { dst, .. }
-        | OxInst::NewObject { dst, .. }
-        | OxInst::NewExtern { dst, .. }
-        | OxInst::Predeclared { dst, .. }
-        | OxInst::PredeclaredExtern { dst, .. }
-        | OxInst::NewRecord { dst, .. }
-        | OxInst::ErrFieldGet { dst, .. }
-        | OxInst::ErlGet { dst }
-        | OxInst::WithEventsNextOwner { dst } => {
+        CalcInst::LoadProcRef { dst, .. }
+        | CalcInst::NewObject { dst, .. }
+        | CalcInst::NewExtern { dst, .. }
+        | CalcInst::Predeclared { dst, .. }
+        | CalcInst::PredeclaredExtern { dst, .. }
+        | CalcInst::NewRecord { dst, .. }
+        | CalcInst::ErrFieldGet { dst, .. }
+        | CalcInst::ErlGet { dst }
+        | CalcInst::WithEventsNextOwner { dst } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
         }
-        OxInst::VariantChanged {
+        CalcInst::VariantChanged {
             dst,
             current,
             original,
@@ -1644,35 +1647,35 @@ fn verify_inst_places(
             check_operand(fi, bi, site, current, locals, globals, temps, errors);
             check_operand(fi, bi, site, original, locals, globals, temps, errors);
         }
-        OxInst::Arith { dst, lhs, rhs, .. }
-        | OxInst::Div { dst, lhs, rhs }
-        | OxInst::Pow { dst, lhs, rhs }
-        | OxInst::Concat { dst, lhs, rhs }
-        | OxInst::Compare { dst, lhs, rhs, .. }
-        | OxInst::CompareObjectIs { dst, lhs, rhs }
-        | OxInst::Logical { dst, lhs, rhs, .. } => {
+        CalcInst::Arith { dst, lhs, rhs, .. }
+        | CalcInst::Div { dst, lhs, rhs }
+        | CalcInst::Pow { dst, lhs, rhs }
+        | CalcInst::Concat { dst, lhs, rhs }
+        | CalcInst::Compare { dst, lhs, rhs, .. }
+        | CalcInst::CompareObjectIs { dst, lhs, rhs }
+        | CalcInst::Logical { dst, lhs, rhs, .. } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, lhs, locals, globals, temps, errors);
             check_operand(fi, bi, site, rhs, locals, globals, temps, errors);
         }
-        OxInst::CallProc { dst, args, .. }
-        | OxInst::CallProcRef { dst, args, .. }
-        | OxInst::CallExtern { dst, args, .. } => {
+        CalcInst::CallProc { dst, args, .. }
+        | CalcInst::CallProcRef { dst, args, .. }
+        | CalcInst::CallExtern { dst, args, .. } => {
             check_opt_place(fi, bi, site, dst, locals, globals, temps, errors);
             for arg in args {
                 check_arg(fi, bi, site, arg, locals, globals, temps, errors);
             }
-            if let OxInst::CallProcRef { target, .. } = inst {
+            if let CalcInst::CallProcRef { target, .. } = inst {
                 check_operand(fi, bi, site, target, locals, globals, temps, errors);
             }
         }
-        OxInst::CallNative { dst, args, .. } => {
+        CalcInst::CallNative { dst, args, .. } => {
             check_opt_place(fi, bi, site, dst, locals, globals, temps, errors);
             for arg in args {
                 check_call_arg(fi, bi, site, arg, locals, globals, temps, errors);
             }
         }
-        OxInst::CallByName {
+        CalcInst::CallByName {
             dst,
             object,
             name,
@@ -1687,10 +1690,10 @@ fn verify_inst_places(
                 check_call_arg(fi, bi, site, arg, locals, globals, temps, errors);
             }
         }
-        OxInst::ComCallEarly {
+        CalcInst::ComCallEarly {
             dst, recv, args, ..
         }
-        | OxInst::ComCallLate {
+        | CalcInst::ComCallLate {
             dst, recv, args, ..
         } => {
             check_opt_place(fi, bi, site, dst, locals, globals, temps, errors);
@@ -1699,31 +1702,31 @@ fn verify_inst_places(
                 check_call_arg(fi, bi, site, arg, locals, globals, temps, errors);
             }
         }
-        OxInst::FieldGet { dst, object, .. } => {
+        CalcInst::FieldGet { dst, object, .. } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, object, locals, globals, temps, errors);
         }
-        OxInst::FieldSet { object, value, .. } => {
+        CalcInst::FieldSet { object, value, .. } => {
             check_operand(fi, bi, site, object, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
         }
-        OxInst::RecordGet { dst, record, .. } | OxInst::RecordArrayGet { dst, record, .. } => {
+        CalcInst::RecordGet { dst, record, .. } | CalcInst::RecordArrayGet { dst, record, .. } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, record, locals, globals, temps, errors);
-            if let OxInst::RecordArrayGet { indices, .. } = inst {
+            if let CalcInst::RecordArrayGet { indices, .. } = inst {
                 check_operands(fi, bi, site, indices, locals, globals, temps, errors);
             }
         }
-        OxInst::RecordSet { record, value, .. }
-        | OxInst::RecordLSet { record, value }
-        | OxInst::RecordArraySet { record, value, .. } => {
+        CalcInst::RecordSet { record, value, .. }
+        | CalcInst::RecordLSet { record, value }
+        | CalcInst::RecordArraySet { record, value, .. } => {
             check_place(fi, bi, site, record, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
-            if let OxInst::RecordArraySet { indices, .. } = inst {
+            if let CalcInst::RecordArraySet { indices, .. } = inst {
                 check_operands(fi, bi, site, indices, locals, globals, temps, errors);
             }
         }
-        OxInst::ArrayLiteral {
+        CalcInst::ArrayLiteral {
             dst,
             values,
             aliases,
@@ -1735,12 +1738,12 @@ fn verify_inst_places(
                 check_place(fi, bi, site, place, locals, globals, temps, errors);
             }
         }
-        OxInst::ArrayAppend { dst, array, item } => {
+        CalcInst::ArrayAppend { dst, array, item } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, array, locals, globals, temps, errors);
             check_operand(fi, bi, site, item, locals, globals, temps, errors);
         }
-        OxInst::ArrayRedim {
+        CalcInst::ArrayRedim {
             dst,
             upper_bounds,
             lower_bounds,
@@ -1750,7 +1753,7 @@ fn verify_inst_places(
             check_operands(fi, bi, site, upper_bounds, locals, globals, temps, errors);
             check_operands(fi, bi, site, lower_bounds, locals, globals, temps, errors);
         }
-        OxInst::ArrayGet {
+        CalcInst::ArrayGet {
             dst,
             array,
             indices,
@@ -1759,7 +1762,7 @@ fn verify_inst_places(
             check_operand(fi, bi, site, array, locals, globals, temps, errors);
             check_operands(fi, bi, site, indices, locals, globals, temps, errors);
         }
-        OxInst::ArraySet {
+        CalcInst::ArraySet {
             array,
             indices,
             value,
@@ -1768,7 +1771,7 @@ fn verify_inst_places(
             check_operands(fi, bi, site, indices, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
         }
-        OxInst::FieldArrayGet {
+        CalcInst::FieldArrayGet {
             dst,
             object,
             indices,
@@ -1778,7 +1781,7 @@ fn verify_inst_places(
             check_operand(fi, bi, site, object, locals, globals, temps, errors);
             check_operands(fi, bi, site, indices, locals, globals, temps, errors);
         }
-        OxInst::FieldArraySet {
+        CalcInst::FieldArraySet {
             object,
             indices,
             value,
@@ -1788,10 +1791,10 @@ fn verify_inst_places(
             check_operands(fi, bi, site, indices, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
         }
-        OxInst::ArrayErase { array, .. } => {
+        CalcInst::ArrayErase { array, .. } => {
             check_place(fi, bi, site, array, locals, globals, temps, errors);
         }
-        OxInst::Bound {
+        CalcInst::Bound {
             dst,
             array,
             dimension,
@@ -1803,11 +1806,11 @@ fn verify_inst_places(
                 check_operand(fi, bi, site, dimension, locals, globals, temps, errors);
             }
         }
-        OxInst::ForEachInit { iter, source } => {
+        CalcInst::ForEachInit { iter, source } => {
             check_place(fi, bi, site, iter, locals, globals, temps, errors);
             check_operand(fi, bi, site, source, locals, globals, temps, errors);
         }
-        OxInst::ForEachNext {
+        CalcInst::ForEachNext {
             iter,
             item,
             has_value,
@@ -1816,28 +1819,28 @@ fn verify_inst_places(
             check_place(fi, bi, site, item, locals, globals, temps, errors);
             check_place(fi, bi, site, has_value, locals, globals, temps, errors);
         }
-        OxInst::WithEventsGet { dst, owner, .. }
-        | OxInst::WithEventsClearOwner { dst, owner }
-        | OxInst::WithEventsFirstOwner {
+        CalcInst::WithEventsGet { dst, owner, .. }
+        | CalcInst::WithEventsClearOwner { dst, owner }
+        | CalcInst::WithEventsFirstOwner {
             dst, source: owner, ..
         } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, owner, locals, globals, temps, errors);
         }
-        OxInst::WithEventsSet {
+        CalcInst::WithEventsSet {
             dst, owner, value, ..
         } => {
             check_place(fi, bi, site, dst, locals, globals, temps, errors);
             check_operand(fi, bi, site, owner, locals, globals, temps, errors);
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
         }
-        OxInst::RaiseEvent { source, args, .. } => {
+        CalcInst::RaiseEvent { source, args, .. } => {
             check_operand(fi, bi, site, source, locals, globals, temps, errors);
             for arg in args {
                 check_arg(fi, bi, site, arg, locals, globals, temps, errors);
             }
         }
-        OxInst::StmtBoundary {
+        CalcInst::StmtBoundary {
             clear_temps_from, ..
         } => {
             if *clear_temps_from > temps {
@@ -1850,11 +1853,11 @@ fn verify_inst_places(
                 });
             }
         }
-        OxInst::SetErrorHandler(_)
-        | OxInst::ClearErr
-        | OxInst::ClearErrOnExit
-        | OxInst::SetLineNumber { .. }
-        | OxInst::DrainTerminations => {}
+        CalcInst::SetErrorHandler(_)
+        | CalcInst::ClearErr
+        | CalcInst::ClearErrOnExit
+        | CalcInst::SetLineNumber { .. }
+        | CalcInst::DrainTerminations => {}
     }
 }
 
@@ -1863,16 +1866,16 @@ fn check_arg(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    arg: &OxArg,
+    arg: &CalcArg,
     locals: usize,
     globals: usize,
     temps: usize,
     errors: &mut Vec<VerifyError>,
 ) {
     match arg {
-        OxArg::ByVal(value) => check_operand(fi, bi, site, value, locals, globals, temps, errors),
-        OxArg::ByRef(place) => check_place(fi, bi, site, place, locals, globals, temps, errors),
-        OxArg::Omitted => {}
+        CalcArg::ByVal(value) => check_operand(fi, bi, site, value, locals, globals, temps, errors),
+        CalcArg::ByRef(place) => check_place(fi, bi, site, place, locals, globals, temps, errors),
+        CalcArg::Omitted => {}
     }
 }
 
@@ -1881,24 +1884,26 @@ fn check_call_arg(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    arg: &OxCallArg,
+    arg: &CalcCallArg,
     locals: usize,
     globals: usize,
     temps: usize,
     errors: &mut Vec<VerifyError>,
 ) {
     match arg {
-        OxCallArg::Operand(value) | OxCallArg::ByValOverride(value) => {
+        CalcCallArg::Operand(value) | CalcCallArg::ByValOverride(value) => {
             check_operand(fi, bi, site, value, locals, globals, temps, errors)
         }
-        OxCallArg::Named { value, by_ref, .. } => {
+        CalcCallArg::Named { value, by_ref, .. } => {
             check_operand(fi, bi, site, value, locals, globals, temps, errors);
             if let Some(place) = by_ref {
                 check_place(fi, bi, site, place, locals, globals, temps, errors);
             }
         }
-        OxCallArg::ByRef(place) => check_place(fi, bi, site, place, locals, globals, temps, errors),
-        OxCallArg::Omitted | OxCallArg::Const(_) => {}
+        CalcCallArg::ByRef(place) => {
+            check_place(fi, bi, site, place, locals, globals, temps, errors)
+        }
+        CalcCallArg::Omitted | CalcCallArg::Const(_) => {}
     }
 }
 
@@ -1907,7 +1912,7 @@ fn check_operands(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    operands: &[OxOperand],
+    operands: &[CalcOperand],
     locals: usize,
     globals: usize,
     temps: usize,
@@ -1923,13 +1928,13 @@ fn check_operand(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    operand: &OxOperand,
+    operand: &CalcOperand,
     locals: usize,
     globals: usize,
     temps: usize,
     errors: &mut Vec<VerifyError>,
 ) {
-    if let OxOperand::Use(place) = operand {
+    if let CalcOperand::Use(place) = operand {
         check_place(fi, bi, site, place, locals, globals, temps, errors);
     }
 }
@@ -1939,7 +1944,7 @@ fn check_opt_place(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    place: &Option<OxPlace>,
+    place: &Option<CalcPlace>,
     locals: usize,
     globals: usize,
     temps: usize,
@@ -1955,28 +1960,30 @@ fn check_place(
     fi: usize,
     bi: usize,
     site: Option<usize>,
-    place: &OxPlace,
+    place: &CalcPlace,
     locals: usize,
     globals: usize,
     temps: usize,
     errors: &mut Vec<VerifyError>,
 ) {
     match place {
-        OxPlace::Local(local) if local.0 >= locals => errors.push(VerifyError::BadLocalRef {
+        CalcPlace::Local(local) if local.0 >= locals => errors.push(VerifyError::BadLocalRef {
             func: fi,
             block: bi,
             inst: site,
             local: local.0,
             locals,
         }),
-        OxPlace::Global(global) if global.0 >= globals => errors.push(VerifyError::BadGlobalRef {
-            func: fi,
-            block: bi,
-            inst: site,
-            global: global.0,
-            globals,
-        }),
-        OxPlace::Temp(temp) if temp.0 >= temps => errors.push(VerifyError::BadTempRef {
+        CalcPlace::Global(global) if global.0 >= globals => {
+            errors.push(VerifyError::BadGlobalRef {
+                func: fi,
+                block: bi,
+                inst: site,
+                global: global.0,
+                globals,
+            })
+        }
+        CalcPlace::Temp(temp) if temp.0 >= temps => errors.push(VerifyError::BadTempRef {
             func: fi,
             block: bi,
             inst: site,

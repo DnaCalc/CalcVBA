@@ -7,19 +7,19 @@ use calcvba_bundle::{
 use calcvba_hal::HostPolicy;
 use calcvba_hal::adapters::null::NullHostServices;
 use calcvba_oxir::{
-    ClassId, GlobalId, ImportId, LocalId, ObjClass, OxBlock, OxClass, OxClassField, OxGlobal,
-    OxInst, OxLocal, OxParamInfo, RecordLayoutId, TempId, verify_program,
+    CalcBlock, CalcClass, CalcClassField, CalcGlobal, CalcInst, CalcLocal, CalcParamInfo, ClassId,
+    GlobalId, ImportId, LocalId, ObjClass, RecordLayoutId, TempId, verify_program,
 };
 
 #[test]
 fn stale_typed_address_cannot_execute_after_its_image_is_freed() {
-    let program = OxProgram {
-        funcs: vec![OxFunc {
+    let program = CalcProgram {
+        funcs: vec![CalcFunc {
             name: "Answer".into(),
             kind: ProcedureKind::Function,
-            locals: vec![OxLocal {
+            locals: vec![CalcLocal {
                 name: "Answer".into(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
                 param: None,
                 escaped: false,
@@ -28,18 +28,18 @@ fn stale_typed_address_cannot_execute_after_its_image_is_freed() {
             param_count: 0,
             return_local: Some(LocalId(0)),
             entry: BlockId(0),
-            blocks: vec![OxBlock {
+            blocks: vec![CalcBlock {
                 id: BlockId(0),
                 fault_target: None,
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I32(42)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I32(42)),
                 }],
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             }],
         }],
         unit_name: "TypedOwner".into(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     let first = JitEngine.compile_image(&[&program]).unwrap();
     let handle = first.bind_typed::<(), i32>(FuncId(0)).unwrap();
@@ -56,709 +56,709 @@ fn stale_typed_address_cannot_execute_after_its_image_is_freed() {
     );
 }
 
-fn straight_line_program() -> OxProgram {
+fn straight_line_program() -> CalcProgram {
     let n = LocalId(0);
     let t0 = TempId(0);
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(n),
-                value: OxOperand::Const(OxConst::I32(10)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(n),
+                value: CalcOperand::Const(CalcConst::I32(10)),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(t0),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(t0),
                 op: ArithOp::Add,
-                lhs: OxOperand::Use(OxPlace::Local(n)),
-                rhs: OxOperand::Const(OxConst::I32(5)),
+                lhs: CalcOperand::Use(CalcPlace::Local(n)),
+                rhs: CalcOperand::Const(CalcConst::I32(5)),
                 mode: long,
             },
-            OxInst::Arith {
-                dst: OxPlace::Local(n),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(n),
                 op: ArithOp::Mul,
-                lhs: OxOperand::Use(OxPlace::Temp(t0)),
-                rhs: OxOperand::Const(OxConst::I32(2)),
+                lhs: CalcOperand::Use(CalcPlace::Temp(t0)),
+                rhs: CalcOperand::Const(CalcConst::I32(2)),
                 mode: long,
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(1),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(2),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(2),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![OxLocal {
+        locals: vec![CalcLocal {
             name: "n".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
             param: None,
             escaped: false,
         }],
-        temps: vec![OxTy::Long],
+        temps: vec![CalcTy::Long],
         param_count: 0,
         return_local: None,
         blocks: vec![entry, fault, exit],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn byte_arithmetic_program() -> OxProgram {
+fn byte_arithmetic_program() -> CalcProgram {
     let byte = NumericMode::Checked(NumericCoerceTarget::Byte);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Coerce {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I32(10)),
-                target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+            CalcInst::Coerce {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I32(10)),
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(5)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(5)),
                 mode: byte,
             },
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(0)),
                 op: ArithOp::Mul,
-                lhs: OxOperand::temp(TempId(0)),
-                rhs: OxOperand::Const(OxConst::I32(2)),
+                lhs: CalcOperand::temp(TempId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(2)),
                 mode: byte,
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("n", OxTy::Byte, None)],
-        temps: vec![OxTy::Byte],
+        locals: vec![local("n", CalcTy::Byte, None)],
+        temps: vec![CalcTy::Byte],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn byte_constant_arithmetic_program() -> OxProgram {
+fn byte_constant_arithmetic_program() -> CalcProgram {
     let byte = NumericMode::Checked(NumericCoerceTarget::Byte);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
-        instrs: vec![OxInst::Arith {
-            dst: OxPlace::Local(LocalId(0)),
+        instrs: vec![CalcInst::Arith {
+            dst: CalcPlace::Local(LocalId(0)),
             op: ArithOp::Sub,
-            lhs: OxOperand::Const(OxConst::I32(300)),
-            rhs: OxOperand::Const(OxConst::I32(100)),
+            lhs: CalcOperand::Const(CalcConst::I32(300)),
+            rhs: CalcOperand::Const(CalcConst::I32(100)),
             mode: byte,
         }],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("n", OxTy::Byte, None)],
+        locals: vec![local("n", CalcTy::Byte, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn double_arithmetic_program() -> OxProgram {
+fn double_arithmetic_program() -> CalcProgram {
     let double = NumericMode::Checked(NumericCoerceTarget::Double);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::F64(1.25f64.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::F64(1.25f64.to_bits())),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(2.5f64.to_bits())),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(2.5f64.to_bits())),
                 mode: double,
             },
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(0)),
                 op: ArithOp::Mul,
-                lhs: OxOperand::temp(TempId(0)),
-                rhs: OxOperand::Const(OxConst::F64(2.0f64.to_bits())),
+                lhs: CalcOperand::temp(TempId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(2.0f64.to_bits())),
                 mode: double,
             },
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(0)),
                 op: ArithOp::Sub,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(1.0f64.to_bits())),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(1.0f64.to_bits())),
                 mode: double,
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("d", OxTy::Double, None)],
-        temps: vec![OxTy::Double],
+        locals: vec![local("d", CalcTy::Double, None)],
+        temps: vec![CalcTy::Double],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn double_div_pow_program() -> OxProgram {
-    let entry = OxBlock {
+fn double_div_pow_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::F64(9.0f64.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::F64(9.0f64.to_bits())),
             },
-            OxInst::Div {
-                dst: OxPlace::Global(GlobalId(0)),
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(2.0f64.to_bits())),
+            CalcInst::Div {
+                dst: CalcPlace::Global(GlobalId(0)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(2.0f64.to_bits())),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::F64(3.0f64.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::F64(3.0f64.to_bits())),
             },
-            OxInst::Pow {
-                dst: OxPlace::Global(GlobalId(1)),
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(4.0f64.to_bits())),
+            CalcInst::Pow {
+                dst: CalcPlace::Global(GlobalId(1)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(4.0f64.to_bits())),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("d", OxTy::Double, None)],
+        locals: vec![local("d", CalcTy::Double, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "g_div".to_string(),
-                ty: OxTy::Double,
+                ty: CalcTy::Double,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_pow".to_string(),
-                ty: OxTy::Double,
+                ty: CalcTy::Double,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn scalar_negation_program() -> OxProgram {
-    let entry = OxBlock {
+fn scalar_negation_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::I32(7)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::I32(7)),
             },
-            OxInst::Neg {
-                dst: OxPlace::Global(GlobalId(0)),
-                src: OxOperand::local(LocalId(0)),
+            CalcInst::Neg {
+                dst: CalcPlace::Global(GlobalId(0)),
+                src: CalcOperand::local(LocalId(0)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Long),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(1)),
-                value: OxOperand::Const(OxConst::I64(10)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(1)),
+                value: CalcOperand::Const(CalcConst::I64(10)),
             },
-            OxInst::Neg {
-                dst: OxPlace::Global(GlobalId(1)),
-                src: OxOperand::local(LocalId(1)),
+            CalcInst::Neg {
+                dst: CalcPlace::Global(GlobalId(1)),
+                src: CalcOperand::local(LocalId(1)),
                 mode: NumericMode::Checked(NumericCoerceTarget::LongLong),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(2)),
-                value: OxOperand::Const(OxConst::Currency(1234)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(2)),
+                value: CalcOperand::Const(CalcConst::Currency(1234)),
             },
-            OxInst::Neg {
-                dst: OxPlace::Global(GlobalId(2)),
-                src: OxOperand::local(LocalId(2)),
+            CalcInst::Neg {
+                dst: CalcPlace::Global(GlobalId(2)),
+                src: CalcOperand::local(LocalId(2)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Currency),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(3)),
-                value: OxOperand::Const(OxConst::F32(1.25f32.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(3)),
+                value: CalcOperand::Const(CalcConst::F32(1.25f32.to_bits())),
             },
-            OxInst::Neg {
-                dst: OxPlace::Global(GlobalId(3)),
-                src: OxOperand::local(LocalId(3)),
+            CalcInst::Neg {
+                dst: CalcPlace::Global(GlobalId(3)),
+                src: CalcOperand::local(LocalId(3)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Single),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(4)),
-                value: OxOperand::Const(OxConst::F64(2.5f64.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(4)),
+                value: CalcOperand::Const(CalcConst::F64(2.5f64.to_bits())),
             },
-            OxInst::Neg {
-                dst: OxPlace::Global(GlobalId(4)),
-                src: OxOperand::local(LocalId(4)),
+            CalcInst::Neg {
+                dst: CalcPlace::Global(GlobalId(4)),
+                src: CalcOperand::local(LocalId(4)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Double),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("l", OxTy::Long, None),
-            local("ll", OxTy::LongLong, None),
-            local("c", OxTy::Currency, None),
-            local("s", OxTy::Single, None),
-            local("d", OxTy::Double, None),
+            local("l", CalcTy::Long, None),
+            local("ll", CalcTy::LongLong, None),
+            local("c", CalcTy::Currency, None),
+            local("s", CalcTy::Single, None),
+            local("d", CalcTy::Double, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "g_l".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_ll".to_string(),
-                ty: OxTy::LongLong,
+                ty: CalcTy::LongLong,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_c".to_string(),
-                ty: OxTy::Currency,
+                ty: CalcTy::Currency,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_s".to_string(),
-                ty: OxTy::Single,
+                ty: CalcTy::Single,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_d".to_string(),
-                ty: OxTy::Double,
+                ty: CalcTy::Double,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn integer_div_rem_program() -> OxProgram {
-    let entry = OxBlock {
+fn integer_div_rem_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::I32(17)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::I32(17)),
             },
-            OxInst::Arith {
-                dst: OxPlace::Global(GlobalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Global(GlobalId(0)),
                 op: ArithOp::IntDiv,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(5)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(5)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Long),
             },
-            OxInst::Arith {
-                dst: OxPlace::Global(GlobalId(1)),
+            CalcInst::Arith {
+                dst: CalcPlace::Global(GlobalId(1)),
                 op: ArithOp::Mod,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(5)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(5)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Long),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(1)),
-                value: OxOperand::Const(OxConst::I64(5_000_000_017)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(1)),
+                value: CalcOperand::Const(CalcConst::I64(5_000_000_017)),
             },
-            OxInst::Arith {
-                dst: OxPlace::Global(GlobalId(2)),
+            CalcInst::Arith {
+                dst: CalcPlace::Global(GlobalId(2)),
                 op: ArithOp::IntDiv,
-                lhs: OxOperand::local(LocalId(1)),
-                rhs: OxOperand::Const(OxConst::I64(5)),
+                lhs: CalcOperand::local(LocalId(1)),
+                rhs: CalcOperand::Const(CalcConst::I64(5)),
                 mode: NumericMode::Checked(NumericCoerceTarget::LongLong),
             },
-            OxInst::Arith {
-                dst: OxPlace::Global(GlobalId(3)),
+            CalcInst::Arith {
+                dst: CalcPlace::Global(GlobalId(3)),
                 op: ArithOp::Mod,
-                lhs: OxOperand::local(LocalId(1)),
-                rhs: OxOperand::Const(OxConst::I64(5)),
+                lhs: CalcOperand::local(LocalId(1)),
+                rhs: CalcOperand::Const(CalcConst::I64(5)),
                 mode: NumericMode::Checked(NumericCoerceTarget::LongLong),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("l", OxTy::Long, None),
-            local("ll", OxTy::LongLong, None),
+            local("l", CalcTy::Long, None),
+            local("ll", CalcTy::LongLong, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "g_l_div".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_l_rem".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_ll_div".to_string(),
-                ty: OxTy::LongLong,
+                ty: CalcTy::LongLong,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_ll_rem".to_string(),
-                ty: OxTy::LongLong,
+                ty: CalcTy::LongLong,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_widening_double_arithmetic_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_widening_double_arithmetic_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::F64(1.25f64.to_bits())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::F64(1.25f64.to_bits())),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(2.5f64.to_bits())),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(2.5f64.to_bits())),
                 mode: NumericMode::Widening,
             },
-            OxInst::Coerce {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::temp(TempId(0)),
-                target: OxCoerceTarget::Numeric(NumericCoerceTarget::Double),
+            CalcInst::Coerce {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::temp(TempId(0)),
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: ArithOp::Mul,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(2.0f64.to_bits())),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(2.0f64.to_bits())),
                 mode: NumericMode::Widening,
             },
-            OxInst::Coerce {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::temp(TempId(0)),
-                target: OxCoerceTarget::Numeric(NumericCoerceTarget::Double),
+            CalcInst::Coerce {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::temp(TempId(0)),
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
             },
-            OxInst::Arith {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: ArithOp::Sub,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::F64(1.0f64.to_bits())),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::F64(1.0f64.to_bits())),
                 mode: NumericMode::Widening,
             },
-            OxInst::Coerce {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::temp(TempId(0)),
-                target: OxCoerceTarget::Numeric(NumericCoerceTarget::Double),
+            CalcInst::Coerce {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::temp(TempId(0)),
+                target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Double),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("d", OxTy::Double, None)],
-        temps: vec![OxTy::Variant],
+        locals: vec![local("d", CalcTy::Double, None)],
+        temps: vec![CalcTy::Variant],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_assignment_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_assignment_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::Empty),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::Empty),
             },
-            OxInst::Assign {
-                dst: OxPlace::Global(GlobalId(0)),
-                value: OxOperand::local(LocalId(0)),
+            CalcInst::Assign {
+                dst: CalcPlace::Global(GlobalId(0)),
+                value: CalcOperand::local(LocalId(0)),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("v", OxTy::Variant, None)],
+        locals: vec![local("v", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_box_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_box_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
-        instrs: vec![OxInst::Box {
-            dst: OxPlace::Global(GlobalId(0)),
-            src: OxOperand::Const(OxConst::I16(42)),
-            from: OxTy::Integer,
+        instrs: vec![CalcInst::Box {
+            dst: CalcPlace::Global(GlobalId(0)),
+            src: CalcOperand::Const(CalcConst::I16(42)),
+            from: CalcTy::Integer,
         }],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -767,381 +767,381 @@ fn variant_box_program() -> OxProgram {
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_unbox_long_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_unbox_long_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Box {
-                dst: OxPlace::Temp(TempId(0)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            CalcInst::Box {
+                dst: CalcPlace::Temp(TempId(0)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             },
-            OxInst::Unbox {
-                dst: OxPlace::Global(GlobalId(0)),
-                src: OxOperand::temp(TempId(0)),
-                to: OxTy::Long,
+            CalcInst::Unbox {
+                dst: CalcPlace::Global(GlobalId(0)),
+                src: CalcOperand::temp(TempId(0)),
+                to: CalcTy::Long,
                 checked: true,
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
-        temps: vec![OxTy::Variant],
+        temps: vec![CalcTy::Variant],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_unbox_type_mismatch_program() -> OxProgram {
+fn variant_unbox_type_mismatch_program() -> CalcProgram {
     let mut program = variant_unbox_long_program();
-    if let OxInst::Box { src, from, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
-        *src = OxOperand::Const(OxConst::I16(42));
-        *from = OxTy::Integer;
+    if let CalcInst::Box { src, from, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
+        *src = CalcOperand::Const(CalcConst::I16(42));
+        *from = CalcTy::Integer;
     }
     program
 }
 
-fn variant_logical_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_logical_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::Null),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::Null),
             },
-            OxInst::Logical {
-                dst: OxPlace::Temp(TempId(0)),
+            CalcInst::Logical {
+                dst: CalcPlace::Temp(TempId(0)),
                 op: LogicalOp::And,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::Bool(false)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::Bool(false)),
             },
-            OxInst::Not {
-                dst: OxPlace::Global(GlobalId(0)),
-                src: OxOperand::temp(TempId(0)),
+            CalcInst::Not {
+                dst: CalcPlace::Global(GlobalId(0)),
+                src: CalcOperand::temp(TempId(0)),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("v", OxTy::Variant, None)],
-        temps: vec![OxTy::Variant],
+        locals: vec![local("v", CalcTy::Variant, None)],
+        temps: vec![CalcTy::Variant],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_truthy_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_truthy_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::Null),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::Null),
             },
-            OxInst::Truthy {
-                dst: OxPlace::Temp(TempId(0)),
-                src: OxOperand::local(LocalId(0)),
+            CalcInst::Truthy {
+                dst: CalcPlace::Temp(TempId(0)),
+                src: CalcOperand::local(LocalId(0)),
             },
         ],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Branch {
-            cond: OxOperand::temp(TempId(0)),
+        terminator: CalcTerminator::Branch {
+            cond: CalcOperand::temp(TempId(0)),
             then_blk: BlockId(1),
             else_blk: BlockId(2),
         },
     };
-    let then_blk = OxBlock {
+    let then_blk = CalcBlock {
         id: BlockId(1),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(0)),
-            value: OxOperand::Const(OxConst::I32(1)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(0)),
+            value: CalcOperand::Const(CalcConst::I32(1)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let else_blk = OxBlock {
+    let else_blk = CalcBlock {
         id: BlockId(2),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(0)),
-            value: OxOperand::Const(OxConst::I32(2)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(0)),
+            value: CalcOperand::Const(CalcConst::I32(2)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(3),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(4),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(4),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("v", OxTy::Variant, None)],
-        temps: vec![OxTy::Bool],
+        locals: vec![local("v", CalcTy::Variant, None)],
+        temps: vec![CalcTy::Bool],
         param_count: 0,
         return_local: None,
         blocks: vec![entry, then_blk, else_blk, fault, exit],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_compare_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_compare_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::Null),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::Null),
             },
-            OxInst::Compare {
+            CalcInst::Compare {
                 coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                dst: OxPlace::Global(GlobalId(0)),
+                dst: CalcPlace::Global(GlobalId(0)),
                 op: CmpOp::Eq,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(1)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(1)),
                 mode: StringCompareMode::Binary,
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("v", OxTy::Variant, None)],
+        locals: vec![local("v", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_changed_program() -> OxProgram {
-    let entry = OxBlock {
+fn variant_changed_program() -> CalcProgram {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Box {
-                dst: OxPlace::Temp(TempId(0)),
-                src: OxOperand::Const(OxConst::I32(1)),
-                from: OxTy::Long,
+            CalcInst::Box {
+                dst: CalcPlace::Temp(TempId(0)),
+                src: CalcOperand::Const(CalcConst::I32(1)),
+                from: CalcTy::Long,
             },
-            OxInst::Box {
-                dst: OxPlace::Temp(TempId(1)),
-                src: OxOperand::Const(OxConst::I32(2)),
-                from: OxTy::Long,
+            CalcInst::Box {
+                dst: CalcPlace::Temp(TempId(1)),
+                src: CalcOperand::Const(CalcConst::I32(2)),
+                from: CalcTy::Long,
             },
-            OxInst::VariantChanged {
-                dst: OxPlace::Global(GlobalId(0)),
-                current: OxOperand::temp(TempId(0)),
-                original: OxOperand::temp(TempId(1)),
+            CalcInst::VariantChanged {
+                dst: CalcPlace::Global(GlobalId(0)),
+                current: CalcOperand::temp(TempId(0)),
+                original: CalcOperand::temp(TempId(1)),
             },
-            OxInst::VariantChanged {
-                dst: OxPlace::Global(GlobalId(1)),
-                current: OxOperand::temp(TempId(0)),
-                original: OxOperand::temp(TempId(0)),
+            CalcInst::VariantChanged {
+                dst: CalcPlace::Global(GlobalId(1)),
+                current: CalcOperand::temp(TempId(0)),
+                original: CalcOperand::temp(TempId(0)),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
-        temps: vec![OxTy::Variant, OxTy::Variant],
+        temps: vec![CalcTy::Variant, CalcTy::Variant],
         param_count: 0,
         return_local: None,
         blocks: vec![
             entry,
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "g_changed".to_string(),
-                ty: OxTy::Bool,
+                ty: CalcTy::Bool,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "g_same".to_string(),
-                ty: OxTy::Bool,
+                ty: CalcTy::Bool,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn paramarray_no_alias_call_program() -> OxProgram {
-    let packed_array_ty = OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic);
-    let main = OxFunc {
+fn paramarray_no_alias_call_program() -> CalcProgram {
+    let packed_array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -1149,33 +1149,33 @@ fn paramarray_no_alias_call_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayLiteral {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::ArrayLiteral {
+                        dst: CalcPlace::Temp(TempId(0)),
                         values: vec![
-                            OxOperand::Const(OxConst::I32(10)),
-                            OxOperand::Const(OxConst::Str("alpha".to_string())),
-                            OxOperand::Const(OxConst::Bool(true)),
+                            CalcOperand::Const(CalcConst::I32(10)),
+                            CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+                            CalcOperand::Const(CalcConst::Bool(true)),
                         ],
                         aliases: vec![None, None, None],
                         lower_bound: 0,
                     },
-                    OxInst::CallProc {
+                    CalcInst::CallProc {
                         dst: None,
                         proc: FuncId(1),
-                        args: vec![OxArg::ByVal(OxOperand::temp(TempId(0)))],
+                        args: vec![CalcArg::ByVal(CalcOperand::temp(TempId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1183,13 +1183,13 @@ fn paramarray_no_alias_call_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    let store_items = OxFunc {
+    let store_items = CalcFunc {
         name: "StoreItems".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "items",
             packed_array_ty.clone(),
-            Some(calcvba_oxir::OxParamInfo {
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: true,
@@ -1200,20 +1200,20 @@ fn paramarray_no_alias_call_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Global(GlobalId(0)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Global(GlobalId(0)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1221,34 +1221,34 @@ fn paramarray_no_alias_call_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, store_items],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "stored".to_string(),
             ty: packed_array_ty,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn paramarray_scalar_arg_decline_program() -> OxProgram {
+fn paramarray_scalar_arg_decline_program() -> CalcProgram {
     let mut program = paramarray_no_alias_call_program();
     program.funcs[0].temps.clear();
-    program.funcs[0].blocks[0].instrs = vec![OxInst::CallProc {
+    program.funcs[0].blocks[0].instrs = vec![CalcInst::CallProc {
         dst: None,
         proc: FuncId(1),
-        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(10)))],
+        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(10)))],
     }];
     program
 }
 
-fn paramarray_bounds_call_program(values: Vec<OxOperand>) -> OxProgram {
-    let packed_array_ty = OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic);
+fn paramarray_bounds_call_program(values: Vec<CalcOperand>) -> CalcProgram {
+    let packed_array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
     let aliases = vec![None; values.len()];
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -1256,29 +1256,29 @@ fn paramarray_bounds_call_program(values: Vec<OxOperand>) -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayLiteral {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::ArrayLiteral {
+                        dst: CalcPlace::Temp(TempId(0)),
                         values,
                         aliases,
                         lower_bound: 0,
                     },
-                    OxInst::CallProc {
+                    CalcInst::CallProc {
                         dst: None,
                         proc: FuncId(1),
-                        args: vec![OxArg::ByVal(OxOperand::temp(TempId(0)))],
+                        args: vec![CalcArg::ByVal(CalcOperand::temp(TempId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1286,13 +1286,13 @@ fn paramarray_bounds_call_program(values: Vec<OxOperand>) -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    let inspect_items = OxFunc {
+    let inspect_items = CalcFunc {
         name: "InspectItems".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "items",
             packed_array_ty,
-            Some(calcvba_oxir::OxParamInfo {
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: true,
@@ -1303,30 +1303,30 @@ fn paramarray_bounds_call_program(values: Vec<OxOperand>) -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Bound {
-                        dst: OxPlace::Global(GlobalId(0)),
+                    CalcInst::Bound {
+                        dst: CalcPlace::Global(GlobalId(0)),
                         which: BoundWhich::Lower,
-                        array: OxOperand::local(LocalId(0)),
+                        array: CalcOperand::local(LocalId(0)),
                         dimension: None,
                     },
-                    OxInst::Bound {
-                        dst: OxPlace::Global(GlobalId(1)),
+                    CalcInst::Bound {
+                        dst: CalcPlace::Global(GlobalId(1)),
                         which: BoundWhich::Upper,
-                        array: OxOperand::local(LocalId(0)),
+                        array: CalcOperand::local(LocalId(0)),
                         dimension: None,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1334,69 +1334,69 @@ fn paramarray_bounds_call_program(values: Vec<OxOperand>) -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, inspect_items],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "lower".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "upper".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_array_bounds_program() -> OxProgram {
-    let main = OxFunc {
+fn variant_array_bounds_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("items", OxTy::Variant, None)],
+        locals: vec![local("items", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayLiteral {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::ArrayLiteral {
+                        dst: CalcPlace::Local(LocalId(0)),
                         values: vec![
-                            OxOperand::Const(OxConst::I32(10)),
-                            OxOperand::Const(OxConst::Str("alpha".to_string())),
-                            OxOperand::Const(OxConst::Bool(true)),
+                            CalcOperand::Const(CalcConst::I32(10)),
+                            CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+                            CalcOperand::Const(CalcConst::Bool(true)),
                         ],
                         aliases: vec![None, None, None],
                         lower_bound: 0,
                     },
-                    OxInst::Bound {
-                        dst: OxPlace::Global(GlobalId(0)),
+                    CalcInst::Bound {
+                        dst: CalcPlace::Global(GlobalId(0)),
                         which: BoundWhich::Lower,
-                        array: OxOperand::local(LocalId(0)),
+                        array: CalcOperand::local(LocalId(0)),
                         dimension: None,
                     },
-                    OxInst::Bound {
-                        dst: OxPlace::Global(GlobalId(1)),
+                    CalcInst::Bound {
+                        dst: CalcPlace::Global(GlobalId(1)),
                         which: BoundWhich::Upper,
-                        array: OxOperand::local(LocalId(0)),
+                        array: CalcOperand::local(LocalId(0)),
                         dimension: None,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1404,29 +1404,29 @@ fn variant_array_bounds_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "lower".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "upper".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn fixed_variant_array_store_load_program() -> OxProgram {
-    let array_ty = OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Fixed { rank: 1 });
-    let main = OxFunc {
+fn fixed_variant_array_store_load_program() -> CalcProgram {
+    let array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Fixed { rank: 1 });
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", array_ty, None)],
@@ -1434,42 +1434,42 @@ fn fixed_variant_array_store_load_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayRedim {
+                    CalcInst::ArrayRedim {
                         explicit_element: false,
-                        dst: OxPlace::Local(LocalId(0)),
-                        upper_bounds: vec![OxOperand::Const(OxConst::I32(2))],
+                        dst: CalcPlace::Local(LocalId(0)),
+                        upper_bounds: vec![CalcOperand::Const(CalcConst::I32(2))],
                         lower_bounds: Vec::new(),
                         element: ArrayElementType::Variant,
                         preserve: false,
                         fixed: true,
                     },
-                    OxInst::ArraySet {
-                        array: OxPlace::Local(LocalId(0)),
-                        indices: vec![OxOperand::Const(OxConst::I32(0))],
-                        value: OxOperand::Const(OxConst::I16(5)),
+                    CalcInst::ArraySet {
+                        array: CalcPlace::Local(LocalId(0)),
+                        indices: vec![CalcOperand::Const(CalcConst::I32(0))],
+                        value: CalcOperand::Const(CalcConst::I16(5)),
                     },
-                    OxInst::ArraySet {
-                        array: OxPlace::Local(LocalId(0)),
-                        indices: vec![OxOperand::Const(OxConst::I32(1))],
-                        value: OxOperand::Const(OxConst::I16(7)),
+                    CalcInst::ArraySet {
+                        array: CalcPlace::Local(LocalId(0)),
+                        indices: vec![CalcOperand::Const(CalcConst::I32(1))],
+                        value: CalcOperand::Const(CalcConst::I16(7)),
                     },
-                    OxInst::ArrayGet {
-                        dst: OxPlace::Global(GlobalId(0)),
-                        array: OxOperand::local(LocalId(0)),
-                        indices: vec![OxOperand::Const(OxConst::I32(1))],
+                    CalcInst::ArrayGet {
+                        dst: CalcPlace::Global(GlobalId(0)),
+                        array: CalcOperand::local(LocalId(0)),
+                        indices: vec![CalcOperand::Const(CalcConst::I32(1))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1477,44 +1477,44 @@ fn fixed_variant_array_store_load_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn variant_bound_non_array_program() -> OxProgram {
-    let main = OxFunc {
+fn variant_bound_non_array_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("items", OxTy::Variant, None)],
+        locals: vec![local("items", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Bound {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::Bound {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     which: BoundWhich::Upper,
-                    array: OxOperand::local(LocalId(0)),
+                    array: CalcOperand::local(LocalId(0)),
                     dimension: None,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1522,22 +1522,22 @@ fn variant_bound_non_array_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "upper".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn dynamic_variant_array_bound_unallocated_program() -> OxProgram {
-    let array_ty = OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic);
-    let main = OxFunc {
+fn dynamic_variant_array_bound_unallocated_program() -> CalcProgram {
+    let array_ty = CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("items", array_ty, None)],
@@ -1545,22 +1545,22 @@ fn dynamic_variant_array_bound_unallocated_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Bound {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::Bound {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     which: BoundWhich::Upper,
-                    array: OxOperand::local(LocalId(0)),
+                    array: CalcOperand::local(LocalId(0)),
                     dimension: None,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -1568,16 +1568,16 @@ fn dynamic_variant_array_bound_unallocated_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "upper".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
@@ -1585,59 +1585,59 @@ fn dynamic_variant_array_bound_unallocated_program() -> OxProgram {
 fn jit_erl_seats_numeric_line_and_err_number_write() {
     let err_number = LocalId(0);
     let erl = LocalId(1);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::SetErrorHandler(ErrorHandler::ResumeNext),
-            OxInst::SetLineNumber { line: 10 },
-            OxInst::Arith {
-                dst: OxPlace::Local(err_number),
+            CalcInst::SetErrorHandler(ErrorHandler::ResumeNext),
+            CalcInst::SetLineNumber { line: 10 },
+            CalcInst::Arith {
+                dst: CalcPlace::Local(err_number),
                 op: ArithOp::IntDiv,
-                lhs: OxOperand::Const(OxConst::I32(1)),
-                rhs: OxOperand::Const(OxConst::I32(0)),
+                lhs: CalcOperand::Const(CalcConst::I32(1)),
+                rhs: CalcOperand::Const(CalcConst::I32(0)),
                 mode: NumericMode::Checked(NumericCoerceTarget::Long),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Jump(BlockId(2)),
+        terminator: CalcTerminator::Jump(BlockId(2)),
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(1),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(2),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(2),
         instrs: vec![
-            OxInst::ErrFieldGet {
-                dst: OxPlace::Local(err_number),
+            CalcInst::ErrFieldGet {
+                dst: CalcPlace::Local(err_number),
                 field: ErrField::Number,
             },
-            OxInst::ErlGet {
-                dst: OxPlace::Local(erl),
+            CalcInst::ErlGet {
+                dst: CalcPlace::Local(erl),
             },
         ],
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            OxLocal {
+            CalcLocal {
                 name: "errNumber".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
                 param: None,
                 escaped: false,
             },
-            OxLocal {
+            CalcLocal {
                 name: "erl".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
                 param: None,
                 escaped: false,
@@ -1649,12 +1649,12 @@ fn jit_erl_seats_numeric_line_and_err_number_write() {
         blocks: vec![entry, fault, exit],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main],
         globals: Vec::new(),
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     assert_eq!(verify_program(&program), Ok(()));
     let compiled = JitEngine.compile_image(&[&program]).expect("compile");
@@ -1955,9 +1955,9 @@ fn jit_declines_paramarray_without_packed_array_carrier() {
 #[test]
 fn jit_lowers_paramarray_bounds_after_static_call_copy_in() {
     let program = paramarray_bounds_call_program(vec![
-        OxOperand::Const(OxConst::I32(10)),
-        OxOperand::Const(OxConst::Str("alpha".to_string())),
-        OxOperand::Const(OxConst::Bool(true)),
+        CalcOperand::Const(CalcConst::I32(10)),
+        CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+        CalcOperand::Const(CalcConst::Bool(true)),
     ]);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
@@ -2036,13 +2036,13 @@ fn jit_dynamic_variant_array_bound_unallocated_raises_subscript_error() {
 #[test]
 fn jit_direct_byte_arithmetic_overflow_seats_error_6() {
     let mut program = byte_arithmetic_program();
-    if let OxInst::Coerce { src, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
-        *src = OxOperand::Const(OxConst::I32(255));
+    if let CalcInst::Coerce { src, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
+        *src = CalcOperand::Const(CalcConst::I32(255));
     }
     program.funcs[0].blocks[0].instrs.truncate(2);
-    if let OxInst::Arith { dst, rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
-        *dst = OxPlace::Local(LocalId(0));
-        *rhs = OxOperand::Const(OxConst::I32(1));
+    if let CalcInst::Arith { dst, rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
+        *dst = CalcPlace::Local(LocalId(0));
+        *rhs = CalcOperand::Const(CalcConst::I32(1));
     }
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
@@ -2056,11 +2056,11 @@ fn jit_direct_byte_arithmetic_overflow_seats_error_6() {
 #[test]
 fn jit_overflow_raises_through_rt_abi_shim() {
     let mut program = straight_line_program();
-    if let OxInst::Assign { value, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
-        *value = OxOperand::Const(OxConst::I32(i32::MAX));
+    if let CalcInst::Assign { value, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
+        *value = CalcOperand::Const(CalcConst::I32(i32::MAX));
     }
-    if let OxInst::Arith { rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
-        *rhs = OxOperand::Const(OxConst::I32(1));
+    if let CalcInst::Arith { rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
+        *rhs = CalcOperand::Const(CalcConst::I32(1));
     }
     program.funcs[0].blocks[0].instrs.truncate(2);
     let engine = JitEngine;
@@ -2076,11 +2076,11 @@ fn jit_initializer_fault_status_is_observed() {
     let mut program = straight_line_program();
     program.global_initializer = Some(FuncId(0));
     program.entry = None;
-    if let OxInst::Assign { value, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
-        *value = OxOperand::Const(OxConst::I32(i32::MAX));
+    if let CalcInst::Assign { value, .. } = &mut program.funcs[0].blocks[0].instrs[0] {
+        *value = CalcOperand::Const(CalcConst::I32(i32::MAX));
     }
-    if let OxInst::Arith { rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
-        *rhs = OxOperand::Const(OxConst::I32(1));
+    if let CalcInst::Arith { rhs, .. } = &mut program.funcs[0].blocks[0].instrs[1] {
+        *rhs = CalcOperand::Const(CalcConst::I32(1));
     }
     program.funcs[0].blocks[0].instrs.truncate(2);
     let engine = JitEngine;
@@ -2302,8 +2302,8 @@ fn jit_direct_ignored_two_i32_function_call_preserves_side_effect() {
     assert_eq!(outcome.values.first().and_then(Variant::as_i32), Some(42));
 }
 
-fn static_call_frame_guard_program() -> OxProgram {
-    let main = OxFunc {
+fn static_call_frame_guard_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2311,21 +2311,21 @@ fn static_call_frame_guard_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst: None,
                     proc: FuncId(1),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -2333,7 +2333,7 @@ fn static_call_frame_guard_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "ShouldNotRun".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2341,20 +2341,20 @@ fn static_call_frame_guard_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Global(GlobalId(0)),
-                    value: OxOperand::Const(OxConst::I32(99)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Global(GlobalId(0)),
+                    value: CalcOperand::Const(CalcConst::I32(99)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(1),
                 },
@@ -2362,22 +2362,22 @@ fn static_call_frame_guard_program() -> OxProgram {
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "ran".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn direct_one_i32_function_program() -> OxProgram {
+fn direct_one_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2385,99 +2385,99 @@ fn direct_one_i32_function_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
-                    dst: Some(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProc {
+                    dst: Some(CalcPlace::Global(GlobalId(0))),
                     proc: FuncId(1),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(41)))],
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(41)))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "AddOne".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("AddOne", OxTy::Long, None),
+            local("AddOne", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(1)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(1)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::Const(OxConst::I32(1)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::Const(CalcConst::I32(1)),
                     mode: long,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "result".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn direct_ignored_noarg_function_program() -> OxProgram {
-    let main = OxFunc {
+fn direct_ignored_noarg_function_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2485,91 +2485,91 @@ fn direct_ignored_noarg_function_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst: None,
                     proc: FuncId(1),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "Touch".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("Touch", OxTy::Long, None)],
+        locals: vec![local("Touch", CalcTy::Long, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Global(GlobalId(0)),
-                        value: OxOperand::Const(OxConst::I32(17)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Global(GlobalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(17)),
                     },
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(99)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(99)),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "result".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn direct_ignored_one_i32_function_program() -> OxProgram {
+fn direct_ignored_one_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2577,118 +2577,118 @@ fn direct_ignored_one_i32_function_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst: None,
                     proc: FuncId(1),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(41)))],
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(41)))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "TouchArg".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("TouchArg", OxTy::Long, None),
+            local("TouchArg", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Arith {
-                        dst: OxPlace::Global(GlobalId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Global(GlobalId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::local(LocalId(0)),
-                        rhs: OxOperand::Const(OxConst::I32(1)),
+                        lhs: CalcOperand::local(LocalId(0)),
+                        rhs: CalcOperand::Const(CalcConst::I32(1)),
                         mode: long,
                     },
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(1)),
-                        value: OxOperand::Const(OxConst::I32(99)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(1)),
+                        value: CalcOperand::Const(CalcConst::I32(99)),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "result".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn direct_one_i32_byref_sub_program() -> OxProgram {
+fn direct_one_i32_byref_sub_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_one_i32_byref_main(None);
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "Mutate".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![direct_one_i32_byref_param()],
         temps: Vec::new(),
         param_count: 1,
         return_local: None,
-        blocks: direct_one_i32_byref_blocks(vec![OxInst::Arith {
-            dst: OxPlace::Local(LocalId(0)),
+        blocks: direct_one_i32_byref_blocks(vec![CalcInst::Arith {
+            dst: CalcPlace::Local(LocalId(0)),
             op: ArithOp::Add,
-            lhs: OxOperand::local(LocalId(0)),
-            rhs: OxOperand::Const(OxConst::I32(2)),
+            lhs: CalcOperand::local(LocalId(0)),
+            rhs: CalcOperand::Const(CalcConst::I32(2)),
             mode: long,
         }]),
         entry: BlockId(0),
@@ -2696,32 +2696,32 @@ fn direct_one_i32_byref_sub_program() -> OxProgram {
     direct_one_i32_byref_program(vec![long_global("value")], main, callee)
 }
 
-fn direct_one_i32_byref_function_program() -> OxProgram {
+fn direct_one_i32_byref_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = direct_one_i32_byref_main(Some(OxPlace::Global(GlobalId(1))));
-    let callee = OxFunc {
+    let main = direct_one_i32_byref_main(Some(CalcPlace::Global(GlobalId(1))));
+    let callee = CalcFunc {
         name: "MutateAndReturn".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             direct_one_i32_byref_param(),
-            local("MutateAndReturn", OxTy::Long, None),
+            local("MutateAndReturn", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: direct_one_i32_byref_blocks(vec![
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(0)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(1)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(1)),
                 mode: long,
             },
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(1)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(1)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(1)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(1)),
                 mode: long,
             },
         ]),
@@ -2734,30 +2734,30 @@ fn direct_one_i32_byref_function_program() -> OxProgram {
     )
 }
 
-fn direct_ignored_one_i32_byref_function_program() -> OxProgram {
+fn direct_ignored_one_i32_byref_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_one_i32_byref_main(None);
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "MutateIgnored".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             direct_one_i32_byref_param(),
-            local("MutateIgnored", OxTy::Long, None),
+            local("MutateIgnored", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: direct_one_i32_byref_blocks(vec![
-            OxInst::Arith {
-                dst: OxPlace::Local(LocalId(0)),
+            CalcInst::Arith {
+                dst: CalcPlace::Local(LocalId(0)),
                 op: ArithOp::Add,
-                lhs: OxOperand::local(LocalId(0)),
-                rhs: OxOperand::Const(OxConst::I32(2)),
+                lhs: CalcOperand::local(LocalId(0)),
+                rhs: CalcOperand::Const(CalcConst::I32(2)),
                 mode: long,
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(1)),
-                value: OxOperand::Const(OxConst::I32(99)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(1)),
+                value: CalcOperand::Const(CalcConst::I32(99)),
             },
         ]),
         entry: BlockId(0),
@@ -2765,8 +2765,8 @@ fn direct_ignored_one_i32_byref_function_program() -> OxProgram {
     direct_one_i32_byref_program(vec![long_global("value")], main, callee)
 }
 
-fn direct_one_i32_byref_main(dst: Option<OxPlace>) -> OxFunc {
-    OxFunc {
+fn direct_one_i32_byref_main(dst: Option<CalcPlace>) -> CalcFunc {
+    CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2774,47 +2774,47 @@ fn direct_one_i32_byref_main(dst: Option<OxPlace>) -> OxFunc {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Global(GlobalId(0)),
-                        value: OxOperand::Const(OxConst::I32(40)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Global(GlobalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(40)),
                     },
-                    OxInst::CallProc {
+                    CalcInst::CallProc {
                         dst,
                         proc: FuncId(1),
-                        args: vec![OxArg::ByRef(OxPlace::Global(GlobalId(0)))],
+                        args: vec![CalcArg::ByRef(CalcPlace::Global(GlobalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     }
 }
 
-fn direct_one_i32_byref_param() -> OxLocal {
+fn direct_one_i32_byref_param() -> CalcLocal {
     local(
         "x",
-        OxTy::Long,
-        Some(OxParamInfo {
+        CalcTy::Long,
+        Some(CalcParamInfo {
             optional: false,
             by_ref: true,
             variadic: false,
@@ -2823,44 +2823,48 @@ fn direct_one_i32_byref_param() -> OxLocal {
     )
 }
 
-fn direct_one_i32_byref_blocks(instrs: Vec<OxInst>) -> Vec<OxBlock> {
+fn direct_one_i32_byref_blocks(instrs: Vec<CalcInst>) -> Vec<CalcBlock> {
     vec![
-        OxBlock {
+        CalcBlock {
             id: BlockId(0),
             instrs,
             fault_target: Some(BlockId(1)),
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         },
-        OxBlock {
+        CalcBlock {
             id: BlockId(1),
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::FaultDispatch {
+            terminator: CalcTerminator::FaultDispatch {
                 resume: BlockId(0),
                 resume_next: BlockId(2),
             },
         },
-        OxBlock {
+        CalcBlock {
             id: BlockId(2),
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         },
     ]
 }
 
-fn direct_one_i32_byref_program(globals: Vec<OxGlobal>, main: OxFunc, callee: OxFunc) -> OxProgram {
-    OxProgram {
+fn direct_one_i32_byref_program(
+    globals: Vec<CalcGlobal>,
+    main: CalcFunc,
+    callee: CalcFunc,
+) -> CalcProgram {
+    CalcProgram {
         funcs: vec![main, callee],
         globals,
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn direct_descriptor_string_byval_sub_program() -> OxProgram {
-    let main = OxFunc {
+fn direct_descriptor_string_byval_sub_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -2868,43 +2872,43 @@ fn direct_descriptor_string_byval_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst: None,
                     proc: FuncId(1),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::Str(
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::Str(
                         "alpha".to_string(),
                     )))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "Capture".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "text",
-            OxTy::Str,
-            Some(OxParamInfo {
+            CalcTy::Str,
+            Some(CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -2914,95 +2918,95 @@ fn direct_descriptor_string_byval_sub_program() -> OxProgram {
         temps: Vec::new(),
         param_count: 1,
         return_local: None,
-        blocks: direct_one_i32_byref_blocks(vec![OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(0)),
-            value: OxOperand::local(LocalId(0)),
+        blocks: direct_one_i32_byref_blocks(vec![CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(0)),
+            value: CalcOperand::local(LocalId(0)),
         }]),
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, callee],
         globals: vec![string_global("result")],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn long_global(name: &str) -> OxGlobal {
-    OxGlobal {
+fn long_global(name: &str) -> CalcGlobal {
+    CalcGlobal {
         name: name.to_string(),
-        ty: OxTy::Long,
+        ty: CalcTy::Long,
         array_element: None,
     }
 }
 
-fn string_global(name: &str) -> OxGlobal {
-    OxGlobal {
+fn string_global(name: &str) -> CalcGlobal {
+    CalcGlobal {
         name: name.to_string(),
-        ty: OxTy::Str,
+        ty: CalcTy::Str,
         array_element: None,
     }
 }
 
-fn direct_two_i32_sub_program() -> OxProgram {
+fn direct_two_i32_sub_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_two_i32_main(None);
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "Add".to_string(),
         kind: ProcedureKind::Sub,
         locals: direct_two_i32_params(),
         temps: Vec::new(),
         param_count: 2,
         return_local: None,
-        blocks: direct_two_i32_body_blocks(OxPlace::Global(GlobalId(0)), long, false),
+        blocks: direct_two_i32_body_blocks(CalcPlace::Global(GlobalId(0)), long, false),
         entry: BlockId(0),
     };
     direct_two_i32_program(main, callee)
 }
 
-fn direct_two_i32_function_program() -> OxProgram {
+fn direct_two_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = direct_two_i32_main(Some(OxPlace::Global(GlobalId(0))));
-    let callee = OxFunc {
+    let main = direct_two_i32_main(Some(CalcPlace::Global(GlobalId(0))));
+    let callee = CalcFunc {
         name: "Add".to_string(),
         kind: ProcedureKind::Function,
         locals: {
             let mut locals = direct_two_i32_params();
-            locals.push(local("Add", OxTy::Long, None));
+            locals.push(local("Add", CalcTy::Long, None));
             locals
         },
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
-        blocks: direct_two_i32_body_blocks(OxPlace::Local(LocalId(2)), long, false),
+        blocks: direct_two_i32_body_blocks(CalcPlace::Local(LocalId(2)), long, false),
         entry: BlockId(0),
     };
     direct_two_i32_program(main, callee)
 }
 
-fn direct_ignored_two_i32_function_program() -> OxProgram {
+fn direct_ignored_two_i32_function_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
     let main = direct_two_i32_main(None);
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "TouchAdd".to_string(),
         kind: ProcedureKind::Function,
         locals: {
             let mut locals = direct_two_i32_params();
-            locals.push(local("TouchAdd", OxTy::Long, None));
+            locals.push(local("TouchAdd", CalcTy::Long, None));
             locals
         },
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
-        blocks: direct_two_i32_body_blocks(OxPlace::Global(GlobalId(0)), long, true),
+        blocks: direct_two_i32_body_blocks(CalcPlace::Global(GlobalId(0)), long, true),
         entry: BlockId(0),
     };
     direct_two_i32_program(main, callee)
 }
 
-fn direct_two_i32_main(dst: Option<OxPlace>) -> OxFunc {
-    OxFunc {
+fn direct_two_i32_main(dst: Option<CalcPlace>) -> CalcFunc {
+    CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -3010,45 +3014,45 @@ fn direct_two_i32_main(dst: Option<OxPlace>) -> OxFunc {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProc {
+                instrs: vec![CalcInst::CallProc {
                     dst,
                     proc: FuncId(1),
                     args: vec![
-                        OxArg::ByVal(OxOperand::Const(OxConst::I32(19))),
-                        OxArg::ByVal(OxOperand::Const(OxConst::I32(23))),
+                        CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(19))),
+                        CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(23))),
                     ],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     }
 }
 
-fn direct_two_i32_params() -> Vec<OxLocal> {
+fn direct_two_i32_params() -> Vec<CalcLocal> {
     vec![
         local(
             "x",
-            OxTy::Long,
-            Some(OxParamInfo {
+            CalcTy::Long,
+            Some(CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -3057,8 +3061,8 @@ fn direct_two_i32_params() -> Vec<OxLocal> {
         ),
         local(
             "y",
-            OxTy::Long,
-            Some(OxParamInfo {
+            CalcTy::Long,
+            Some(CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -3069,288 +3073,288 @@ fn direct_two_i32_params() -> Vec<OxLocal> {
 }
 
 fn direct_two_i32_body_blocks(
-    dst: OxPlace,
+    dst: CalcPlace,
     mode: NumericMode,
     assign_return: bool,
-) -> Vec<OxBlock> {
-    let mut instrs = vec![OxInst::Arith {
+) -> Vec<CalcBlock> {
+    let mut instrs = vec![CalcInst::Arith {
         dst,
         op: ArithOp::Add,
-        lhs: OxOperand::local(LocalId(0)),
-        rhs: OxOperand::local(LocalId(1)),
+        lhs: CalcOperand::local(LocalId(0)),
+        rhs: CalcOperand::local(LocalId(1)),
         mode,
     }];
     if assign_return {
-        instrs.push(OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::Const(OxConst::I32(99)),
+        instrs.push(CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::Const(CalcConst::I32(99)),
         });
     }
     vec![
-        OxBlock {
+        CalcBlock {
             id: BlockId(0),
             instrs,
             fault_target: Some(BlockId(1)),
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         },
-        OxBlock {
+        CalcBlock {
             id: BlockId(1),
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::FaultDispatch {
+            terminator: CalcTerminator::FaultDispatch {
                 resume: BlockId(0),
                 resume_next: BlockId(2),
             },
         },
-        OxBlock {
+        CalcBlock {
             id: BlockId(2),
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         },
     ]
 }
 
-fn direct_two_i32_program(main: OxFunc, callee: OxFunc) -> OxProgram {
-    OxProgram {
+fn direct_two_i32_program(main: CalcFunc, callee: CalcFunc) -> CalcProgram {
+    CalcProgram {
         funcs: vec![main, callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "result".to_string(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
         }],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn branch_program() -> OxProgram {
+fn branch_program() -> CalcProgram {
     let n = LocalId(0);
     let b = LocalId(1);
     let cond = TempId(0);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Compare {
+            CalcInst::Compare {
                 coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                dst: OxPlace::Temp(cond),
+                dst: CalcPlace::Temp(cond),
                 op: CmpOp::Lt,
-                lhs: OxOperand::Const(OxConst::I32(1)),
-                rhs: OxOperand::Const(OxConst::I32(2)),
+                lhs: CalcOperand::Const(CalcConst::I32(1)),
+                rhs: CalcOperand::Const(CalcConst::I32(2)),
                 mode: StringCompareMode::Binary,
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(b),
-                value: OxOperand::Use(OxPlace::Temp(cond)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(b),
+                value: CalcOperand::Use(CalcPlace::Temp(cond)),
             },
         ],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Branch {
-            cond: OxOperand::Use(OxPlace::Local(b)),
+        terminator: CalcTerminator::Branch {
+            cond: CalcOperand::Use(CalcPlace::Local(b)),
             then_blk: BlockId(1),
             else_blk: BlockId(2),
         },
     };
-    let then_blk = OxBlock {
+    let then_blk = CalcBlock {
         id: BlockId(1),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Local(n),
-            value: OxOperand::Const(OxConst::I32(42)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Local(n),
+            value: CalcOperand::Const(CalcConst::I32(42)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let else_blk = OxBlock {
+    let else_blk = CalcBlock {
         id: BlockId(2),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Local(n),
-            value: OxOperand::Const(OxConst::I32(13)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Local(n),
+            value: CalcOperand::Const(CalcConst::I32(13)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(3),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(4),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(4),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            OxLocal {
+            CalcLocal {
                 name: "n".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
                 param: None,
                 escaped: false,
             },
-            OxLocal {
+            CalcLocal {
                 name: "b".to_string(),
-                ty: OxTy::Bool,
+                ty: CalcTy::Bool,
                 array_element: None,
                 param: None,
                 escaped: false,
             },
         ],
-        temps: vec![OxTy::Bool],
+        temps: vec![CalcTy::Bool],
         param_count: 0,
         return_local: None,
         blocks: vec![entry, then_blk, else_blk, fault, exit],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn bool_logical_program() -> OxProgram {
+fn bool_logical_program() -> CalcProgram {
     let n = LocalId(0);
     let not_false = TempId(0);
     let cond = TempId(1);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Not {
-                dst: OxPlace::Temp(not_false),
-                src: OxOperand::Const(OxConst::Bool(false)),
+            CalcInst::Not {
+                dst: CalcPlace::Temp(not_false),
+                src: CalcOperand::Const(CalcConst::Bool(false)),
             },
-            OxInst::Logical {
-                dst: OxPlace::Temp(cond),
+            CalcInst::Logical {
+                dst: CalcPlace::Temp(cond),
                 op: LogicalOp::And,
-                lhs: OxOperand::Const(OxConst::Bool(true)),
-                rhs: OxOperand::Use(OxPlace::Temp(not_false)),
+                lhs: CalcOperand::Const(CalcConst::Bool(true)),
+                rhs: CalcOperand::Use(CalcPlace::Temp(not_false)),
             },
         ],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Branch {
-            cond: OxOperand::Use(OxPlace::Temp(cond)),
+        terminator: CalcTerminator::Branch {
+            cond: CalcOperand::Use(CalcPlace::Temp(cond)),
             then_blk: BlockId(1),
             else_blk: BlockId(2),
         },
     };
-    let then_blk = OxBlock {
+    let then_blk = CalcBlock {
         id: BlockId(1),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Local(n),
-            value: OxOperand::Const(OxConst::I32(1)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Local(n),
+            value: CalcOperand::Const(CalcConst::I32(1)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let else_blk = OxBlock {
+    let else_blk = CalcBlock {
         id: BlockId(2),
-        instrs: vec![OxInst::Assign {
-            dst: OxPlace::Local(n),
-            value: OxOperand::Const(OxConst::I32(2)),
+        instrs: vec![CalcInst::Assign {
+            dst: CalcPlace::Local(n),
+            value: CalcOperand::Const(CalcConst::I32(2)),
         }],
         fault_target: Some(BlockId(3)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(3),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(4),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(4),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("n", OxTy::Long, None)],
-        temps: vec![OxTy::Bool, OxTy::Bool],
+        locals: vec![local("n", CalcTy::Long, None)],
+        temps: vec![CalcTy::Bool, CalcTy::Bool],
         param_count: 0,
         return_local: None,
         blocks: vec![entry, then_blk, else_blk, fault, exit],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn numeric_logical_program() -> OxProgram {
+fn numeric_logical_program() -> CalcProgram {
     let n = LocalId(0);
     let anded = TempId(0);
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: vec![
-            OxInst::Logical {
-                dst: OxPlace::Temp(anded),
+            CalcInst::Logical {
+                dst: CalcPlace::Temp(anded),
                 op: LogicalOp::And,
-                lhs: OxOperand::Const(OxConst::I32(6)),
-                rhs: OxOperand::Const(OxConst::I32(3)),
+                lhs: CalcOperand::Const(CalcConst::I32(6)),
+                rhs: CalcOperand::Const(CalcConst::I32(3)),
             },
-            OxInst::Logical {
-                dst: OxPlace::Local(n),
+            CalcInst::Logical {
+                dst: CalcPlace::Local(n),
                 op: LogicalOp::Or,
-                lhs: OxOperand::Use(OxPlace::Temp(anded)),
-                rhs: OxOperand::Const(OxConst::I32(8)),
+                lhs: CalcOperand::Use(CalcPlace::Temp(anded)),
+                rhs: CalcOperand::Const(CalcConst::I32(8)),
             },
         ],
         fault_target: Some(BlockId(1)),
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let fault = OxBlock {
+    let fault = CalcBlock {
         id: BlockId(1),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(0),
             resume_next: BlockId(2),
         },
     };
-    let exit = OxBlock {
+    let exit = CalcBlock {
         id: BlockId(2),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("n", OxTy::Long, None)],
-        temps: vec![OxTy::Long],
+        locals: vec![local("n", CalcTy::Long, None)],
+        temps: vec![CalcTy::Long],
         param_count: 0,
         return_local: None,
         blocks: vec![entry, fault, exit],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn local(name: &str, ty: OxTy, param: Option<calcvba_oxir::OxParamInfo>) -> OxLocal {
-    OxLocal {
+fn local(name: &str, ty: CalcTy, param: Option<calcvba_oxir::CalcParamInfo>) -> CalcLocal {
+    CalcLocal {
         name: name.to_string(),
         ty,
         array_element: None,
@@ -3359,13 +3363,13 @@ fn local(name: &str, ty: OxTy, param: Option<calcvba_oxir::OxParamInfo>) -> OxLo
     }
 }
 
-fn escaped_local(name: &str, ty: OxTy, param: Option<calcvba_oxir::OxParamInfo>) -> OxLocal {
+fn escaped_local(name: &str, ty: CalcTy, param: Option<calcvba_oxir::CalcParamInfo>) -> CalcLocal {
     let mut local = local(name, ty, param);
     local.escaped = true;
     local
 }
 
-fn run_jit_program(program: &OxProgram) -> JitOutcome {
+fn run_jit_program(program: &CalcProgram) -> JitOutcome {
     assert_eq!(verify_program(program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[program]).expect("compile");
@@ -3375,21 +3379,21 @@ fn run_jit_program(program: &OxProgram) -> JitOutcome {
     outcome
 }
 
-fn return_block(id: usize) -> OxBlock {
-    OxBlock {
+fn return_block(id: usize) -> CalcBlock {
+    CalcBlock {
         id: BlockId(id),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     }
 }
 
-fn fault_block(id: usize, resume: usize, resume_next: usize) -> OxBlock {
-    OxBlock {
+fn fault_block(id: usize, resume: usize, resume_next: usize) -> CalcBlock {
+    CalcBlock {
         id: BlockId(id),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::FaultDispatch {
+        terminator: CalcTerminator::FaultDispatch {
             resume: BlockId(resume),
             resume_next: BlockId(resume_next),
         },
@@ -3405,67 +3409,67 @@ fn class_import() -> BundleImport {
     }
 }
 
-fn unsupported_project_object_instruction_program(inst: OxInst) -> OxProgram {
+fn unsupported_project_object_instruction_program(inst: CalcInst) -> CalcProgram {
     let imports = if matches!(
         inst,
-        OxInst::NewExtern { .. }
-            | OxInst::PredeclaredExtern { .. }
-            | OxInst::PredeclaredExternSet { .. }
+        CalcInst::NewExtern { .. }
+            | CalcInst::PredeclaredExtern { .. }
+            | CalcInst::PredeclaredExternSet { .. }
     ) {
         vec![class_import()]
     } else {
         Vec::new()
     };
-    let object_local = local("obj", OxTy::Object(ObjClass::Class(ClassId(0))), None);
-    let main = OxFunc {
+    let object_local = local("obj", CalcTy::Object(ObjClass::Class(ClassId(0))), None);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
             object_local,
-            local("other", OxTy::Object(ObjClass::Untyped), None),
-            local("flag", OxTy::Bool, None),
-            local("value", OxTy::Variant, None),
+            local("other", CalcTy::Object(ObjClass::Untyped), None),
+            local("flag", CalcTy::Bool, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![inst],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main],
-        classes: vec![OxClass {
+        classes: vec![CalcClass {
             name: "Widget".to_string(),
             runtime_type_name: None,
             predeclared: true,
             initialize: None,
             terminate: None,
             fields: vec![
-                OxClassField {
+                CalcClassField {
                     externally_visible: true,
                     name: "Value".to_string(),
                     token: 1,
-                    ty: OxTy::Long,
+                    ty: CalcTy::Long,
                     array_element: None,
                     dispid: None,
                     get_vtable_slot: None,
                     put_vtable_slot: None,
                     putref_vtable_slot: None,
                 },
-                OxClassField {
+                CalcClassField {
                     externally_visible: true,
                     name: "Items".to_string(),
                     token: 2,
-                    ty: OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic),
+                    ty: CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic),
                     array_element: Some(ArrayElementType::Variant),
                     dispid: None,
                     get_vtable_slot: None,
@@ -3481,13 +3485,13 @@ fn unsupported_project_object_instruction_program(inst: OxInst) -> OxProgram {
         imports,
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
 fn assert_jit_declines_project_object_instruction(
     label: &str,
-    inst: OxInst,
+    inst: CalcInst,
     expected_instruction: &str,
 ) {
     let program = unsupported_project_object_instruction_program(inst);
@@ -3513,14 +3517,14 @@ fn jit_addref_release_refcount_effects_compile_without_unsupported_diagnostic() 
     for (label, inst) in [
         (
             "AddRef",
-            OxInst::AddRef {
-                object: OxOperand::local(LocalId(0)),
+            CalcInst::AddRef {
+                object: CalcOperand::local(LocalId(0)),
             },
         ),
         (
             "Release",
-            OxInst::Release {
-                object: OxOperand::local(LocalId(0)),
+            CalcInst::Release {
+                object: CalcOperand::local(LocalId(0)),
                 may_terminate: true,
             },
         ),
@@ -3538,32 +3542,32 @@ fn jit_addref_release_refcount_effects_compile_without_unsupported_diagnostic() 
 
 #[test]
 fn jit_defaults_supported_carrier_slots() {
-    let record = OxTy::Record(RecordLayoutId(0));
-    let main = OxFunc {
+    let record = CalcTy::Record(RecordLayoutId(0));
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("dec", OxTy::Decimal, None),
-            local("obj", OxTy::Object(ObjClass::Untyped), None),
+            local("dec", CalcTy::Decimal, None),
+            local("obj", CalcTy::Object(ObjClass::Untyped), None),
             local("rec", record.clone(), None),
-            local("fixed", OxTy::FixedStr(4), None),
-            local("proc", OxTy::ProcRef, None),
+            local("fixed", CalcTy::FixedStr(4), None),
+            local("proc", CalcTy::ProcRef, None),
             local(
                 "decArray",
-                OxTy::Array(Box::new(OxTy::Decimal), ArrayShape::Dynamic),
+                CalcTy::Array(Box::new(CalcTy::Decimal), ArrayShape::Dynamic),
                 None,
             ),
             local(
                 "objArray",
-                OxTy::Array(
-                    Box::new(OxTy::Object(ObjClass::Untyped)),
+                CalcTy::Array(
+                    Box::new(CalcTy::Object(ObjClass::Untyped)),
                     ArrayShape::Dynamic,
                 ),
                 None,
             ),
             local(
                 "recordArray",
-                OxTy::Array(Box::new(record), ArrayShape::Dynamic),
+                CalcTy::Array(Box::new(record), ArrayShape::Dynamic),
                 None,
             ),
         ],
@@ -3573,12 +3577,12 @@ fn jit_defaults_supported_carrier_slots() {
         blocks: vec![return_block(0)],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main],
         record_layouts: vec![vec![ArrayElementType::Long, ArrayElementType::String]],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
 
     let outcome = run_jit_program(&program);
@@ -3611,11 +3615,11 @@ fn jit_defaults_supported_carrier_slots() {
 
 #[test]
 fn jit_declines_project_object_instructions_with_specific_diagnostics() {
-    let other = || OxOperand::local(LocalId(1));
-    let flag = OxPlace::Local(LocalId(2));
+    let other = || CalcOperand::local(LocalId(1));
+    let flag = CalcPlace::Local(LocalId(2));
     let cases = vec![(
         "TypeOfIs",
-        OxInst::TypeOfIs {
+        CalcInst::TypeOfIs {
             dst: flag,
             object: other(),
             type_name: "IWidget".to_string(),
@@ -3630,34 +3634,34 @@ fn jit_declines_project_object_instructions_with_specific_diagnostics() {
 
 #[test]
 fn jit_typeof_nothing_is_false_without_object_descriptors() {
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("is_widget", OxTy::Bool, None)],
+        locals: vec![local("is_widget", CalcTy::Bool, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::TypeOfIs {
-                    dst: OxPlace::Local(LocalId(0)),
-                    object: OxOperand::Const(OxConst::Nothing),
+                instrs: vec![CalcInst::TypeOfIs {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    object: CalcOperand::Const(CalcConst::Nothing),
                     type_name: "Widget".to_string(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     assert_eq!(verify_program(&program), Ok(()));
 
@@ -3667,113 +3671,113 @@ fn jit_typeof_nothing_is_false_without_object_descriptors() {
 
 #[test]
 fn jit_copies_boxes_and_unboxes_supported_carriers() {
-    let record = OxTy::Record(RecordLayoutId(0));
-    let array = OxTy::Array(Box::new(OxTy::Decimal), ArrayShape::Dynamic);
-    let main = OxFunc {
+    let record = CalcTy::Record(RecordLayoutId(0));
+    let array = CalcTy::Array(Box::new(CalcTy::Decimal), ArrayShape::Dynamic);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("obj0", OxTy::Object(ObjClass::Untyped), None),
-            local("objVariant", OxTy::Variant, None),
-            local("obj1", OxTy::Object(ObjClass::Untyped), None),
-            local("dec0", OxTy::Decimal, None),
-            local("decVariant", OxTy::Variant, None),
-            local("dec1", OxTy::Decimal, None),
+            local("obj0", CalcTy::Object(ObjClass::Untyped), None),
+            local("objVariant", CalcTy::Variant, None),
+            local("obj1", CalcTy::Object(ObjClass::Untyped), None),
+            local("dec0", CalcTy::Decimal, None),
+            local("decVariant", CalcTy::Variant, None),
+            local("dec1", CalcTy::Decimal, None),
             local("rec0", record.clone(), None),
-            local("recVariant", OxTy::Variant, None),
+            local("recVariant", CalcTy::Variant, None),
             local("rec1", record, None),
-            local("proc0", OxTy::ProcRef, None),
-            local("procVariant", OxTy::Variant, None),
-            local("proc1", OxTy::ProcRef, None),
+            local("proc0", CalcTy::ProcRef, None),
+            local("procVariant", CalcTy::Variant, None),
+            local("proc1", CalcTy::ProcRef, None),
             local("array0", array.clone(), None),
-            local("arrayVariant", OxTy::Variant, None),
+            local("arrayVariant", CalcTy::Variant, None),
             local("array1", array, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Nothing),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Nothing),
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(1)),
-                        src: OxOperand::local(LocalId(0)),
-                        from: OxTy::Object(ObjClass::Untyped),
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(1)),
+                        src: CalcOperand::local(LocalId(0)),
+                        from: CalcTy::Object(ObjClass::Untyped),
                     },
-                    OxInst::Unbox {
-                        dst: OxPlace::Local(LocalId(2)),
-                        src: OxOperand::local(LocalId(1)),
-                        to: OxTy::Object(ObjClass::Untyped),
+                    CalcInst::Unbox {
+                        dst: CalcPlace::Local(LocalId(2)),
+                        src: CalcOperand::local(LocalId(1)),
+                        to: CalcTy::Object(ObjClass::Untyped),
                         checked: true,
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(4)),
-                        src: OxOperand::local(LocalId(3)),
-                        from: OxTy::Decimal,
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(4)),
+                        src: CalcOperand::local(LocalId(3)),
+                        from: CalcTy::Decimal,
                     },
-                    OxInst::Unbox {
-                        dst: OxPlace::Local(LocalId(5)),
-                        src: OxOperand::local(LocalId(4)),
-                        to: OxTy::Decimal,
+                    CalcInst::Unbox {
+                        dst: CalcPlace::Local(LocalId(5)),
+                        src: CalcOperand::local(LocalId(4)),
+                        to: CalcTy::Decimal,
                         checked: true,
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(7)),
-                        src: OxOperand::local(LocalId(6)),
-                        from: OxTy::Record(RecordLayoutId(0)),
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(7)),
+                        src: CalcOperand::local(LocalId(6)),
+                        from: CalcTy::Record(RecordLayoutId(0)),
                     },
-                    OxInst::Unbox {
-                        dst: OxPlace::Local(LocalId(8)),
-                        src: OxOperand::local(LocalId(7)),
-                        to: OxTy::Record(RecordLayoutId(0)),
+                    CalcInst::Unbox {
+                        dst: CalcPlace::Local(LocalId(8)),
+                        src: CalcOperand::local(LocalId(7)),
+                        to: CalcTy::Record(RecordLayoutId(0)),
                         checked: true,
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(9)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(9)),
                         proc: FuncId(0),
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(10)),
-                        src: OxOperand::local(LocalId(9)),
-                        from: OxTy::ProcRef,
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(10)),
+                        src: CalcOperand::local(LocalId(9)),
+                        from: CalcTy::ProcRef,
                     },
-                    OxInst::Unbox {
-                        dst: OxPlace::Local(LocalId(11)),
-                        src: OxOperand::local(LocalId(10)),
-                        to: OxTy::ProcRef,
+                    CalcInst::Unbox {
+                        dst: CalcPlace::Local(LocalId(11)),
+                        src: CalcOperand::local(LocalId(10)),
+                        to: CalcTy::ProcRef,
                         checked: true,
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(13)),
-                        src: OxOperand::local(LocalId(12)),
-                        from: OxTy::Array(Box::new(OxTy::Decimal), ArrayShape::Dynamic),
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(13)),
+                        src: CalcOperand::local(LocalId(12)),
+                        from: CalcTy::Array(Box::new(CalcTy::Decimal), ArrayShape::Dynamic),
                     },
-                    OxInst::Unbox {
-                        dst: OxPlace::Local(LocalId(14)),
-                        src: OxOperand::local(LocalId(13)),
-                        to: OxTy::Array(Box::new(OxTy::Decimal), ArrayShape::Dynamic),
+                    CalcInst::Unbox {
+                        dst: CalcPlace::Local(LocalId(14)),
+                        src: CalcOperand::local(LocalId(13)),
+                        to: CalcTy::Array(Box::new(CalcTy::Decimal), ArrayShape::Dynamic),
                         checked: true,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main],
         record_layouts: vec![vec![ArrayElementType::Long]],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
 
     let outcome = run_jit_program(&program);
@@ -3790,9 +3794,9 @@ fn jit_copies_boxes_and_unboxes_supported_carriers() {
 
 #[test]
 fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
-    let record = OxTy::Record(RecordLayoutId(0));
-    let object = OxTy::Object(ObjClass::Untyped);
-    let main = OxFunc {
+    let record = CalcTy::Record(RecordLayoutId(0));
+    let object = CalcTy::Object(ObjClass::Untyped);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
@@ -3800,57 +3804,57 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
             local("recordOut", record.clone(), None),
             local("objectIn", object.clone(), None),
             local("objectOut", object.clone(), None),
-            local("isNothing", OxTy::Bool, None),
-            escaped_local("procSlot", OxTy::ProcRef, None),
+            local("isNothing", CalcTy::Bool, None),
+            escaped_local("procSlot", CalcTy::ProcRef, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::CallProc {
-                        dst: Some(OxPlace::Local(LocalId(1))),
+                    CalcInst::CallProc {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
                         proc: FuncId(1),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(2)),
-                        value: OxOperand::Const(OxConst::Nothing),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(2)),
+                        value: CalcOperand::Const(CalcConst::Nothing),
                     },
-                    OxInst::CallProc {
-                        dst: Some(OxPlace::Local(LocalId(3))),
+                    CalcInst::CallProc {
+                        dst: Some(CalcPlace::Local(LocalId(3))),
                         proc: FuncId(2),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(2)))],
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(2)))],
                     },
-                    OxInst::CompareObjectIs {
-                        dst: OxPlace::Local(LocalId(4)),
-                        lhs: OxOperand::local(LocalId(3)),
-                        rhs: OxOperand::Const(OxConst::Nothing),
+                    CalcInst::CompareObjectIs {
+                        dst: CalcPlace::Local(LocalId(4)),
+                        lhs: CalcOperand::local(LocalId(3)),
+                        rhs: CalcOperand::Const(CalcConst::Nothing),
                     },
-                    OxInst::CallProc {
+                    CalcInst::CallProc {
                         dst: None,
                         proc: FuncId(3),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(5)))],
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(5)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let echo_record = OxFunc {
+    let echo_record = CalcFunc {
         name: "EchoRecord".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
                 record.clone(),
-                Some(OxParamInfo {
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -3863,28 +3867,28 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let echo_object = OxFunc {
+    let echo_object = CalcFunc {
         name: "EchoObject".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
                 object.clone(),
-                Some(OxParamInfo {
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -3897,27 +3901,27 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let set_proc = OxFunc {
+    let set_proc = CalcFunc {
         name: "SetProc".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "target",
-            OxTy::ProcRef,
-            Some(OxParamInfo {
+            CalcTy::ProcRef,
+            Some(CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -3928,26 +3932,26 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Local(LocalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Local(LocalId(0)),
                     proc: FuncId(0),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main, echo_record, echo_object, set_proc],
         record_layouts: vec![vec![ArrayElementType::Long]],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
 
     let outcome = run_jit_program(&program);
@@ -3960,70 +3964,70 @@ fn jit_static_calls_move_supported_carriers_byval_byref_and_return() {
 
 #[test]
 fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
-    let array = OxTy::Array(Box::new(OxTy::Long), ArrayShape::Dynamic);
-    let main = OxFunc {
+    let array = CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Dynamic);
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
             local("arrayIn", array.clone(), None),
             local("arrayOut", array.clone(), None),
             escaped_local("arrayByRef", array.clone(), None),
-            local("upper", OxTy::Long, None),
+            local("upper", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayRedim {
+                    CalcInst::ArrayRedim {
                         explicit_element: false,
-                        dst: OxPlace::Local(LocalId(0)),
-                        upper_bounds: vec![OxOperand::Const(OxConst::I32(0))],
-                        lower_bounds: vec![OxOperand::Const(OxConst::I32(0))],
+                        dst: CalcPlace::Local(LocalId(0)),
+                        upper_bounds: vec![CalcOperand::Const(CalcConst::I32(0))],
+                        lower_bounds: vec![CalcOperand::Const(CalcConst::I32(0))],
                         element: ArrayElementType::Long,
                         preserve: false,
                         fixed: false,
                     },
-                    OxInst::ArraySet {
-                        array: OxPlace::Local(LocalId(0)),
-                        indices: vec![OxOperand::Const(OxConst::I32(0))],
-                        value: OxOperand::Const(OxConst::I32(11)),
+                    CalcInst::ArraySet {
+                        array: CalcPlace::Local(LocalId(0)),
+                        indices: vec![CalcOperand::Const(CalcConst::I32(0))],
+                        value: CalcOperand::Const(CalcConst::I32(11)),
                     },
-                    OxInst::CallProc {
-                        dst: Some(OxPlace::Local(LocalId(1))),
+                    CalcInst::CallProc {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
                         proc: FuncId(1),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
-                    OxInst::CallProc {
+                    CalcInst::CallProc {
                         dst: None,
                         proc: FuncId(2),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(2)))],
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(2)))],
                     },
-                    OxInst::Bound {
-                        dst: OxPlace::Local(LocalId(3)),
+                    CalcInst::Bound {
+                        dst: CalcPlace::Local(LocalId(3)),
                         which: BoundWhich::Upper,
-                        array: OxOperand::local(LocalId(2)),
+                        array: CalcOperand::local(LocalId(2)),
                         dimension: None,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let echo_array = OxFunc {
+    let echo_array = CalcFunc {
         name: "EchoArray".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
                 array.clone(),
-                Some(OxParamInfo {
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4036,27 +4040,27 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let fill_array = OxFunc {
+    let fill_array = CalcFunc {
         name: "FillArray".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "target",
             array,
-            Some(OxParamInfo {
+            Some(CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -4067,37 +4071,37 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::ArrayRedim {
+                    CalcInst::ArrayRedim {
                         explicit_element: false,
-                        dst: OxPlace::Local(LocalId(0)),
-                        upper_bounds: vec![OxOperand::Const(OxConst::I32(1))],
-                        lower_bounds: vec![OxOperand::Const(OxConst::I32(0))],
+                        dst: CalcPlace::Local(LocalId(0)),
+                        upper_bounds: vec![CalcOperand::Const(CalcConst::I32(1))],
+                        lower_bounds: vec![CalcOperand::Const(CalcConst::I32(0))],
                         element: ArrayElementType::Long,
                         preserve: false,
                         fixed: false,
                     },
-                    OxInst::ArraySet {
-                        array: OxPlace::Local(LocalId(0)),
-                        indices: vec![OxOperand::Const(OxConst::I32(1))],
-                        value: OxOperand::Const(OxConst::I32(21)),
+                    CalcInst::ArraySet {
+                        array: CalcPlace::Local(LocalId(0)),
+                        indices: vec![CalcOperand::Const(CalcConst::I32(1))],
+                        value: CalcOperand::Const(CalcConst::I32(21)),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
             fault_block(1, 0, 2),
             return_block(2),
         ],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main, echo_array, fill_array],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
 
     let outcome = run_jit_program(&program);
@@ -4119,174 +4123,174 @@ fn jit_static_calls_move_array_carriers_byval_byref_and_return() {
     );
 }
 
-fn proc_ref_program() -> OxProgram {
+fn proc_ref_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("arg", OxTy::Long, None),
-            local("f", OxTy::ProcRef, None),
-            local("n", OxTy::Long, None),
+            local("arg", CalcTy::Long, None),
+            local("f", CalcTy::ProcRef, None),
+            local("n", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(21)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(21)),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(2))),
-                        target: OxOperand::local(LocalId(1)),
-                        args: vec![calcvba_oxir::OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(2))),
+                        target: CalcOperand::local(LocalId(1)),
+                        args: vec![calcvba_oxir::CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let double = OxFunc {
+    let double = CalcFunc {
         name: "Double".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("Double", OxTy::Long, None),
+            local("Double", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(1)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(1)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::local(LocalId(0)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::local(LocalId(0)),
                     mode: long,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, double],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_two_arg_program() -> OxProgram {
+fn proc_ref_two_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("n", OxTy::Long, None),
+            local("f", CalcTy::ProcRef, None),
+            local("n", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: vec![
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(19))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(23))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(19))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(23))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let sum2 = OxFunc {
+    let sum2 = CalcFunc {
         name: "Sum2".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "a",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4295,118 +4299,118 @@ fn proc_ref_two_arg_program() -> OxProgram {
             ),
             local(
                 "b",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("Sum2", OxTy::Long, None),
+            local("Sum2", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(2)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(2)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::local(LocalId(1)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::local(LocalId(1)),
                     mode: long,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, sum2],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_four_arg_program() -> OxProgram {
+fn proc_ref_four_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("n", OxTy::Long, None),
+            local("f", CalcTy::ProcRef, None),
+            local("n", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: vec![
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(1))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(3))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(4))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(1))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(3))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(4))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let sum4 = OxFunc {
+    let sum4 = CalcFunc {
         name: "Sum4".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "a",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4415,8 +4419,8 @@ fn proc_ref_four_arg_program() -> OxProgram {
             ),
             local(
                 "b",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4425,8 +4429,8 @@ fn proc_ref_four_arg_program() -> OxProgram {
             ),
             local(
                 "c",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -4435,123 +4439,123 @@ fn proc_ref_four_arg_program() -> OxProgram {
             ),
             local(
                 "d",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("Sum4", OxTy::Long, None),
+            local("Sum4", CalcTy::Long, None),
         ],
-        temps: vec![OxTy::Long],
+        temps: vec![CalcTy::Long],
         param_count: 4,
         return_local: Some(LocalId(4)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Arith {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Temp(TempId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::local(LocalId(0)),
-                        rhs: OxOperand::local(LocalId(1)),
+                        lhs: CalcOperand::local(LocalId(0)),
+                        rhs: CalcOperand::local(LocalId(1)),
                         mode: long,
                     },
-                    OxInst::Arith {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Temp(TempId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::temp(TempId(0)),
-                        rhs: OxOperand::local(LocalId(2)),
+                        lhs: CalcOperand::temp(TempId(0)),
+                        rhs: CalcOperand::local(LocalId(2)),
                         mode: long,
                     },
-                    OxInst::Arith {
-                        dst: OxPlace::Local(LocalId(4)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Local(LocalId(4)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::temp(TempId(0)),
-                        rhs: OxOperand::local(LocalId(3)),
+                        lhs: CalcOperand::temp(TempId(0)),
+                        rhs: CalcOperand::local(LocalId(3)),
                         mode: long,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, sum4],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_five_arg_program() -> OxProgram {
+fn proc_ref_five_arg_program() -> CalcProgram {
     let long = NumericMode::Checked(NumericCoerceTarget::Long);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("n", OxTy::Long, None),
+            local("f", CalcTy::ProcRef, None),
+            local("n", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: vec![
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(1))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(3))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(4))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(5))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(1))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(3))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(4))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(5))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
@@ -4560,8 +4564,8 @@ fn proc_ref_five_arg_program() -> OxProgram {
     for name in ["a", "b", "c", "d", "e"] {
         locals.push(local(
             name,
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -4569,491 +4573,491 @@ fn proc_ref_five_arg_program() -> OxProgram {
             }),
         ));
     }
-    locals.push(local("Sum5", OxTy::Long, None));
-    let sum5 = OxFunc {
+    locals.push(local("Sum5", CalcTy::Long, None));
+    let sum5 = CalcFunc {
         name: "Sum5".to_string(),
         kind: ProcedureKind::Function,
         locals,
-        temps: vec![OxTy::Long],
+        temps: vec![CalcTy::Long],
         param_count: 5,
         return_local: Some(LocalId(5)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Arith {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Temp(TempId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::local(LocalId(0)),
-                        rhs: OxOperand::local(LocalId(1)),
+                        lhs: CalcOperand::local(LocalId(0)),
+                        rhs: CalcOperand::local(LocalId(1)),
                         mode: long,
                     },
-                    OxInst::Arith {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Temp(TempId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::temp(TempId(0)),
-                        rhs: OxOperand::local(LocalId(2)),
+                        lhs: CalcOperand::temp(TempId(0)),
+                        rhs: CalcOperand::local(LocalId(2)),
                         mode: long,
                     },
-                    OxInst::Arith {
-                        dst: OxPlace::Temp(TempId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Temp(TempId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::temp(TempId(0)),
-                        rhs: OxOperand::local(LocalId(3)),
+                        lhs: CalcOperand::temp(TempId(0)),
+                        rhs: CalcOperand::local(LocalId(3)),
                         mode: long,
                     },
-                    OxInst::Arith {
-                        dst: OxPlace::Local(LocalId(5)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Local(LocalId(5)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::temp(TempId(0)),
-                        rhs: OxOperand::local(LocalId(4)),
+                        lhs: CalcOperand::temp(TempId(0)),
+                        rhs: CalcOperand::local(LocalId(4)),
                         mode: long,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, sum5],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_double_return_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_double_return_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("d", OxTy::Double, None),
+            local("f", CalcTy::ProcRef, None),
+            local("d", CalcTy::Double, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::F64(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::F64(
                             21.25f64.to_bits(),
                         )))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let id_double = OxFunc {
+    let id_double = CalcFunc {
         name: "IdDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Double,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Double,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("IdDouble", OxTy::Double, None),
+            local("IdDouble", CalcTy::Double, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, id_double],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_long_return_to_variant_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_long_return_to_variant_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("value", OxTy::Variant, None),
+            local("f", CalcTy::ProcRef, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: Vec::new(),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let forty_two = OxFunc {
+    let forty_two = CalcFunc {
         name: "FortyTwo".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("FortyTwo", OxTy::Long, None)],
+        locals: vec![local("FortyTwo", CalcTy::Long, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I32(42)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I32(42)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, forty_two],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_ambiguous_same_signature_double_program() -> OxProgram {
+fn proc_ref_ambiguous_same_signature_double_program() -> CalcProgram {
     let double = NumericMode::Checked(NumericCoerceTarget::Double);
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("d", OxTy::Double, None),
-            local("value", OxTy::Variant, None),
+            local("f", CalcTy::ProcRef, None),
+            local("d", CalcTy::Double, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(2),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::F64(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::F64(
                             11.5f64.to_bits(),
                         )))],
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(2))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::F64(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(2))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::F64(
                             12.25f64.to_bits(),
                         )))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let id_double = OxFunc {
+    let id_double = CalcFunc {
         name: "IdDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Double,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Double,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("IdDouble", OxTy::Double, None),
+            local("IdDouble", CalcTy::Double, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let double_double = OxFunc {
+    let double_double = CalcFunc {
         name: "DoubleDouble".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "x",
-                OxTy::Double,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Double,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("DoubleDouble", OxTy::Double, None),
+            local("DoubleDouble", CalcTy::Double, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(1)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(1)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::local(LocalId(0)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::local(LocalId(0)),
                     mode: double,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, id_double, double_double],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_currency_byref_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_currency_byref_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            escaped_local("value", OxTy::Currency, None),
-            local("f", OxTy::ProcRef, None),
+            escaped_local("value", CalcTy::Currency, None),
+            local("f", CalcTy::ProcRef, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Currency(100_000)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Currency(100_000)),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::local(LocalId(1)),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+                        target: CalcOperand::local(LocalId(1)),
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let set_currency = OxFunc {
+    let set_currency = CalcFunc {
         name: "SetCurrency".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "x",
-            OxTy::Currency,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Currency,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -5064,434 +5068,434 @@ fn proc_ref_currency_byref_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Currency(125_000)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Currency(125_000)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, set_currency],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_string_return_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_string_return_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("text", OxTy::Str, None),
+            local("f", CalcTy::ProcRef, None),
+            local("text", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::Str(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::Str(
                             "alpha".to_string(),
                         )))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_string = OxFunc {
+    let echo_string = CalcFunc {
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoString", OxTy::Str, None),
+            local("EchoString", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, echo_string],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_ambiguous_same_signature_string_return_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_ambiguous_same_signature_string_return_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("text", OxTy::Str, None),
-            local("value", OxTy::Variant, None),
+            local("f", CalcTy::ProcRef, None),
+            local("text", CalcTy::Str, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(2),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: Vec::new(),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(2))),
-                        target: OxOperand::local(LocalId(0)),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(2))),
+                        target: CalcOperand::local(LocalId(0)),
                         args: Vec::new(),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let alpha_string = OxFunc {
+    let alpha_string = CalcFunc {
         name: "AlphaString".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("AlphaString", OxTy::Str, None)],
+        locals: vec![local("AlphaString", CalcTy::Str, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let beta_string = OxFunc {
+    let beta_string = CalcFunc {
         name: "BetaString".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("BetaString", OxTy::Str, None)],
+        locals: vec![local("BetaString", CalcTy::Str, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("beta".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, alpha_string, beta_string],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_ambiguous_same_signature_string_byval_return_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("text", OxTy::Str, None),
+            local("f", CalcTy::ProcRef, None),
+            local("text", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(2),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::Str(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::Str(
                             "alpha".to_string(),
                         )))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let fixed_string = OxFunc {
+    let fixed_string = CalcFunc {
         name: "FixedString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("FixedString", OxTy::Str, None),
+            local("FixedString", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::Const(OxConst::Str("gamma".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::Const(CalcConst::Str("gamma".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_string = OxFunc {
+    let echo_string = CalcFunc {
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoString", OxTy::Str, None),
+            local("EchoString", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, fixed_string, echo_string],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_string_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_string_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5499,130 +5503,130 @@ fn proc_ref_unknown_signature_string_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("text", OxTy::Str, None),
-            local("value", OxTy::Variant, None),
+            local("text", CalcTy::Str, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(0))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(0))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: Vec::new(),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: Vec::new(),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let alpha_string = OxFunc {
+    let alpha_string = CalcFunc {
         name: "AlphaString".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("AlphaString", OxTy::Str, None)],
+        locals: vec![local("AlphaString", CalcTy::Str, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, alpha_string],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: OxTy) -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: CalcTy) -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5630,141 +5634,141 @@ fn proc_ref_unknown_signature_string_byval_return_program(dst_ty: OxTy) -> OxPro
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("text", OxTy::Str, None),
+            local("text", CalcTy::Str, None),
             local("result", dst_ty, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_string = OxFunc {
+    let echo_string = CalcFunc {
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "text",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoString", OxTy::Str, None),
+            local("EchoString", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, echo_string],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_string_byval_variant_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_string_byval_variant_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5772,142 +5776,142 @@ fn proc_ref_unknown_signature_string_byval_variant_return_program() -> OxProgram
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("text", OxTy::Str, None),
-            local("result", OxTy::Variant, None),
+            local("text", CalcTy::Str, None),
+            local("result", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_text_variant = OxFunc {
+    let echo_text_variant = CalcFunc {
         name: "EchoTextVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "text",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoTextVariant", OxTy::Variant, None),
+            local("EchoTextVariant", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Box {
-                    dst: OxPlace::Local(LocalId(1)),
-                    src: OxOperand::local(LocalId(0)),
-                    from: OxTy::Str,
+                instrs: vec![CalcInst::Box {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    src: CalcOperand::local(LocalId(0)),
+                    from: CalcTy::Str,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, echo_text_variant],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: OxTy) -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: CalcTy) -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -5915,89 +5919,89 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: OxTy) -> O
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("first", OxTy::Str, None),
+            local("first", CalcTy::Str, None),
             local("result", dst_ty, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: vec![
-                            OxArg::ByVal(OxOperand::local(LocalId(0))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::Str("beta".to_string()))),
+                            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::Str("beta".to_string()))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let pick_second = OxFunc {
+    let pick_second = CalcFunc {
         name: "PickSecond".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "first",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -6006,144 +6010,146 @@ fn proc_ref_unknown_signature_two_string_byval_return_program(dst_ty: OxTy) -> O
             ),
             local(
                 "second",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("PickSecond", OxTy::Str, None),
+            local("PickSecond", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(2)),
-                    value: OxOperand::local(LocalId(1)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(2)),
+                    value: CalcOperand::local(LocalId(1)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, pick_second],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_two_string_byval_variant_return_program() -> OxProgram {
-    let mut program = proc_ref_unknown_signature_two_string_byval_return_program(OxTy::Variant);
+fn proc_ref_unknown_signature_two_string_byval_variant_return_program() -> CalcProgram {
+    let mut program = proc_ref_unknown_signature_two_string_byval_return_program(CalcTy::Variant);
     program.funcs[2].name = "PickSecondVariant".to_string();
     program.funcs[2].locals[2].name = "PickSecondVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
-    program.funcs[2].blocks[0].instrs = vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(2)),
-        src: OxOperand::local(LocalId(1)),
-        from: OxTy::Str,
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
+    program.funcs[2].blocks[0].instrs = vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(2)),
+        src: CalcOperand::local(LocalId(1)),
+        from: CalcTy::Str,
     }];
     program
 }
 
-fn proc_ref_unknown_signature_two_string_variant_byval_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_two_string_variant_byval_return_program(
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
         dst_ty,
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
-    dst_ty: OxTy,
-    mut second_setup: Vec<OxInst>,
-) -> OxProgram {
+    dst_ty: CalcTy,
+    mut second_setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_return_program(dst_ty.clone());
     program.funcs[1].locals = vec![
-        local("first_payload", OxTy::Variant, None),
-        local("second_payload", OxTy::Variant, None),
+        local("first_payload", CalcTy::Variant, None),
+        local("second_payload", CalcTy::Variant, None),
         local("result", dst_ty, None),
     ];
-    let mut instrs = vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(0)),
-        src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-        from: OxTy::Str,
+    let mut instrs = vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(0)),
+        src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+        from: CalcTy::Str,
     }];
     instrs.append(&mut second_setup);
-    instrs.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(2))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+    instrs.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(2))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
     program
 }
 
-fn proc_ref_unknown_signature_two_string_variant_byval_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_two_string_variant_byval_variant_return_program() -> CalcProgram {
     proc_ref_unknown_signature_two_string_variant_byval_variant_return_with_second_setup_program(
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_variant_return_with_second_setup_program(
-    mut second_setup: Vec<OxInst>,
-) -> OxProgram {
+    mut second_setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_variant_return_program();
     program.funcs[1].locals = vec![
-        local("first_payload", OxTy::Variant, None),
-        local("second_payload", OxTy::Variant, None),
-        local("result", OxTy::Variant, None),
+        local("first_payload", CalcTy::Variant, None),
+        local("second_payload", CalcTy::Variant, None),
+        local("result", CalcTy::Variant, None),
     ];
-    let mut instrs = vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(0)),
-        src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-        from: OxTy::Str,
+    let mut instrs = vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(0)),
+        src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+        from: CalcTy::Str,
     }];
     instrs.append(&mut second_setup);
-    instrs.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(2))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+    instrs.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(2))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
@@ -6151,81 +6157,83 @@ fn proc_ref_unknown_signature_two_string_variant_byval_variant_return_with_secon
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
-    dst_ty: OxTy,
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    dst_ty: CalcTy,
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_return_program(dst_ty.clone());
     program.funcs[1].locals = vec![
-        local("first", OxTy::Str, None),
-        local("second_payload", OxTy::Variant, None),
+        local("first", CalcTy::Str, None),
+        local("second_payload", CalcTy::Variant, None),
         local("result", dst_ty, None),
     ];
-    let mut instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+    let mut instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
     }];
     instrs.append(&mut setup);
-    instrs.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(2))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+    instrs.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(2))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
     program
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_mixed_string_variant_byval_return_program(
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
         dst_ty,
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_with_setup_program(
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_variant_return_program();
     program.funcs[1].locals = vec![
-        local("first", OxTy::Str, None),
-        local("second_payload", OxTy::Variant, None),
-        local("result", OxTy::Variant, None),
+        local("first", CalcTy::Str, None),
+        local("second_payload", CalcTy::Variant, None),
+        local("result", CalcTy::Variant, None),
     ];
-    let mut instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+    let mut instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
     }];
     instrs.append(&mut setup);
-    instrs.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(2))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+    instrs.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(2))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
     program
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_program() -> CalcProgram {
     proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         },
     ])
 }
 
-fn proc_ref_unknown_signature_string_byval_sub_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_string_byval_sub_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -6233,82 +6241,82 @@ fn proc_ref_unknown_signature_string_byval_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("text", OxTy::Str, None)],
+        locals: vec![local("text", CalcTy::Str, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let store_text = OxFunc {
+    let store_text = CalcFunc {
         name: "StoreText".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "text",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -6319,274 +6327,276 @@ fn proc_ref_unknown_signature_string_byval_sub_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Global(GlobalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Global(GlobalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, store_text],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "f".to_string(),
-                ty: OxTy::ProcRef,
+                ty: CalcTy::ProcRef,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "result".to_string(),
-                ty: OxTy::Str,
+                ty: CalcTy::Str,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_string_global_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_global_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
-    program.globals.push(OxGlobal {
+    program.globals.push(CalcGlobal {
         name: "source".to_string(),
-        ty: OxTy::Str,
+        ty: CalcTy::Str,
         array_element: None,
     });
     program.funcs[1].locals.clear();
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(2)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(2)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::Use(OxPlace::Global(GlobalId(2))))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::Use(CalcPlace::Global(
+                GlobalId(2),
+            )))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_temp_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_temp_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
     program.funcs[1].locals.clear();
-    program.funcs[1].temps = vec![OxTy::Str];
+    program.funcs[1].temps = vec![CalcTy::Str];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Temp(TempId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Temp(TempId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::temp(TempId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::temp(TempId(0)))],
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
-    program.funcs[1].locals = vec![local("payload", OxTy::Variant, None)];
-    setup.push(OxInst::CallProcRef {
+    program.funcs[1].locals = vec![local("payload", CalcTy::Variant, None)];
+    setup.push(CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
     });
     program.funcs[1].blocks[0].instrs = setup;
     program
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_sub_program() -> OxProgram {
-    proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(0)),
-        src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-        from: OxTy::Str,
+fn proc_ref_unknown_signature_string_variant_byval_sub_program() -> CalcProgram {
+    proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(0)),
+        src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+        from: CalcTy::Str,
     }])
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_sub_long_payload_program() -> OxProgram {
-    proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(0)),
-        src: OxOperand::Const(OxConst::I32(42)),
-        from: OxTy::Long,
+fn proc_ref_unknown_signature_string_variant_byval_sub_long_payload_program() -> CalcProgram {
+    proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(0)),
+        src: CalcOperand::Const(CalcConst::I32(42)),
+        from: CalcTy::Long,
     }])
 }
 
 fn proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
-    dst_ty: OxTy,
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    dst_ty: CalcTy,
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_return_program(dst_ty.clone());
     program.funcs[1].locals = vec![
-        local("payload", OxTy::Variant, None),
+        local("payload", CalcTy::Variant, None),
         local("result", dst_ty, None),
     ];
-    setup.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(1))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+    setup.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(1))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
     });
     program.funcs[1].blocks[0].instrs = setup;
     program
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_string_variant_byval_return_program(dst_ty: CalcTy) -> CalcProgram {
     proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
         dst_ty,
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_string_variant_byval_return_long_payload_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
         dst_ty,
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_string_variant_byval_variant_return_with_setup_program(
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_variant_return_program();
     program.funcs[1].locals = vec![
-        local("payload", OxTy::Variant, None),
-        local("result", OxTy::Variant, None),
+        local("payload", CalcTy::Variant, None),
+        local("result", CalcTy::Variant, None),
     ];
-    setup.push(OxInst::CallProcRef {
-        dst: Some(OxPlace::Local(LocalId(1))),
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+    setup.push(CalcInst::CallProcRef {
+        dst: Some(CalcPlace::Local(LocalId(1))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
     });
     program.funcs[1].blocks[0].instrs = setup;
     program
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_variant_byval_variant_return_program() -> CalcProgram {
     proc_ref_unknown_signature_string_variant_byval_variant_return_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+            from: CalcTy::Str,
         },
     ])
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_variant_return_long_payload_program() -> OxProgram
-{
+fn proc_ref_unknown_signature_string_variant_byval_variant_return_long_payload_program()
+-> CalcProgram {
     proc_ref_unknown_signature_string_variant_byval_variant_return_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         },
     ])
 }
 
-fn proc_ref_unknown_signature_string_fixed_local_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_fixed_local_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
-    program.funcs[1].locals = vec![local("fixed", OxTy::FixedStr(3), None)];
+    program.funcs[1].locals = vec![local("fixed", CalcTy::FixedStr(3), None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Coerce {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::Str("ab".to_string())),
-            target: OxCoerceTarget::FixedStr(3),
+        CalcInst::Coerce {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::Str("ab".to_string())),
+            target: CalcCoerceTarget::FixedStr(3),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
     program.globals.truncate(1);
-    program.funcs[1].locals = vec![escaped_local("text", OxTy::Str, None)];
+    program.funcs[1].locals = vec![escaped_local("text", CalcTy::Str, None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
         },
     ];
     program.funcs[2].name = "SetText".to_string();
     program.funcs[2].locals = vec![local(
         "text",
-        OxTy::Str,
-        Some(calcvba_oxir::OxParamInfo {
+        CalcTy::Str,
+        Some(calcvba_oxir::CalcParamInfo {
             optional: false,
             by_ref: true,
             variadic: false,
             default: None,
         }),
     )];
-    program.funcs[2].blocks[0].instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Str("beta".to_string())),
+    program.funcs[2].blocks[0].instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
     }];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_sub_program();
     program.funcs[1].locals = vec![
-        escaped_local("text", OxTy::Str, None),
-        local("payload", OxTy::Variant, None),
+        escaped_local("text", CalcTy::Str, None),
+        local("payload", CalcTy::Variant, None),
     ];
-    let mut instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+    let mut instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
     }];
     instrs.append(&mut setup);
-    instrs.push(OxInst::CallProcRef {
+    instrs.push(CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByRef(OxPlace::Local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
@@ -6594,8 +6604,8 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
     program.funcs[2].locals = vec![
         local(
             "text",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -6604,8 +6614,8 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         ),
         local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -6614,48 +6624,48 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         ),
     ];
     program.funcs[2].param_count = 2;
-    program.funcs[2].blocks[0].instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::local(LocalId(1)),
+    program.funcs[2].blocks[0].instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::local(LocalId(1)),
     }];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_variant_byval_sub_program() -> CalcProgram {
     proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         },
     ])
 }
 
-fn variant_byte_payload_setup(dst: LocalId) -> Vec<OxInst> {
+fn variant_byte_payload_setup(dst: LocalId) -> Vec<CalcInst> {
     vec![
-        OxInst::Coerce {
-            dst: OxPlace::Temp(TempId(0)),
-            src: OxOperand::Const(OxConst::I32(7)),
-            target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+        CalcInst::Coerce {
+            dst: CalcPlace::Temp(TempId(0)),
+            src: CalcOperand::Const(CalcConst::I32(7)),
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(dst),
-            src: OxOperand::temp(TempId(0)),
-            from: OxTy::Byte,
+        CalcInst::Box {
+            dst: CalcPlace::Local(dst),
+            src: CalcOperand::temp(TempId(0)),
+            from: CalcTy::Byte,
         },
     ]
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_byte_payload_setup() -> Vec<OxInst> {
+fn proc_ref_unknown_signature_string_byref_variant_byval_byte_payload_setup() -> Vec<CalcInst> {
     variant_byte_payload_setup(LocalId(1))
 }
 
-fn with_byte_payload_temp(mut program: OxProgram) -> OxProgram {
-    program.funcs[1].temps = vec![OxTy::Byte];
+fn with_byte_payload_temp(mut program: CalcProgram) -> CalcProgram {
+    program.funcs[1].temps = vec![CalcTy::Byte];
     program
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_byte_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_variant_byval_byte_sub_program() -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(
             variant_byte_payload_setup(LocalId(0)),
@@ -6663,7 +6673,9 @@ fn proc_ref_unknown_signature_string_variant_byval_byte_sub_program() -> OxProgr
     )
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_byte_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_string_variant_byval_byte_return_program(
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
             dst_ty,
@@ -6672,7 +6684,7 @@ fn proc_ref_unknown_signature_string_variant_byval_byte_return_program(dst_ty: O
     )
 }
 
-fn proc_ref_unknown_signature_string_variant_byval_byte_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_variant_byval_byte_variant_return_program() -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_string_variant_byval_variant_return_with_setup_program(
             variant_byte_payload_setup(LocalId(0)),
@@ -6680,7 +6692,7 @@ fn proc_ref_unknown_signature_string_variant_byval_byte_variant_return_program()
     )
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_sub_program() -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_mixed_string_variant_byval_sub_with_setup_program(
             variant_byte_payload_setup(LocalId(1)),
@@ -6689,8 +6701,8 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_sub_program() -> O
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_return_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
             dst_ty,
@@ -6699,7 +6711,7 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_return_program(
     )
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_variant_return_program() -> OxProgram
+fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_variant_return_program() -> CalcProgram
 {
     with_byte_payload_temp(
         proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_with_setup_program(
@@ -6708,7 +6720,7 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_byte_variant_return_pro
     )
 }
 
-fn proc_ref_unknown_signature_two_string_variant_byval_byte_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_two_string_variant_byval_byte_sub_program() -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_two_string_variant_byval_sub_with_second_setup_program(
             variant_byte_payload_setup(LocalId(1)),
@@ -6717,8 +6729,8 @@ fn proc_ref_unknown_signature_two_string_variant_byval_byte_sub_program() -> OxP
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_byte_return_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_byte_payload_temp(
         proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
             dst_ty,
@@ -6727,7 +6739,8 @@ fn proc_ref_unknown_signature_two_string_variant_byval_byte_return_program(
     )
 }
 
-fn proc_ref_unknown_signature_two_string_variant_byval_byte_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_two_string_variant_byval_byte_variant_return_program() -> CalcProgram
+{
     with_byte_payload_temp(
         proc_ref_unknown_signature_two_string_variant_byval_variant_return_with_second_setup_program(
             variant_byte_payload_setup(LocalId(1)),
@@ -6735,11 +6748,11 @@ fn proc_ref_unknown_signature_two_string_variant_byval_byte_variant_return_progr
     )
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_byte_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_variant_byval_byte_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         proc_ref_unknown_signature_string_byref_variant_byval_byte_payload_setup(),
     );
-    program.funcs[1].temps = vec![OxTy::Byte];
+    program.funcs[1].temps = vec![CalcTy::Byte];
     program
 }
 
@@ -6754,23 +6767,23 @@ fn vba_conversion_import(member: &str) -> BundleImport {
     }
 }
 
-fn extern_payload_setup(dst: LocalId, src: OxOperand) -> Vec<OxInst> {
-    vec![OxInst::CallExtern {
-        dst: Some(OxPlace::Local(dst)),
+fn extern_payload_setup(dst: LocalId, src: CalcOperand) -> Vec<CalcInst> {
+    vec![CalcInst::CallExtern {
+        dst: Some(CalcPlace::Local(dst)),
         import: ImportId(0),
-        args: vec![OxArg::ByVal(src)],
+        args: vec![CalcArg::ByVal(src)],
     }]
 }
 
-fn with_vba_conversion_import(mut program: OxProgram, member: &str) -> OxProgram {
+fn with_vba_conversion_import(mut program: CalcProgram, member: &str) -> CalcProgram {
     program.imports = vec![vba_conversion_import(member)];
     program
 }
 
 fn proc_ref_unknown_signature_string_variant_byval_extern_payload_sub_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(
             extern_payload_setup(LocalId(0), src),
@@ -6781,9 +6794,9 @@ fn proc_ref_unknown_signature_string_variant_byval_extern_payload_sub_program(
 
 fn proc_ref_unknown_signature_string_variant_byval_extern_payload_return_program(
     member: &str,
-    src: OxOperand,
-    dst_ty: OxTy,
-) -> OxProgram {
+    src: CalcOperand,
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
             dst_ty,
@@ -6795,8 +6808,8 @@ fn proc_ref_unknown_signature_string_variant_byval_extern_payload_return_program
 
 fn proc_ref_unknown_signature_string_variant_byval_extern_payload_variant_return_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_string_variant_byval_variant_return_with_setup_program(
             extern_payload_setup(LocalId(0), src),
@@ -6807,8 +6820,8 @@ fn proc_ref_unknown_signature_string_variant_byval_extern_payload_variant_return
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_sub_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_mixed_string_variant_byval_sub_with_setup_program(
             extern_payload_setup(LocalId(1), src),
@@ -6819,9 +6832,9 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_sub_prog
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_return_program(
     member: &str,
-    src: OxOperand,
-    dst_ty: OxTy,
-) -> OxProgram {
+    src: CalcOperand,
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
             dst_ty,
@@ -6833,8 +6846,8 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_return_p
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_variant_return_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_mixed_string_variant_byval_variant_return_with_setup_program(
             extern_payload_setup(LocalId(1), src),
@@ -6845,8 +6858,8 @@ fn proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_variant_
 
 fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_sub_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_two_string_variant_byval_sub_with_second_setup_program(
             extern_payload_setup(LocalId(1), src),
@@ -6857,9 +6870,9 @@ fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_sub_progra
 
 fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_return_program(
     member: &str,
-    src: OxOperand,
-    dst_ty: OxTy,
-) -> OxProgram {
+    src: CalcOperand,
+    dst_ty: CalcTy,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
             dst_ty,
@@ -6871,8 +6884,8 @@ fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_return_pro
 
 fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_variant_return_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     with_vba_conversion_import(
         proc_ref_unknown_signature_two_string_variant_byval_variant_return_with_second_setup_program(
             extern_payload_setup(LocalId(1), src),
@@ -6883,8 +6896,8 @@ fn proc_ref_unknown_signature_two_string_variant_byval_extern_payload_variant_re
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_sub_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(
         extern_payload_setup(LocalId(1), src),
     );
@@ -6892,21 +6905,21 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_sub_prog
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_return_program(dst_ty: CalcTy) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_sub_program();
     program.funcs[1].locals = vec![
-        escaped_local("text", OxTy::Str, None),
+        escaped_local("text", CalcTy::Str, None),
         local("result", dst_ty, None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::CallProcRef {
-            dst: Some(OxPlace::Local(LocalId(1))),
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+        CalcInst::CallProcRef {
+            dst: Some(CalcPlace::Local(LocalId(1))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
         },
     ];
     program.funcs[2].kind = ProcedureKind::Function;
@@ -6914,47 +6927,47 @@ fn proc_ref_unknown_signature_string_byref_return_program(dst_ty: OxTy) -> OxPro
     program.funcs[2].locals = vec![
         local(
             "text",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
                 default: None,
             }),
         ),
-        local("SetTextAndReturn", OxTy::Str, None),
+        local("SetTextAndReturn", CalcTy::Str, None),
     ];
     program.funcs[2].return_local = Some(LocalId(1));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("beta".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
-    dst_ty: OxTy,
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    dst_ty: CalcTy,
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(setup);
     program.funcs[1].locals.push(local("result", dst_ty, None));
-    if let Some(OxInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
-        *dst = Some(OxPlace::Local(LocalId(2)));
+    if let Some(CalcInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
+        *dst = Some(CalcPlace::Local(LocalId(2)));
     }
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].name = "ReplaceTextAndReturn".to_string();
     program.funcs[2].locals = vec![
         local(
             "text",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -6963,58 +6976,60 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_progr
         ),
         local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
                 default: None,
             }),
         ),
-        local("ReplaceTextAndReturn", OxTy::Str, None),
+        local("ReplaceTextAndReturn", CalcTy::Str, None),
     ];
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_variant_byval_return_program(
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
         dst_ty,
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_byte_return_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
             dst_ty,
             proc_ref_unknown_signature_string_byref_variant_byval_byte_payload_setup(),
         );
-    program.funcs[1].temps = vec![OxTy::Byte];
+    program.funcs[1].temps = vec![CalcTy::Byte];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_return_program(
     member: &str,
-    src: OxOperand,
-    dst_ty: OxTy,
-) -> OxProgram {
+    src: CalcOperand,
+    dst_ty: CalcTy,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
             dst_ty,
@@ -7024,74 +7039,74 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_return_p
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_return_program() -> OxProgram {
-    let mut program = proc_ref_unknown_signature_string_byref_return_program(OxTy::Variant);
+fn proc_ref_unknown_signature_string_byref_variant_return_program() -> CalcProgram {
+    let mut program = proc_ref_unknown_signature_string_byref_return_program(CalcTy::Variant);
     program.funcs[2].name = "SetTextAndReturnVariant".to_string();
     program.funcs[2].locals[1].name = "SetTextAndReturnVariant".to_string();
-    program.funcs[2].locals[1].ty = OxTy::Variant;
+    program.funcs[2].locals[1].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("beta".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_variant_return_with_setup_program(
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
-            OxTy::Variant,
+            CalcTy::Variant,
             setup,
         );
     program.funcs[2].name = "ReplaceTextAndReturnVariant".to_string();
     program.funcs[2].locals[2].name = "ReplaceTextAndReturnVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_variant_byval_variant_return_program() -> CalcProgram {
     proc_ref_unknown_signature_string_byref_variant_byval_variant_return_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         },
     ])
 }
 
-fn proc_ref_unknown_signature_string_byref_variant_byval_byte_variant_return_program() -> OxProgram
+fn proc_ref_unknown_signature_string_byref_variant_byval_byte_variant_return_program() -> CalcProgram
 {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_variant_return_with_setup_program(
             proc_ref_unknown_signature_string_byref_variant_byval_byte_payload_setup(),
         );
-    program.funcs[1].temps = vec![OxTy::Byte];
+    program.funcs[1].temps = vec![CalcTy::Byte];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_variant_return_program(
     member: &str,
-    src: OxOperand,
-) -> OxProgram {
+    src: CalcOperand,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_variant_return_with_setup_program(
             extern_payload_setup(LocalId(1), src),
@@ -7101,74 +7116,74 @@ fn proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_variant_
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_function_statement_with_setup_program(
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_sub_with_setup_program(setup);
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].name = "ReplaceTextAndReturn".to_string();
     program.funcs[2]
         .locals
-        .push(local("ReplaceTextAndReturn", OxTy::Str, None));
+        .push(local("ReplaceTextAndReturn", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_variant_byval_variant_function_statement_with_setup_program(
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_variant_byval_function_statement_with_setup_program(
             setup,
         );
     program.funcs[2].name = "ReplaceTextAndReturnVariant".to_string();
     program.funcs[2].locals[2].name = "ReplaceTextAndReturnVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_sub_program();
     program.funcs[1].locals = vec![
-        escaped_local("text", OxTy::Str, None),
-        local("value", OxTy::Str, None),
+        escaped_local("text", CalcTy::Str, None),
+        local("value", CalcTy::Str, None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(1)),
-            value: OxOperand::Const(OxConst::Str("gamma".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(1)),
+            value: CalcOperand::Const(CalcConst::Str("gamma".to_string())),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
             args: vec![
-                OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                OxArg::ByVal(OxOperand::local(LocalId(1))),
+                CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                CalcArg::ByVal(CalcOperand::local(LocalId(1))),
             ],
         },
     ];
@@ -7176,8 +7191,8 @@ fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> OxProgr
     program.funcs[2].locals = vec![
         local(
             "text",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -7186,8 +7201,8 @@ fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> OxProgr
         ),
         local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -7196,72 +7211,74 @@ fn proc_ref_unknown_signature_string_byref_string_byval_sub_program() -> OxProgr
         ),
     ];
     program.funcs[2].param_count = 2;
-    program.funcs[2].blocks[0].instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::local(LocalId(1)),
+    program.funcs[2].blocks[0].instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::local(LocalId(1)),
     }];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_string_byval_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_string_byval_return_program(
+    dst_ty: CalcTy,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_string_byval_sub_program();
     program.funcs[1].locals.push(local("result", dst_ty, None));
-    if let Some(OxInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
-        *dst = Some(OxPlace::Local(LocalId(2)));
+    if let Some(CalcInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
+        *dst = Some(CalcPlace::Local(LocalId(2)));
     }
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].name = "ReplaceTextAndReturn".to_string();
     program.funcs[2]
         .locals
-        .push(local("ReplaceTextAndReturn", OxTy::Str, None));
+        .push(local("ReplaceTextAndReturn", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_string_byval_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_string_byval_variant_return_program() -> CalcProgram {
     let mut program =
-        proc_ref_unknown_signature_string_byref_string_byval_return_program(OxTy::Variant);
+        proc_ref_unknown_signature_string_byref_string_byval_return_program(CalcTy::Variant);
     program.funcs[2].name = "ReplaceTextAndReturnVariant".to_string();
     program.funcs[2].locals[2].name = "ReplaceTextAndReturnVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_string_byval_sub_program();
-    program.funcs[1].locals = vec![escaped_local("text", OxTy::Str, None)];
+    program.funcs[1].locals = vec![escaped_local("text", CalcTy::Str, None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
             args: vec![
-                OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                OxArg::ByVal(OxOperand::Const(OxConst::Str("delta".to_string()))),
+                CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                CalcArg::ByVal(CalcOperand::Const(CalcConst::Str("delta".to_string()))),
             ],
         },
     ];
@@ -7269,164 +7286,167 @@ fn proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program() ->
 }
 
 fn proc_ref_unknown_signature_string_byref_static_byval_return_program(
-    mut program: OxProgram,
-    dst_ty: OxTy,
-) -> OxProgram {
+    mut program: CalcProgram,
+    dst_ty: CalcTy,
+) -> CalcProgram {
     let result_id = LocalId(program.funcs[1].locals.len());
     program.funcs[1].locals.push(local("result", dst_ty, None));
-    if let Some(OxInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
-        *dst = Some(OxPlace::Local(result_id));
+    if let Some(CalcInst::CallProcRef { dst, .. }) = program.funcs[1].blocks[0].instrs.last_mut() {
+        *dst = Some(CalcPlace::Local(result_id));
     }
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].name = "ReplaceTextAndReturn".to_string();
     program.funcs[2]
         .locals
-        .push(local("ReplaceTextAndReturn", OxTy::Str, None));
+        .push(local("ReplaceTextAndReturn", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_static_byval_variant_return_program(
-    program: OxProgram,
-) -> OxProgram {
-    let mut program =
-        proc_ref_unknown_signature_string_byref_static_byval_return_program(program, OxTy::Variant);
+    program: CalcProgram,
+) -> CalcProgram {
+    let mut program = proc_ref_unknown_signature_string_byref_static_byval_return_program(
+        program,
+        CalcTy::Variant,
+    );
     program.funcs[2].name = "ReplaceTextAndReturnVariant".to_string();
     program.funcs[2].locals[2].name = "ReplaceTextAndReturnVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_static_byval_function_statement_program(
-    mut program: OxProgram,
-) -> OxProgram {
+    mut program: CalcProgram,
+) -> CalcProgram {
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].name = "ReplaceTextAndReturn".to_string();
     program.funcs[2]
         .locals
-        .push(local("ReplaceTextAndReturn", OxTy::Str, None));
+        .push(local("ReplaceTextAndReturn", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_string_byref_static_byval_variant_function_statement_program(
-    program: OxProgram,
-) -> OxProgram {
+    program: CalcProgram,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_string_byref_static_byval_function_statement_program(program);
     program.funcs[2].name = "ReplaceTextAndReturnVariant".to_string();
     program.funcs[2].locals[2].name = "ReplaceTextAndReturnVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byref_string_byval_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_string_byval_function_statement_program() -> CalcProgram
+{
     proc_ref_unknown_signature_string_byref_static_byval_function_statement_program(
         proc_ref_unknown_signature_string_byref_string_byval_sub_program(),
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_string_byval_variant_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_variant_function_statement_program(
         proc_ref_unknown_signature_string_byref_string_byval_sub_program(),
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_string_literal_byval_return_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_return_program(
         proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program(),
         dst_ty,
     )
 }
 
-fn proc_ref_unknown_signature_string_byref_string_literal_byval_variant_return_program() -> OxProgram
-{
+fn proc_ref_unknown_signature_string_byref_string_literal_byval_variant_return_program()
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_variant_return_program(
         proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program(),
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_string_literal_byval_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_function_statement_program(
         proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program(),
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_string_literal_byval_variant_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_variant_function_statement_program(
         proc_ref_unknown_signature_string_byref_string_literal_byval_sub_program(),
     )
 }
 
-fn proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byref_string_byval_sub_program();
     program.funcs[1].locals = vec![
-        escaped_local("text", OxTy::Str, None),
-        local("fixed", OxTy::FixedStr(3), None),
+        escaped_local("text", CalcTy::Str, None),
+        local("fixed", CalcTy::FixedStr(3), None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
         },
-        OxInst::Coerce {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("xy".to_string())),
-            target: OxCoerceTarget::FixedStr(3),
+        CalcInst::Coerce {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("xy".to_string())),
+            target: CalcCoerceTarget::FixedStr(3),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
             args: vec![
-                OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                OxArg::ByVal(OxOperand::local(LocalId(1))),
+                CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                CalcArg::ByVal(CalcOperand::local(LocalId(1))),
             ],
         },
     ];
@@ -7434,15 +7454,15 @@ fn proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program() -> O
 }
 
 fn proc_ref_unknown_signature_string_byref_fixed_string_byval_return_program(
-    dst_ty: OxTy,
-) -> OxProgram {
+    dst_ty: CalcTy,
+) -> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_return_program(
         proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program(),
         dst_ty,
     )
 }
 
-fn proc_ref_unknown_signature_string_byref_fixed_string_byval_variant_return_program() -> OxProgram
+fn proc_ref_unknown_signature_string_byref_fixed_string_byval_variant_return_program() -> CalcProgram
 {
     proc_ref_unknown_signature_string_byref_static_byval_variant_return_program(
         proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program(),
@@ -7450,75 +7470,75 @@ fn proc_ref_unknown_signature_string_byref_fixed_string_byval_variant_return_pro
 }
 
 fn proc_ref_unknown_signature_string_byref_fixed_string_byval_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_function_statement_program(
         proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program(),
     )
 }
 
 fn proc_ref_unknown_signature_string_byref_fixed_string_byval_variant_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_string_byref_static_byval_variant_function_statement_program(
         proc_ref_unknown_signature_string_byref_fixed_string_byval_sub_program(),
     )
 }
 
-fn proc_ref_unknown_signature_mixed_long_string_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_mixed_long_string_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
     program.funcs[1].locals.clear();
-    program.funcs[1].blocks[0].instrs = vec![OxInst::CallProcRef {
+    program.funcs[1].blocks[0].instrs = vec![CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::Const(OxConst::I32(1))),
-            OxArg::ByVal(OxOperand::Const(OxConst::Str("alpha".to_string()))),
+            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(1))),
+            CalcArg::ByVal(CalcOperand::Const(CalcConst::Str("alpha".to_string()))),
         ],
     }];
     program
 }
 
-fn proc_ref_unknown_signature_string_byval_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byval_function_statement_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_sub_program();
     program.funcs[2].name = "StoreAndReturnText".to_string();
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2]
         .locals
-        .push(local("StoreAndReturnText", OxTy::Str, None));
+        .push(local("StoreAndReturnText", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(1));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_string_byval_variant_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_string_byval_variant_function_statement_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_string_byval_function_statement_program();
     program.funcs[2].name = "StoreAndReturnTextVariant".to_string();
     program.funcs[2].locals[1].name = "StoreAndReturnTextVariant".to_string();
-    program.funcs[2].locals[1].ty = OxTy::Variant;
+    program.funcs[2].locals[1].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_two_string_byval_sub_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_two_string_byval_sub_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -7526,86 +7546,86 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("first", OxTy::Str, None)],
+        locals: vec![local("first", CalcTy::Str, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: vec![
-                            OxArg::ByVal(OxOperand::local(LocalId(0))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::Str("beta".to_string()))),
+                            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::Str("beta".to_string()))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let store_second = OxFunc {
+    let store_second = CalcFunc {
         name: "StoreSecond".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
             local(
                 "first",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -7614,8 +7634,8 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> OxProgram {
             ),
             local(
                 "second",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -7627,74 +7647,74 @@ fn proc_ref_unknown_signature_two_string_byval_sub_program() -> OxProgram {
         param_count: 2,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Global(GlobalId(1)),
-                    value: OxOperand::local(LocalId(1)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Global(GlobalId(1)),
+                    value: CalcOperand::local(LocalId(1)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, store_second],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "f".to_string(),
-                ty: OxTy::ProcRef,
+                ty: CalcTy::ProcRef,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "result".to_string(),
-                ty: OxTy::Str,
+                ty: CalcTy::Str,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_sub_with_second_setup_program(
-    mut second_setup: Vec<OxInst>,
-) -> OxProgram {
+    mut second_setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_sub_program();
     program.funcs[1].locals = vec![
-        local("first_payload", OxTy::Variant, None),
-        local("second_payload", OxTy::Variant, None),
+        local("first_payload", CalcTy::Variant, None),
+        local("second_payload", CalcTy::Variant, None),
     ];
-    let mut instrs = vec![OxInst::Box {
-        dst: OxPlace::Local(LocalId(0)),
-        src: OxOperand::Const(OxConst::Str("alpha".to_string())),
-        from: OxTy::Str,
+    let mut instrs = vec![CalcInst::Box {
+        dst: CalcPlace::Local(LocalId(0)),
+        src: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
+        from: CalcTy::Str,
     }];
     instrs.append(&mut second_setup);
-    instrs.push(OxInst::CallProcRef {
+    instrs.push(CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
@@ -7702,112 +7722,113 @@ fn proc_ref_unknown_signature_two_string_variant_byval_sub_with_second_setup_pro
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_sub_with_setup_program(
-    mut setup: Vec<OxInst>,
-) -> OxProgram {
+    mut setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_string_byval_sub_program();
     program.funcs[1].locals = vec![
-        local("first", OxTy::Str, None),
-        local("second_payload", OxTy::Variant, None),
+        local("first", CalcTy::Str, None),
+        local("second_payload", CalcTy::Variant, None),
     ];
-    let mut instrs = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+    let mut instrs = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
     }];
     instrs.append(&mut setup);
-    instrs.push(OxInst::CallProcRef {
+    instrs.push(CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::local(LocalId(0))),
-            OxArg::ByVal(OxOperand::local(LocalId(1))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(0))),
+            CalcArg::ByVal(CalcOperand::local(LocalId(1))),
         ],
     });
     program.funcs[1].blocks[0].instrs = instrs;
     program
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_mixed_string_variant_byval_sub_program() -> CalcProgram {
     proc_ref_unknown_signature_mixed_string_variant_byval_sub_with_setup_program(vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         },
     ])
 }
 
-fn proc_ref_unknown_signature_mixed_string_variant_byval_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_mixed_string_variant_byval_function_statement_program() -> CalcProgram
+{
     proc_ref_unknown_signature_mixed_string_variant_byval_function_statement_with_setup_program(
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_function_statement_with_setup_program(
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_mixed_string_variant_byval_sub_with_setup_program(setup);
     program.funcs[2].name = "StoreSecondAndReturnText".to_string();
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2]
         .locals
-        .push(local("StoreSecondAndReturnText", OxTy::Str, None));
+        .push(local("StoreSecondAndReturnText", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(1)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_function_statement_program()
--> OxProgram {
+-> CalcProgram {
     proc_ref_unknown_signature_mixed_string_variant_byval_variant_function_statement_with_setup_program(
-        vec![OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::Const(OxConst::Str("beta".to_string())),
-            from: OxTy::Str,
+        vec![CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::Const(CalcConst::Str("beta".to_string())),
+            from: CalcTy::Str,
         }],
     )
 }
 
 fn proc_ref_unknown_signature_mixed_string_variant_byval_variant_function_statement_with_setup_program(
-    setup: Vec<OxInst>,
-) -> OxProgram {
+    setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_mixed_string_variant_byval_function_statement_with_setup_program(
             setup,
         );
     program.funcs[2].name = "StoreSecondAndReturnTextVariant".to_string();
     program.funcs[2].locals[2].name = "StoreSecondAndReturnTextVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(1)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(1)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_function_statement_with_second_setup_program(
-    second_setup: Vec<OxInst>,
-) -> OxProgram {
+    second_setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_two_string_variant_byval_sub_with_second_setup_program(
             second_setup,
@@ -7816,47 +7837,47 @@ fn proc_ref_unknown_signature_two_string_variant_byval_function_statement_with_s
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2]
         .locals
-        .push(local("StoreSecondAndReturnText", OxTy::Str, None));
+        .push(local("StoreSecondAndReturnText", CalcTy::Str, None));
     program.funcs[2].return_local = Some(LocalId(2));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(2)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(2)),
+            value: CalcOperand::local(LocalId(1)),
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_two_string_variant_byval_variant_function_statement_with_second_setup_program(
-    second_setup: Vec<OxInst>,
-) -> OxProgram {
+    second_setup: Vec<CalcInst>,
+) -> CalcProgram {
     let mut program =
         proc_ref_unknown_signature_two_string_variant_byval_function_statement_with_second_setup_program(
             second_setup,
         );
     program.funcs[2].name = "StoreSecondAndReturnTextVariant".to_string();
     program.funcs[2].locals[2].name = "StoreSecondAndReturnTextVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(1)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(1)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::local(LocalId(1)),
-            from: OxTy::Str,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::local(LocalId(1)),
+            from: CalcTy::Str,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_return_to_variant_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_return_to_variant_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -7864,120 +7885,120 @@ fn proc_ref_unknown_signature_long_return_to_variant_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("value", OxTy::Variant, None)],
+        locals: vec![local("value", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let forty_two = OxFunc {
+    let forty_two = CalcFunc {
         name: "FortyTwo".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("FortyTwo", OxTy::Long, None)],
+        locals: vec![local("FortyTwo", CalcTy::Long, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I32(42)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I32(42)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, forty_two],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_variant_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_variant_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -7985,121 +8006,121 @@ fn proc_ref_unknown_signature_variant_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("value", OxTy::Variant, None)],
+        locals: vec![local("value", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let give_variant = OxFunc {
+    let give_variant = CalcFunc {
         name: "GiveVariant".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("GiveVariant", OxTy::Variant, None)],
+        locals: vec![local("GiveVariant", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Box {
-                    dst: OxPlace::Local(LocalId(0)),
-                    src: OxOperand::Const(OxConst::I32(42)),
-                    from: OxTy::Long,
+                instrs: vec![CalcInst::Box {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    src: CalcOperand::Const(CalcConst::I32(42)),
+                    from: CalcTy::Long,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, give_variant],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_double_return_to_variant_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_double_return_to_variant_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8107,120 +8128,120 @@ fn proc_ref_unknown_signature_double_return_to_variant_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("value", OxTy::Variant, None)],
+        locals: vec![local("value", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let half = OxFunc {
+    let half = CalcFunc {
         name: "Half".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("Half", OxTy::Double, None)],
+        locals: vec![local("Half", CalcTy::Double, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, half],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_double_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_double_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8228,124 +8249,124 @@ fn proc_ref_unknown_signature_double_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("value", OxTy::Double, None)],
+        locals: vec![local("value", CalcTy::Double, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let half = OxFunc {
+    let half = CalcFunc {
         name: "Half".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![local("Half", OxTy::Double, None)],
+        locals: vec![local("Half", CalcTy::Double, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, half],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
 fn proc_ref_unknown_signature_no_arg_return_program(
-    return_ty: OxTy,
-    dst_ty: OxTy,
-    value: OxConst,
-) -> OxProgram {
-    let init = OxFunc {
+    return_ty: CalcTy,
+    dst_ty: CalcTy,
+    value: CalcConst,
+) -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8353,34 +8374,34 @@ fn proc_ref_unknown_signature_no_arg_return_program(
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("value", dst_ty, None)],
@@ -8388,47 +8409,47 @@ fn proc_ref_unknown_signature_no_arg_return_program(
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let return_value_inst = if matches!(return_ty, OxTy::Byte) {
-        OxInst::Coerce {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(value),
-            target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+    let return_value_inst = if matches!(return_ty, CalcTy::Byte) {
+        CalcInst::Coerce {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(value),
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
         }
     } else {
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(value),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(value),
         }
     };
-    let ret = OxFunc {
+    let ret = CalcFunc {
         name: "ReturnValue".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local("ReturnValue", return_ty, None)],
@@ -8436,51 +8457,51 @@ fn proc_ref_unknown_signature_no_arg_return_program(
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![return_value_inst],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, ret],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
 fn proc_ref_unknown_signature_no_arg_function_statement_program(
     name: &str,
-    return_ty: OxTy,
-    result_ty: OxTy,
-    callee_instrs: Vec<OxInst>,
-) -> OxProgram {
-    let init = OxFunc {
+    return_ty: CalcTy,
+    result_ty: CalcTy,
+    callee_instrs: Vec<CalcInst>,
+) -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8488,34 +8509,34 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8523,35 +8544,35 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
+                instrs: vec![CalcInst::CallProcRef {
                     dst: None,
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: Vec::new(),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: name.to_string(),
         kind: ProcedureKind::Function,
         locals: vec![local(name, return_ty, None)],
@@ -8559,39 +8580,39 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         param_count: 0,
         return_local: Some(LocalId(0)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: callee_instrs,
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, callee],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "f".to_string(),
-                ty: OxTy::ProcRef,
+                ty: CalcTy::ProcRef,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "result".to_string(),
                 ty: result_ty,
                 array_element: None,
@@ -8600,60 +8621,60 @@ fn proc_ref_unknown_signature_no_arg_function_statement_program(
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_no_arg_long_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_no_arg_long_function_statement_program() -> CalcProgram {
     proc_ref_unknown_signature_no_arg_function_statement_program(
         "StoreAndReturn",
-        OxTy::Long,
-        OxTy::Long,
+        CalcTy::Long,
+        CalcTy::Long,
         vec![
-            OxInst::Assign {
-                dst: OxPlace::Global(GlobalId(1)),
-                value: OxOperand::Const(OxConst::I32(42)),
+            CalcInst::Assign {
+                dst: CalcPlace::Global(GlobalId(1)),
+                value: CalcOperand::Const(CalcConst::I32(42)),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::I32(42)),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::I32(42)),
             },
         ],
     )
 }
 
-fn proc_ref_unknown_signature_no_arg_string_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_no_arg_string_function_statement_program() -> CalcProgram {
     proc_ref_unknown_signature_no_arg_function_statement_program(
         "StoreAndReturnText",
-        OxTy::Str,
-        OxTy::Str,
+        CalcTy::Str,
+        CalcTy::Str,
         vec![
-            OxInst::Assign {
-                dst: OxPlace::Global(GlobalId(1)),
-                value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+            CalcInst::Assign {
+                dst: CalcPlace::Global(GlobalId(1)),
+                value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
             },
-            OxInst::Assign {
-                dst: OxPlace::Local(LocalId(0)),
-                value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+            CalcInst::Assign {
+                dst: CalcPlace::Local(LocalId(0)),
+                value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
             },
         ],
     )
 }
 
-fn proc_ref_unknown_signature_no_arg_variant_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_no_arg_variant_function_statement_program() -> CalcProgram {
     proc_ref_unknown_signature_no_arg_function_statement_program(
         "StoreAndReturnVariant",
-        OxTy::Variant,
-        OxTy::Long,
+        CalcTy::Variant,
+        CalcTy::Long,
         vec![
-            OxInst::Assign {
-                dst: OxPlace::Global(GlobalId(1)),
-                value: OxOperand::Const(OxConst::I32(42)),
+            CalcInst::Assign {
+                dst: CalcPlace::Global(GlobalId(1)),
+                value: CalcOperand::Const(CalcConst::I32(42)),
             },
-            OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             },
         ],
     )
@@ -8661,25 +8682,25 @@ fn proc_ref_unknown_signature_no_arg_variant_function_statement_program() -> OxP
 
 fn proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
     name: &str,
-    return_ty: OxTy,
-    return_inst: OxInst,
-) -> OxProgram {
+    return_ty: CalcTy,
+    return_inst: CalcInst,
+) -> CalcProgram {
     proc_ref_unknown_signature_no_arg_function_statement_program(
         name,
         return_ty,
-        OxTy::Long,
+        CalcTy::Long,
         vec![
-            OxInst::Assign {
-                dst: OxPlace::Global(GlobalId(1)),
-                value: OxOperand::Const(OxConst::I32(42)),
+            CalcInst::Assign {
+                dst: CalcPlace::Global(GlobalId(1)),
+                value: CalcOperand::Const(CalcConst::I32(42)),
             },
             return_inst,
         ],
     )
 }
 
-fn proc_ref_unknown_signature_long_sub_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_sub_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8687,34 +8708,34 @@ fn proc_ref_unknown_signature_long_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -8722,41 +8743,41 @@ fn proc_ref_unknown_signature_long_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
+                instrs: vec![CalcInst::CallProcRef {
                     dst: None,
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(42)))],
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(42)))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let store_value = OxFunc {
+    let store_value = CalcFunc {
         name: "StoreValue".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "value",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8767,174 +8788,174 @@ fn proc_ref_unknown_signature_long_sub_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Global(GlobalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Global(GlobalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, store_value],
         globals: vec![
-            OxGlobal {
+            CalcGlobal {
                 name: "f".to_string(),
-                ty: OxTy::ProcRef,
+                ty: CalcTy::ProcRef,
                 array_element: None,
             },
-            OxGlobal {
+            CalcGlobal {
                 name: "result".to_string(),
-                ty: OxTy::Long,
+                ty: CalcTy::Long,
                 array_element: None,
             },
         ],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_long_sub_with_byval_arg_program(arg: OxOperand) -> OxProgram {
+fn proc_ref_unknown_signature_long_sub_with_byval_arg_program(arg: CalcOperand) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
-    program.funcs[1].blocks[0].instrs = vec![OxInst::CallProcRef {
+    program.funcs[1].blocks[0].instrs = vec![CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-        args: vec![OxArg::ByVal(arg)],
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+        args: vec![CalcArg::ByVal(arg)],
     }];
     program
 }
 
 fn proc_ref_unknown_signature_scalar_local_byval_long_sub_program(
     name: &str,
-    ty: OxTy,
-    value: OxOperand,
-) -> OxProgram {
+    ty: CalcTy,
+    value: CalcOperand,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
     program.funcs[1].locals = vec![local(name, ty, None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
             value,
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_bool_local_byval_long_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_bool_local_byval_long_sub_program() -> CalcProgram {
     proc_ref_unknown_signature_scalar_local_byval_long_sub_program(
         "flag",
-        OxTy::Bool,
-        OxOperand::Const(OxConst::Bool(true)),
+        CalcTy::Bool,
+        CalcOperand::Const(CalcConst::Bool(true)),
     )
 }
 
-fn proc_ref_unknown_signature_byte_local_byval_long_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_byte_local_byval_long_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
-    program.funcs[1].locals = vec![local("byte_value", OxTy::Byte, None)];
+    program.funcs[1].locals = vec![local("byte_value", CalcTy::Byte, None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Coerce {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(7)),
-            target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+        CalcInst::Coerce {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(7)),
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
 fn proc_ref_unknown_signature_variant_byval_long_sub_program(
-    src: OxOperand,
-    from: OxTy,
-) -> OxProgram {
+    src: CalcOperand,
+    from: CalcTy,
+) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
-    program.funcs[1].locals = vec![local("payload", OxTy::Variant, None)];
+    program.funcs[1].locals = vec![local("payload", CalcTy::Variant, None)];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
             src,
             from,
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_byte_variant_byval_long_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_byte_variant_byval_long_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
     program.funcs[1].locals = vec![
-        local("byte_value", OxTy::Byte, None),
-        local("payload", OxTy::Variant, None),
+        local("byte_value", CalcTy::Byte, None),
+        local("payload", CalcTy::Variant, None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Coerce {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(7)),
-            target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+        CalcInst::Coerce {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(7)),
+            target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Byte,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Byte,
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(1)))],
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(1)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_two_long_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_two_long_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
-    program.funcs[1].blocks[0].instrs = vec![OxInst::CallProcRef {
+    program.funcs[1].blocks[0].instrs = vec![CalcInst::CallProcRef {
         dst: None,
-        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
         args: vec![
-            OxArg::ByVal(OxOperand::Const(OxConst::I32(40))),
-            OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
+            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(40))),
+            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
         ],
     }];
     program.funcs[2].name = "StoreSum".to_string();
     program.funcs[2].locals = vec![
         local(
             "left",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8943,8 +8964,8 @@ fn proc_ref_unknown_signature_two_long_sub_program() -> OxProgram {
         ),
         local(
             "right",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -8952,76 +8973,76 @@ fn proc_ref_unknown_signature_two_long_sub_program() -> OxProgram {
             }),
         ),
     ];
-    program.funcs[2].temps = vec![OxTy::Long];
+    program.funcs[2].temps = vec![CalcTy::Long];
     program.funcs[2].param_count = 2;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Arith {
-            dst: OxPlace::Temp(TempId(0)),
+        CalcInst::Arith {
+            dst: CalcPlace::Temp(TempId(0)),
             op: ArithOp::Add,
-            lhs: OxOperand::local(LocalId(0)),
-            rhs: OxOperand::local(LocalId(1)),
+            lhs: CalcOperand::local(LocalId(0)),
+            rhs: CalcOperand::local(LocalId(1)),
             mode: NumericMode::Checked(NumericCoerceTarget::Long),
         },
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::Use(OxPlace::Temp(TempId(0))),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::Use(CalcPlace::Temp(TempId(0))),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_long_function_statement_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_sub_program();
     program.funcs[2].name = "StoreAndReturn".to_string();
     program.funcs[2].kind = ProcedureKind::Function;
     program.funcs[2].locals = vec![
         local(
             "value",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
                 default: None,
             }),
         ),
-        local("StoreAndReturn", OxTy::Long, None),
+        local("StoreAndReturn", CalcTy::Long, None),
     ];
     program.funcs[2].return_local = Some(LocalId(1));
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_variant_function_statement_program() -> OxProgram {
+fn proc_ref_unknown_signature_long_variant_function_statement_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_function_statement_program();
     program.funcs[2].name = "StoreAndReturnVariant".to_string();
     program.funcs[2].locals[1].name = "StoreAndReturnVariant".to_string();
-    program.funcs[2].locals[1].ty = OxTy::Variant;
+    program.funcs[2].locals[1].ty = CalcTy::Variant;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Global(GlobalId(1)),
-            value: OxOperand::local(LocalId(0)),
+        CalcInst::Assign {
+            dst: CalcPlace::Global(GlobalId(1)),
+            value: CalcOperand::local(LocalId(0)),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(1)),
-            src: OxOperand::local(LocalId(0)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(1)),
+            src: CalcOperand::local(LocalId(0)),
+            from: CalcTy::Long,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_byref_sub_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_byref_sub_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9029,82 +9050,82 @@ fn proc_ref_unknown_signature_long_byref_sub_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![escaped_local("value", OxTy::Long, None)],
+        locals: vec![escaped_local("value", CalcTy::Long, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(41)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(41)),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let set_value = OxFunc {
+    let set_value = CalcFunc {
         name: "SetValue".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "value",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -9115,60 +9136,60 @@ fn proc_ref_unknown_signature_long_byref_sub_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I32(42)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I32(42)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, set_value],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> OxProgram {
+fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_byref_sub_program();
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::I32(40)),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::I32(40)),
         },
-        OxInst::CallProcRef {
+        CalcInst::CallProcRef {
             dst: None,
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
             args: vec![
-                OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
+                CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
             ],
         },
     ];
@@ -9176,8 +9197,8 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> OxProgram {
     program.funcs[2].locals = vec![
         local(
             "value",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -9186,8 +9207,8 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> OxProgram {
         ),
         local(
             "delta",
-            OxTy::Long,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Long,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -9195,26 +9216,26 @@ fn proc_ref_unknown_signature_long_byref_byval_sub_program() -> OxProgram {
             }),
         ),
     ];
-    program.funcs[2].temps = vec![OxTy::Long];
+    program.funcs[2].temps = vec![CalcTy::Long];
     program.funcs[2].param_count = 2;
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Arith {
-            dst: OxPlace::Temp(TempId(0)),
+        CalcInst::Arith {
+            dst: CalcPlace::Temp(TempId(0)),
             op: ArithOp::Add,
-            lhs: OxOperand::local(LocalId(0)),
-            rhs: OxOperand::local(LocalId(1)),
+            lhs: CalcOperand::local(LocalId(0)),
+            rhs: CalcOperand::local(LocalId(1)),
             mode: NumericMode::Checked(NumericCoerceTarget::Long),
         },
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Use(OxPlace::Temp(TempId(0))),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Use(CalcPlace::Temp(TempId(0))),
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_return_program(dst_ty: OxTy) -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_return_program(dst_ty: CalcTy) -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9222,34 +9243,34 @@ fn proc_ref_unknown_signature_long_return_program(dst_ty: OxTy) -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local("result", dst_ty, None)],
@@ -9257,139 +9278,139 @@ fn proc_ref_unknown_signature_long_return_program(dst_ty: OxTy) -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(42)))],
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(42)))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_long = OxFunc {
+    let echo_long = CalcFunc {
         name: "EchoLong".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoLong", OxTy::Long, None),
+            local("EchoLong", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, echo_long],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_long_variant_arg_return_program(dst_ty: OxTy) -> OxProgram {
+fn proc_ref_unknown_signature_long_variant_arg_return_program(dst_ty: CalcTy) -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_return_program(dst_ty.clone());
     program.funcs[1].locals = vec![
-        local("payload", OxTy::Variant, None),
+        local("payload", CalcTy::Variant, None),
         local("result", dst_ty, None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         },
-        OxInst::CallProcRef {
-            dst: Some(OxPlace::Local(LocalId(1))),
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+        CalcInst::CallProcRef {
+            dst: Some(CalcPlace::Local(LocalId(1))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_variant_arg_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_variant_arg_variant_return_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_long_arg_variant_return_program();
     program.funcs[1].locals = vec![
-        local("payload", OxTy::Variant, None),
-        local("result", OxTy::Variant, None),
+        local("payload", CalcTy::Variant, None),
+        local("result", CalcTy::Variant, None),
     ];
     program.funcs[1].blocks[0].instrs = vec![
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(0)),
-            src: OxOperand::Const(OxConst::I32(42)),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(0)),
+            src: CalcOperand::Const(CalcConst::I32(42)),
+            from: CalcTy::Long,
         },
-        OxInst::CallProcRef {
-            dst: Some(OxPlace::Local(LocalId(1))),
-            target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-            args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+        CalcInst::CallProcRef {
+            dst: Some(CalcPlace::Local(LocalId(1))),
+            target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+            args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_arg_variant_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_arg_variant_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9397,133 +9418,133 @@ fn proc_ref_unknown_signature_long_arg_variant_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("result", OxTy::Variant, None)],
+        locals: vec![local("result", CalcTy::Variant, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
-                    args: vec![OxArg::ByVal(OxOperand::Const(OxConst::I32(42)))],
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
+                    args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(42)))],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_variant = OxFunc {
+    let echo_variant = CalcFunc {
         name: "EchoVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Long,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Long,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoVariant", OxTy::Variant, None),
+            local("EchoVariant", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Box {
-                    dst: OxPlace::Local(LocalId(1)),
-                    src: OxOperand::local(LocalId(0)),
-                    from: OxTy::Long,
+                instrs: vec![CalcInst::Box {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    src: CalcOperand::local(LocalId(0)),
+                    from: CalcTy::Long,
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, echo_variant],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_two_long_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_two_long_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9531,80 +9552,80 @@ fn proc_ref_unknown_signature_two_long_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![local("result", OxTy::Long, None)],
+        locals: vec![local("result", CalcTy::Long, None)],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::CallProcRef {
-                    dst: Some(OxPlace::Local(LocalId(0))),
-                    target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                instrs: vec![CalcInst::CallProcRef {
+                    dst: Some(CalcPlace::Local(LocalId(0))),
+                    target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                     args: vec![
-                        OxArg::ByVal(OxOperand::Const(OxConst::I32(40))),
-                        OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
+                        CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(40))),
+                        CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
                     ],
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let add_longs = OxFunc {
+    let add_longs = CalcFunc {
         name: "AddLongs".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "left",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
@@ -9613,90 +9634,90 @@ fn proc_ref_unknown_signature_two_long_return_program() -> OxProgram {
             ),
             local(
                 "right",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("AddLongs", OxTy::Long, None),
+            local("AddLongs", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(2)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(2)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::local(LocalId(1)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::local(LocalId(1)),
                     mode: NumericMode::Checked(NumericCoerceTarget::Long),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, add_longs],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_two_long_variant_return_program() -> OxProgram {
+fn proc_ref_unknown_signature_two_long_variant_return_program() -> CalcProgram {
     let mut program = proc_ref_unknown_signature_two_long_return_program();
-    program.funcs[1].locals[0].ty = OxTy::Variant;
+    program.funcs[1].locals[0].ty = CalcTy::Variant;
     program.funcs[2].name = "AddLongsVariant".to_string();
     program.funcs[2].locals[2].name = "AddLongsVariant".to_string();
-    program.funcs[2].locals[2].ty = OxTy::Variant;
-    program.funcs[2].temps = vec![OxTy::Long];
+    program.funcs[2].locals[2].ty = CalcTy::Variant;
+    program.funcs[2].temps = vec![CalcTy::Long];
     program.funcs[2].blocks[0].instrs = vec![
-        OxInst::Arith {
-            dst: OxPlace::Temp(TempId(0)),
+        CalcInst::Arith {
+            dst: CalcPlace::Temp(TempId(0)),
             op: ArithOp::Add,
-            lhs: OxOperand::local(LocalId(0)),
-            rhs: OxOperand::local(LocalId(1)),
+            lhs: CalcOperand::local(LocalId(0)),
+            rhs: CalcOperand::local(LocalId(1)),
             mode: NumericMode::Checked(NumericCoerceTarget::Long),
         },
-        OxInst::Box {
-            dst: OxPlace::Local(LocalId(2)),
-            src: OxOperand::Use(OxPlace::Temp(TempId(0))),
-            from: OxTy::Long,
+        CalcInst::Box {
+            dst: CalcPlace::Local(LocalId(2)),
+            src: CalcOperand::Use(CalcPlace::Temp(TempId(0))),
+            from: CalcTy::Long,
         },
     ];
     program
 }
 
-fn proc_ref_unknown_signature_long_byref_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_byref_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9704,89 +9725,89 @@ fn proc_ref_unknown_signature_long_byref_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            escaped_local("value", OxTy::Long, None),
-            local("result", OxTy::Long, None),
+            escaped_local("value", CalcTy::Long, None),
+            local("result", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(40)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(40)),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: vec![
-                            OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
+                            CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let add_and_store = OxFunc {
+    let add_and_store = CalcFunc {
         name: "AddAndStore".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: true,
                     variadic: false,
@@ -9795,72 +9816,72 @@ fn proc_ref_unknown_signature_long_byref_return_program() -> OxProgram {
             ),
             local(
                 "delta",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("AddAndStore", OxTy::Long, None),
+            local("AddAndStore", CalcTy::Long, None),
         ],
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Arith {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Local(LocalId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::local(LocalId(0)),
-                        rhs: OxOperand::local(LocalId(1)),
+                        lhs: CalcOperand::local(LocalId(0)),
+                        rhs: CalcOperand::local(LocalId(1)),
                         mode: NumericMode::Checked(NumericCoerceTarget::Long),
                     },
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(2)),
-                        value: OxOperand::local(LocalId(0)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(2)),
+                        value: CalcOperand::local(LocalId(0)),
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, add_and_store],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_unknown_signature_long_byref_variant_return_program() -> OxProgram {
-    let init = OxFunc {
+fn proc_ref_unknown_signature_long_byref_variant_return_program() -> CalcProgram {
+    let init = CalcFunc {
         name: "__GlobalInit".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
@@ -9868,89 +9889,89 @@ fn proc_ref_unknown_signature_long_byref_variant_return_program() -> OxProgram {
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::LoadProcRef {
-                    dst: OxPlace::Global(GlobalId(0)),
+                instrs: vec![CalcInst::LoadProcRef {
+                    dst: CalcPlace::Global(GlobalId(0)),
                     proc: FuncId(2),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            escaped_local("value", OxTy::Long, None),
-            local("result", OxTy::Variant, None),
+            escaped_local("value", CalcTy::Long, None),
+            local("result", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(40)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(40)),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::Use(OxPlace::Global(GlobalId(0))),
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::Use(CalcPlace::Global(GlobalId(0))),
                         args: vec![
-                            OxArg::ByRef(OxPlace::Local(LocalId(0))),
-                            OxArg::ByVal(OxOperand::Const(OxConst::I32(2))),
+                            CalcArg::ByRef(CalcPlace::Local(LocalId(0))),
+                            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(2))),
                         ],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let add_and_store_variant = OxFunc {
+    let add_and_store_variant = CalcFunc {
         name: "AddAndStoreVariant".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: true,
                     variadic: false,
@@ -9959,231 +9980,231 @@ fn proc_ref_unknown_signature_long_byref_variant_return_program() -> OxProgram {
             ),
             local(
                 "delta",
-                OxTy::Long,
-                Some(OxParamInfo {
+                CalcTy::Long,
+                Some(CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("AddAndStoreVariant", OxTy::Variant, None),
+            local("AddAndStoreVariant", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 2,
         return_local: Some(LocalId(2)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Arith {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::Arith {
+                        dst: CalcPlace::Local(LocalId(0)),
                         op: ArithOp::Add,
-                        lhs: OxOperand::local(LocalId(0)),
-                        rhs: OxOperand::local(LocalId(1)),
+                        lhs: CalcOperand::local(LocalId(0)),
+                        rhs: CalcOperand::local(LocalId(1)),
                         mode: NumericMode::Checked(NumericCoerceTarget::Long),
                     },
-                    OxInst::Box {
-                        dst: OxPlace::Local(LocalId(2)),
-                        src: OxOperand::local(LocalId(0)),
-                        from: OxTy::Long,
+                    CalcInst::Box {
+                        dst: CalcPlace::Local(LocalId(2)),
+                        src: CalcOperand::local(LocalId(0)),
+                        from: CalcTy::Long,
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![init, main, add_and_store_variant],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "f".to_string(),
-            ty: OxTy::ProcRef,
+            ty: CalcTy::ProcRef,
             array_element: None,
         }],
         entry: Some(FuncId(1)),
         global_initializer: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_string_return_to_variant_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_string_return_to_variant_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            local("f", OxTy::ProcRef, None),
-            local("value", OxTy::Variant, None),
+            local("f", CalcTy::ProcRef, None),
+            local("value", CalcTy::Variant, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(0)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(0)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(1))),
-                        target: OxOperand::local(LocalId(0)),
-                        args: vec![OxArg::ByVal(OxOperand::Const(OxConst::Str(
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(1))),
+                        target: CalcOperand::local(LocalId(0)),
+                        args: vec![CalcArg::ByVal(CalcOperand::Const(CalcConst::Str(
                             "alpha".to_string(),
                         )))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let echo_string = OxFunc {
+    let echo_string = CalcFunc {
         name: "EchoString".to_string(),
         kind: ProcedureKind::Function,
         locals: vec![
             local(
                 "value",
-                OxTy::Str,
-                Some(calcvba_oxir::OxParamInfo {
+                CalcTy::Str,
+                Some(calcvba_oxir::CalcParamInfo {
                     optional: false,
                     by_ref: false,
                     variadic: false,
                     default: None,
                 }),
             ),
-            local("EchoString", OxTy::Str, None),
+            local("EchoString", CalcTy::Str, None),
         ],
         temps: Vec::new(),
         param_count: 1,
         return_local: Some(LocalId(1)),
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(1)),
-                    value: OxOperand::local(LocalId(0)),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(1)),
+                    value: CalcOperand::local(LocalId(0)),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, echo_string],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_string_byref_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_string_byref_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            escaped_local("value", OxTy::Str, None),
-            local("f", OxTy::ProcRef, None),
+            escaped_local("value", CalcTy::Str, None),
+            local("f", CalcTy::ProcRef, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::local(LocalId(1)),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+                        target: CalcOperand::local(LocalId(1)),
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let set_string = OxFunc {
+    let set_string = CalcFunc {
         name: "SetString".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -10194,102 +10215,102 @@ fn proc_ref_string_byref_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("beta".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, set_string],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
-fn proc_ref_ambiguous_same_signature_string_byref_program() -> OxProgram {
-    let main = OxFunc {
+fn proc_ref_ambiguous_same_signature_string_byref_program() -> CalcProgram {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![
-            escaped_local("value", OxTy::Str, None),
-            local("f", OxTy::ProcRef, None),
+            escaped_local("value", CalcTy::Str, None),
+            local("f", CalcTy::ProcRef, None),
         ],
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::Str("alpha".to_string())),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::Str("alpha".to_string())),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(1),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(2),
                     },
-                    OxInst::CallProcRef {
+                    CalcInst::CallProcRef {
                         dst: None,
-                        target: OxOperand::local(LocalId(1)),
-                        args: vec![OxArg::ByRef(OxPlace::Local(LocalId(0)))],
+                        target: CalcOperand::local(LocalId(1)),
+                        args: vec![CalcArg::ByRef(CalcPlace::Local(LocalId(0)))],
                     },
                 ],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let set_alpha = OxFunc {
+    let set_alpha = CalcFunc {
         name: "SetAlpha".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -10300,40 +10321,40 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("gamma".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("gamma".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    let set_beta = OxFunc {
+    let set_beta = CalcFunc {
         name: "SetBeta".to_string(),
         kind: ProcedureKind::Sub,
         locals: vec![local(
             "value",
-            OxTy::Str,
-            Some(calcvba_oxir::OxParamInfo {
+            CalcTy::Str,
+            Some(calcvba_oxir::CalcParamInfo {
                 optional: false,
                 by_ref: true,
                 variadic: false,
@@ -10344,38 +10365,38 @@ fn proc_ref_ambiguous_same_signature_string_byref_program() -> OxProgram {
         param_count: 1,
         return_local: None,
         blocks: vec![
-            OxBlock {
+            CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Str("beta".to_string())),
+                instrs: vec![CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Str("beta".to_string())),
                 }],
                 fault_target: Some(BlockId(1)),
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(1),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::FaultDispatch {
+                terminator: CalcTerminator::FaultDispatch {
                     resume: BlockId(0),
                     resume_next: BlockId(2),
                 },
             },
-            OxBlock {
+            CalcBlock {
                 id: BlockId(2),
                 instrs: Vec::new(),
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             },
         ],
         entry: BlockId(0),
     };
-    OxProgram {
+    CalcProgram {
         funcs: vec![main, set_alpha, set_beta],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     }
 }
 
@@ -10685,7 +10706,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_return_to_variant() {
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_string_byval_return() {
-    let program = proc_ref_unknown_signature_string_byval_return_program(OxTy::Str);
+    let program = proc_ref_unknown_signature_string_byval_return_program(CalcTy::Str);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -10707,7 +10728,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_byval_return() {
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_two_string_byval_return() {
-    let program = proc_ref_unknown_signature_two_string_byval_return_program(OxTy::Str);
+    let program = proc_ref_unknown_signature_two_string_byval_return_program(CalcTy::Str);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -10729,7 +10750,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_two_string_byval_return() {
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_two_string_byval_return_to_variant() {
-    let program = proc_ref_unknown_signature_two_string_byval_return_program(OxTy::Variant);
+    let program = proc_ref_unknown_signature_two_string_byval_return_program(CalcTy::Variant);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -10751,7 +10772,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_two_string_byval_return_to_var
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_two_string_variant_byval_return() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_two_string_variant_byval_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -10778,82 +10799,82 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_selected
     let cases = vec![
         (
             "long",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             }],
             "42",
         ),
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -10885,7 +10906,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_selected
             "{label}: sub"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
                     dst_ty,
@@ -10978,7 +10999,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_byte_pay
         );
     }
 
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program =
             proc_ref_unknown_signature_two_string_variant_byval_byte_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()), "return");
@@ -11011,7 +11032,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_error_de
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -11042,7 +11063,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_error_de
             "{label}: sub"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_two_string_variant_byval_extern_payload_return_program(
                     member,
@@ -11103,9 +11124,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_error_de
 
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_two_string_variant_byval_null_payload_errors() {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -11117,14 +11138,14 @@ fn jit_call_proc_ref_seats_unknown_signature_two_string_variant_byval_null_paylo
         (
             "string-dst",
             proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
-                OxTy::Str,
+                CalcTy::Str,
                 null_setup.clone(),
             ),
         ),
         (
             "variant-dst",
             proc_ref_unknown_signature_two_string_variant_byval_return_with_second_setup_program(
-                OxTy::Variant,
+                CalcTy::Variant,
                 null_setup.clone(),
             ),
         ),
@@ -11148,7 +11169,7 @@ fn jit_call_proc_ref_seats_unknown_signature_two_string_variant_byval_null_paylo
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_mixed_string_variant_byval_return() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_mixed_string_variant_byval_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -11197,82 +11218,82 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_select
     let cases = vec![
         (
             "long",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             }],
             "42",
         ),
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -11302,7 +11323,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_select
             "{label}: sub"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
                     dst_ty,
@@ -11367,7 +11388,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_error_
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -11398,7 +11419,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_error_
             "{label}: sub"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_mixed_string_variant_byval_extern_payload_return_program(
                     member,
@@ -11459,9 +11480,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_error_
 
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_mixed_string_variant_byval_null_payload_errors() {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -11473,14 +11494,14 @@ fn jit_call_proc_ref_seats_unknown_signature_mixed_string_variant_byval_null_pay
         (
             "string-dst",
             proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
-                OxTy::Str,
+                CalcTy::Str,
                 null_setup.clone(),
             ),
         ),
         (
             "variant-dst",
             proc_ref_unknown_signature_mixed_string_variant_byval_return_with_setup_program(
-                OxTy::Variant,
+                CalcTy::Variant,
                 null_setup.clone(),
             ),
         ),
@@ -11617,73 +11638,73 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_sub_selected
     let cases = vec![
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -11716,9 +11737,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_sub_selected
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_string_variant_byval_sub_null_payload_error() {
     let program = proc_ref_unknown_signature_string_variant_byval_sub_with_setup_program(vec![
-        OxInst::Assign {
-            dst: OxPlace::Local(LocalId(0)),
-            value: OxOperand::Const(OxConst::Null),
+        CalcInst::Assign {
+            dst: CalcPlace::Local(LocalId(0)),
+            value: CalcOperand::Const(CalcConst::Null),
         },
     ]);
     assert_eq!(verify_program(&program), Ok(()));
@@ -11732,7 +11753,7 @@ fn jit_call_proc_ref_seats_unknown_signature_string_variant_byval_sub_null_paylo
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_string_variant_byval_return() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_string_variant_byval_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -11756,7 +11777,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_variant_byval_return() 
 
 #[test]
 fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_return_long_payload() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program =
             proc_ref_unknown_signature_string_variant_byval_return_long_payload_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
@@ -11784,80 +11805,80 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_return_selec
     let cases = vec![
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
         ("empty", Vec::new(), ""),
     ];
     for (label, setup, expected) in cases {
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program = proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
                 dst_ty,
                 setup.clone(),
@@ -11893,7 +11914,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_error_decima
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -11923,7 +11944,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_error_decima
             "{label}: sub"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_string_variant_byval_extern_payload_return_program(
                     member,
@@ -12005,7 +12026,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_byte_payload
             3usize,
         ),
     ];
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         scenarios.push((
             "string-return",
             proc_ref_unknown_signature_string_variant_byval_byte_return_program(dst_ty.clone()),
@@ -12043,22 +12064,22 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_byte_payload
 
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_string_variant_byval_return_null_payload_errors() {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(0)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(0)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
             "string-dst",
             proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
-                OxTy::Str,
+                CalcTy::Str,
                 null_setup.clone(),
             ),
         ),
         (
             "variant-dst",
             proc_ref_unknown_signature_string_variant_byval_return_with_setup_program(
-                OxTy::Variant,
+                CalcTy::Variant,
                 null_setup.clone(),
             ),
         ),
@@ -12148,7 +12169,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_sub() 
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_string_byref_return() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_string_byref_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -12179,7 +12200,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_byref_return() {
 
 #[test]
 fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_return() {
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_string_byref_variant_byval_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -12271,19 +12292,19 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_select
     let cases = vec![
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
@@ -12314,7 +12335,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_select
             "{label}: sub proc ref"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
                     dst_ty,
@@ -12410,7 +12431,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_byte_p
         "sub proc ref"
     );
 
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program =
             proc_ref_unknown_signature_string_byref_variant_byval_byte_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()), "return");
@@ -12481,7 +12502,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_error_
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -12512,7 +12533,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_error_
             "{label}: sub proc ref"
         );
 
-        for dst_ty in [OxTy::Str, OxTy::Variant] {
+        for dst_ty in [CalcTy::Str, CalcTy::Variant] {
             let program =
                 proc_ref_unknown_signature_string_byref_variant_byval_extern_payload_return_program(
                     member,
@@ -12589,9 +12610,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_error_
 
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_string_byref_variant_byval_null_payload_errors() {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -12603,14 +12624,14 @@ fn jit_call_proc_ref_seats_unknown_signature_string_byref_variant_byval_null_pay
         (
             "string-dst",
             proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
-                OxTy::Str,
+                CalcTy::Str,
                 null_setup.clone(),
             ),
         ),
         (
             "variant-dst",
             proc_ref_unknown_signature_string_byref_variant_byval_return_with_setup_program(
-                OxTy::Variant,
+                CalcTy::Variant,
                 null_setup.clone(),
             ),
         ),
@@ -12639,82 +12660,82 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_functi
     let cases = vec![
         (
             "long",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             }],
             "42",
         ),
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -12813,7 +12834,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_functi
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -12866,9 +12887,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_byref_variant_byval_functi
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_string_byref_variant_byval_function_statement_null_payload_errors()
  {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -12918,7 +12939,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_byref_string_byval_sour
         "sub proc ref"
     );
 
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_string_byref_string_byval_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()), "return");
         let engine = JitEngine;
@@ -13016,7 +13037,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_string_byref_static_byval_carr
         );
     }
 
-    for dst_ty in [OxTy::Str, OxTy::Variant] {
+    for dst_ty in [CalcTy::Str, CalcTy::Variant] {
         let cases = vec![
             (
                 "literal-return",
@@ -13197,11 +13218,11 @@ fn jit_call_proc_ref_declines_unknown_signature_mixed_long_string_byval_sub() {
 #[test]
 fn jit_call_proc_ref_declines_unknown_signature_wider_scalar_byval_long_sub() {
     let cases = vec![
-        OxOperand::Const(OxConst::I64(5_000_000_012)),
-        OxOperand::Const(OxConst::Currency(123_456)),
-        OxOperand::Const(OxConst::F32(2.5f32.to_bits())),
-        OxOperand::Const(OxConst::F64(42.5f64.to_bits())),
-        OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
+        CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+        CalcOperand::Const(CalcConst::Currency(123_456)),
+        CalcOperand::Const(CalcConst::F32(2.5f32.to_bits())),
+        CalcOperand::Const(CalcConst::F64(42.5f64.to_bits())),
+        CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
     ];
     for arg in cases {
         let program = proc_ref_unknown_signature_long_sub_with_byval_arg_program(arg.clone());
@@ -13364,82 +13385,82 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_functi
     let cases = vec![
         (
             "long",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             }],
             "42",
         ),
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -13538,7 +13559,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_functi
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -13591,9 +13612,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_mixed_string_variant_byval_functi
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_mixed_string_variant_byval_function_statement_null_payload_errors()
  {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -13626,82 +13647,82 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_function
     let cases = vec![
         (
             "long",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I32(42)),
-                from: OxTy::Long,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I32(42)),
+                from: CalcTy::Long,
             }],
             "42",
         ),
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(1)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(1)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -13800,7 +13821,7 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_function
         (
             "decimal",
             "CDec",
-            OxOperand::Const(OxConst::I32(12345)),
+            CalcOperand::Const(CalcConst::I32(12345)),
             "12345",
         ),
     ];
@@ -13853,9 +13874,9 @@ fn jit_call_proc_ref_coerces_unknown_signature_two_string_variant_byval_function
 #[test]
 fn jit_call_proc_ref_seats_unknown_signature_two_string_variant_byval_function_statement_null_payload_errors()
  {
-    let null_setup = vec![OxInst::Assign {
-        dst: OxPlace::Local(LocalId(1)),
-        value: OxOperand::Const(OxConst::Null),
+    let null_setup = vec![CalcInst::Assign {
+        dst: CalcPlace::Local(LocalId(1)),
+        value: CalcOperand::Const(CalcConst::Null),
     }];
     let programs = vec![
         (
@@ -13884,7 +13905,7 @@ fn jit_call_proc_ref_seats_unknown_signature_two_string_variant_byval_function_s
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_string_byval_return_to_variant() {
-    let program = proc_ref_unknown_signature_string_byval_return_program(OxTy::Variant);
+    let program = proc_ref_unknown_signature_string_byval_return_program(CalcTy::Variant);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -13977,73 +13998,73 @@ fn jit_call_proc_ref_coerces_unknown_signature_string_variant_byval_variant_retu
     let cases = vec![
         (
             "bool",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Bool(true)),
-                from: OxTy::Bool,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Bool(true)),
+                from: CalcTy::Bool,
             }],
             "True",
         ),
         (
             "double",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
-                from: OxTy::Double,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
+                from: CalcTy::Double,
             }],
             "12.5",
         ),
         (
             "single",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::F32(12.5f32.to_bits())),
-                from: OxTy::Single,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::F32(12.5f32.to_bits())),
+                from: CalcTy::Single,
             }],
             "12.5",
         ),
         (
             "currency",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Currency(123_456)),
-                from: OxTy::Currency,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Currency(123_456)),
+                from: CalcTy::Currency,
             }],
             "12.3456",
         ),
         (
             "integer",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I16(44)),
-                from: OxTy::Integer,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I16(44)),
+                from: CalcTy::Integer,
             }],
             "44",
         ),
         (
             "longlong",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::I64(5_000_000_012)),
-                from: OxTy::LongLong,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
+                from: CalcTy::LongLong,
             }],
             "5000000012",
         ),
         (
             "date",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
-                from: OxTy::Date,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
+                from: CalcTy::Date,
             }],
             "1/15/2020",
         ),
         (
             "string",
-            vec![OxInst::Box {
-                dst: OxPlace::Local(LocalId(0)),
-                src: OxOperand::Const(OxConst::Str("omega".to_string())),
-                from: OxTy::Str,
+            vec![CalcInst::Box {
+                dst: CalcPlace::Local(LocalId(0)),
+                src: CalcOperand::Const(CalcConst::Str("omega".to_string())),
+                from: CalcTy::Str,
             }],
             "omega",
         ),
@@ -14198,28 +14219,28 @@ fn jit_call_proc_ref_dispatches_unknown_signature_exact_scalar_returns() {
 
     let cases = [
         (
-            OxTy::LongLong,
-            OxConst::I64(5_000_000_012),
+            CalcTy::LongLong,
+            CalcConst::I64(5_000_000_012),
             Expected::I64(5_000_000_012),
         ),
         (
-            OxTy::Currency,
-            OxConst::Currency(123_456),
+            CalcTy::Currency,
+            CalcConst::Currency(123_456),
             Expected::Currency(123_456),
         ),
         (
-            OxTy::Single,
-            OxConst::F32(2.5f32.to_bits()),
+            CalcTy::Single,
+            CalcConst::F32(2.5f32.to_bits()),
             Expected::F32(2.5),
         ),
         (
-            OxTy::Date,
-            OxConst::Date(43_845.0f64.to_bits()),
+            CalcTy::Date,
+            CalcConst::Date(43_845.0f64.to_bits()),
             Expected::Date(43_845.0),
         ),
-        (OxTy::Byte, OxConst::I32(7), Expected::U8(7)),
-        (OxTy::Integer, OxConst::I16(44), Expected::I16(44)),
-        (OxTy::Bool, OxConst::Bool(true), Expected::Bool(true)),
+        (CalcTy::Byte, CalcConst::I32(7), Expected::U8(7)),
+        (CalcTy::Integer, CalcConst::I16(44), Expected::I16(44)),
+        (CalcTy::Bool, CalcConst::Bool(true), Expected::Bool(true)),
     ];
 
     for (return_ty, value, expected) in cases {
@@ -14264,33 +14285,33 @@ fn jit_call_proc_ref_dispatches_unknown_signature_scalar_returns_to_variant() {
 
     let cases = [
         (
-            OxTy::LongLong,
-            OxConst::I64(5_000_000_012),
+            CalcTy::LongLong,
+            CalcConst::I64(5_000_000_012),
             Expected::I64(5_000_000_012),
         ),
         (
-            OxTy::Currency,
-            OxConst::Currency(123_456),
+            CalcTy::Currency,
+            CalcConst::Currency(123_456),
             Expected::Currency(123_456),
         ),
         (
-            OxTy::Single,
-            OxConst::F32(2.5f32.to_bits()),
+            CalcTy::Single,
+            CalcConst::F32(2.5f32.to_bits()),
             Expected::F32(2.5),
         ),
         (
-            OxTy::Date,
-            OxConst::Date(43_845.0f64.to_bits()),
+            CalcTy::Date,
+            CalcConst::Date(43_845.0f64.to_bits()),
             Expected::Date(43_845.0),
         ),
-        (OxTy::Byte, OxConst::I32(7), Expected::U8(7)),
-        (OxTy::Integer, OxConst::I16(44), Expected::I16(44)),
-        (OxTy::Bool, OxConst::Bool(true), Expected::Bool(true)),
+        (CalcTy::Byte, CalcConst::I32(7), Expected::U8(7)),
+        (CalcTy::Integer, CalcConst::I16(44), Expected::I16(44)),
+        (CalcTy::Bool, CalcConst::Bool(true), Expected::Bool(true)),
     ];
 
     for (return_ty, value, expected) in cases {
         let program =
-            proc_ref_unknown_signature_no_arg_return_program(return_ty, OxTy::Variant, value);
+            proc_ref_unknown_signature_no_arg_return_program(return_ty, CalcTy::Variant, value);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
         let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -14336,14 +14357,14 @@ fn jit_call_proc_ref_dispatches_unknown_signature_long_sub() {
 fn jit_call_proc_ref_dispatches_unknown_signature_i32_compatible_byval_long_sub() {
     let cases = vec![
         (
-            proc_ref_unknown_signature_long_sub_with_byval_arg_program(OxOperand::Const(
-                OxConst::I16(42),
+            proc_ref_unknown_signature_long_sub_with_byval_arg_program(CalcOperand::Const(
+                CalcConst::I16(42),
             )),
             42,
         ),
         (
-            proc_ref_unknown_signature_long_sub_with_byval_arg_program(OxOperand::Const(
-                OxConst::Bool(true),
+            proc_ref_unknown_signature_long_sub_with_byval_arg_program(CalcOperand::Const(
+                CalcConst::Bool(true),
             )),
             -1,
         ),
@@ -14358,8 +14379,8 @@ fn jit_call_proc_ref_dispatches_unknown_signature_i32_compatible_byval_long_sub(
         (
             proc_ref_unknown_signature_scalar_local_byval_long_sub_program(
                 "integer_value",
-                OxTy::Integer,
-                OxOperand::Const(OxConst::I16(42)),
+                CalcTy::Integer,
+                CalcOperand::Const(CalcConst::I16(42)),
             ),
             42,
         ),
@@ -14387,15 +14408,15 @@ fn jit_call_proc_ref_dispatches_unknown_signature_variant_byval_long_sub() {
     let cases = vec![
         (
             proc_ref_unknown_signature_variant_byval_long_sub_program(
-                OxOperand::Const(OxConst::I32(42)),
-                OxTy::Long,
+                CalcOperand::Const(CalcConst::I32(42)),
+                CalcTy::Long,
             ),
             42,
         ),
         (
             proc_ref_unknown_signature_variant_byval_long_sub_program(
-                OxOperand::Const(OxConst::I16(42)),
-                OxTy::Integer,
+                CalcOperand::Const(CalcConst::I16(42)),
+                CalcTy::Integer,
             ),
             42,
         ),
@@ -14405,8 +14426,8 @@ fn jit_call_proc_ref_dispatches_unknown_signature_variant_byval_long_sub() {
         ),
         (
             proc_ref_unknown_signature_variant_byval_long_sub_program(
-                OxOperand::Const(OxConst::Bool(true)),
-                OxTy::Bool,
+                CalcOperand::Const(CalcConst::Bool(true)),
+                CalcTy::Bool,
             ),
             -1,
         ),
@@ -14492,10 +14513,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnLongLong",
-                OxTy::LongLong,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I64(5_000_000_012)),
+                CalcTy::LongLong,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I64(5_000_000_012)),
                 },
             ),
             Expected::Long(42),
@@ -14503,10 +14524,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnCurrency",
-                OxTy::Currency,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Currency(123_456)),
+                CalcTy::Currency,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Currency(123_456)),
                 },
             ),
             Expected::Long(42),
@@ -14514,10 +14535,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnSingle",
-                OxTy::Single,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::F32(2.5f32.to_bits())),
+                CalcTy::Single,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::F32(2.5f32.to_bits())),
                 },
             ),
             Expected::Long(42),
@@ -14525,10 +14546,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnDouble",
-                OxTy::Double,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::F64(12.5f64.to_bits())),
+                CalcTy::Double,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::F64(12.5f64.to_bits())),
                 },
             ),
             Expected::Long(42),
@@ -14536,10 +14557,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnDate",
-                OxTy::Date,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Date(43_845.0f64.to_bits())),
+                CalcTy::Date,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Date(43_845.0f64.to_bits())),
                 },
             ),
             Expected::Long(42),
@@ -14547,11 +14568,11 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnByte",
-                OxTy::Byte,
-                OxInst::Coerce {
-                    dst: OxPlace::Local(LocalId(0)),
-                    src: OxOperand::Const(OxConst::I32(7)),
-                    target: OxCoerceTarget::Numeric(NumericCoerceTarget::Byte),
+                CalcTy::Byte,
+                CalcInst::Coerce {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    src: CalcOperand::Const(CalcConst::I32(7)),
+                    target: CalcCoerceTarget::Numeric(NumericCoerceTarget::Byte),
                 },
             ),
             Expected::Long(42),
@@ -14559,10 +14580,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnInteger",
-                OxTy::Integer,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::I16(44)),
+                CalcTy::Integer,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::I16(44)),
                 },
             ),
             Expected::Long(42),
@@ -14570,10 +14591,10 @@ fn jit_call_proc_ref_dispatches_unknown_signature_no_arg_function_statements() {
         (
             proc_ref_unknown_signature_no_arg_scalar_function_statement_program(
                 "StoreAndReturnBool",
-                OxTy::Bool,
-                OxInst::Assign {
-                    dst: OxPlace::Local(LocalId(0)),
-                    value: OxOperand::Const(OxConst::Bool(true)),
+                CalcTy::Bool,
+                CalcInst::Assign {
+                    dst: CalcPlace::Local(LocalId(0)),
+                    value: CalcOperand::Const(CalcConst::Bool(true)),
                 },
             ),
             Expected::Long(42),
@@ -14653,7 +14674,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_long_byref_byval_sub() {
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_long_return() {
-    let program = proc_ref_unknown_signature_long_return_program(OxTy::Long);
+    let program = proc_ref_unknown_signature_long_return_program(CalcTy::Long);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -14669,7 +14690,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_long_return() {
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_long_return_with_arg_to_variant() {
-    let program = proc_ref_unknown_signature_long_return_program(OxTy::Variant);
+    let program = proc_ref_unknown_signature_long_return_program(CalcTy::Variant);
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -14685,7 +14706,7 @@ fn jit_call_proc_ref_dispatches_unknown_signature_long_return_with_arg_to_varian
 
 #[test]
 fn jit_call_proc_ref_dispatches_unknown_signature_variant_arg_long_return() {
-    for dst_ty in [OxTy::Long, OxTy::Variant] {
+    for dst_ty in [CalcTy::Long, CalcTy::Variant] {
         let program = proc_ref_unknown_signature_long_variant_arg_return_program(dst_ty);
         assert_eq!(verify_program(&program), Ok(()));
         let engine = JitEngine;
@@ -14848,7 +14869,7 @@ fn jit_call_proc_ref_invalid_target_seats_error_490() {
     let mut program = proc_ref_program();
     program.funcs[0].blocks[0]
         .instrs
-        .retain(|inst| !matches!(inst, OxInst::LoadProcRef { .. }));
+        .retain(|inst| !matches!(inst, CalcInst::LoadProcRef { .. }));
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
     let compiled = engine.compile_image(&[&program]).expect("compile");
@@ -14974,20 +14995,20 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         if got_missing { ST_OK } else { ST_FAULT }
     }
 
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "Touch".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![OxLocal {
+        locals: vec![CalcLocal {
             name: "value".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
-            param: Some(OxParamInfo {
+            param: Some(CalcParamInfo {
                 // Only a declared Optional parameter can be omitted.
                 optional: true,
                 by_ref: false,
@@ -15002,11 +15023,11 @@ fn jit_call_helper_installs_missing_for_omitted_variant_arg() {
         blocks: vec![entry],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![callee],
         entry: None,
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     let mut globals = Vec::new();
     let functions: Vec<JitEntryFn> = vec![assert_missing_entry];
@@ -15064,18 +15085,18 @@ fn jit_call_helper_copies_variant_return() {
         ST_OK
     }
 
-    let entry = OxBlock {
+    let entry = CalcBlock {
         id: BlockId(0),
         instrs: Vec::new(),
         fault_target: None,
-        terminator: OxTerminator::Return,
+        terminator: CalcTerminator::Return,
     };
-    let callee = OxFunc {
+    let callee = CalcFunc {
         name: "GetValue".to_string(),
         kind: ProcedureKind::Function,
-        locals: vec![OxLocal {
+        locals: vec![CalcLocal {
             name: "GetValue".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
             param: None,
             escaped: false,
@@ -15086,16 +15107,16 @@ fn jit_call_helper_copies_variant_return() {
         blocks: vec![entry],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![callee],
-        globals: vec![OxGlobal {
+        globals: vec![CalcGlobal {
             name: "g".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
         }],
         entry: None,
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     let mut globals = vec![Variant::empty()];
     let functions: Vec<JitEntryFn> = vec![set_variant_return];
@@ -15154,7 +15175,7 @@ unsafe extern "C" fn nested_as_new_initializer_entry(
         // SAFETY: the test owns the live state/run pair; this shared As-New
         // path synchronously re-enters the same initializer at depth two.
         let nested = match unsafe {
-            instantiate_as_new_for_jit(run, state, 0, OxAsNew::ProjectClass { class: ClassId(0) })
+            instantiate_as_new_for_jit(run, state, 0, CalcAsNew::ProjectClass { class: ClassId(0) })
         } {
             Ok(value) => value,
             Err(status) => return status,
@@ -15171,14 +15192,14 @@ unsafe extern "C" fn nested_as_new_initializer_entry(
 
 #[test]
 fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() {
-    let initializer = OxFunc {
+    let initializer = CalcFunc {
         name: "Class_Initialize".to_string(),
         kind: ProcedureKind::Sub,
-        locals: vec![OxLocal {
+        locals: vec![CalcLocal {
             name: "Me".to_string(),
-            ty: OxTy::Variant,
+            ty: CalcTy::Variant,
             array_element: None,
-            param: Some(OxParamInfo {
+            param: Some(CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -15189,17 +15210,17 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
         temps: Vec::new(),
         param_count: 1,
         return_local: None,
-        blocks: vec![OxBlock {
+        blocks: vec![CalcBlock {
             id: BlockId(0),
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         }],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![initializer],
-        classes: vec![OxClass {
+        classes: vec![CalcClass {
             name: "Widget".to_string(),
             runtime_type_name: None,
             predeclared: false,
@@ -15212,7 +15233,7 @@ fn jit_fake_entry_reenters_as_new_and_registration_clears_before_context_drop() 
             implements: Vec::new(),
         }],
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     let functions: Vec<JitEntryFn> = vec![nested_as_new_initializer_entry];
     let program_images = [JitProgramImage {
@@ -15387,26 +15408,26 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
 
 #[test]
 fn jit_lowers_explicit_termination_drain_with_current_run_handle() {
-    let main = OxFunc {
+    let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
         locals: Vec::new(),
         temps: Vec::new(),
         param_count: 0,
         return_local: None,
-        blocks: vec![OxBlock {
+        blocks: vec![CalcBlock {
             id: BlockId(0),
-            instrs: vec![OxInst::DrainTerminations],
+            instrs: vec![CalcInst::DrainTerminations],
             fault_target: None,
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         }],
         entry: BlockId(0),
     };
-    let program = OxProgram {
+    let program = CalcProgram {
         funcs: vec![main],
         entry: Some(FuncId(0)),
         unit_name: "VBAProject".to_string(),
-        ..OxProgram::empty()
+        ..CalcProgram::empty()
     };
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;

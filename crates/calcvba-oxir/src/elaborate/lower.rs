@@ -62,16 +62,16 @@ use crate::elaborate::{
     NameResolver, ResolvedTypeName, lower_declared_var_type_with_longptr_width,
 };
 use crate::ids::{BlockId, FuncId, GlobalId, ImportId, LocalId, TempId};
-use crate::inst::{ErrorHandler, OxAsNew, OxBlock, OxInst, OxTerminator};
+use crate::inst::{CalcAsNew, CalcBlock, CalcInst, CalcTerminator, ErrorHandler};
 use crate::passes::normalize_assigns;
 use crate::program::{
-    OxClass, OxClassAsNewField, OxClassField, OxClassMethod, OxFunc, OxGlobal, OxLocal,
-    OxParamInfo, OxProgram,
+    CalcClass, CalcClassAsNewField, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal,
+    CalcLocal, CalcParamInfo, CalcProgram,
 };
-use crate::ty::{ArrayShape, ClassId, IfaceId, ObjClass, OxTy, RecordLayoutId};
+use crate::ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
 use crate::value::{
-    ArithOp, CmpOp, LogicalOp, OxAddrBase, OxAddrStep, OxArg, OxCallArg, OxCoerceTarget, OxConst,
-    OxNativeCallee, OxOperand, OxPlace,
+    ArithOp, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst,
+    CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, LogicalOp,
 };
 
 /// A failure to elaborate Core IR into OxIR.
@@ -102,7 +102,7 @@ type Result<T> = std::result::Result<T, ElaborateError>;
 /// Elaborate a whole compilation unit. The resolver that classifies declared type
 /// names into typed identities is built from the program itself (its project-class
 /// table), so callers supply only the program.
-pub fn elaborate(program: &CoreProgram) -> Result<OxProgram> {
+pub fn elaborate(program: &CoreProgram) -> Result<CalcProgram> {
     elaborate_with(program, &ElaborateOptions::default())
 }
 
@@ -124,14 +124,14 @@ impl Default for ElaborateOptions {
 }
 
 /// [`elaborate`] with explicit [`ElaborateOptions`].
-pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Result<OxProgram> {
+pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Result<CalcProgram> {
     let mut resolver = ProgramResolver::new(program);
     resolver.byref_references = options.byref_references;
 
     let globals = program
         .globals
         .iter()
-        .map(|g| OxGlobal {
+        .map(|g| CalcGlobal {
             name: g.name.clone(),
             ty: lower_declared_var_type_with_longptr_width(
                 &g.ty,
@@ -155,7 +155,7 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
     // calls then reuse/intern descriptors in that same table and name each member
     // by a stable ComMethodRef, including memberless object-only procedures.
     let mut com = ComInterner::from_declared(&program.object_interfaces);
-    let proc_return_types: Vec<Option<OxTy>> = program
+    let proc_return_types: Vec<Option<CalcTy>> = program
         .procs
         .iter()
         .map(|proc| proc_return_ty(proc, &resolver, program.long_ptr_width))
@@ -175,7 +175,7 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
                             &p.ty,
                             &resolver,
                             program.long_ptr_width,
-                        ) == OxTy::Variant
+                        ) == CalcTy::Variant
                 })
                 .collect()
         })
@@ -202,7 +202,7 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
         .map(|class| lower_class(class, &resolver, program.long_ptr_width))
         .collect();
 
-    let mut ox_program = OxProgram {
+    let mut ox_program = CalcProgram {
         funcs,
         globals,
         classes,
@@ -244,13 +244,13 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
 /// scalar type, type the temp (and its change-detection snapshot) by the parameter, so a backend
 /// that needs the exact type for a ByRef alias finds it. The copy-in and copy-out assignments
 /// then convert through `Unbox` and `Box` in [`normalize_assigns`].
-fn retype_compound_byref_temps(program: &mut OxProgram) {
-    use crate::value::{OxArg, OxOperand, OxPlace};
-    let param_tys: Vec<Option<Vec<OxTy>>> = program
+fn retype_compound_byref_temps(program: &mut CalcProgram) {
+    use crate::value::{CalcArg, CalcOperand, CalcPlace};
+    let param_tys: Vec<Option<Vec<CalcTy>>> = program
         .funcs
         .iter()
         .map(|func| {
-            let params: Vec<&crate::program::OxLocal> =
+            let params: Vec<&crate::program::CalcLocal> =
                 func.locals.iter().filter(|l| l.param.is_some()).collect();
             // Only plain procedures: every parameter is one local, no ParamArray.
             if params
@@ -262,26 +262,26 @@ fn retype_compound_byref_temps(program: &mut OxProgram) {
             Some(params.iter().map(|l| l.ty.clone()).collect())
         })
         .collect();
-    let scalar = |ty: &OxTy| {
+    let scalar = |ty: &CalcTy| {
         matches!(
             ty,
-            OxTy::Bool
-                | OxTy::Byte
-                | OxTy::Integer
-                | OxTy::Long
-                | OxTy::LongLong
-                | OxTy::Single
-                | OxTy::Double
-                | OxTy::Currency
-                | OxTy::Date
-                | OxTy::Str
+            CalcTy::Bool
+                | CalcTy::Byte
+                | CalcTy::Integer
+                | CalcTy::Long
+                | CalcTy::LongLong
+                | CalcTy::Single
+                | CalcTy::Double
+                | CalcTy::Currency
+                | CalcTy::Date
+                | CalcTy::Str
         )
     };
     for func in &mut program.funcs {
-        let mut retype: Vec<(usize, OxTy)> = Vec::new();
+        let mut retype: Vec<(usize, CalcTy)> = Vec::new();
         for block in &func.blocks {
             for inst in &block.instrs {
-                let OxInst::CallProc { proc, args, .. } = inst else {
+                let CalcInst::CallProc { proc, args, .. } = inst else {
                     continue;
                 };
                 let Some(Some(params)) = param_tys.get(proc.0) else {
@@ -291,13 +291,13 @@ fn retype_compound_byref_temps(program: &mut OxProgram) {
                     continue;
                 }
                 for (arg, ty) in args.iter().zip(params) {
-                    let OxArg::ByRef(OxPlace::Temp(t)) = arg else {
+                    let CalcArg::ByRef(CalcPlace::Temp(t)) = arg else {
                         continue;
                     };
                     let temp_ty = func.temps.get(t.0);
-                    let retype_scalar = scalar(ty) && temp_ty == Some(&OxTy::Variant);
+                    let retype_scalar = scalar(ty) && temp_ty == Some(&CalcTy::Variant);
                     let retype_record = match (ty, temp_ty) {
-                        (OxTy::Record(param_id), Some(OxTy::Record(temp_id)))
+                        (CalcTy::Record(param_id), Some(CalcTy::Record(temp_id)))
                             if param_id != temp_id =>
                         {
                             program.record_layouts.get(param_id.0)
@@ -316,9 +316,9 @@ fn retype_compound_byref_temps(program: &mut OxProgram) {
             // The change-detection snapshot copied from it.
             for block in &func.blocks {
                 for inst in &block.instrs {
-                    if let OxInst::Assign {
-                        dst: OxPlace::Temp(orig),
-                        value: OxOperand::Use(OxPlace::Temp(src)),
+                    if let CalcInst::Assign {
+                        dst: CalcPlace::Temp(orig),
+                        value: CalcOperand::Use(CalcPlace::Temp(src)),
                     } = inst
                         && src.0 == temp
                     {
@@ -335,7 +335,7 @@ fn proc_return_ty(
     proc: &CoreProc,
     resolver: &impl NameResolver,
     long_ptr_width: CoreLongPtrWidth,
-) -> Option<OxTy> {
+) -> Option<CalcTy> {
     let ret = proc.return_local?;
     let local_index = ret.0.checked_sub(proc.params.len())?;
     proc.locals.get(local_index).map(|local| {
@@ -349,8 +349,8 @@ fn lower_class(
     c: &CoreClass,
     resolver: &impl NameResolver,
     long_ptr_width: CoreLongPtrWidth,
-) -> OxClass {
-    OxClass {
+) -> CalcClass {
+    CalcClass {
         name: c.name.clone(),
         runtime_type_name: c.runtime_type_name.clone(),
         predeclared: c.predeclared,
@@ -359,7 +359,7 @@ fn lower_class(
         fields: c
             .fields
             .iter()
-            .map(|field| OxClassField {
+            .map(|field| CalcClassField {
                 externally_visible: field.externally_visible,
                 name: field.name.clone(),
                 token: field.token,
@@ -374,7 +374,7 @@ fn lower_class(
         methods: c
             .methods
             .iter()
-            .map(|m| OxClassMethod {
+            .map(|m| CalcClassMethod {
                 externally_visible: m.externally_visible,
                 name: m.name.clone(),
                 kind: m.kind,
@@ -388,7 +388,7 @@ fn lower_class(
         events: c
             .events
             .iter()
-            .map(|e| crate::program::OxClassEvent {
+            .map(|e| crate::program::CalcClassEvent {
                 name: e.name.clone(),
                 event_id: e.event_id,
                 callback_arity: e.callback_arity,
@@ -398,7 +398,7 @@ fn lower_class(
         as_new_fields: c
             .as_new_fields
             .iter()
-            .map(|field| OxClassAsNewField {
+            .map(|field| CalcClassAsNewField {
                 field: field.field,
                 binding: lower_as_new(&field.binding),
             })
@@ -407,15 +407,15 @@ fn lower_class(
     }
 }
 
-fn lower_as_new(binding: &CoreAsNew) -> OxAsNew {
+fn lower_as_new(binding: &CoreAsNew) -> CalcAsNew {
     match binding {
-        CoreAsNew::ProjectClass { class } => OxAsNew::ProjectClass {
+        CoreAsNew::ProjectClass { class } => CalcAsNew::ProjectClass {
             class: ClassId(class.0),
         },
-        CoreAsNew::ExternClass { import } => OxAsNew::ExternClass {
+        CoreAsNew::ExternClass { import } => CalcAsNew::ExternClass {
             import: ImportId(*import),
         },
-        CoreAsNew::ComClass { prog_id } => OxAsNew::ComClass {
+        CoreAsNew::ComClass { prog_id } => CalcAsNew::ComClass {
             prog_id: prog_id.clone(),
         },
     }
@@ -435,7 +435,7 @@ struct ProgramResolver {
     record_layouts: Vec<Vec<ArrayElementType>>,
     record_names: Vec<String>,
     com_interfaces: HashMap<String, IfaceId>,
-    object_field_types: HashMap<(ClassId, i32), OxTy>,
+    object_field_types: HashMap<(ClassId, i32), CalcTy>,
     /// See [`ElaborateOptions::byref_references`].
     byref_references: bool,
 }
@@ -499,7 +499,7 @@ impl ProgramResolver {
                     &this,
                     program.long_ptr_width,
                 );
-                matches!(ty, OxTy::Object(_)).then_some(((class, field.token), ty))
+                matches!(ty, CalcTy::Object(_)).then_some(((class, field.token), ty))
             })
             .collect();
         this
@@ -733,14 +733,14 @@ fn invoke_kind_from_member_kind(kind: Option<ProjectMemberKind>) -> TypeLibMembe
 fn elaborate_proc(
     proc: &CoreProc,
     resolver: &ProgramResolver,
-    global_tys: &[OxTy],
+    global_tys: &[CalcTy],
     long_ptr_width: CoreLongPtrWidth,
-    proc_return_types: &[Option<OxTy>],
+    proc_return_types: &[Option<CalcTy>],
     proc_byref_variant_params: &[Vec<bool>],
     class_typed_globals: &[bool],
     com: &mut ComInterner,
     external_calls: &[calcvba_bundle::ExternalCallDescriptor],
-) -> Result<OxFunc> {
+) -> Result<CalcFunc> {
     let class_typed_locals = proc
         .params
         .iter()
@@ -749,13 +749,13 @@ fn elaborate_proc(
         .collect::<Vec<_>>();
     // The unified local index space is params first, then locals (the binder's
     // `LocalId` convention), so OxFunc.locals mirrors it 1:1.
-    let mut locals: Vec<OxLocal> = Vec::with_capacity(proc.params.len() + proc.locals.len());
+    let mut locals: Vec<CalcLocal> = Vec::with_capacity(proc.params.len() + proc.locals.len());
     for p in &proc.params {
-        locals.push(OxLocal {
+        locals.push(CalcLocal {
             name: p.name.clone(),
             ty: lower_declared_var_type_with_longptr_width(&p.ty, resolver, long_ptr_width),
             array_element: None,
-            param: Some(OxParamInfo {
+            param: Some(CalcParamInfo {
                 optional: p.optional,
                 by_ref: p.by_ref,
                 variadic: p.variadic,
@@ -765,7 +765,7 @@ fn elaborate_proc(
         });
     }
     for l in &proc.locals {
-        locals.push(OxLocal {
+        locals.push(CalcLocal {
             name: l.name.clone(),
             ty: lower_declared_var_type_with_longptr_width(&l.ty, resolver, long_ptr_width),
             array_element: l.array_element.clone(),
@@ -816,23 +816,23 @@ enum ArgWriteback {
     /// Copy-out of a compound place passed through a temporary.
     Copy {
         place: coreir::CorePlace,
-        temp: OxPlace,
+        temp: CalcPlace,
         /// The copied-in snapshot, captured at copy-in time; the write-back runs only when
         /// `temp != original`.
-        original: OxPlace,
+        original: CalcPlace,
     },
     /// Release of a `MakeRef` reference's array locks once the call has returned.
-    Release(OxPlace),
+    Release(CalcPlace),
 }
 
 struct Lowerer<'a> {
     resolver: &'a ProgramResolver,
     /// Blocks indexed by [`BlockId`]; `None` = reserved but not yet finalized. Every
     /// reserved id is filled exactly once, so the final vector has `id == position`.
-    blocks: Vec<Option<OxBlock>>,
+    blocks: Vec<Option<CalcBlock>>,
     /// The block currently being built.
     cur: BlockId,
-    instrs: Vec<OxInst>,
+    instrs: Vec<CalcInst>,
     /// The current statement's landing pad — the fault target for that statement's
     /// fallible instructions. Set per statement by [`Self::lower_block`]; a
     /// control-flow statement saves/restores it around its sub-bodies so its own
@@ -841,8 +841,8 @@ struct Lowerer<'a> {
     /// The single normal-return convergence block (`Return`): the target of `Exit Sub`
     /// and of fall-through past the body.
     epilogue: BlockId,
-    locals: Vec<OxLocal>,
-    temps: Vec<OxTy>,
+    locals: Vec<CalcLocal>,
+    temps: Vec<CalcTy>,
     param_count: usize,
     next_temp: usize,
     loops: Vec<LoopCtx>,
@@ -858,34 +858,34 @@ struct Lowerer<'a> {
     /// The program-level typed-COM interface-table builder (shared across procs); an
     /// early-bound call interns its resolved member here and names it by a `ComMethodRef`.
     com: &'a mut ComInterner,
-    global_tys: &'a [OxTy],
+    global_tys: &'a [CalcTy],
     record_ids: &'a HashMap<String, RecordLayoutId>,
     record_layouts: &'a [Vec<ArrayElementType>],
     external_calls: &'a [calcvba_bundle::ExternalCallDescriptor],
     long_ptr_width: CoreLongPtrWidth,
-    proc_return_types: &'a [Option<OxTy>],
+    proc_return_types: &'a [Option<CalcTy>],
     proc_byref_variant_params: &'a [Vec<bool>],
     /// Per local (params first) and per global: declared as a class or interface (`As
     /// Collection`, `As Class1`), not `As Object`.
     class_typed_locals: Vec<bool>,
     class_typed_globals: &'a [bool],
-    object_field_types: &'a HashMap<(ClassId, i32), OxTy>,
+    object_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
 }
 
 struct LowererInputs<'a> {
     resolver: &'a ProgramResolver,
     record_layouts: &'a [Vec<ArrayElementType>],
-    object_field_types: &'a HashMap<(ClassId, i32), OxTy>,
-    locals: Vec<OxLocal>,
+    object_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
+    locals: Vec<CalcLocal>,
     param_count: usize,
     label_lines: Vec<Option<i32>>,
     long_ptr_width: CoreLongPtrWidth,
-    proc_return_types: &'a [Option<OxTy>],
+    proc_return_types: &'a [Option<CalcTy>],
     proc_byref_variant_params: &'a [Vec<bool>],
     class_typed_locals: Vec<bool>,
     class_typed_globals: &'a [bool],
     com: &'a mut ComInterner,
-    global_tys: &'a [OxTy],
+    global_tys: &'a [CalcTy],
     record_ids: &'a HashMap<String, RecordLayoutId>,
     external_calls: &'a [calcvba_bundle::ExternalCallDescriptor],
 }
@@ -934,14 +934,14 @@ impl<'a> Lowerer<'a> {
         id
     }
 
-    fn long_ptr_ty(&self) -> OxTy {
+    fn long_ptr_ty(&self) -> CalcTy {
         match self.long_ptr_width {
-            CoreLongPtrWidth::Bits32 => OxTy::Long,
-            CoreLongPtrWidth::Bits64 => OxTy::LongLong,
+            CoreLongPtrWidth::Bits32 => CalcTy::Long,
+            CoreLongPtrWidth::Bits64 => CalcTy::LongLong,
         }
     }
 
-    fn new_temp(&mut self, ty: OxTy) -> TempId {
+    fn new_temp(&mut self, ty: CalcTy) -> TempId {
         let t = TempId(self.next_temp);
         self.temps.push(ty);
         self.next_temp += 1;
@@ -965,16 +965,16 @@ impl<'a> Lowerer<'a> {
             CoreValue::Load(place) => matches!(
                 self.place_static_ty(place),
                 Some(
-                    OxTy::Bool
-                        | OxTy::Byte
-                        | OxTy::Integer
-                        | OxTy::Long
-                        | OxTy::LongLong
-                        | OxTy::Single
-                        | OxTy::Double
-                        | OxTy::Currency
-                        | OxTy::Date
-                        | OxTy::Decimal
+                    CalcTy::Bool
+                        | CalcTy::Byte
+                        | CalcTy::Integer
+                        | CalcTy::Long
+                        | CalcTy::LongLong
+                        | CalcTy::Single
+                        | CalcTy::Double
+                        | CalcTy::Currency
+                        | CalcTy::Date
+                        | CalcTy::Decimal
                 )
             ),
             CoreValue::Coerce {
@@ -991,7 +991,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn place_static_ty(&self, place: &coreir::CorePlace) -> Option<OxTy> {
+    fn place_static_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
         match place {
             coreir::CorePlace::Local(l) => self.locals.get(l.0).map(|local| local.ty.clone()),
             coreir::CorePlace::Global(g) => self.global_tys.get(g.0).cloned(),
@@ -999,35 +999,35 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn record_ty_for_name(&self, name: &str) -> Option<OxTy> {
+    fn record_ty_for_name(&self, name: &str) -> Option<CalcTy> {
         if name.is_empty() {
             return None;
         }
         self.record_ids
             .get(&name.to_ascii_lowercase())
-            .map(|id| OxTy::Record(*id))
+            .map(|id| CalcTy::Record(*id))
     }
 
-    fn record_field_result_ty(&self, receiver: &OxTy, index: usize, array: bool) -> OxTy {
-        let OxTy::Record(id) = receiver else {
-            return OxTy::Variant;
+    fn record_field_result_ty(&self, receiver: &CalcTy, index: usize, array: bool) -> CalcTy {
+        let CalcTy::Record(id) = receiver else {
+            return CalcTy::Variant;
         };
         let Some(mut field) = self
             .record_layouts
             .get(id.0)
             .and_then(|fields| fields.get(index))
         else {
-            return OxTy::Variant;
+            return CalcTy::Variant;
         };
         if array {
             match field {
                 ArrayElementType::FixedArray { element, .. }
                 | ArrayElementType::DynamicArray(element) => field = element,
-                _ => return OxTy::Variant,
+                _ => return CalcTy::Variant,
             }
         } else if let ArrayElementType::DynamicArray(element) = field {
             // A dynamic-array field holds a typed SAFEARRAY*, as in VBA.
-            return OxTy::Array(
+            return CalcTy::Array(
                 Box::new(self.ox_ty_for_array_element(element)),
                 ArrayShape::Dynamic,
             );
@@ -1036,7 +1036,7 @@ impl<'a> Lowerer<'a> {
             ArrayElementType::Object | ArrayElementType::Interface(_)
         ) {
             // An object field holds an interface pointer: reading it yields an object reference.
-            return OxTy::Object(ObjClass::Untyped);
+            return CalcTy::Object(ObjClass::Untyped);
         }
         if let ArrayElementType::Record(fields) = field
             && let Some(index) = self
@@ -1044,35 +1044,37 @@ impl<'a> Lowerer<'a> {
                 .iter()
                 .position(|layout| layout == fields)
         {
-            return OxTy::Record(RecordLayoutId(index));
+            return CalcTy::Record(RecordLayoutId(index));
         }
-        OxTy::Variant
+        CalcTy::Variant
     }
 
     /// The OxIR element type of an array built from `element`, as the runtime builds it: object
     /// elements are Variant arrays (dc-yqq0.6), UDT elements their interned record layout.
-    fn ox_ty_for_array_element(&self, element: &ArrayElementType) -> OxTy {
+    fn ox_ty_for_array_element(&self, element: &ArrayElementType) -> CalcTy {
         match element {
-            ArrayElementType::Integer => OxTy::Integer,
-            ArrayElementType::Long => OxTy::Long,
-            ArrayElementType::LongLong => OxTy::LongLong,
-            ArrayElementType::Byte => OxTy::Byte,
-            ArrayElementType::Single => OxTy::Single,
-            ArrayElementType::Double => OxTy::Double,
-            ArrayElementType::Currency => OxTy::Currency,
-            ArrayElementType::Date => OxTy::Date,
-            ArrayElementType::String | ArrayElementType::FixedString(_) => OxTy::Str,
-            ArrayElementType::Boolean => OxTy::Bool,
+            ArrayElementType::Integer => CalcTy::Integer,
+            ArrayElementType::Long => CalcTy::Long,
+            ArrayElementType::LongLong => CalcTy::LongLong,
+            ArrayElementType::Byte => CalcTy::Byte,
+            ArrayElementType::Single => CalcTy::Single,
+            ArrayElementType::Double => CalcTy::Double,
+            ArrayElementType::Currency => CalcTy::Currency,
+            ArrayElementType::Date => CalcTy::Date,
+            ArrayElementType::String | ArrayElementType::FixedString(_) => CalcTy::Str,
+            ArrayElementType::Boolean => CalcTy::Bool,
             ArrayElementType::Record(fields) => self
                 .record_layouts
                 .iter()
                 .position(|layout| layout == fields)
-                .map_or(OxTy::Variant, |index| OxTy::Record(RecordLayoutId(index))),
+                .map_or(CalcTy::Variant, |index| {
+                    CalcTy::Record(RecordLayoutId(index))
+                }),
             ArrayElementType::Variant
             | ArrayElementType::Object
             | ArrayElementType::Interface(_)
             | ArrayElementType::DynamicArray(_)
-            | ArrayElementType::FixedArray { .. } => OxTy::Variant,
+            | ArrayElementType::FixedArray { .. } => CalcTy::Variant,
         }
     }
 
@@ -1080,30 +1082,30 @@ impl<'a> Lowerer<'a> {
         &self,
         place: &coreir::CorePlace,
         target_type_name: &str,
-    ) -> Option<OxTy> {
+    ) -> Option<CalcTy> {
         self.place_static_ty(place)
-            .filter(|ty| matches!(ty, OxTy::Record(_)))
+            .filter(|ty| matches!(ty, CalcTy::Record(_)))
             .or_else(|| self.record_ty_for_name(target_type_name))
     }
 
     fn lower_new_record_value(
         &mut self,
         fields: &[ArrayElementType],
-        expected_ty: Option<&OxTy>,
-    ) -> (OxOperand, OxTy) {
+        expected_ty: Option<&CalcTy>,
+    ) -> (CalcOperand, CalcTy) {
         let ty = match expected_ty {
-            Some(OxTy::Record(id)) => OxTy::Record(*id),
-            _ => OxTy::Variant,
+            Some(CalcTy::Record(id)) => CalcTy::Record(*id),
+            _ => CalcTy::Variant,
         };
         let t = self.new_temp(ty.clone());
-        self.emit(OxInst::NewRecord {
-            dst: OxPlace::Temp(t),
+        self.emit(CalcInst::NewRecord {
+            dst: CalcPlace::Temp(t),
             fields: fields.to_vec(),
         });
-        (OxOperand::temp(t), ty)
+        (CalcOperand::temp(t), ty)
     }
 
-    fn emit(&mut self, inst: OxInst) {
+    fn emit(&mut self, inst: CalcInst) {
         self.instrs.push(inst);
     }
 
@@ -1111,7 +1113,7 @@ impl<'a> Lowerer<'a> {
     /// fault edge to the current statement's landing pad is attached only when the
     /// block actually contains a fallible instruction (so non-faulting blocks carry no
     /// spurious fault edge, and their pad — if unused — is a dead block).
-    fn finish_to(&mut self, term: OxTerminator, next: BlockId) {
+    fn finish_to(&mut self, term: CalcTerminator, next: BlockId) {
         let instrs = std::mem::take(&mut self.instrs);
         // A block needs a fault pad if it can raise: either a fallible instruction OR a
         // fallible terminator (`Raise`/`RaiseValue`). Without the terminator clause, a
@@ -1121,7 +1123,7 @@ impl<'a> Lowerer<'a> {
         let fault_target = (instrs.iter().any(|i| i.is_fallible()) || term.is_fallible())
             .then_some(self.cur_fault);
         debug_assert!(self.blocks[self.cur.0].is_none(), "block finalized twice");
-        self.blocks[self.cur.0] = Some(OxBlock {
+        self.blocks[self.cur.0] = Some(CalcBlock {
             id: self.cur,
             instrs,
             fault_target,
@@ -1135,11 +1137,11 @@ impl<'a> Lowerer<'a> {
     /// (`resume_next`).
     fn build_pad(&mut self, pad: BlockId, resume: BlockId, resume_next: BlockId) {
         debug_assert!(self.blocks[pad.0].is_none(), "pad finalized twice");
-        self.blocks[pad.0] = Some(OxBlock {
+        self.blocks[pad.0] = Some(CalcBlock {
             id: pad,
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::FaultDispatch {
+            terminator: CalcTerminator::FaultDispatch {
                 resume,
                 resume_next,
             },
@@ -1205,18 +1207,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn finish_proc(mut self, proc: &CoreProc) -> Result<OxFunc> {
+    fn finish_proc(mut self, proc: &CoreProc) -> Result<CalcFunc> {
         // The body's final continuation falls through to the epilogue.
         let epilogue = self.epilogue;
-        self.finish_to(OxTerminator::Jump(epilogue), epilogue);
+        self.finish_to(CalcTerminator::Jump(epilogue), epilogue);
         // Build the epilogue: a bare Return (the `Class_Terminate` drain + the
         // fault-status-carrying return are the vm3 work).
         debug_assert!(self.blocks[epilogue.0].is_none());
-        self.blocks[epilogue.0] = Some(OxBlock {
+        self.blocks[epilogue.0] = Some(CalcBlock {
             id: epilogue,
             instrs: Vec::new(),
             fault_target: None,
-            terminator: OxTerminator::Return,
+            terminator: CalcTerminator::Return,
         });
 
         let blocks = self
@@ -1225,7 +1227,7 @@ impl<'a> Lowerer<'a> {
             .map(|b| b.ok_or_else(|| ElaborateError::Malformed("unfilled reserved block".into())))
             .collect::<Result<Vec<_>>>()?;
 
-        let mut func = OxFunc {
+        let mut func = CalcFunc {
             name: proc.name.clone(),
             kind: proc.kind,
             locals: self.locals,
@@ -1250,7 +1252,7 @@ impl<'a> Lowerer<'a> {
         }
         // Enter the first statement's start block.
         let first = self.stmt_start_block(&stmts[0]);
-        self.finish_to(OxTerminator::Jump(first), first);
+        self.finish_to(CalcTerminator::Jump(first), first);
         let mut prev_stmt_temp_floor = None;
         for (i, stmt) in stmts.iter().enumerate() {
             let stmt_temp_floor = self.next_temp;
@@ -1262,7 +1264,7 @@ impl<'a> Lowerer<'a> {
             };
             self.cur_fault = pad;
             let clear_temps_from = prev_stmt_temp_floor.unwrap_or(stmt_temp_floor);
-            self.emit(OxInst::StmtBoundary {
+            self.emit(CalcInst::StmtBoundary {
                 stmt: i as u32,
                 clear_temps_from,
             });
@@ -1279,11 +1281,11 @@ impl<'a> Lowerer<'a> {
         match stmt {
             CoreStmt::AsNew { place, binding } => {
                 let place = self.simple_place(place)?;
-                self.emit(OxInst::AsNew {
+                self.emit(CalcInst::AsNew {
                     place,
                     binding: lower_as_new(binding),
                 });
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::Assign {
@@ -1296,7 +1298,7 @@ impl<'a> Lowerer<'a> {
             } => {
                 if *intent != AssignmentIntent::Set
                     && *target_kind != AssignmentTargetKind::Object
-                    && matches!(self.place_static_ty(place), Some(OxTy::Double))
+                    && matches!(self.place_static_ty(place), Some(CalcTy::Double))
                 {
                     let inner = match value {
                         CoreValue::Coerce {
@@ -1328,14 +1330,14 @@ impl<'a> Lowerer<'a> {
                         let (r, _) = self.lower_value(rhs)?;
                         let dst = self.simple_place(place)?;
                         if *op == CoreBinOp::Div {
-                            self.emit(OxInst::Div {
+                            self.emit(CalcInst::Div {
                                 dst,
                                 lhs: l,
                                 rhs: r,
                             });
                         } else {
                             let aop = arith_op(*op).expect("arith op");
-                            self.emit(OxInst::Arith {
+                            self.emit(CalcInst::Arith {
                                 dst,
                                 op: aop,
                                 lhs: l,
@@ -1343,7 +1345,7 @@ impl<'a> Lowerer<'a> {
                                 mode: NumericMode::Checked(NumericCoerceTarget::Double),
                             });
                         }
-                        self.finish_to(OxTerminator::Jump(s_next), s_next);
+                        self.finish_to(CalcTerminator::Jump(s_next), s_next);
                         return Ok(());
                     }
                 }
@@ -1358,9 +1360,9 @@ impl<'a> Lowerer<'a> {
                 // (e.g. error 424 "Object required"), matching the linearize lowering.
                 if *intent == AssignmentIntent::Set
                     || *target_kind == AssignmentTargetKind::Object
-                    || matches!(src_ty, OxTy::Object(_))
+                    || matches!(src_ty, CalcTy::Object(_))
                 {
-                    self.emit(OxInst::ValidateAssignment {
+                    self.emit(CalcInst::ValidateAssignment {
                         src: src.clone(),
                         intent: *intent,
                         target_kind: *target_kind,
@@ -1376,13 +1378,13 @@ impl<'a> Lowerer<'a> {
                 {
                     self.store_to_place(place, src)?;
                 }
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::LSetRecord { place, value } => {
                 let (src, _) = self.lower_value(value)?;
                 self.lset_record_to_place(place, src)?;
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::Eval(value) => {
@@ -1396,7 +1398,7 @@ impl<'a> Lowerer<'a> {
                         let _ = self.lower_value(other)?;
                     }
                 }
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::If { arms, else_body } => self.lower_if(arms, else_body, s_next),
@@ -1422,30 +1424,30 @@ impl<'a> Lowerer<'a> {
             CoreStmt::Exit(kind) => {
                 let target = self.exit_target(*kind)?;
                 if self.has_error_handler && matches!(kind, coreir::ExitKind::Proc) {
-                    self.emit(OxInst::ClearErrOnExit);
+                    self.emit(CalcInst::ClearErrOnExit);
                 }
-                self.finish_to(OxTerminator::Jump(target), s_next);
+                self.finish_to(CalcTerminator::Jump(target), s_next);
                 Ok(())
             }
             CoreStmt::Label(id) => {
                 // The label's start block IS this statement's start (resolved by
                 // `stmt_start_block`); it simply falls through to the next statement.
                 if let Some(Some(line)) = self.label_lines.get(id.0) {
-                    self.emit(OxInst::SetLineNumber { line: *line });
+                    self.emit(CalcInst::SetLineNumber { line: *line });
                 }
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::Goto(id) => {
                 let target = self.label_block(id)?;
-                self.finish_to(OxTerminator::Jump(target), s_next);
+                self.finish_to(CalcTerminator::Jump(target), s_next);
                 Ok(())
             }
             CoreStmt::GoSub(id) => {
                 let target = self.label_block(id)?;
                 // `Return` from the subroutine resumes at the statement after this GoSub.
                 self.finish_to(
-                    OxTerminator::GoSub {
+                    CalcTerminator::GoSub {
                         target,
                         ret: s_next,
                     },
@@ -1459,11 +1461,11 @@ impl<'a> Lowerer<'a> {
                 is_gosub,
             } => self.lower_computed_goto(selector, targets, *is_gosub, s_next),
             CoreStmt::GoSubReturn => {
-                self.finish_to(OxTerminator::GoSubReturn, s_next);
+                self.finish_to(CalcTerminator::GoSubReturn, s_next);
                 Ok(())
             }
             CoreStmt::End => {
-                self.finish_to(OxTerminator::Halt, s_next);
+                self.finish_to(CalcTerminator::Halt, s_next);
                 Ok(())
             }
             CoreStmt::Error(op) => self.lower_error(op, s_next),
@@ -1497,15 +1499,15 @@ impl<'a> Lowerer<'a> {
                     // redim's element type / preserve logic uniform with the simple path.
                     let (cur, arr_ty) = self.lower_place_load(array)?;
                     let t = self.new_temp(arr_ty);
-                    self.emit(OxInst::Assign {
-                        dst: OxPlace::Temp(t),
+                    self.emit(CalcInst::Assign {
+                        dst: CalcPlace::Temp(t),
                         value: cur,
                     });
-                    OxPlace::Temp(t)
+                    CalcPlace::Temp(t)
                 } else {
                     self.simple_place(array)?
                 };
-                self.emit(OxInst::ArrayRedim {
+                self.emit(CalcInst::ArrayRedim {
                     explicit_element: *explicit_element,
                     dst,
                     upper_bounds,
@@ -1515,12 +1517,12 @@ impl<'a> Lowerer<'a> {
                     fixed: *fixed,
                 });
                 if compound {
-                    self.store_to_place(array, OxOperand::Use(dst))?;
+                    self.store_to_place(array, CalcOperand::Use(dst))?;
                 }
                 if reference.is_some() {
-                    self.emit(OxInst::ReleaseRef { src: dst });
+                    self.emit(CalcInst::ReleaseRef { src: dst });
                 }
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::Erase {
@@ -1539,38 +1541,38 @@ impl<'a> Lowerer<'a> {
                 } else if compound {
                     let (cur, arr_ty) = self.lower_place_load(array)?;
                     let t = self.new_temp(arr_ty);
-                    self.emit(OxInst::Assign {
-                        dst: OxPlace::Temp(t),
+                    self.emit(CalcInst::Assign {
+                        dst: CalcPlace::Temp(t),
                         value: cur,
                     });
-                    OxPlace::Temp(t)
+                    CalcPlace::Temp(t)
                 } else {
                     self.simple_place(array)?
                 };
-                self.emit(OxInst::ArrayErase {
+                self.emit(CalcInst::ArrayErase {
                     array: arr,
                     element: element_type.clone(),
                 });
                 if compound {
-                    self.store_to_place(array, OxOperand::Use(arr))?;
+                    self.store_to_place(array, CalcOperand::Use(arr))?;
                 }
                 if reference.is_some() {
-                    self.emit(OxInst::ReleaseRef { src: arr });
+                    self.emit(CalcInst::ReleaseRef { src: arr });
                 }
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::With { id, receiver, body } => {
                 // Evaluate the receiver once into a temp the body's `WithTemp(id)` reads.
                 let (recv, recv_ty) = self.lower_value(receiver)?;
                 let t = self.new_temp(recv_ty);
-                self.emit(OxInst::Assign {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::Assign {
+                    dst: CalcPlace::Temp(t),
                     value: recv,
                 });
                 let prev = self.with_temps.insert(*id, t);
                 self.lower_block(body)?;
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 // Restore any shadowed outer `With` binding.
                 match prev {
                     Some(p) => {
@@ -1587,34 +1589,34 @@ impl<'a> Lowerer<'a> {
                 // A dynamic-array field is iterated through a reference to it, so the loop
                 // walks and locks the field's own array (VBA's loop over the live array).
                 let src = match source {
-                    CoreValue::Load(place) => self.array_reference(place)?.map(OxOperand::Use),
+                    CoreValue::Load(place) => self.array_reference(place)?.map(CalcOperand::Use),
                     _ => None,
                 };
                 let src = match src {
                     Some(src) => src,
                     None => self.lower_value(source)?.0,
                 };
-                let iter = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::ForEachInit {
-                    iter: OxPlace::Temp(iter),
+                let iter = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::ForEachInit {
+                    iter: CalcPlace::Temp(iter),
                     source: src,
                 });
                 let head = self.reserve();
                 let body_blk = self.reserve();
-                self.finish_to(OxTerminator::Jump(head), head);
+                self.finish_to(CalcTerminator::Jump(head), head);
                 // head: advance the iterator, branch on whether a value was produced.
                 self.cur_fault = for_pad;
-                let item_t = self.new_temp(OxTy::Variant);
-                let has_t = self.new_temp(OxTy::Bool);
+                let item_t = self.new_temp(CalcTy::Variant);
+                let has_t = self.new_temp(CalcTy::Bool);
                 let exhausted_blk = self.reserve();
-                self.emit(OxInst::ForEachNext {
-                    iter: OxPlace::Temp(iter),
-                    item: OxPlace::Temp(item_t),
-                    has_value: OxPlace::Temp(has_t),
+                self.emit(CalcInst::ForEachNext {
+                    iter: CalcPlace::Temp(iter),
+                    item: CalcPlace::Temp(item_t),
+                    has_value: CalcPlace::Temp(has_t),
                 });
                 self.finish_to(
-                    OxTerminator::Branch {
-                        cond: OxOperand::temp(has_t),
+                    CalcTerminator::Branch {
+                        cond: CalcOperand::temp(has_t),
                         then_blk: body_blk,
                         else_blk: exhausted_blk,
                     },
@@ -1622,7 +1624,7 @@ impl<'a> Lowerer<'a> {
                 );
                 // body: bind the current item, then run the loop body.
                 self.cur_fault = for_pad;
-                self.store_to_place(item, OxOperand::temp(item_t))?;
+                self.store_to_place(item, CalcOperand::temp(item_t))?;
                 // `Exit For` and running out both end at `exit_blk`, which releases the loop's
                 // lock; a `GoTo` out of the body does not pass it.
                 let exit_blk = self.reserve();
@@ -1632,20 +1634,20 @@ impl<'a> Lowerer<'a> {
                 });
                 self.lower_block(body)?;
                 self.loops.pop();
-                self.finish_to(OxTerminator::Jump(head), exhausted_blk);
+                self.finish_to(CalcTerminator::Jump(head), exhausted_blk);
                 self.cur_fault = for_pad;
-                let exhausted = if matches!(self.place_static_ty(item), Some(OxTy::Object(_))) {
-                    OxConst::Nothing
+                let exhausted = if matches!(self.place_static_ty(item), Some(CalcTy::Object(_))) {
+                    CalcConst::Nothing
                 } else {
-                    OxConst::Empty
+                    CalcConst::Empty
                 };
-                self.store_to_place(item, OxOperand::Const(exhausted))?;
-                self.finish_to(OxTerminator::Jump(exit_blk), exit_blk);
+                self.store_to_place(item, CalcOperand::Const(exhausted))?;
+                self.finish_to(CalcTerminator::Jump(exit_blk), exit_blk);
                 self.cur_fault = for_pad;
-                self.emit(OxInst::ForEachEnd {
-                    iter: OxPlace::Temp(iter),
+                self.emit(CalcInst::ForEachEnd {
+                    iter: CalcPlace::Temp(iter),
                 });
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
             CoreStmt::RaiseEvent {
@@ -1655,13 +1657,13 @@ impl<'a> Lowerer<'a> {
             } => {
                 let (src, _) = self.lower_value(source)?;
                 let (event_args, writebacks) = self.lower_proc_args(args)?;
-                self.emit(OxInst::RaiseEvent {
+                self.emit(CalcInst::RaiseEvent {
                     source: src,
                     event: *event,
                     args: event_args,
                 });
                 self.emit_arg_writebacks(writebacks)?;
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
                 Ok(())
             }
         }
@@ -1670,31 +1672,31 @@ impl<'a> Lowerer<'a> {
     fn lower_error(&mut self, op: &ErrorOp, s_next: BlockId) -> Result<()> {
         match op {
             ErrorOp::OnErrorResumeNext => {
-                self.emit(OxInst::SetErrorHandler(ErrorHandler::ResumeNext));
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::SetErrorHandler(ErrorHandler::ResumeNext));
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
             ErrorOp::OnErrorGoto0 => {
-                self.emit(OxInst::SetErrorHandler(ErrorHandler::Goto0));
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::SetErrorHandler(ErrorHandler::Goto0));
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
             ErrorOp::OnErrorGotoMinus1 => {
-                self.emit(OxInst::SetErrorHandler(ErrorHandler::GotoMinus1));
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::SetErrorHandler(ErrorHandler::GotoMinus1));
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
             ErrorOp::OnErrorGotoLabel(id) => {
                 let h = self.label_block(id)?;
-                self.emit(OxInst::SetErrorHandler(ErrorHandler::GotoLabel(h)));
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::SetErrorHandler(ErrorHandler::GotoLabel(h)));
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
             ErrorOp::ClearErr => {
-                self.emit(OxInst::ClearErr);
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::ClearErr);
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
-            ErrorOp::ResumeNext => self.finish_to(OxTerminator::ResumeNext, s_next),
-            ErrorOp::Resume => self.finish_to(OxTerminator::Resume, s_next),
+            ErrorOp::ResumeNext => self.finish_to(CalcTerminator::ResumeNext, s_next),
+            ErrorOp::Resume => self.finish_to(CalcTerminator::Resume, s_next),
             ErrorOp::ResumeLabel(id) => {
                 let b = self.label_block(id)?;
-                self.finish_to(OxTerminator::ResumeLabel(b), s_next);
+                self.finish_to(CalcTerminator::ResumeLabel(b), s_next);
             }
             ErrorOp::Raise {
                 number,
@@ -1724,7 +1726,7 @@ impl<'a> Lowerer<'a> {
                     None => None,
                 };
                 self.finish_to(
-                    OxTerminator::Raise {
+                    CalcTerminator::Raise {
                         number: num_op,
                         source: src_op,
                         description: desc_op,
@@ -1737,8 +1739,8 @@ impl<'a> Lowerer<'a> {
             }
             ErrorOp::SetErrField { field, value } => {
                 let (src, _) = self.lower_value(value)?;
-                self.emit(OxInst::ErrFieldSet { field: *field, src });
-                self.finish_to(OxTerminator::Jump(s_next), s_next);
+                self.emit(CalcInst::ErrFieldSet { field: *field, src });
+                self.finish_to(CalcTerminator::Jump(s_next), s_next);
             }
         }
         Ok(())
@@ -1766,13 +1768,13 @@ impl<'a> Lowerer<'a> {
     /// every case to a real Boolean (or, for a non-coercible `If "abc"`, faults through
     /// the enclosing statement's pad — *not* out of the pure terminator). The redundant
     /// `Truthy` on an already-Boolean comparison result is idempotent and cheap.
-    fn truthy_cond(&mut self, cond: OxOperand) -> OxOperand {
-        let t = self.new_temp(OxTy::Bool);
-        self.emit(OxInst::Truthy {
-            dst: OxPlace::Temp(t),
+    fn truthy_cond(&mut self, cond: CalcOperand) -> CalcOperand {
+        let t = self.new_temp(CalcTy::Bool);
+        self.emit(CalcInst::Truthy {
+            dst: CalcPlace::Temp(t),
             src: cond,
         });
-        OxOperand::temp(t)
+        CalcOperand::temp(t)
     }
 
     fn lower_if(
@@ -1791,7 +1793,7 @@ impl<'a> Lowerer<'a> {
             let then_blk = self.reserve();
             let next_blk = self.reserve();
             self.finish_to(
-                OxTerminator::Branch {
+                CalcTerminator::Branch {
                     cond,
                     then_blk,
                     else_blk: next_blk,
@@ -1799,11 +1801,11 @@ impl<'a> Lowerer<'a> {
                 then_blk,
             );
             self.lower_block(&arm.body)?;
-            self.finish_to(OxTerminator::Jump(end), next_blk);
+            self.finish_to(CalcTerminator::Jump(end), next_blk);
         }
         // `cur` is the final `next_blk` (the `Else` position).
         self.lower_block(else_body)?;
-        self.finish_to(OxTerminator::Jump(end), end);
+        self.finish_to(CalcTerminator::Jump(end), end);
         Ok(())
     }
 
@@ -1821,7 +1823,7 @@ impl<'a> Lowerer<'a> {
 
         if post_check {
             // `Do … Loop While/Until`: run the body, then test.
-            self.finish_to(OxTerminator::Jump(body_blk), body_blk);
+            self.finish_to(CalcTerminator::Jump(body_blk), body_blk);
             self.loops.push(LoopCtx {
                 is_for: false,
                 brk: after,
@@ -1831,7 +1833,7 @@ impl<'a> Lowerer<'a> {
             self.cur_fault = loop_pad;
             let cond = self.lower_loop_condition(condition, until)?;
             self.finish_to(
-                OxTerminator::Branch {
+                CalcTerminator::Branch {
                     cond,
                     then_blk: body_blk,
                     else_blk: after,
@@ -1841,11 +1843,11 @@ impl<'a> Lowerer<'a> {
         } else {
             // `Do While/Until … Loop`: test at the top.
             let head = self.reserve();
-            self.finish_to(OxTerminator::Jump(head), head);
+            self.finish_to(CalcTerminator::Jump(head), head);
             self.cur_fault = loop_pad;
             let cond = self.lower_loop_condition(condition, until)?;
             self.finish_to(
-                OxTerminator::Branch {
+                CalcTerminator::Branch {
                     cond,
                     then_blk: body_blk,
                     else_blk: after,
@@ -1858,7 +1860,7 @@ impl<'a> Lowerer<'a> {
             });
             self.lower_block(body)?;
             self.loops.pop();
-            self.finish_to(OxTerminator::Jump(head), after);
+            self.finish_to(CalcTerminator::Jump(head), after);
         }
         Ok(())
     }
@@ -1868,16 +1870,16 @@ impl<'a> Lowerer<'a> {
     /// `Not` (for `Until`) mirrors the legacy lowering and is applied before the
     /// truthiness coercion, so vm3's branch-taken value is `is_truthy(<continuation>)` —
     /// matching vm2's `JumpIfZero` truthiness on the same continuation operand.
-    fn lower_loop_condition(&mut self, condition: &CoreValue, until: bool) -> Result<OxOperand> {
+    fn lower_loop_condition(&mut self, condition: &CoreValue, until: bool) -> Result<CalcOperand> {
         let (cond, cond_ty) = self.lower_value(condition)?;
         let cond = if until {
             let not_ty = not_result_type(&cond_ty);
             let t = self.new_temp(not_ty);
-            self.emit(OxInst::Not {
-                dst: OxPlace::Temp(t),
+            self.emit(CalcInst::Not {
+                dst: CalcPlace::Temp(t),
                 src: cond,
             });
-            OxOperand::temp(t)
+            CalcOperand::temp(t)
         } else {
             cond
         };
@@ -1911,10 +1913,10 @@ impl<'a> Lowerer<'a> {
         // runs for 32767). A `Variant` counter promotes instead (Integer→Long), and
         // float counters effectively never hit their bound — both keep widening.
         let step_mode = match &counter_ty {
-            OxTy::Byte => NumericMode::Checked(NumericCoerceTarget::Byte),
-            OxTy::Integer => NumericMode::Checked(NumericCoerceTarget::Integer),
-            OxTy::Long => NumericMode::Checked(NumericCoerceTarget::Long),
-            OxTy::LongLong => NumericMode::Checked(NumericCoerceTarget::LongLong),
+            CalcTy::Byte => NumericMode::Checked(NumericCoerceTarget::Byte),
+            CalcTy::Integer => NumericMode::Checked(NumericCoerceTarget::Integer),
+            CalcTy::Long => NumericMode::Checked(NumericCoerceTarget::Long),
+            CalcTy::LongLong => NumericMode::Checked(NumericCoerceTarget::LongLong),
             _ => NumericMode::Widening,
         };
 
@@ -1922,32 +1924,32 @@ impl<'a> Lowerer<'a> {
         // `i = 10: For i = 1 To i + 2` runs the limit with i = 10.
         let (start_op, start_ty) = self.lower_value(start)?;
         let start_t = self.new_temp(start_ty.clone());
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(start_t),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(start_t),
             value: start_op,
         });
         // limit and step are evaluated once into temps.
         let (end_op, mut end_ty) = self.lower_value(end)?;
         let (step_op, mut step_ty) = match step {
             Some(s) => self.lower_value(s)?,
-            None => (OxOperand::Const(OxConst::I16(1)), OxTy::Integer),
+            None => (CalcOperand::Const(CalcConst::I16(1)), CalcTy::Integer),
         };
         // A Variant counter takes numeric bounds: a numeric-string bound is converted
         // (`"abc"` is 13), and a Variant bound is checked the same way (a Null is 94).
         let end_op = self.checked_for_bound(&counter_ty, end_op, &mut end_ty);
         let step_op = self.checked_for_bound(&counter_ty, step_op, &mut step_ty);
         let limit = self.new_temp(end_ty.clone());
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(limit),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(limit),
             value: end_op,
         });
         let step_t = self.new_temp(step_ty.clone());
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(step_t),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(step_t),
             value: step_op,
         });
         // A Variant counter takes the widest type of its start, limit and step.
-        let mut start_op = OxOperand::temp(start_t);
+        let mut start_op = CalcOperand::temp(start_t);
         if counter_ty.is_variant()
             && let (Some(a), Some(b), Some(c)) = (
                 for_numeric_rank(&start_ty),
@@ -1958,28 +1960,28 @@ impl<'a> Lowerer<'a> {
         {
             let (widest, target) = for_numeric_widest(b.max(c));
             let wide_t = self.new_temp(widest);
-            self.emit(OxInst::Coerce {
-                dst: OxPlace::Temp(wide_t),
+            self.emit(CalcInst::Coerce {
+                dst: CalcPlace::Temp(wide_t),
                 src: start_op,
-                target: OxCoerceTarget::Numeric(target),
+                target: CalcCoerceTarget::Numeric(target),
             });
-            start_op = OxOperand::temp(wide_t);
+            start_op = CalcOperand::temp(wide_t);
         }
         // A body that carries a label can be entered by a GoTo that skips this header. The
         // limit and step temporaries are then still 0 and `Next` leaves the loop; the
         // `ran` flag marks that the header executed.
         let ran = if body_has_label(body) {
-            let ran = self.new_temp(OxTy::Bool);
-            self.emit(OxInst::Assign {
-                dst: OxPlace::Temp(ran),
-                value: OxOperand::Const(OxConst::Bool(true)),
+            let ran = self.new_temp(CalcTy::Bool);
+            self.emit(CalcInst::Assign {
+                dst: CalcPlace::Temp(ran),
+                value: CalcOperand::Const(CalcConst::Bool(true)),
             });
             Some(ran)
         } else {
             None
         };
         match &var_place {
-            Some(place) => self.emit(OxInst::Assign {
+            Some(place) => self.emit(CalcInst::Assign {
                 dst: *place,
                 value: start_op,
             }),
@@ -1987,13 +1989,13 @@ impl<'a> Lowerer<'a> {
         }
 
         // step >= 0 ? (fixed at entry — the step sign never changes)
-        let nonneg = self.new_temp(compare_result_type(&step_ty, &OxTy::Long));
-        self.emit(OxInst::Compare {
+        let nonneg = self.new_temp(compare_result_type(&step_ty, &CalcTy::Long));
+        self.emit(CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
-            dst: OxPlace::Temp(nonneg),
+            dst: CalcPlace::Temp(nonneg),
             op: CmpOp::Ge,
-            lhs: OxOperand::temp(step_t),
-            rhs: OxOperand::Const(OxConst::I32(0)),
+            lhs: CalcOperand::temp(step_t),
+            rhs: CalcOperand::Const(CalcConst::I32(0)),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
 
@@ -2004,12 +2006,12 @@ impl<'a> Lowerer<'a> {
         let body_blk = self.reserve();
         let step_blk = self.reserve();
 
-        self.finish_to(OxTerminator::Jump(head), head);
+        self.finish_to(CalcTerminator::Jump(head), head);
         // head: branch on step sign to the matching comparison. The compare can be Null
         // (a `Step <Null>`), so coerce to a Boolean for the Branch invariant.
-        let nonneg_b = self.truthy_cond(OxOperand::temp(nonneg));
+        let nonneg_b = self.truthy_cond(CalcOperand::temp(nonneg));
         self.finish_to(
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond: nonneg_b,
                 then_blk: asc,
                 else_blk: desc,
@@ -2019,32 +2021,32 @@ impl<'a> Lowerer<'a> {
         // ascending: counter <= limit
         let cond_t = self.new_temp(compare_result_type(&counter_ty, &end_ty));
         let asc_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
-        self.emit(OxInst::Compare {
+        self.emit(CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
-            dst: OxPlace::Temp(cond_t),
+            dst: CalcPlace::Temp(cond_t),
             op: CmpOp::Le,
             lhs: asc_lhs,
-            rhs: OxOperand::temp(limit),
+            rhs: CalcOperand::temp(limit),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
-        self.finish_to(OxTerminator::Jump(test), desc);
+        self.finish_to(CalcTerminator::Jump(test), desc);
         // descending: counter >= limit (writes the same cond temp)
         let desc_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
-        self.emit(OxInst::Compare {
+        self.emit(CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
-            dst: OxPlace::Temp(cond_t),
+            dst: CalcPlace::Temp(cond_t),
             op: CmpOp::Ge,
             lhs: desc_lhs,
-            rhs: OxOperand::temp(limit),
+            rhs: CalcOperand::temp(limit),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
-        self.finish_to(OxTerminator::Jump(test), test);
+        self.finish_to(CalcTerminator::Jump(test), test);
         // test: continue into the body or exit. The counter compare can be Null (a Null
         // For bound), so coerce to a Boolean for the Branch invariant (matches vm2's
         // is_truthy loop-exit).
-        let cond_b = self.truthy_cond(OxOperand::temp(cond_t));
+        let cond_b = self.truthy_cond(CalcOperand::temp(cond_t));
         self.finish_to(
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond: cond_b,
                 then_blk: body_blk,
                 else_blk: after,
@@ -2057,16 +2059,16 @@ impl<'a> Lowerer<'a> {
         });
         self.lower_block(body)?;
         self.loops.pop();
-        self.finish_to(OxTerminator::Jump(step_blk), step_blk);
+        self.finish_to(CalcTerminator::Jump(step_blk), step_blk);
         // step: counter = counter + step. A fixed-integer counter uses Checked so
         // passing the type max raises Overflow (6); a Variant/float counter widens.
         // Belongs to the For statement, so restore its pad after the body.
         self.cur_fault = for_pad;
         if let Some(ran) = ran {
             let go = self.reserve();
-            let cond = self.truthy_cond(OxOperand::temp(ran));
+            let cond = self.truthy_cond(CalcOperand::temp(ran));
             self.finish_to(
-                OxTerminator::Branch {
+                CalcTerminator::Branch {
                     cond,
                     then_blk: go,
                     else_blk: after,
@@ -2076,26 +2078,26 @@ impl<'a> Lowerer<'a> {
         }
         let step_lhs = self.reload_for_counter(var, &var_op, simple_counter)?;
         match &var_place {
-            Some(place) => self.emit(OxInst::Arith {
+            Some(place) => self.emit(CalcInst::Arith {
                 dst: *place,
                 op: ArithOp::Add,
                 lhs: step_lhs,
-                rhs: OxOperand::temp(step_t),
+                rhs: CalcOperand::temp(step_t),
                 mode: step_mode,
             }),
             None => {
                 let next = self.new_temp(counter_ty.clone());
-                self.emit(OxInst::Arith {
-                    dst: OxPlace::Temp(next),
+                self.emit(CalcInst::Arith {
+                    dst: CalcPlace::Temp(next),
                     op: ArithOp::Add,
                     lhs: step_lhs,
-                    rhs: OxOperand::temp(step_t),
+                    rhs: CalcOperand::temp(step_t),
                     mode: step_mode,
                 });
-                self.store_to_place(var, OxOperand::temp(next))?;
+                self.store_to_place(var, CalcOperand::temp(next))?;
             }
         }
-        self.finish_to(OxTerminator::Jump(head), after);
+        self.finish_to(CalcTerminator::Jump(head), after);
         Ok(())
     }
 
@@ -2104,9 +2106,9 @@ impl<'a> Lowerer<'a> {
     fn reload_for_counter(
         &mut self,
         var: &coreir::CorePlace,
-        var_op: &OxOperand,
+        var_op: &CalcOperand,
         simple: bool,
-    ) -> Result<OxOperand> {
+    ) -> Result<CalcOperand> {
         if simple {
             Ok(var_op.clone())
         } else {
@@ -2119,26 +2121,29 @@ impl<'a> Lowerer<'a> {
     /// (94) or non-numeric value (13) raises. Other counters were coerced by the binder.
     fn checked_for_bound(
         &mut self,
-        counter_ty: &OxTy,
-        bound: OxOperand,
-        bound_ty: &mut OxTy,
-    ) -> OxOperand {
+        counter_ty: &CalcTy,
+        bound: CalcOperand,
+        bound_ty: &mut CalcTy,
+    ) -> CalcOperand {
         if !counter_ty.is_variant()
-            || !matches!(bound_ty, OxTy::Str | OxTy::FixedStr(_) | OxTy::Variant)
+            || !matches!(
+                bound_ty,
+                CalcTy::Str | CalcTy::FixedStr(_) | CalcTy::Variant
+            )
         {
             return bound;
         }
-        let number = self.new_temp(OxTy::Double);
-        self.emit(OxInst::Coerce {
-            dst: OxPlace::Temp(number),
+        let number = self.new_temp(CalcTy::Double);
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(number),
             src: bound.clone(),
-            target: OxCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Double),
+            target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Double),
         });
         if bound_ty.is_variant() {
             return bound;
         }
-        *bound_ty = OxTy::Double;
-        OxOperand::temp(number)
+        *bound_ty = CalcTy::Double;
+        CalcOperand::temp(number)
     }
 
     fn lower_select(
@@ -2155,11 +2160,11 @@ impl<'a> Lowerer<'a> {
         let (sel, sel_ty) = self.lower_value(selector)?;
         // Evaluate the selector once into a temp so each case can compare against it.
         let sel_t = self.new_temp(sel_ty.clone());
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(sel_t),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(sel_t),
             value: sel,
         });
-        let sel_op = OxOperand::temp(sel_t);
+        let sel_op = CalcOperand::temp(sel_t);
 
         for block in cases {
             self.cur_fault = select_pad;
@@ -2170,7 +2175,7 @@ impl<'a> Lowerer<'a> {
             let body_blk = self.reserve();
             let next_blk = self.reserve();
             if block.clauses.is_empty() {
-                self.finish_to(OxTerminator::Jump(next_blk), body_blk);
+                self.finish_to(CalcTerminator::Jump(next_blk), body_blk);
             }
             for (i, clause) in block.clauses.iter().enumerate() {
                 self.cur_fault = select_pad;
@@ -2179,7 +2184,7 @@ impl<'a> Lowerer<'a> {
                 let last = i + 1 == block.clauses.len();
                 let else_blk = if last { next_blk } else { self.reserve() };
                 self.finish_to(
-                    OxTerminator::Branch {
+                    CalcTerminator::Branch {
                         cond: matched,
                         then_blk: body_blk,
                         else_blk,
@@ -2188,11 +2193,11 @@ impl<'a> Lowerer<'a> {
                 );
             }
             self.lower_block(&block.body)?;
-            self.finish_to(OxTerminator::Jump(end), next_blk);
+            self.finish_to(CalcTerminator::Jump(end), next_blk);
         }
         self.cur_fault = select_pad;
         self.lower_block(case_else)?;
-        self.finish_to(OxTerminator::Jump(end), end);
+        self.finish_to(CalcTerminator::Jump(end), end);
         Ok(())
     }
 
@@ -2215,47 +2220,47 @@ impl<'a> Lowerer<'a> {
         // non-numeric selector faults to this statement's pad — error 13).
         // The selector is an Integer, so 40000 overflows (6); a negative one or one
         // above 255 is error 5, and 0 or past the list falls through.
-        let sel_t = self.new_temp(OxTy::Integer);
-        self.emit(OxInst::Coerce {
-            dst: OxPlace::Temp(sel_t),
+        let sel_t = self.new_temp(CalcTy::Integer);
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(sel_t),
             src: sel_raw,
-            target: OxCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Integer),
+            target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Integer),
         });
-        let sel_op = OxOperand::temp(sel_t);
+        let sel_op = CalcOperand::temp(sel_t);
 
-        let neg_t = self.new_temp(OxTy::Bool);
-        self.emit(OxInst::Compare {
+        let neg_t = self.new_temp(CalcTy::Bool);
+        self.emit(CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
-            dst: OxPlace::Temp(neg_t),
+            dst: CalcPlace::Temp(neg_t),
             op: CmpOp::Lt,
             lhs: sel_op.clone(),
-            rhs: OxOperand::Const(OxConst::I32(0)),
+            rhs: CalcOperand::Const(CalcConst::I32(0)),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
-        let negative = self.truthy_cond(OxOperand::temp(neg_t));
+        let negative = self.truthy_cond(CalcOperand::temp(neg_t));
         let raise_negative = self.reserve();
         let high_check = self.reserve();
         let first_selector_check = self.reserve();
         self.finish_to(
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond: negative,
                 then_blk: raise_negative,
                 else_blk: high_check,
             },
             high_check,
         );
-        let high_t = self.new_temp(OxTy::Bool);
-        self.emit(OxInst::Compare {
+        let high_t = self.new_temp(CalcTy::Bool);
+        self.emit(CalcInst::Compare {
             coercion: calcvba_bundle::ComparisonCoercion::Strict,
-            dst: OxPlace::Temp(high_t),
+            dst: CalcPlace::Temp(high_t),
             op: CmpOp::Gt,
             lhs: sel_op.clone(),
-            rhs: OxOperand::Const(OxConst::I32(255)),
+            rhs: CalcOperand::Const(CalcConst::I32(255)),
             mode: calcvba_bundle::StringCompareMode::Binary,
         });
-        let too_high = self.truthy_cond(OxOperand::temp(high_t));
+        let too_high = self.truthy_cond(CalcOperand::temp(high_t));
         self.finish_to(
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond: too_high,
                 then_blk: raise_negative,
                 else_blk: first_selector_check,
@@ -2263,8 +2268,8 @@ impl<'a> Lowerer<'a> {
             raise_negative,
         );
         self.finish_to(
-            OxTerminator::Raise {
-                number: OxOperand::Const(OxConst::I32(5)),
+            CalcTerminator::Raise {
+                number: CalcOperand::Const(CalcConst::I32(5)),
                 source: None,
                 description: None,
                 help_file: None,
@@ -2277,22 +2282,22 @@ impl<'a> Lowerer<'a> {
         for (i, label) in targets.iter().enumerate() {
             self.cur_fault = pad;
             let k = (i + 1) as i32;
-            let cmp_t = self.new_temp(OxTy::Bool);
-            self.emit(OxInst::Compare {
+            let cmp_t = self.new_temp(CalcTy::Bool);
+            self.emit(CalcInst::Compare {
                 coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                dst: OxPlace::Temp(cmp_t),
+                dst: CalcPlace::Temp(cmp_t),
                 op: CmpOp::Eq,
                 lhs: sel_op.clone(),
-                rhs: OxOperand::Const(OxConst::I32(k)),
+                rhs: CalcOperand::Const(CalcConst::I32(k)),
                 mode: calcvba_bundle::StringCompareMode::Binary,
             });
-            let matched = self.truthy_cond(OxOperand::temp(cmp_t));
+            let matched = self.truthy_cond(CalcOperand::temp(cmp_t));
             let target_block = self.label_block(label)?;
             let next_blk = self.reserve();
             if is_gosub {
                 let gosub_blk = self.reserve();
                 self.finish_to(
-                    OxTerminator::Branch {
+                    CalcTerminator::Branch {
                         cond: matched,
                         then_blk: gosub_blk,
                         else_blk: next_blk,
@@ -2301,7 +2306,7 @@ impl<'a> Lowerer<'a> {
                 );
                 // A taken `GoSub` returns to the statement after `On … GoSub`.
                 self.finish_to(
-                    OxTerminator::GoSub {
+                    CalcTerminator::GoSub {
                         target: target_block,
                         ret: end,
                     },
@@ -2309,7 +2314,7 @@ impl<'a> Lowerer<'a> {
                 );
             } else {
                 self.finish_to(
-                    OxTerminator::Branch {
+                    CalcTerminator::Branch {
                         cond: matched,
                         then_blk: target_block,
                         else_blk: next_blk,
@@ -2319,7 +2324,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         // No target matched (0 / out-of-range) — fall through to the next statement.
-        self.finish_to(OxTerminator::Jump(end), end);
+        self.finish_to(CalcTerminator::Jump(end), end);
         Ok(())
     }
 
@@ -2331,35 +2336,35 @@ impl<'a> Lowerer<'a> {
     /// error 13 through the fallible coercion.
     fn case_operands(
         &mut self,
-        sel: &OxOperand,
-        sel_ty: &OxTy,
-        val: OxOperand,
-        val_ty: &OxTy,
-    ) -> (OxOperand, OxOperand) {
-        let string = |ty: &OxTy| matches!(ty, OxTy::Str | OxTy::FixedStr(_));
-        let numeric = |ty: &OxTy| {
+        sel: &CalcOperand,
+        sel_ty: &CalcTy,
+        val: CalcOperand,
+        val_ty: &CalcTy,
+    ) -> (CalcOperand, CalcOperand) {
+        let string = |ty: &CalcTy| matches!(ty, CalcTy::Str | CalcTy::FixedStr(_));
+        let numeric = |ty: &CalcTy| {
             matches!(
                 ty,
-                OxTy::Bool
-                    | OxTy::Byte
-                    | OxTy::Integer
-                    | OxTy::Long
-                    | OxTy::LongLong
-                    | OxTy::Single
-                    | OxTy::Double
-                    | OxTy::Currency
-                    | OxTy::Date
-                    | OxTy::Decimal
+                CalcTy::Bool
+                    | CalcTy::Byte
+                    | CalcTy::Integer
+                    | CalcTy::Long
+                    | CalcTy::LongLong
+                    | CalcTy::Single
+                    | CalcTy::Double
+                    | CalcTy::Currency
+                    | CalcTy::Date
+                    | CalcTy::Decimal
             )
         };
-        let to_double = |this: &mut Self, operand: &OxOperand| {
-            let converted = this.new_temp(OxTy::Double);
-            this.emit(OxInst::Coerce {
-                dst: OxPlace::Temp(converted),
+        let to_double = |this: &mut Self, operand: &CalcOperand| {
+            let converted = this.new_temp(CalcTy::Double);
+            this.emit(CalcInst::Coerce {
+                dst: CalcPlace::Temp(converted),
                 src: operand.clone(),
-                target: OxCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Double),
+                target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Double),
             });
-            OxOperand::temp(converted)
+            CalcOperand::temp(converted)
         };
         if string(sel_ty) && numeric(val_ty) {
             (to_double(self, sel), val)
@@ -2373,33 +2378,33 @@ impl<'a> Lowerer<'a> {
 
     fn lower_case_clause(
         &mut self,
-        sel: &OxOperand,
-        sel_ty: &OxTy,
+        sel: &CalcOperand,
+        sel_ty: &CalcTy,
         clause: &coreir::CaseClause,
         mode: calcvba_bundle::StringCompareMode,
-    ) -> Result<OxOperand> {
+    ) -> Result<CalcOperand> {
         match clause {
             coreir::CaseClause::Value(v) => {
                 let (val, val_ty) = self.lower_value(v)?;
                 let (sel, val) = self.case_operands(sel, sel_ty, val, &val_ty);
-                let t = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::Compare {
+                let t = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::Compare {
                     coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: OxPlace::Temp(t),
+                    dst: CalcPlace::Temp(t),
                     op: CmpOp::Eq,
                     lhs: sel,
                     rhs: val,
                     mode,
                 });
-                Ok(OxOperand::temp(t))
+                Ok(CalcOperand::temp(t))
             }
             coreir::CaseClause::Range { lo, hi } => {
                 let (lo_op, lo_ty) = self.lower_value(lo)?;
                 let (sel_lo, lo_op) = self.case_operands(sel, sel_ty, lo_op, &lo_ty);
-                let ge = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::Compare {
+                let ge = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::Compare {
                     coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: OxPlace::Temp(ge),
+                    dst: CalcPlace::Temp(ge),
                     op: CmpOp::Ge,
                     lhs: sel_lo,
                     rhs: lo_op,
@@ -2407,23 +2412,23 @@ impl<'a> Lowerer<'a> {
                 });
                 let (hi_op, hi_ty) = self.lower_value(hi)?;
                 let (sel_hi, hi_op) = self.case_operands(sel, sel_ty, hi_op, &hi_ty);
-                let le = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::Compare {
+                let le = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::Compare {
                     coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: OxPlace::Temp(le),
+                    dst: CalcPlace::Temp(le),
                     op: CmpOp::Le,
                     lhs: sel_hi,
                     rhs: hi_op,
                     mode,
                 });
-                let both = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::Logical {
-                    dst: OxPlace::Temp(both),
+                let both = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::Logical {
+                    dst: CalcPlace::Temp(both),
                     op: LogicalOp::And,
-                    lhs: OxOperand::temp(ge),
-                    rhs: OxOperand::temp(le),
+                    lhs: CalcOperand::temp(ge),
+                    rhs: CalcOperand::temp(le),
                 });
-                Ok(OxOperand::temp(both))
+                Ok(CalcOperand::temp(both))
             }
             coreir::CaseClause::Is { op, value } => {
                 let (val, val_ty) = self.lower_value(value)?;
@@ -2431,16 +2436,16 @@ impl<'a> Lowerer<'a> {
                 let cmp = bin_cmp(*op).ok_or(ElaborateError::Malformed(
                     "Case Is with a non-comparison operator".into(),
                 ))?;
-                let t = self.new_temp(OxTy::Variant);
-                self.emit(OxInst::Compare {
+                let t = self.new_temp(CalcTy::Variant);
+                self.emit(CalcInst::Compare {
                     coercion: calcvba_bundle::ComparisonCoercion::Strict,
-                    dst: OxPlace::Temp(t),
+                    dst: CalcPlace::Temp(t),
                     op: cmp,
                     lhs: sel,
                     rhs: val,
                     mode,
                 });
-                Ok(OxOperand::temp(t))
+                Ok(CalcOperand::temp(t))
             }
         }
     }
@@ -2462,52 +2467,52 @@ impl<'a> Lowerer<'a> {
     /// Lower an expression, emitting its instructions and returning `(operand, type)`.
     /// [`CoreValue::LetValue`]: `IsObject(v)`, then either the late default-member get of `v`
     /// (no arguments) or `v` itself.
-    fn lower_let_value(&mut self, inner: &CoreValue) -> Result<(OxOperand, OxTy)> {
+    fn lower_let_value(&mut self, inner: &CoreValue) -> Result<(CalcOperand, CalcTy)> {
         let (src, _) = self.lower_value(inner)?;
-        let value = self.new_temp(OxTy::Variant);
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(value),
+        let value = self.new_temp(CalcTy::Variant);
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(value),
             value: src,
         });
-        let is_object = self.new_temp(OxTy::Variant);
-        self.emit(OxInst::CallNative {
-            dst: Some(OxPlace::Temp(is_object)),
-            callee: OxNativeCallee::Builtin(calcvba_bundle::NativeImplId::IsObject),
-            args: vec![OxCallArg::Operand(OxOperand::temp(value))],
+        let is_object = self.new_temp(CalcTy::Variant);
+        self.emit(CalcInst::CallNative {
+            dst: Some(CalcPlace::Temp(is_object)),
+            callee: CalcNativeCallee::Builtin(calcvba_bundle::NativeImplId::IsObject),
+            args: vec![CalcCallArg::Operand(CalcOperand::temp(value))],
         });
-        let cond = self.truthy_cond(OxOperand::temp(is_object));
-        let result = self.new_temp(OxTy::Variant);
+        let cond = self.truthy_cond(CalcOperand::temp(is_object));
+        let result = self.new_temp(CalcTy::Variant);
         let object_blk = self.reserve();
         let other_blk = self.reserve();
         let done = self.reserve();
         self.finish_to(
-            OxTerminator::Branch {
+            CalcTerminator::Branch {
                 cond,
                 then_blk: object_blk,
                 else_blk: other_blk,
             },
             object_blk,
         );
-        self.emit(OxInst::ComCallLate {
-            dst: Some(OxPlace::Temp(result)),
-            recv: OxOperand::temp(value),
+        self.emit(CalcInst::ComCallLate {
+            dst: Some(CalcPlace::Temp(result)),
+            recv: CalcOperand::temp(value),
             name: String::new(),
             default_member: true,
             invoke_kind: invoke_kind_from_member_kind(Some(ProjectMemberKind::PropertyGet)),
             args: Vec::new(),
         });
-        self.finish_to(OxTerminator::Jump(done), other_blk);
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(result),
-            value: OxOperand::temp(value),
+        self.finish_to(CalcTerminator::Jump(done), other_blk);
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(result),
+            value: CalcOperand::temp(value),
         });
-        self.finish_to(OxTerminator::Jump(done), done);
-        Ok((OxOperand::temp(result), OxTy::Variant))
+        self.finish_to(CalcTerminator::Jump(done), done);
+        Ok((CalcOperand::temp(result), CalcTy::Variant))
     }
 
-    fn lower_value(&mut self, value: &CoreValue) -> Result<(OxOperand, OxTy)> {
+    fn lower_value(&mut self, value: &CoreValue) -> Result<(CalcOperand, CalcTy)> {
         match value {
-            CoreValue::Const(c) => Ok((OxOperand::Const(lower_const(c)), const_type(c))),
+            CoreValue::Const(c) => Ok((CalcOperand::Const(lower_const(c)), const_type(c))),
             CoreValue::Load(place) => self.lower_place_load(place),
             CoreValue::Unary { op, expr, num } => self.lower_unary(*op, expr, *num),
             CoreValue::Binary {
@@ -2524,8 +2529,8 @@ impl<'a> Lowerer<'a> {
                 let t = self.with_temps.get(id).copied().ok_or_else(|| {
                     ElaborateError::Malformed(format!("unbound With receiver temp {id}"))
                 })?;
-                let ty = self.temps.get(t.0).cloned().unwrap_or(OxTy::Variant);
-                Ok((OxOperand::temp(t), ty))
+                let ty = self.temps.get(t.0).cloned().unwrap_or(CalcTy::Variant);
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::Ptr { kind, operand } => {
                 let (base, path) = match operand {
@@ -2535,85 +2540,87 @@ impl<'a> Lowerer<'a> {
                         // VBA passes one to `VarPtr(ByRef Ptr As Any)`.
                         let (src, ty) = self.lower_value(value)?;
                         let held = self.new_temp(ty);
-                        self.emit(OxInst::Assign {
-                            dst: OxPlace::Temp(held),
+                        self.emit(CalcInst::Assign {
+                            dst: CalcPlace::Temp(held),
                             value: src,
                         });
-                        (OxAddrBase::Place(OxPlace::Temp(held)), Vec::new())
+                        (CalcAddrBase::Place(CalcPlace::Temp(held)), Vec::new())
                     }
                 };
                 let ty = self.long_ptr_ty();
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::AddrOf {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::AddrOf {
+                    dst: CalcPlace::Temp(t),
                     kind: *kind,
                     base,
                     path,
                 });
                 // VarPtr/StrPtr/ObjPtr yield a pointer-width integer.
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::ErrField(field) => {
                 let ty = match field {
-                    ErrField::Number | ErrField::HelpContext | ErrField::LastDllError => OxTy::Long,
-                    ErrField::Description | ErrField::Source | ErrField::HelpFile => OxTy::Str,
+                    ErrField::Number | ErrField::HelpContext | ErrField::LastDllError => {
+                        CalcTy::Long
+                    }
+                    ErrField::Description | ErrField::Source | ErrField::HelpFile => CalcTy::Str,
                 };
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::ErrFieldGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::ErrFieldGet {
+                    dst: CalcPlace::Temp(t),
                     field: *field,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::Erl => {
-                let t = self.new_temp(OxTy::Long);
-                self.emit(OxInst::ErlGet {
-                    dst: OxPlace::Temp(t),
+                let t = self.new_temp(CalcTy::Long);
+                self.emit(CalcInst::ErlGet {
+                    dst: CalcPlace::Temp(t),
                 });
-                Ok((OxOperand::temp(t), OxTy::Long))
+                Ok((CalcOperand::temp(t), CalcTy::Long))
             }
             CoreValue::AddressOf(proc) => {
-                let t = self.new_temp(OxTy::ProcRef);
-                self.emit(OxInst::LoadProcRef {
-                    dst: OxPlace::Temp(t),
+                let t = self.new_temp(CalcTy::ProcRef);
+                self.emit(CalcInst::LoadProcRef {
+                    dst: CalcPlace::Temp(t),
                     proc: FuncId(proc.0),
                 });
-                Ok((OxOperand::temp(t), OxTy::ProcRef))
+                Ok((CalcOperand::temp(t), CalcTy::ProcRef))
             }
             // `New <Class>` — a fresh instance of a project class; its value is a typed
             // object reference (the binder's `New`s on the active project carry a
             // resolved `ClassId`). `Class_Initialize` runs at construction (fallible).
             CoreValue::New(class) => {
                 let class = ClassId(class.0);
-                let ty = OxTy::Object(ObjClass::Class(class));
+                let ty = CalcTy::Object(ObjClass::Class(class));
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::NewObject {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::NewObject {
+                    dst: CalcPlace::Temp(t),
                     class,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             // `New <referenced class>` — an instance of a class in another bundle. Its
             // class table is unavailable here, so the receiver is an untyped reference
             // (dispatched late / cross-bundle).
             CoreValue::NewExtern { import } => {
-                let ty = OxTy::Object(ObjClass::Untyped);
+                let ty = CalcTy::Object(ObjClass::Untyped);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::NewExtern {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::NewExtern {
+                    dst: CalcPlace::Temp(t),
                     import: ImportId(*import),
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::TypeOfIs { object, type_name } => {
                 let (obj, _) = self.lower_value(object)?;
-                let t = self.new_temp(OxTy::Bool);
-                self.emit(OxInst::TypeOfIs {
-                    dst: OxPlace::Temp(t),
+                let t = self.new_temp(CalcTy::Bool);
+                self.emit(CalcInst::TypeOfIs {
+                    dst: CalcPlace::Temp(t),
                     object: obj,
                     type_name: type_name.clone(),
                 });
-                Ok((OxOperand::temp(t), OxTy::Bool))
+                Ok((CalcOperand::temp(t), CalcTy::Bool))
             }
             CoreValue::ArrayLiteral {
                 elems,
@@ -2629,7 +2636,7 @@ impl<'a> Lowerer<'a> {
                 // `Array(…)` yields a dynamic Variant array based at `Option Base`.
                 Ok((
                     op,
-                    OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic),
+                    CalcTy::Array(Box::new(CalcTy::Variant), ArrayShape::Dynamic),
                 ))
             }
             CoreValue::Bound {
@@ -2642,61 +2649,61 @@ impl<'a> Lowerer<'a> {
                     Some(d) => Some(self.lower_value(d)?.0),
                     None => None,
                 };
-                let t = self.new_temp(OxTy::Long);
-                self.emit(OxInst::Bound {
-                    dst: OxPlace::Temp(t),
+                let t = self.new_temp(CalcTy::Long);
+                self.emit(CalcInst::Bound {
+                    dst: CalcPlace::Temp(t),
                     which: *which,
                     array: arr,
                     dimension: dim,
                 });
-                Ok((OxOperand::temp(t), OxTy::Long))
+                Ok((CalcOperand::temp(t), CalcTy::Long))
             }
             CoreValue::Index { array, indices } => {
                 let indices = self.lower_indices(indices)?;
                 let (array, ty) = self.lower_value(array)?;
                 let ty = match ty {
-                    OxTy::Array(element, _) => *element,
-                    _ => OxTy::Variant,
+                    CalcTy::Array(element, _) => *element,
+                    _ => CalcTy::Variant,
                 };
                 let temp = self.new_temp(ty.clone());
-                self.emit(OxInst::ArrayGet {
-                    dst: OxPlace::Temp(temp),
+                self.emit(CalcInst::ArrayGet {
+                    dst: CalcPlace::Temp(temp),
                     array,
                     indices,
                 });
-                Ok((OxOperand::temp(temp), ty))
+                Ok((CalcOperand::temp(temp), ty))
             }
             CoreValue::RecordFieldOf { record, index } => {
                 let (rec, receiver_ty) = self.lower_value(record)?;
                 let ty = self.record_field_result_ty(&receiver_ty, *index, false);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::RecordGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::RecordGet {
+                    dst: CalcPlace::Temp(t),
                     record: rec,
                     index: *index,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::NewRecord { fields } => Ok(self.lower_new_record_value(fields, None)),
             // A `VB_PredeclaredId` class → its lazily-created global singleton instance.
             CoreValue::Predeclared { class } => {
                 let class = ClassId(class.0);
-                let ty = OxTy::Object(ObjClass::Class(class));
+                let ty = CalcTy::Object(ObjClass::Class(class));
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::Predeclared {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::Predeclared {
+                    dst: CalcPlace::Temp(t),
                     class,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             CoreValue::PredeclaredExtern { import } => {
-                let ty = OxTy::Object(ObjClass::Untyped);
+                let ty = CalcTy::Object(ObjClass::Untyped);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::PredeclaredExtern {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::PredeclaredExtern {
+                    dst: CalcPlace::Temp(t),
                     import: ImportId(*import),
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
         }
     }
@@ -2706,7 +2713,7 @@ impl<'a> Lowerer<'a> {
         op: CoreUnOp,
         expr: &CoreValue,
         num: NumericMode,
-    ) -> Result<(OxOperand, OxTy)> {
+    ) -> Result<(CalcOperand, CalcTy)> {
         let (src, src_ty) = self.lower_value(expr)?;
         let ty = match op {
             CoreUnOp::Negate => numeric_result_type(num),
@@ -2714,8 +2721,8 @@ impl<'a> Lowerer<'a> {
         };
         let t = self.new_temp(ty.clone());
         let inst = match op {
-            CoreUnOp::Negate => OxInst::Neg {
-                dst: OxPlace::Temp(t),
+            CoreUnOp::Negate => CalcInst::Neg {
+                dst: CalcPlace::Temp(t),
                 src,
                 mode: num,
             },
@@ -2723,13 +2730,13 @@ impl<'a> Lowerer<'a> {
             // non-integer operand is coerced to an integer, so the result is `Long`
             // (matching the binder), never the operand's own type — and `Variant` stays
             // `Variant` (a `Not Null` is `Null`).
-            CoreUnOp::Not => OxInst::Not {
-                dst: OxPlace::Temp(t),
+            CoreUnOp::Not => CalcInst::Not {
+                dst: CalcPlace::Temp(t),
                 src,
             },
         };
         self.emit(inst);
-        Ok((OxOperand::temp(t), ty))
+        Ok((CalcOperand::temp(t), ty))
     }
 
     fn lower_binary(
@@ -2739,7 +2746,7 @@ impl<'a> Lowerer<'a> {
         rhs: &CoreValue,
         mode: calcvba_bundle::StringCompareMode,
         num: NumericMode,
-    ) -> Result<(OxOperand, OxTy)> {
+    ) -> Result<(CalcOperand, CalcTy)> {
         let (mut l, l_ty) = self.lower_value(lhs)?;
         let (mut r, r_ty) = self.lower_value(rhs)?;
         let ty = match op {
@@ -2755,10 +2762,10 @@ impl<'a> Lowerer<'a> {
                     NumericMode::Checked(calcvba_bundle::NumericCoerceTarget::Single)
                 ) =>
             {
-                OxTy::Single
+                CalcTy::Single
             }
-            CoreBinOp::Div | CoreBinOp::Pow => OxTy::Double,
-            CoreBinOp::Concat => OxTy::Str,
+            CoreBinOp::Div | CoreBinOp::Pow => CalcTy::Double,
+            CoreBinOp::Concat => CalcTy::Str,
             CoreBinOp::Eq
             | CoreBinOp::Ne
             | CoreBinOp::Lt
@@ -2768,11 +2775,11 @@ impl<'a> Lowerer<'a> {
             CoreBinOp::And | CoreBinOp::Or | CoreBinOp::Xor | CoreBinOp::Eqv | CoreBinOp::Imp => {
                 logical_result_type(&l_ty, &r_ty)
             }
-            CoreBinOp::Is => OxTy::Bool,
-            CoreBinOp::Like => OxTy::Variant,
+            CoreBinOp::Is => CalcTy::Bool,
+            CoreBinOp::Like => CalcTy::Variant,
         };
         let t = self.new_temp(ty.clone());
-        let dst = OxPlace::Temp(t);
+        let dst = CalcPlace::Temp(t);
 
         match op {
             CoreBinOp::Add
@@ -2781,7 +2788,7 @@ impl<'a> Lowerer<'a> {
             | CoreBinOp::IntDiv
             | CoreBinOp::Mod => {
                 let aop = arith_op(op).expect("arith op");
-                self.emit(OxInst::Arith {
+                self.emit(CalcInst::Arith {
                     dst,
                     op: aop,
                     lhs: l,
@@ -2789,35 +2796,35 @@ impl<'a> Lowerer<'a> {
                     mode: num,
                 });
             }
-            CoreBinOp::Div if ty == OxTy::Single => {
-                let wide = self.new_temp(OxTy::Double);
-                self.emit(OxInst::Div {
-                    dst: OxPlace::Temp(wide),
+            CoreBinOp::Div if ty == CalcTy::Single => {
+                let wide = self.new_temp(CalcTy::Double);
+                self.emit(CalcInst::Div {
+                    dst: CalcPlace::Temp(wide),
                     lhs: l,
                     rhs: r,
                 });
-                self.emit(OxInst::Coerce {
+                self.emit(CalcInst::Coerce {
                     dst,
-                    src: OxOperand::temp(wide),
-                    target: OxCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Single),
+                    src: CalcOperand::temp(wide),
+                    target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Single),
                 });
             }
             CoreBinOp::Div => {
-                self.emit(OxInst::Div {
+                self.emit(CalcInst::Div {
                     dst,
                     lhs: l,
                     rhs: r,
                 });
             }
             CoreBinOp::Pow => {
-                self.emit(OxInst::Pow {
+                self.emit(CalcInst::Pow {
                     dst,
                     lhs: l,
                     rhs: r,
                 });
             }
             CoreBinOp::Concat => {
-                self.emit(OxInst::Concat {
+                self.emit(CalcInst::Concat {
                     dst,
                     lhs: l,
                     rhs: r,
@@ -2832,20 +2839,20 @@ impl<'a> Lowerer<'a> {
                 // Office coerces a declared String when the other declaration
                 // is numeric. Emit a fallible coercion so invalid text remains
                 // error 13 rather than Variant subtype ordering.
-                let string = |ty: &OxTy| matches!(ty, OxTy::Str | OxTy::FixedStr(_));
-                let numeric = |ty: &OxTy| {
+                let string = |ty: &CalcTy| matches!(ty, CalcTy::Str | CalcTy::FixedStr(_));
+                let numeric = |ty: &CalcTy| {
                     matches!(
                         ty,
-                        OxTy::Bool
-                            | OxTy::Byte
-                            | OxTy::Integer
-                            | OxTy::Long
-                            | OxTy::LongLong
-                            | OxTy::Single
-                            | OxTy::Double
-                            | OxTy::Currency
-                            | OxTy::Date
-                            | OxTy::Decimal
+                        CalcTy::Bool
+                            | CalcTy::Byte
+                            | CalcTy::Integer
+                            | CalcTy::Long
+                            | CalcTy::LongLong
+                            | CalcTy::Single
+                            | CalcTy::Double
+                            | CalcTy::Currency
+                            | CalcTy::Date
+                            | CalcTy::Decimal
                     )
                 };
                 let string_operand = if string(&l_ty) && numeric(&r_ty) {
@@ -2860,25 +2867,27 @@ impl<'a> Lowerer<'a> {
                     // `s = True` with s = "True", and `s = #1/1/2000#` with s = "1/1/2000",
                     // are True); against any other number, to Double.
                     let (ty, target) = match other {
-                        OxTy::Bool => (OxTy::Bool, calcvba_bundle::NumericCoerceTarget::Boolean),
-                        OxTy::Date => (OxTy::Date, calcvba_bundle::NumericCoerceTarget::Date),
-                        _ => (OxTy::Double, calcvba_bundle::NumericCoerceTarget::Double),
+                        CalcTy::Bool => {
+                            (CalcTy::Bool, calcvba_bundle::NumericCoerceTarget::Boolean)
+                        }
+                        CalcTy::Date => (CalcTy::Date, calcvba_bundle::NumericCoerceTarget::Date),
+                        _ => (CalcTy::Double, calcvba_bundle::NumericCoerceTarget::Double),
                     };
                     let converted = self.new_temp(ty);
-                    self.emit(OxInst::Coerce {
-                        dst: OxPlace::Temp(converted),
+                    self.emit(CalcInst::Coerce {
+                        dst: CalcPlace::Temp(converted),
                         src: operand.clone(),
-                        target: OxCoerceTarget::Numeric(target),
+                        target: CalcCoerceTarget::Numeric(target),
                     });
-                    *operand = OxOperand::temp(converted);
+                    *operand = CalcOperand::temp(converted);
                 }
                 let cop = bin_cmp(op).expect("cmp op");
-                self.emit(OxInst::Compare {
-                    coercion: if l_ty == OxTy::Variant && r_ty == OxTy::Variant {
+                self.emit(CalcInst::Compare {
+                    coercion: if l_ty == CalcTy::Variant && r_ty == CalcTy::Variant {
                         calcvba_bundle::ComparisonCoercion::Variant
-                    } else if l_ty == OxTy::Variant || r_ty == OxTy::Variant {
-                        if matches!(l_ty, OxTy::Str | OxTy::FixedStr(_))
-                            || matches!(r_ty, OxTy::Str | OxTy::FixedStr(_))
+                    } else if l_ty == CalcTy::Variant || r_ty == CalcTy::Variant {
+                        if matches!(l_ty, CalcTy::Str | CalcTy::FixedStr(_))
+                            || matches!(r_ty, CalcTy::Str | CalcTy::FixedStr(_))
                         {
                             calcvba_bundle::ComparisonCoercion::String
                         } else {
@@ -2896,7 +2905,7 @@ impl<'a> Lowerer<'a> {
             }
             CoreBinOp::And | CoreBinOp::Or | CoreBinOp::Xor | CoreBinOp::Eqv | CoreBinOp::Imp => {
                 let lop = logical_op(op).expect("logical op");
-                self.emit(OxInst::Logical {
+                self.emit(CalcInst::Logical {
                     dst,
                     op: lop,
                     lhs: l,
@@ -2904,7 +2913,7 @@ impl<'a> Lowerer<'a> {
                 });
             }
             CoreBinOp::Is => {
-                self.emit(OxInst::CompareObjectIs {
+                self.emit(CalcInst::CompareObjectIs {
                     dst,
                     lhs: l,
                     rhs: r,
@@ -2918,67 +2927,70 @@ impl<'a> Lowerer<'a> {
                     calcvba_bundle::StringCompareMode::Text => 1,
                     calcvba_bundle::StringCompareMode::Binary => 0,
                 };
-                self.emit(OxInst::CallNative {
+                self.emit(CalcInst::CallNative {
                     dst: Some(dst),
-                    callee: OxNativeCallee::Builtin(calcvba_bundle::NativeImplId::Like),
+                    callee: CalcNativeCallee::Builtin(calcvba_bundle::NativeImplId::Like),
                     args: vec![
-                        OxCallArg::Operand(l),
-                        OxCallArg::Operand(r),
-                        OxCallArg::Const(mode_flag),
+                        CalcCallArg::Operand(l),
+                        CalcCallArg::Operand(r),
+                        CalcCallArg::Const(mode_flag),
                     ],
                 });
             }
         };
-        Ok((OxOperand::temp(t), ty))
+        Ok((CalcOperand::temp(t), ty))
     }
 
     /// A `ReDim` bound as a Long operand. A Variant-carried bound (a record field read,
     /// `ReDim .items(.count)`) is converted as VBA converts a subscript.
-    fn lower_array_bound(&mut self, value: &CoreValue) -> Result<OxOperand> {
+    fn lower_array_bound(&mut self, value: &CoreValue) -> Result<CalcOperand> {
         let (operand, ty) = self.lower_value(value)?;
-        if matches!(ty, OxTy::Long | OxTy::Integer | OxTy::Byte | OxTy::Bool) {
+        if matches!(
+            ty,
+            CalcTy::Long | CalcTy::Integer | CalcTy::Byte | CalcTy::Bool
+        ) {
             return Ok(operand);
         }
-        let t = self.new_temp(OxTy::Long);
-        self.emit(OxInst::Coerce {
-            dst: OxPlace::Temp(t),
+        let t = self.new_temp(CalcTy::Long);
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(t),
             src: operand,
-            target: crate::value::OxCoerceTarget::Numeric(
+            target: crate::value::CalcCoerceTarget::Numeric(
                 calcvba_bundle::NumericCoerceTarget::Long,
             ),
         });
-        Ok(OxOperand::temp(t))
+        Ok(CalcOperand::temp(t))
     }
 
     fn lower_coerce(
         &mut self,
         value: &CoreValue,
         to: &coreir::CoerceTarget,
-    ) -> Result<(OxOperand, OxTy)> {
-        use crate::value::OxCoerceTarget;
+    ) -> Result<(CalcOperand, CalcTy)> {
+        use crate::value::CalcCoerceTarget;
         let (src, _) = self.lower_value(value)?;
         let (target, ty) = match to {
             coreir::CoerceTarget::Numeric(n) => {
-                (OxCoerceTarget::Numeric(*n), numeric_coerce_type(*n))
+                (CalcCoerceTarget::Numeric(*n), numeric_coerce_type(*n))
             }
-            coreir::CoerceTarget::String => (OxCoerceTarget::Str, OxTy::Str),
+            coreir::CoerceTarget::String => (CalcCoerceTarget::Str, CalcTy::Str),
             coreir::CoerceTarget::FixedString(len) => (
-                OxCoerceTarget::FixedStr(*len as u32),
-                OxTy::FixedStr(*len as u32),
+                CalcCoerceTarget::FixedStr(*len as u32),
+                CalcTy::FixedStr(*len as u32),
             ),
             // An implicit Variant widening keeps the value; OxIR models it as the
             // identity-typed ImplicitVariant coercion.
             coreir::CoerceTarget::ImplicitVariant(_) => {
-                (OxCoerceTarget::ImplicitVariant, OxTy::Variant)
+                (CalcCoerceTarget::ImplicitVariant, CalcTy::Variant)
             }
         };
         let t = self.new_temp(ty.clone());
-        self.emit(OxInst::Coerce {
-            dst: OxPlace::Temp(t),
+        self.emit(CalcInst::Coerce {
+            dst: CalcPlace::Temp(t),
             src,
             target,
         });
-        Ok((OxOperand::temp(t), ty))
+        Ok((CalcOperand::temp(t), ty))
     }
 
     /// Lower a call as an expression: emit it with a fresh result temp and return that
@@ -2988,7 +3000,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         callee: &coreir::CoreCallee,
         args: &[CoreArg],
-    ) -> Result<(OxOperand, OxTy)> {
+    ) -> Result<(CalcOperand, CalcTy)> {
         let ty = match callee {
             coreir::CoreCallee::LateDispatch {
                 return_type: Some(ty),
@@ -2998,7 +3010,7 @@ impl<'a> Lowerer<'a> {
                 .proc_return_types
                 .get(proc.0)
                 .and_then(Clone::clone)
-                .unwrap_or(OxTy::Variant),
+                .unwrap_or(CalcTy::Variant),
             coreir::CoreCallee::Declare { descriptor_id, .. } => self
                 .external_calls
                 .iter()
@@ -3009,27 +3021,27 @@ impl<'a> Lowerer<'a> {
                         .iter()
                         .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
                 })
-                .map(|(_, id)| OxTy::Record(*id))
-                .unwrap_or(OxTy::Variant),
-            _ => OxTy::Variant,
+                .map(|(_, id)| CalcTy::Record(*id))
+                .unwrap_or(CalcTy::Variant),
+            _ => CalcTy::Variant,
         };
         let t = self.new_temp(ty.clone());
-        self.lower_call_into(Some(OxPlace::Temp(t)), callee, args)?;
-        Ok((OxOperand::temp(t), ty))
+        self.lower_call_into(Some(CalcPlace::Temp(t)), callee, args)?;
+        Ok((CalcOperand::temp(t), ty))
     }
 
     /// Emit a call writing its result to `dst` (`None` in statement position, so a
     /// `Sub` / discarded result allocates no temp).
     fn lower_call_into(
         &mut self,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         callee: &coreir::CoreCallee,
         args: &[CoreArg],
     ) -> Result<()> {
         match callee {
             coreir::CoreCallee::VbaProc { proc } => {
                 let (args, writebacks) = self.lower_proc_args_to(args, Some(proc.0))?;
-                self.emit(OxInst::CallProc {
+                self.emit(CalcInst::CallProc {
                     dst,
                     proc: FuncId(proc.0),
                     args,
@@ -3038,18 +3050,18 @@ impl<'a> Lowerer<'a> {
             }
             coreir::CoreCallee::Native(id) => {
                 let (args, writebacks) = self.lower_call_args(args)?;
-                self.emit(OxInst::CallNative {
+                self.emit(CalcInst::CallNative {
                     dst,
-                    callee: OxNativeCallee::Builtin(*id),
+                    callee: CalcNativeCallee::Builtin(*id),
                     args,
                 });
                 self.emit_arg_writebacks(writebacks)?;
             }
             coreir::CoreCallee::Declare { descriptor_id } => {
                 let (args, arg_writebacks) = self.lower_call_args(args)?;
-                self.emit(OxInst::CallNative {
+                self.emit(CalcInst::CallNative {
                     dst,
-                    callee: OxNativeCallee::Declare {
+                    callee: CalcNativeCallee::Declare {
                         descriptor_id: *descriptor_id,
                     },
                     args,
@@ -3058,7 +3070,7 @@ impl<'a> Lowerer<'a> {
             }
             coreir::CoreCallee::ExternProc { import } => {
                 let (args, writebacks) = self.lower_proc_args(args)?;
-                self.emit(OxInst::CallExtern {
+                self.emit(CalcInst::CallExtern {
                     dst,
                     import: ImportId(*import),
                     args,
@@ -3076,7 +3088,7 @@ impl<'a> Lowerer<'a> {
                 let name = self.lower_arg_value(name)?;
                 let calltype = self.lower_arg_value(calltype)?;
                 let (args, writebacks) = self.lower_call_args(rest)?;
-                self.emit(OxInst::CallByName {
+                self.emit(CalcInst::CallByName {
                     dst,
                     object,
                     name,
@@ -3096,7 +3108,7 @@ impl<'a> Lowerer<'a> {
                 let (recv, args, writebacks) =
                     self.lower_com_receiver_and_args(args, Some(member))?;
                 let method = self.com.intern(interface_name, member);
-                self.emit(OxInst::ComCallEarly {
+                self.emit(CalcInst::ComCallEarly {
                     dst,
                     method,
                     invoke_kind: invoke_kind_from_member_kind(*kind),
@@ -3113,7 +3125,7 @@ impl<'a> Lowerer<'a> {
                 ..
             } => {
                 let (recv, args, writebacks) = self.lower_com_receiver_and_args(args, None)?;
-                self.emit(OxInst::ComCallLate {
+                self.emit(CalcInst::ComCallLate {
                     dst,
                     recv,
                     name: name.clone(),
@@ -3135,7 +3147,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         args: &[CoreArg],
         member: Option<&calcvba_com::TypeLibMemberMetadata>,
-    ) -> Result<(OxOperand, Vec<OxCallArg>, Vec<ArgWriteback>)> {
+    ) -> Result<(CalcOperand, Vec<CalcCallArg>, Vec<ArgWriteback>)> {
         let (recv_arg, rest) = args.split_first().ok_or_else(|| {
             ElaborateError::Malformed("COM dispatch requires a receiver argument".into())
         })?;
@@ -3152,16 +3164,16 @@ impl<'a> Lowerer<'a> {
                 .zip(indices.as_ref())
                 .and_then(|(member, indices)| member.parameter_types.get(*indices.get(position)?))
                 == Some(&calcvba_com::TypeLibParamType::Variant);
-            if variant && let OxCallArg::Operand(value) = &mut arg {
+            if variant && let CalcCallArg::Operand(value) = &mut arg {
                 // Capture each ByVal before evaluating later arguments. Assignment
                 // boxing retains object identity without reading a default member;
                 // ByRef places continue to alias their original storage.
-                let temp = OxPlace::Temp(self.new_temp(OxTy::Variant));
-                self.emit(OxInst::Assign {
+                let temp = CalcPlace::Temp(self.new_temp(CalcTy::Variant));
+                self.emit(CalcInst::Assign {
                     dst: temp,
                     value: value.clone(),
                 });
-                *value = OxOperand::Use(temp);
+                *value = CalcOperand::Use(temp);
             }
             method_args.push(arg);
             writebacks.extend(pending);
@@ -3179,7 +3191,7 @@ impl<'a> Lowerer<'a> {
     fn lower_byref_place(
         &mut self,
         place: &coreir::CorePlace,
-    ) -> Result<(OxPlace, Option<ArgWriteback>)> {
+    ) -> Result<(CalcPlace, Option<ArgWriteback>)> {
         if Self::is_simple_place(place) {
             Ok((self.simple_place(place)?, None))
         } else if self.resolver.byref_references
@@ -3189,14 +3201,14 @@ impl<'a> Lowerer<'a> {
             // callee reads and writes the storage itself (no copy, no write-back).
             let (base, path) = self.lower_addr_place(place)?;
             let t = self.new_temp(ty);
-            self.emit(OxInst::MakeRef {
-                dst: OxPlace::Temp(t),
+            self.emit(CalcInst::MakeRef {
+                dst: CalcPlace::Temp(t),
                 base,
                 path,
             });
             Ok((
-                OxPlace::Temp(t),
-                Some(ArgWriteback::Release(OxPlace::Temp(t))),
+                CalcPlace::Temp(t),
+                Some(ArgWriteback::Release(CalcPlace::Temp(t))),
             ))
         } else {
             let (temp, writeback) = self.copy_in_place(place)?;
@@ -3207,24 +3219,24 @@ impl<'a> Lowerer<'a> {
     /// Copy the place's current value into a fresh temp (the aliased ByRef slot), and a
     /// SECOND `original` snapshot temp captured at copy-in, so the post-call write-back can be
     /// change-gated (vm2's `Op::Copy` of `tmp` into `original`).
-    fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(OxPlace, ArgWriteback)> {
+    fn copy_in_place(&mut self, place: &coreir::CorePlace) -> Result<(CalcPlace, ArgWriteback)> {
         let (value, value_ty) = self.lower_place_load(place)?;
         let t = self.new_temp(value_ty.clone());
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(t),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(t),
             value,
         });
         let orig = self.new_temp(value_ty);
-        self.emit(OxInst::Assign {
-            dst: OxPlace::Temp(orig),
-            value: OxOperand::Use(OxPlace::Temp(t)),
+        self.emit(CalcInst::Assign {
+            dst: CalcPlace::Temp(orig),
+            value: CalcOperand::Use(CalcPlace::Temp(t)),
         });
         Ok((
-            OxPlace::Temp(t),
+            CalcPlace::Temp(t),
             ArgWriteback::Copy {
                 place: place.clone(),
-                temp: OxPlace::Temp(t),
-                original: OxPlace::Temp(orig),
+                temp: CalcPlace::Temp(t),
+                original: CalcPlace::Temp(orig),
             },
         ))
     }
@@ -3239,7 +3251,7 @@ impl<'a> Lowerer<'a> {
         .unwrap_or(false)
     }
 
-    fn lower_byval_arg(&mut self, value: &CoreValue) -> Result<(OxOperand, Vec<ArgWriteback>)> {
+    fn lower_byval_arg(&mut self, value: &CoreValue) -> Result<(CalcOperand, Vec<ArgWriteback>)> {
         match value {
             CoreValue::ArrayLiteral {
                 elems,
@@ -3254,7 +3266,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lower arguments for a compiled VBA / cross-bundle procedure call (`OxArg`), plus the
     /// copy-out write-backs for any compound `ByRef` argument (see [`Self::lower_byref_place`]).
-    fn lower_proc_args(&mut self, args: &[CoreArg]) -> Result<(Vec<OxArg>, Vec<ArgWriteback>)> {
+    fn lower_proc_args(&mut self, args: &[CoreArg]) -> Result<(Vec<CalcArg>, Vec<ArgWriteback>)> {
         self.lower_proc_args_to(args, None)
     }
 
@@ -3266,7 +3278,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         args: &[CoreArg],
         callee: Option<usize>,
-    ) -> Result<(Vec<OxArg>, Vec<ArgWriteback>)> {
+    ) -> Result<(Vec<CalcArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
         for (index, arg) in args.iter().enumerate() {
@@ -3282,14 +3294,14 @@ impl<'a> Lowerer<'a> {
             {
                 let (p, wb) = self.copy_in_place(place)?;
                 writebacks.push(wb);
-                out.push(OxArg::ByRef(p));
+                out.push(CalcArg::ByRef(p));
                 continue;
             }
             out.push(match arg {
                 CoreArg::ByVal(v) | CoreArg::ByValOverride(v) => {
                     let (value, wb) = self.lower_byval_arg(v)?;
                     writebacks.extend(wb);
-                    OxArg::ByVal(value)
+                    CalcArg::ByVal(value)
                 }
                 CoreArg::ByRef(place)
                 | CoreArg::Named {
@@ -3298,12 +3310,12 @@ impl<'a> Lowerer<'a> {
                 } => {
                     let (p, wb) = self.lower_byref_place(place)?;
                     writebacks.extend(wb);
-                    OxArg::ByRef(p)
+                    CalcArg::ByRef(p)
                 }
-                CoreArg::Omitted => OxArg::Omitted,
+                CoreArg::Omitted => CalcArg::Omitted,
                 // A named argument to a project proc lowers to a positional value (the
                 // binder has already resolved the position).
-                CoreArg::Named { value, .. } => OxArg::ByVal(self.lower_value(value)?.0),
+                CoreArg::Named { value, .. } => CalcArg::ByVal(self.lower_value(value)?.0),
             });
         }
         Ok((out, writebacks))
@@ -3312,7 +3324,10 @@ impl<'a> Lowerer<'a> {
     /// Lower arguments for a native / late-bound call (`OxCallArg`, which keeps named
     /// arguments and ByRef copy-out distinct), plus the copy-out write-backs for any compound
     /// `ByRef` argument (see [`Self::lower_byref_place`]).
-    fn lower_call_args(&mut self, args: &[CoreArg]) -> Result<(Vec<OxCallArg>, Vec<ArgWriteback>)> {
+    fn lower_call_args(
+        &mut self,
+        args: &[CoreArg],
+    ) -> Result<(Vec<CalcCallArg>, Vec<ArgWriteback>)> {
         let mut out = Vec::with_capacity(args.len());
         let mut writebacks = Vec::new();
         for arg in args {
@@ -3320,19 +3335,19 @@ impl<'a> Lowerer<'a> {
                 CoreArg::ByVal(v) => {
                     let (value, wb) = self.lower_byval_arg(v)?;
                     writebacks.extend(wb);
-                    OxCallArg::Operand(value)
+                    CalcCallArg::Operand(value)
                 }
                 CoreArg::ByValOverride(v) => {
                     let (value, wb) = self.lower_byval_arg(v)?;
                     writebacks.extend(wb);
-                    OxCallArg::ByValOverride(value)
+                    CalcCallArg::ByValOverride(value)
                 }
                 CoreArg::ByRef(place) => {
                     let (p, wb) = self.lower_byref_place(place)?;
                     writebacks.extend(wb);
-                    OxCallArg::ByRef(p)
+                    CalcCallArg::ByRef(p)
                 }
-                CoreArg::Omitted => OxCallArg::Omitted,
+                CoreArg::Omitted => CalcCallArg::Omitted,
                 CoreArg::Named {
                     name,
                     by_ref: Some(place),
@@ -3340,9 +3355,9 @@ impl<'a> Lowerer<'a> {
                 } => {
                     let (p, wb) = self.lower_byref_place(place)?;
                     writebacks.extend(wb);
-                    OxCallArg::Named {
+                    CalcCallArg::Named {
                         name: name.clone(),
-                        value: OxOperand::Use(p),
+                        value: CalcOperand::Use(p),
                         by_ref: Some(p),
                     }
                 }
@@ -3350,7 +3365,7 @@ impl<'a> Lowerer<'a> {
                     name,
                     value,
                     by_ref: None,
-                } => OxCallArg::Named {
+                } => CalcCallArg::Named {
                     name: name.clone(),
                     value: self.lower_value(value)?.0,
                     by_ref: None,
@@ -3375,36 +3390,36 @@ impl<'a> Lowerer<'a> {
                     original,
                 } => (place, temp, original),
                 ArgWriteback::Release(src) => {
-                    self.emit(OxInst::ReleaseRef { src });
+                    self.emit(CalcInst::ReleaseRef { src });
                     continue;
                 }
             };
-            let changed = self.new_temp(OxTy::Bool);
-            self.emit(OxInst::VariantChanged {
-                dst: OxPlace::Temp(changed),
-                current: OxOperand::Use(temp),
-                original: OxOperand::Use(original),
+            let changed = self.new_temp(CalcTy::Bool);
+            self.emit(CalcInst::VariantChanged {
+                dst: CalcPlace::Temp(changed),
+                current: CalcOperand::Use(temp),
+                original: CalcOperand::Use(original),
             });
             let store_blk = self.reserve();
             let merge_blk = self.reserve();
             // `Branch` reads a pre-computed Boolean (`changed`); the store runs only when true.
             self.finish_to(
-                OxTerminator::Branch {
-                    cond: OxOperand::Use(OxPlace::Temp(changed)),
+                CalcTerminator::Branch {
+                    cond: CalcOperand::Use(CalcPlace::Temp(changed)),
                     then_blk: store_blk,
                     else_blk: merge_blk,
                 },
                 store_blk,
             );
-            self.store_to_place(&place, OxOperand::Use(temp))?;
-            self.finish_to(OxTerminator::Jump(merge_blk), merge_blk);
+            self.store_to_place(&place, CalcOperand::Use(temp))?;
+            self.finish_to(CalcTerminator::Jump(merge_blk), merge_blk);
         }
         Ok(())
     }
 
     /// Lower a call argument that must be a plain value operand (the object/name/
     /// calltype operands of `CallByName`).
-    fn lower_arg_value(&mut self, arg: &CoreArg) -> Result<OxOperand> {
+    fn lower_arg_value(&mut self, arg: &CoreArg) -> Result<CalcOperand> {
         match arg {
             CoreArg::ByVal(v) | CoreArg::ByValOverride(v) => Ok(self.lower_value(v)?.0),
             CoreArg::ByRef(place) => Ok(self.lower_place_load(place)?.0),
@@ -3419,7 +3434,7 @@ impl<'a> Lowerer<'a> {
         elems: &[CoreValue],
         lower_bound: i32,
         aliases: &[Option<coreir::CorePlace>],
-    ) -> Result<(OxOperand, Vec<ArgWriteback>)> {
+    ) -> Result<(CalcOperand, Vec<ArgWriteback>)> {
         let mut ops = Vec::with_capacity(elems.len());
         for v in elems {
             ops.push(self.lower_value(v)?.0);
@@ -3436,14 +3451,17 @@ impl<'a> Lowerer<'a> {
                 None => lowered_aliases.push(None),
             }
         }
-        let t = self.new_temp(OxTy::Array(Box::new(OxTy::Variant), ArrayShape::Dynamic));
-        self.emit(OxInst::ArrayLiteral {
-            dst: OxPlace::Temp(t),
+        let t = self.new_temp(CalcTy::Array(
+            Box::new(CalcTy::Variant),
+            ArrayShape::Dynamic,
+        ));
+        self.emit(CalcInst::ArrayLiteral {
+            dst: CalcPlace::Temp(t),
             values: ops,
             aliases: lowered_aliases,
             lower_bound,
         });
-        Ok((OxOperand::temp(t), writebacks))
+        Ok((CalcOperand::temp(t), writebacks))
     }
 
     // ── Places ───────────────────────────────────────────────────────────────
@@ -3451,7 +3469,7 @@ impl<'a> Lowerer<'a> {
     /// Read a place into an operand, returning `(operand, type)`. Array-element and
     /// UDT-field reads recurse on their base (so nested reads like `m(j)(i)` and
     /// `p.q.x` work), then index/project it.
-    fn lower_place_load(&mut self, place: &coreir::CorePlace) -> Result<(OxOperand, OxTy)> {
+    fn lower_place_load(&mut self, place: &coreir::CorePlace) -> Result<(CalcOperand, CalcTy)> {
         match place {
             coreir::CorePlace::Local(l) => {
                 let ty = self
@@ -3462,13 +3480,13 @@ impl<'a> Lowerer<'a> {
                     })?
                     .ty
                     .clone();
-                Ok((OxOperand::local(LocalId(l.0)), ty))
+                Ok((CalcOperand::local(LocalId(l.0)), ty))
             }
             coreir::CorePlace::Global(g) => {
                 let ty = self.global_tys.get(g.0).cloned().ok_or_else(|| {
                     ElaborateError::Malformed(format!("global index {} out of range", g.0))
                 })?;
-                Ok((OxOperand::Use(OxPlace::Global(GlobalId(g.0))), ty))
+                Ok((CalcOperand::Use(CalcPlace::Global(GlobalId(g.0))), ty))
             }
             coreir::CorePlace::Index { array, indices } => {
                 // Fuse `obj.field(i…)`: read one element of the field-held array IN PLACE
@@ -3478,14 +3496,14 @@ impl<'a> Lowerer<'a> {
                 if let coreir::CorePlace::Field { object, field } = array.as_ref() {
                     let obj = self.lower_value(object)?.0;
                     let indices = self.lower_indices(indices)?;
-                    let t = self.new_temp(OxTy::Variant);
-                    self.emit(OxInst::FieldArrayGet {
-                        dst: OxPlace::Temp(t),
+                    let t = self.new_temp(CalcTy::Variant);
+                    self.emit(CalcInst::FieldArrayGet {
+                        dst: CalcPlace::Temp(t),
                         object: obj,
                         field: *field,
                         indices,
                     });
-                    return Ok((OxOperand::temp(t), OxTy::Variant));
+                    return Ok((CalcOperand::temp(t), CalcTy::Variant));
                 }
                 // Fuse `rec.field(i…)`: read one element from the inline fixed-array
                 // record field without materializing the entire field as a temporary
@@ -3495,90 +3513,90 @@ impl<'a> Lowerer<'a> {
                     let indices = self.lower_record_array_indices(indices)?;
                     let ty = self.record_field_result_ty(&receiver_ty, *index, true);
                     let t = self.new_temp(ty.clone());
-                    self.emit(OxInst::RecordArrayGet {
-                        dst: OxPlace::Temp(t),
+                    self.emit(CalcInst::RecordArrayGet {
+                        dst: CalcPlace::Temp(t),
                         record: rec,
                         index: *index,
                         indices,
                     });
-                    return Ok((OxOperand::temp(t), ty));
+                    return Ok((CalcOperand::temp(t), ty));
                 }
                 let (arr, arr_ty) = self.lower_place_load(array)?;
                 let indices = self.lower_indices(indices)?;
                 // Recover the element type from the array's static type when known.
                 let elem_ty = match arr_ty {
-                    OxTy::Array(elem, _) => *elem,
-                    _ => OxTy::Variant,
+                    CalcTy::Array(elem, _) => *elem,
+                    _ => CalcTy::Variant,
                 };
                 let t = self.new_temp(elem_ty.clone());
-                self.emit(OxInst::ArrayGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::ArrayGet {
+                    dst: CalcPlace::Temp(t),
                     array: arr,
                     indices,
                 });
-                Ok((OxOperand::temp(t), elem_ty))
+                Ok((CalcOperand::temp(t), elem_ty))
             }
             coreir::CorePlace::RecordField { base, index } => {
                 let (rec, receiver_ty) = self.lower_place_load(base)?;
                 let ty = self.record_field_result_ty(&receiver_ty, *index, false);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::RecordGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::RecordGet {
+                    dst: CalcPlace::Temp(t),
                     record: rec,
                     index: *index,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             coreir::CorePlace::Field { object, field } => {
                 let (obj, object_type) = self.lower_value(object)?;
-                let ty = if let OxTy::Object(ObjClass::Class(class)) = object_type {
+                let ty = if let CalcTy::Object(ObjClass::Class(class)) = object_type {
                     self.object_field_types
                         .get(&(class, *field))
                         .cloned()
-                        .unwrap_or(OxTy::Variant)
+                        .unwrap_or(CalcTy::Variant)
                 } else {
-                    OxTy::Variant
+                    CalcTy::Variant
                 };
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::FieldGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::FieldGet {
+                    dst: CalcPlace::Temp(t),
                     object: obj,
                     field: *field,
                 });
                 // Declared object fields retain their exact nominal carrier.
                 // Other field families keep their existing Variant value route.
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             coreir::CorePlace::WithEvents { owner, binding } => {
                 let own = self.lower_value(owner)?.0;
-                let ty = OxTy::Object(ObjClass::Untyped);
+                let ty = CalcTy::Object(ObjClass::Untyped);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::WithEventsGet {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::WithEventsGet {
+                    dst: CalcPlace::Temp(t),
                     owner: own,
                     binding: *binding,
                 });
                 // The sink holds an object reference.
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             coreir::CorePlace::Predeclared { class } => {
                 let class = ClassId(class.0);
-                let ty = OxTy::Object(ObjClass::Class(class));
+                let ty = CalcTy::Object(ObjClass::Class(class));
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::Predeclared {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::Predeclared {
+                    dst: CalcPlace::Temp(t),
                     class,
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
             coreir::CorePlace::PredeclaredExtern { import } => {
-                let ty = OxTy::Object(ObjClass::Untyped);
+                let ty = CalcTy::Object(ObjClass::Untyped);
                 let t = self.new_temp(ty.clone());
-                self.emit(OxInst::PredeclaredExtern {
-                    dst: OxPlace::Temp(t),
+                self.emit(CalcInst::PredeclaredExtern {
+                    dst: CalcPlace::Temp(t),
                     import: ImportId(*import),
                 });
-                Ok((OxOperand::temp(t), ty))
+                Ok((CalcOperand::temp(t), ty))
             }
         }
     }
@@ -3597,11 +3615,11 @@ impl<'a> Lowerer<'a> {
     /// `ArraySet`/`RecordSet` against that temp, then **recursively store the mutated temp
     /// back into the base**. The recursion threads the write-back up through any depth of
     /// `Field`/`Index`/`RecordField` nesting.
-    fn store_to_place(&mut self, place: &coreir::CorePlace, value: OxOperand) -> Result<()> {
+    fn store_to_place(&mut self, place: &coreir::CorePlace, value: CalcOperand) -> Result<()> {
         match place {
             coreir::CorePlace::Local(_) | coreir::CorePlace::Global(_) => {
                 let dst = self.simple_place(place)?;
-                self.emit(OxInst::Assign { dst, value });
+                self.emit(CalcInst::Assign { dst, value });
             }
             coreir::CorePlace::Index { array, indices } => {
                 // Fuse `obj.field(i…) = v`: mutate one element of the field-held array
@@ -3610,7 +3628,7 @@ impl<'a> Lowerer<'a> {
                 if let coreir::CorePlace::Field { object, field } = array.as_ref() {
                     let obj = self.lower_value(object)?.0;
                     let indices = self.lower_indices(indices)?;
-                    self.emit(OxInst::FieldArraySet {
+                    self.emit(CalcInst::FieldArraySet {
                         object: obj,
                         field: *field,
                         indices,
@@ -3625,20 +3643,20 @@ impl<'a> Lowerer<'a> {
                 if let coreir::CorePlace::RecordField { base, index } = array.as_ref() {
                     let indices = self.lower_record_array_indices(indices)?;
                     let (rec, compound) = self.mutable_base_place(base)?;
-                    self.emit(OxInst::RecordArraySet {
+                    self.emit(CalcInst::RecordArraySet {
                         record: rec,
                         index: *index,
                         indices,
                         value,
                     });
                     if compound {
-                        self.store_to_place(base, OxOperand::Use(rec))?;
+                        self.store_to_place(base, CalcOperand::Use(rec))?;
                     }
                     return Ok(());
                 }
                 let indices = self.lower_indices(indices)?;
                 let (arr, compound) = self.mutable_base_place(array)?;
-                self.emit(OxInst::ArraySet {
+                self.emit(CalcInst::ArraySet {
                     array: arr,
                     indices,
                     value,
@@ -3646,12 +3664,12 @@ impl<'a> Lowerer<'a> {
                 // A compound base was materialized into a temp; write the mutated array
                 // back into the nested base it came from.
                 if compound {
-                    self.store_to_place(array, OxOperand::Use(arr))?;
+                    self.store_to_place(array, CalcOperand::Use(arr))?;
                 }
             }
             coreir::CorePlace::RecordField { base, index } => {
                 let (rec, compound) = self.mutable_base_place(base)?;
-                self.emit(OxInst::RecordSet {
+                self.emit(CalcInst::RecordSet {
                     record: rec,
                     index: *index,
                     value,
@@ -3659,12 +3677,12 @@ impl<'a> Lowerer<'a> {
                 // A compound base was materialized into a temp; write the mutated record
                 // back into the nested base it came from.
                 if compound {
-                    self.store_to_place(base, OxOperand::Use(rec))?;
+                    self.store_to_place(base, CalcOperand::Use(rec))?;
                 }
             }
             coreir::CorePlace::Field { object, field } => {
                 let obj = self.lower_value(object)?.0;
-                self.emit(OxInst::FieldSet {
+                self.emit(CalcInst::FieldSet {
                     object: obj,
                     field: *field,
                     value,
@@ -3674,22 +3692,22 @@ impl<'a> Lowerer<'a> {
                 let own = self.lower_value(owner)?.0;
                 // The sink store yields the previously-bound sink (released by the
                 // assignment); a fresh temp receives it.
-                let dst = self.new_temp(OxTy::Object(ObjClass::Untyped));
-                self.emit(OxInst::WithEventsSet {
-                    dst: OxPlace::Temp(dst),
+                let dst = self.new_temp(CalcTy::Object(ObjClass::Untyped));
+                self.emit(CalcInst::WithEventsSet {
+                    dst: CalcPlace::Temp(dst),
                     owner: own,
                     binding: *binding,
                     value,
                 });
             }
             coreir::CorePlace::Predeclared { class } => {
-                self.emit(OxInst::PredeclaredSet {
+                self.emit(CalcInst::PredeclaredSet {
                     class: ClassId(class.0),
                     value,
                 });
             }
             coreir::CorePlace::PredeclaredExtern { import } => {
-                self.emit(OxInst::PredeclaredExternSet {
+                self.emit(CalcInst::PredeclaredExternSet {
                     import: ImportId(*import),
                     value,
                 });
@@ -3698,11 +3716,15 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn lset_record_to_place(&mut self, place: &coreir::CorePlace, value: OxOperand) -> Result<()> {
+    fn lset_record_to_place(
+        &mut self,
+        place: &coreir::CorePlace,
+        value: CalcOperand,
+    ) -> Result<()> {
         let (record, compound) = self.mutable_base_place(place)?;
-        self.emit(OxInst::RecordLSet { record, value });
+        self.emit(CalcInst::RecordLSet { record, value });
         if compound {
-            self.store_to_place(place, OxOperand::Use(record))?;
+            self.store_to_place(place, CalcOperand::Use(record))?;
         }
         Ok(())
     }
@@ -3710,18 +3732,18 @@ impl<'a> Lowerer<'a> {
     /// Subscripts of a record-field array access (`rec.f(i)`): the fused record-array
     /// instructions take Long subscripts, so a subscript that was read out of a record
     /// field (`rCtx.Buses(rVoices(i).busID)`, carried as a Variant) is coerced to Long.
-    fn lower_record_array_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<OxOperand>> {
+    fn lower_record_array_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
         for i in indices {
             let (op, ty) = self.lower_value(i)?;
-            if ty == OxTy::Variant {
-                let t = self.new_temp(OxTy::Long);
-                self.emit(OxInst::Coerce {
-                    dst: OxPlace::Temp(t),
+            if ty == CalcTy::Variant {
+                let t = self.new_temp(CalcTy::Long);
+                self.emit(CalcInst::Coerce {
+                    dst: CalcPlace::Temp(t),
                     src: op,
-                    target: OxCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Long),
+                    target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Long),
                 });
-                out.push(OxOperand::temp(t));
+                out.push(CalcOperand::temp(t));
             } else {
                 out.push(op);
             }
@@ -3729,7 +3751,7 @@ impl<'a> Lowerer<'a> {
         Ok(out)
     }
 
-    fn lower_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<OxOperand>> {
+    fn lower_indices(&mut self, indices: &[CoreValue]) -> Result<Vec<CalcOperand>> {
         let mut out = Vec::with_capacity(indices.len());
         for i in indices {
             out.push(self.lower_value(i)?.0);
@@ -3742,19 +3764,20 @@ impl<'a> Lowerer<'a> {
     fn lower_addr_place(
         &mut self,
         place: &coreir::CorePlace,
-    ) -> Result<(OxAddrBase, Vec<OxAddrStep>)> {
+    ) -> Result<(CalcAddrBase, Vec<CalcAddrStep>)> {
         match place {
-            coreir::CorePlace::Local(l) => {
-                Ok((OxAddrBase::Place(OxPlace::Local(LocalId(l.0))), Vec::new()))
-            }
+            coreir::CorePlace::Local(l) => Ok((
+                CalcAddrBase::Place(CalcPlace::Local(LocalId(l.0))),
+                Vec::new(),
+            )),
             coreir::CorePlace::Global(g) => Ok((
-                OxAddrBase::Place(OxPlace::Global(GlobalId(g.0))),
+                CalcAddrBase::Place(CalcPlace::Global(GlobalId(g.0))),
                 Vec::new(),
             )),
             coreir::CorePlace::Field { object, field } => {
                 let object = self.lower_value(object)?.0;
                 Ok((
-                    OxAddrBase::ObjectField {
+                    CalcAddrBase::ObjectField {
                         object,
                         field: *field,
                     },
@@ -3763,12 +3786,12 @@ impl<'a> Lowerer<'a> {
             }
             coreir::CorePlace::Index { array, indices } => {
                 let (base, mut path) = self.lower_addr_place(array)?;
-                path.push(OxAddrStep::Index(self.lower_indices(indices)?));
+                path.push(CalcAddrStep::Index(self.lower_indices(indices)?));
                 Ok((base, path))
             }
             coreir::CorePlace::RecordField { base, index } => {
                 let (base, mut path) = self.lower_addr_place(base)?;
-                path.push(OxAddrStep::Field(*index));
+                path.push(CalcAddrStep::Field(*index));
                 Ok((base, path))
             }
             coreir::CorePlace::WithEvents { .. }
@@ -3784,9 +3807,9 @@ impl<'a> Lowerer<'a> {
     /// dynamic-array field, reached from a variable through elements and UDT fields. `None`
     /// for anything else (a record, a fixed-array field, a fixed-length string, a class field),
     /// which keeps copy-in and copy-out.
-    fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<OxTy> {
+    fn byref_reference_ty(&self, place: &coreir::CorePlace) -> Option<CalcTy> {
         enum Shape {
-            Ty(OxTy),
+            Ty(CalcTy),
             Field(ArrayElementType),
         }
         fn shape(this: &Lowerer<'_>, place: &coreir::CorePlace) -> Option<Shape> {
@@ -3794,8 +3817,8 @@ impl<'a> Lowerer<'a> {
                 coreir::CorePlace::Local(l) => Shape::Ty(this.locals.get(l.0)?.ty.clone()),
                 coreir::CorePlace::Global(g) => Shape::Ty(this.global_tys.get(g.0)?.clone()),
                 coreir::CorePlace::Index { array, .. } => match shape(this, array)? {
-                    Shape::Ty(OxTy::Array(element, _)) => Shape::Ty(*element),
-                    Shape::Ty(OxTy::Variant) => Shape::Ty(OxTy::Variant),
+                    Shape::Ty(CalcTy::Array(element, _)) => Shape::Ty(*element),
+                    Shape::Ty(CalcTy::Variant) => Shape::Ty(CalcTy::Variant),
                     Shape::Field(
                         ArrayElementType::FixedArray { element, .. }
                         | ArrayElementType::DynamicArray(element),
@@ -3803,7 +3826,7 @@ impl<'a> Lowerer<'a> {
                     _ => return None,
                 },
                 coreir::CorePlace::RecordField { base, index } => match shape(this, base)? {
-                    Shape::Ty(OxTy::Record(id)) => {
+                    Shape::Ty(CalcTy::Record(id)) => {
                         Shape::Field(this.record_layouts.get(id.0)?.get(*index)?.clone())
                     }
                     Shape::Field(ArrayElementType::Record(fields)) => {
@@ -3816,7 +3839,9 @@ impl<'a> Lowerer<'a> {
         }
         match shape(self, place)? {
             Shape::Ty(
-                OxTy::Record(_) | OxTy::FixedStr(_) | OxTy::Array(_, ArrayShape::Fixed { .. }),
+                CalcTy::Record(_)
+                | CalcTy::FixedStr(_)
+                | CalcTy::Array(_, ArrayShape::Fixed { .. }),
             ) => None,
             Shape::Ty(ty) => Some(ty),
             Shape::Field(
@@ -3826,14 +3851,14 @@ impl<'a> Lowerer<'a> {
             ) => None,
             Shape::Field(ArrayElementType::DynamicArray(element)) => {
                 (!matches!(*element, ArrayElementType::Record(_))).then(|| {
-                    OxTy::Array(
+                    CalcTy::Array(
                         Box::new(self.ox_ty_for_array_element(&element)),
                         ArrayShape::Dynamic,
                     )
                 })
             }
             Shape::Field(ArrayElementType::Object | ArrayElementType::Interface(_)) => {
-                Some(OxTy::Object(ObjClass::Untyped))
+                Some(CalcTy::Object(ObjClass::Untyped))
             }
             Shape::Field(element) => Some(self.ox_ty_for_array_element(&element)),
         }
@@ -3842,27 +3867,27 @@ impl<'a> Lowerer<'a> {
     /// For a compound `ReDim`/`Erase` target that is an array a reference can reach (a
     /// dynamic-array UDT field, or an element holding an array), a statement temporary holding
     /// that reference; `None` for a simple place or anything that keeps copy and write-back.
-    fn array_reference(&mut self, place: &coreir::CorePlace) -> Result<Option<OxPlace>> {
+    fn array_reference(&mut self, place: &coreir::CorePlace) -> Result<Option<CalcPlace>> {
         if Self::is_simple_place(place) || !self.resolver.byref_references {
             return Ok(None);
         }
         let Some(ty) = self
             .byref_reference_ty(place)
-            .filter(|ty| matches!(ty, OxTy::Array(..)))
+            .filter(|ty| matches!(ty, CalcTy::Array(..)))
         else {
             return Ok(None);
         };
         let (base, path) = self.lower_addr_place(place)?;
-        let t = OxPlace::Temp(self.new_temp(ty));
-        self.emit(OxInst::MakeRef { dst: t, base, path });
+        let t = CalcPlace::Temp(self.new_temp(ty));
+        self.emit(CalcInst::MakeRef { dst: t, base, path });
         Ok(Some(t))
     }
 
     /// A simple (directly addressable) place: a local or a global.
-    fn simple_place(&self, place: &coreir::CorePlace) -> Result<OxPlace> {
+    fn simple_place(&self, place: &coreir::CorePlace) -> Result<CalcPlace> {
         match place {
-            coreir::CorePlace::Local(l) => Ok(OxPlace::Local(LocalId(l.0))),
-            coreir::CorePlace::Global(g) => Ok(OxPlace::Global(GlobalId(g.0))),
+            coreir::CorePlace::Local(l) => Ok(CalcPlace::Local(LocalId(l.0))),
+            coreir::CorePlace::Global(g) => Ok(CalcPlace::Global(GlobalId(g.0))),
             coreir::CorePlace::Field { .. }
             | coreir::CorePlace::Index { .. }
             | coreir::CorePlace::RecordField { .. }
@@ -3891,17 +3916,17 @@ impl<'a> Lowerer<'a> {
     ///   the mutated temp back into the base afterwards (via `store_to_place`). This is
     ///   value-semantically identical to in-place mutation for VBA UDT member arrays and
     ///   fields, which are owned aggregates.
-    fn mutable_base_place(&mut self, base: &coreir::CorePlace) -> Result<(OxPlace, bool)> {
+    fn mutable_base_place(&mut self, base: &coreir::CorePlace) -> Result<(CalcPlace, bool)> {
         if Self::is_simple_place(base) {
             Ok((self.simple_place(base)?, false))
         } else {
             let (value, value_ty) = self.lower_place_load(base)?;
             let t = self.new_temp(value_ty);
-            self.emit(OxInst::Assign {
-                dst: OxPlace::Temp(t),
+            self.emit(CalcInst::Assign {
+                dst: CalcPlace::Temp(t),
                 value,
             });
-            Ok((OxPlace::Temp(t), true))
+            Ok((CalcPlace::Temp(t), true))
         }
     }
 }
@@ -3912,119 +3937,128 @@ fn unimpl(what: &'static str) -> ElaborateError {
     ElaborateError::Unimplemented { what }
 }
 
-fn lower_const(c: &CoreConst) -> OxConst {
+fn lower_const(c: &CoreConst) -> CalcConst {
     match c {
-        CoreConst::Empty => OxConst::Empty,
-        CoreConst::Null => OxConst::Null,
-        CoreConst::Nothing => OxConst::Nothing,
-        CoreConst::Bool(b) => OxConst::Bool(*b),
-        CoreConst::I16(n) => OxConst::I16(*n),
-        CoreConst::I32(n) => OxConst::I32(*n),
-        CoreConst::I64(n) => OxConst::I64(*n),
-        CoreConst::F64(bits) => OxConst::F64(*bits),
-        CoreConst::F32(bits) => OxConst::F32(*bits),
-        CoreConst::Currency(n) => OxConst::Currency(*n),
-        CoreConst::Date(bits) => OxConst::Date(*bits),
-        CoreConst::Str(s) => OxConst::Str(s.clone()),
-        CoreConst::NullStr => OxConst::NullStr,
-        CoreConst::Missing => OxConst::Missing,
+        CoreConst::Empty => CalcConst::Empty,
+        CoreConst::Null => CalcConst::Null,
+        CoreConst::Nothing => CalcConst::Nothing,
+        CoreConst::Bool(b) => CalcConst::Bool(*b),
+        CoreConst::I16(n) => CalcConst::I16(*n),
+        CoreConst::I32(n) => CalcConst::I32(*n),
+        CoreConst::I64(n) => CalcConst::I64(*n),
+        CoreConst::F64(bits) => CalcConst::F64(*bits),
+        CoreConst::F32(bits) => CalcConst::F32(*bits),
+        CoreConst::Currency(n) => CalcConst::Currency(*n),
+        CoreConst::Date(bits) => CalcConst::Date(*bits),
+        CoreConst::Str(s) => CalcConst::Str(s.clone()),
+        CoreConst::NullStr => CalcConst::NullStr,
+        CoreConst::Missing => CalcConst::Missing,
     }
 }
 
-fn const_type(c: &CoreConst) -> OxTy {
+fn const_type(c: &CoreConst) -> CalcTy {
     match c {
         // Empty / Null / Missing inhabit only Variant.
-        CoreConst::Empty | CoreConst::Null | CoreConst::Missing => OxTy::Variant,
+        CoreConst::Empty | CoreConst::Null | CoreConst::Missing => CalcTy::Variant,
         // `Nothing` is a null object reference.
-        CoreConst::Nothing => OxTy::Object(crate::ty::ObjClass::Untyped),
-        CoreConst::Bool(_) => OxTy::Bool,
-        CoreConst::I16(_) => OxTy::Integer,
-        CoreConst::I32(_) => OxTy::Long,
-        CoreConst::I64(_) => OxTy::LongLong,
-        CoreConst::F64(_) => OxTy::Double,
-        CoreConst::F32(_) => OxTy::Single,
-        CoreConst::Currency(_) => OxTy::Currency,
-        CoreConst::Date(_) => OxTy::Date,
-        CoreConst::Str(_) | CoreConst::NullStr => OxTy::Str,
+        CoreConst::Nothing => CalcTy::Object(crate::ty::ObjClass::Untyped),
+        CoreConst::Bool(_) => CalcTy::Bool,
+        CoreConst::I16(_) => CalcTy::Integer,
+        CoreConst::I32(_) => CalcTy::Long,
+        CoreConst::I64(_) => CalcTy::LongLong,
+        CoreConst::F64(_) => CalcTy::Double,
+        CoreConst::F32(_) => CalcTy::Single,
+        CoreConst::Currency(_) => CalcTy::Currency,
+        CoreConst::Date(_) => CalcTy::Date,
+        CoreConst::Str(_) | CoreConst::NullStr => CalcTy::Str,
     }
 }
 
 /// The result type of a `Checked`/`Widening` arithmetic regime: a `Checked(t)` result
 /// is the typed `t`; a `Widening` result is data-dependent → `Variant`.
-fn numeric_result_type(mode: NumericMode) -> OxTy {
+fn numeric_result_type(mode: NumericMode) -> CalcTy {
     match mode {
         NumericMode::Checked(t) => numeric_coerce_type(t),
-        NumericMode::Widening => OxTy::Variant,
+        NumericMode::Widening => CalcTy::Variant,
     }
 }
 
 /// `Not` keeps a Boolean, Integer, Long or LongLong; a Byte answers a Byte, carried as a
 /// Variant (the runtime's logic width gives the Byte); anything else is a Long.
-fn not_result_type(src: &OxTy) -> OxTy {
+fn not_result_type(src: &CalcTy) -> CalcTy {
     match src {
-        OxTy::Bool => OxTy::Bool,
-        OxTy::Integer => OxTy::Integer,
-        OxTy::LongLong => OxTy::LongLong,
-        OxTy::Variant | OxTy::Byte => OxTy::Variant,
-        _ => OxTy::Long,
+        CalcTy::Bool => CalcTy::Bool,
+        CalcTy::Integer => CalcTy::Integer,
+        CalcTy::LongLong => CalcTy::LongLong,
+        CalcTy::Variant | CalcTy::Byte => CalcTy::Variant,
+        _ => CalcTy::Long,
     }
 }
 
-fn logical_result_type(lhs: &OxTy, rhs: &OxTy) -> OxTy {
+fn logical_result_type(lhs: &CalcTy, rhs: &CalcTy) -> CalcTy {
     if lhs.is_variant() || rhs.is_variant() {
-        OxTy::Variant
-    } else if matches!((lhs, rhs), (OxTy::Bool, OxTy::Bool)) {
-        OxTy::Bool
-    } else if (matches!(lhs, OxTy::LongLong) || matches!(rhs, OxTy::LongLong))
+        CalcTy::Variant
+    } else if matches!((lhs, rhs), (CalcTy::Bool, CalcTy::Bool)) {
+        CalcTy::Bool
+    } else if (matches!(lhs, CalcTy::LongLong) || matches!(rhs, CalcTy::LongLong))
         && is_fixed_integer_ty(lhs)
         && is_fixed_integer_ty(rhs)
     {
-        OxTy::LongLong
-    } else if matches!(lhs, OxTy::Long)
-        && matches!(rhs, OxTy::Byte | OxTy::Long | OxTy::Integer | OxTy::Bool)
-        || matches!(rhs, OxTy::Long)
-            && matches!(lhs, OxTy::Byte | OxTy::Long | OxTy::Integer | OxTy::Bool)
+        CalcTy::LongLong
+    } else if matches!(lhs, CalcTy::Long)
+        && matches!(
+            rhs,
+            CalcTy::Byte | CalcTy::Long | CalcTy::Integer | CalcTy::Bool
+        )
+        || matches!(rhs, CalcTy::Long)
+            && matches!(
+                lhs,
+                CalcTy::Byte | CalcTy::Long | CalcTy::Integer | CalcTy::Bool
+            )
     {
-        OxTy::Long
-    } else if matches!(lhs, OxTy::Integer | OxTy::Bool | OxTy::Byte)
-        && matches!(rhs, OxTy::Integer | OxTy::Bool | OxTy::Byte)
-        && !matches!((lhs, rhs), (OxTy::Byte, OxTy::Byte))
+        CalcTy::Long
+    } else if matches!(lhs, CalcTy::Integer | CalcTy::Bool | CalcTy::Byte)
+        && matches!(rhs, CalcTy::Integer | CalcTy::Bool | CalcTy::Byte)
+        && !matches!((lhs, rhs), (CalcTy::Byte, CalcTy::Byte))
     {
         // Integer, Boolean and Byte operands answer an Integer (`True And CByte(3)` is 3).
-        OxTy::Integer
+        CalcTy::Integer
     } else {
         // Byte with Byte answers a Byte, carried as a Variant; other types follow the
         // runtime's logic width.
-        OxTy::Variant
+        CalcTy::Variant
     }
 }
 
-fn is_fixed_integer_ty(ty: &OxTy) -> bool {
-    matches!(ty, OxTy::Byte | OxTy::Integer | OxTy::Long | OxTy::LongLong)
+fn is_fixed_integer_ty(ty: &CalcTy) -> bool {
+    matches!(
+        ty,
+        CalcTy::Byte | CalcTy::Integer | CalcTy::Long | CalcTy::LongLong
+    )
 }
 
 /// Widening order of the numeric types a `Variant` For counter can take.
-fn for_numeric_rank(ty: &OxTy) -> Option<u8> {
+fn for_numeric_rank(ty: &CalcTy) -> Option<u8> {
     Some(match ty {
-        OxTy::Byte => 0,
-        OxTy::Integer => 1,
-        OxTy::Long => 2,
-        OxTy::LongLong => 3,
-        OxTy::Single => 4,
-        OxTy::Double => 5,
+        CalcTy::Byte => 0,
+        CalcTy::Integer => 1,
+        CalcTy::Long => 2,
+        CalcTy::LongLong => 3,
+        CalcTy::Single => 4,
+        CalcTy::Double => 5,
         _ => return None,
     })
 }
 
-fn for_numeric_widest(rank: u8) -> (OxTy, calcvba_bundle::NumericCoerceTarget) {
+fn for_numeric_widest(rank: u8) -> (CalcTy, calcvba_bundle::NumericCoerceTarget) {
     use calcvba_bundle::NumericCoerceTarget as N;
     match rank {
-        0 => (OxTy::Byte, N::Byte),
-        1 => (OxTy::Integer, N::Integer),
-        2 => (OxTy::Long, N::Long),
-        3 => (OxTy::LongLong, N::LongLong),
-        4 => (OxTy::Single, N::Single),
-        _ => (OxTy::Double, N::Double),
+        0 => (CalcTy::Byte, N::Byte),
+        1 => (CalcTy::Integer, N::Integer),
+        2 => (CalcTy::Long, N::Long),
+        3 => (CalcTy::LongLong, N::LongLong),
+        4 => (CalcTy::Single, N::Single),
+        _ => (CalcTy::Double, N::Double),
     }
 }
 
@@ -4046,26 +4080,26 @@ fn body_has_label(body: &[CoreStmt]) -> bool {
     })
 }
 
-fn compare_result_type(lhs: &OxTy, rhs: &OxTy) -> OxTy {
+fn compare_result_type(lhs: &CalcTy, rhs: &CalcTy) -> CalcTy {
     if lhs.is_variant() || rhs.is_variant() {
-        OxTy::Variant
+        CalcTy::Variant
     } else {
-        OxTy::Bool
+        CalcTy::Bool
     }
 }
 
-fn numeric_coerce_type(t: calcvba_bundle::NumericCoerceTarget) -> OxTy {
+fn numeric_coerce_type(t: calcvba_bundle::NumericCoerceTarget) -> CalcTy {
     use calcvba_bundle::NumericCoerceTarget as N;
     match t {
-        N::Byte => OxTy::Byte,
-        N::Integer => OxTy::Integer,
-        N::Long => OxTy::Long,
-        N::LongLong => OxTy::LongLong,
-        N::Single => OxTy::Single,
-        N::Double => OxTy::Double,
-        N::Currency => OxTy::Currency,
-        N::Boolean => OxTy::Bool,
-        N::Date => OxTy::Date,
+        N::Byte => CalcTy::Byte,
+        N::Integer => CalcTy::Integer,
+        N::Long => CalcTy::Long,
+        N::LongLong => CalcTy::LongLong,
+        N::Single => CalcTy::Single,
+        N::Double => CalcTy::Double,
+        N::Currency => CalcTy::Currency,
+        N::Boolean => CalcTy::Bool,
+        N::Date => CalcTy::Date,
     }
 }
 
@@ -4164,13 +4198,13 @@ mod tests {
     }
 
     /// All `ComMethodRef`s named by `ComCallEarly` instructions in the program.
-    fn com_call_early_methods(oxp: &OxProgram) -> Vec<ComMethodRef> {
+    fn com_call_early_methods(oxp: &CalcProgram) -> Vec<ComMethodRef> {
         oxp.funcs
             .iter()
             .flat_map(|f| &f.blocks)
             .flat_map(|b| &b.instrs)
             .filter_map(|i| match i {
-                OxInst::ComCallEarly { method, .. } => Some(*method),
+                CalcInst::ComCallEarly { method, .. } => Some(*method),
                 _ => None,
             })
             .collect()
@@ -4266,7 +4300,7 @@ mod tests {
         );
 
         let json = serde_json::to_string(&oxp).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(oxp, back, "elaborated program must round-trip");
 
         // The single function lowered to a real CFG (entry + the If/For blocks + the
@@ -4277,7 +4311,7 @@ mod tests {
             "expected a multi-block CFG, got {}",
             f.blocks.len()
         );
-        assert_eq!(f.locals[0].ty, OxTy::Long);
+        assert_eq!(f.locals[0].ty, CalcTy::Long);
     }
 
     #[test]
@@ -4310,7 +4344,7 @@ mod tests {
         assert!(!info.variadic);
 
         let json = serde_json::to_string(&oxp).expect("serialize optional param");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize optional param");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize optional param");
         assert_eq!(back.funcs[0].locals[0].param, Some(info));
     }
 
@@ -4371,7 +4405,7 @@ mod tests {
                 .blocks
                 .iter()
                 .flat_map(|b| &b.instrs)
-                .any(|i| matches!(i, OxInst::Truthy { .. }))
+                .any(|i| matches!(i, CalcInst::Truthy { .. }))
         };
         // A bare non-Boolean literal condition.
         assert!(
@@ -4421,7 +4455,7 @@ mod tests {
             .iter()
             .flat_map(|b| &b.instrs)
             .find_map(|i| match i {
-                OxInst::ComCallLate {
+                CalcInst::ComCallLate {
                     name,
                     invoke_kind,
                     default_member,
@@ -4504,7 +4538,7 @@ mod tests {
         assert_eq!(put_desc.token, 6);
         // The whole typed-COM program round-trips structurally through JSON.
         let json = serde_json::to_string(&oxp).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(oxp, back, "typed-COM OxProgram must round-trip");
     }
 
@@ -4615,11 +4649,11 @@ mod tests {
         assert_eq!(oxp.classes[0].methods.len(), 1);
         assert_eq!(
             oxp.funcs[0].locals[0].ty,
-            OxTy::Object(ObjClass::Class(ClassId(0)))
+            CalcTy::Object(ObjClass::Class(ClassId(0)))
         );
         // Round-trips structurally through JSON.
         let json = serde_json::to_string(&oxp).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(oxp, back, "object-construct OxProgram must round-trip");
     }
 
@@ -4654,21 +4688,21 @@ mod tests {
         assert_eq!(verify_program(&oxp), Ok(()));
 
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::FieldArraySet { .. })),
+            has(|i| matches!(i, CalcInst::FieldArraySet { .. })),
             "expected FieldArraySet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::FieldArrayGet { .. })),
+            has(|i| matches!(i, CalcInst::FieldArrayGet { .. })),
             "expected FieldArrayGet"
         );
         assert!(
-            !has(|i| matches!(i, OxInst::FieldGet { .. })),
+            !has(|i| matches!(i, CalcInst::FieldGet { .. })),
             "field-array element access must not materialize the whole field array"
         );
         assert!(
-            !has(|i| matches!(i, OxInst::ArraySet { .. } | OxInst::ArrayGet { .. })),
+            !has(|i| matches!(i, CalcInst::ArraySet { .. } | CalcInst::ArrayGet { .. })),
             "field-array element access must lower to fused field-array ops"
         );
     }
@@ -4706,15 +4740,15 @@ mod tests {
         let has_fault_dispatch = f
             .blocks
             .iter()
-            .any(|b| matches!(b.terminator, OxTerminator::FaultDispatch { .. }));
+            .any(|b| matches!(b.terminator, CalcTerminator::FaultDispatch { .. }));
         let has_resume_next = f
             .blocks
             .iter()
-            .any(|b| matches!(b.terminator, OxTerminator::ResumeNext));
+            .any(|b| matches!(b.terminator, CalcTerminator::ResumeNext));
         let has_set_handler = f.blocks.iter().any(|b| {
             b.instrs
                 .iter()
-                .any(|i| matches!(i, OxInst::SetErrorHandler(ErrorHandler::GotoLabel(_))))
+                .any(|i| matches!(i, CalcInst::SetErrorHandler(ErrorHandler::GotoLabel(_))))
         });
         assert!(has_fault_dispatch, "expected a FaultDispatch landing pad");
         assert!(has_resume_next, "expected a Resume Next terminator");
@@ -4745,7 +4779,7 @@ mod tests {
         let raise_block = oxp.funcs[0]
             .blocks
             .iter()
-            .find(|b| matches!(b.terminator, OxTerminator::Raise { .. }))
+            .find(|b| matches!(b.terminator, CalcTerminator::Raise { .. }))
             .expect("a Raise terminator block");
         assert!(
             raise_block.fault_target.is_some(),
@@ -4771,18 +4805,18 @@ mod tests {
         assert!(
             f.blocks
                 .iter()
-                .any(|b| matches!(b.terminator, OxTerminator::GoSub { .. })),
+                .any(|b| matches!(b.terminator, CalcTerminator::GoSub { .. })),
             "expected a GoSub terminator"
         );
         assert!(
             f.blocks
                 .iter()
-                .any(|b| matches!(b.terminator, OxTerminator::GoSubReturn)),
+                .any(|b| matches!(b.terminator, CalcTerminator::GoSubReturn)),
             "expected a GoSubReturn terminator"
         );
         // Round-trips with the new terminators.
         let json = serde_json::to_string(&oxp).expect("serialize");
-        let back: OxProgram = serde_json::from_str(&json).expect("deserialize");
+        let back: CalcProgram = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(oxp, back);
     }
 
@@ -4846,28 +4880,31 @@ mod tests {
         assert_eq!(verify_program(&oxp), Ok(()));
 
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::ArrayRedim { .. })),
+            has(|i| matches!(i, CalcInst::ArrayRedim { .. })),
             "expected ArrayRedim"
         );
         assert!(
-            has(|i| matches!(i, OxInst::ArraySet { .. })),
+            has(|i| matches!(i, CalcInst::ArraySet { .. })),
             "expected ArraySet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::ArrayGet { .. })),
+            has(|i| matches!(i, CalcInst::ArrayGet { .. })),
             "expected ArrayGet"
         );
-        assert!(has(|i| matches!(i, OxInst::Bound { .. })), "expected Bound");
         assert!(
-            has(|i| matches!(i, OxInst::ArrayErase { .. })),
+            has(|i| matches!(i, CalcInst::Bound { .. })),
+            "expected Bound"
+        );
+        assert!(
+            has(|i| matches!(i, CalcInst::ArrayErase { .. })),
             "expected ArrayErase"
         );
         // The declared element type is recovered: `a` is an Array(Long).
         assert_eq!(
             f.locals[0].ty,
-            OxTy::Array(Box::new(OxTy::Long), ArrayShape::Dynamic)
+            CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Dynamic)
         );
     }
 
@@ -4888,7 +4925,7 @@ mod tests {
         assert_eq!(verify_program(&oxp), Ok(()));
         assert_eq!(
             oxp.funcs[0].locals[0].ty,
-            OxTy::Array(Box::new(OxTy::Long), ArrayShape::Fixed { rank: 2 })
+            CalcTy::Array(Box::new(CalcTy::Long), ArrayShape::Fixed { rank: 2 })
         );
     }
 
@@ -4947,7 +4984,7 @@ mod tests {
         let oxp = elaborate(&prog).expect("elaborate");
         assert_eq!(verify_program(&oxp), Ok(()));
 
-        let record_ty = OxTy::Record(RecordLayoutId(0));
+        let record_ty = CalcTy::Record(RecordLayoutId(0));
         assert_eq!(oxp.record_layouts, vec![fields.clone()]);
         assert_eq!(oxp.globals[0].ty, record_ty);
         let f = &oxp.funcs[0];
@@ -4959,8 +4996,8 @@ mod tests {
             .iter()
             .flat_map(|block| block.instrs.iter())
             .filter_map(|inst| match inst {
-                OxInst::NewRecord {
-                    dst: OxPlace::Temp(t),
+                CalcInst::NewRecord {
+                    dst: CalcPlace::Temp(t),
                     ..
                 } => Some(f.temps[t.0].clone()),
                 _ => None,
@@ -4993,13 +5030,13 @@ mod tests {
         assert_eq!(verify_program(&oxp), Ok(()));
 
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::RecordSet { .. })),
+            has(|i| matches!(i, CalcInst::RecordSet { .. })),
             "expected RecordSet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::RecordGet { .. })),
+            has(|i| matches!(i, CalcInst::RecordGet { .. })),
             "expected RecordGet"
         );
     }
@@ -5031,13 +5068,13 @@ mod tests {
         assert_eq!(verify_program(&oxp), Ok(()));
 
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::RecordArraySet { .. })),
+            has(|i| matches!(i, CalcInst::RecordArraySet { .. })),
             "expected RecordArraySet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::RecordArrayGet { .. })),
+            has(|i| matches!(i, CalcInst::RecordArrayGet { .. })),
             "expected RecordArrayGet"
         );
     }
@@ -5062,8 +5099,8 @@ mod tests {
                 .iter()
                 .any(|b| b.instrs.iter().any(|i| matches!(
                     i,
-                    OxInst::CallNative {
-                        callee: OxNativeCallee::Builtin(_),
+                    CalcInst::CallNative {
+                        callee: CalcNativeCallee::Builtin(_),
                         ..
                     }
                 ))),
@@ -5101,13 +5138,13 @@ mod tests {
         let oxp = elaborate(&program(sub("Main", locals, body))).expect("elaborate");
         assert_eq!(verify_program(&oxp), Ok(()));
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::ForEachInit { .. })),
+            has(|i| matches!(i, CalcInst::ForEachInit { .. })),
             "expected ForEachInit"
         );
         assert!(
-            has(|i| matches!(i, OxInst::ForEachNext { .. })),
+            has(|i| matches!(i, CalcInst::ForEachNext { .. })),
             "expected ForEachNext"
         );
     }
@@ -5146,21 +5183,21 @@ mod tests {
         let oxp = elaborate(&program(sub("Main", locals, body))).expect("elaborate");
         assert_eq!(verify_program(&oxp), Ok(()));
         let f = &oxp.funcs[0];
-        let has = |pred: fn(&OxInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
+        let has = |pred: fn(&CalcInst) -> bool| f.blocks.iter().any(|b| b.instrs.iter().any(pred));
         assert!(
-            has(|i| matches!(i, OxInst::AddrOf { .. })),
+            has(|i| matches!(i, CalcInst::AddrOf { .. })),
             "expected AddrOf"
         );
         assert!(
-            has(|i| matches!(i, OxInst::ErrFieldGet { .. })),
+            has(|i| matches!(i, CalcInst::ErrFieldGet { .. })),
             "expected ErrFieldGet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::ErrFieldSet { .. })),
+            has(|i| matches!(i, CalcInst::ErrFieldSet { .. })),
             "expected ErrFieldSet"
         );
         assert!(
-            has(|i| matches!(i, OxInst::LoadProcRef { .. })),
+            has(|i| matches!(i, CalcInst::LoadProcRef { .. })),
             "expected LoadProcRef"
         );
     }
@@ -5188,7 +5225,7 @@ mod tests {
             oxp.funcs[0].blocks.iter().any(|b| b
                 .instrs
                 .iter()
-                .any(|i| matches!(i, OxInst::ValidateAssignment { .. }))),
+                .any(|i| matches!(i, CalcInst::ValidateAssignment { .. }))),
             "Set assignment must emit ValidateAssignment"
         );
     }
@@ -5216,7 +5253,7 @@ mod tests {
             oxp.funcs[0].blocks.iter().any(|b| b
                 .instrs
                 .iter()
-                .any(|i| matches!(i, OxInst::ValidateAssignment { .. }))),
+                .any(|i| matches!(i, CalcInst::ValidateAssignment { .. }))),
             "Let Variant = Nothing must emit ValidateAssignment"
         );
     }
@@ -5239,7 +5276,7 @@ mod tests {
             oxp.funcs[0].blocks.iter().any(|b| b
                 .instrs
                 .iter()
-                .any(|i| matches!(i, OxInst::CallProc { dst: None, .. }))),
+                .any(|i| matches!(i, CalcInst::CallProc { dst: None, .. }))),
             "a statement call must have no result destination"
         );
     }

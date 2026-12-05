@@ -41,13 +41,15 @@ use calcvba_eval::collection::{CollectionMethod, add_collection_item, dispatch_c
 use calcvba_hal::HostServices;
 use calcvba_hal::traits::DynLinkDescriptorView;
 #[cfg(test)]
-use calcvba_oxir::OxBlock;
-use calcvba_oxir::inst::OxAsNew;
+use calcvba_oxir::CalcBlock;
+use calcvba_oxir::inst::CalcAsNew;
 use calcvba_oxir::value::{
-    ArithOp, BoundWhich, CmpOp, ErrField, LogicalOp, OxAddrBase, OxAddrStep, OxArg, OxCallArg,
-    OxCoerceTarget, OxConst, OxNativeCallee, OxOperand, OxPlace, PtrKind,
+    ArithOp, BoundWhich, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget,
+    CalcConst, CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, ErrField, LogicalOp, PtrKind,
 };
-use calcvba_oxir::{BlockId, FuncId, ImportId, LocalId, OxInst, OxProgram, OxTerminator, OxTy};
+use calcvba_oxir::{
+    BlockId, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
+};
 use calcvba_rt_abi::{
     ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
     MarshalArgRef, ObjectMemberRoute, ProcInvoker, ResumePoint, ResumeTarget, SavedErrState,
@@ -386,7 +388,7 @@ pub struct Vm3<'h> {
     param_array_aliases: HashMap<Loc, Vec<Option<Loc>>>,
     /// `As New` object slots, keyed by the resolved storage location. A read of
     /// one of these slots creates a fresh instance when the slot is Empty/Nothing.
-    as_new_slots: HashMap<Loc, OxAsNew>,
+    as_new_slots: HashMap<Loc, CalcAsNew>,
     /// Nested `run_loop` activations (host entries, object dispatch, event handlers, native
     /// callbacks): `End` below the outermost unwinds with [`Vm3Error::Halted`].
     run_depth: usize,
@@ -415,19 +417,21 @@ impl<'h> Vm3<'h> {
     /// The currently-executing program's static IR (`programs[cur]`). A `&'h` copy, so callers
     /// can hold it across `&mut self` mutations exactly as the old `self.program` field allowed.
     #[inline]
-    fn cur_program(&self) -> &'h OxProgram {
+    fn cur_program(&self) -> &'h CalcProgram {
         self.exec.programs[self.cur].program
     }
 
-    fn project_typed_receiver(&self, operand: &OxOperand) -> bool {
+    fn project_typed_receiver(&self, operand: &CalcOperand) -> bool {
         let Some(frame) = self.frames.last() else {
             return false;
         };
         let function = &self.cur_program().funcs[frame.func.0];
         let ty = match operand {
-            OxOperand::Use(OxPlace::Local(id)) => function.locals.get(id.0).map(|local| &local.ty),
-            OxOperand::Use(OxPlace::Temp(id)) => function.temps.get(id.0),
-            OxOperand::Use(OxPlace::Global(id)) => self
+            CalcOperand::Use(CalcPlace::Local(id)) => {
+                function.locals.get(id.0).map(|local| &local.ty)
+            }
+            CalcOperand::Use(CalcPlace::Temp(id)) => function.temps.get(id.0),
+            CalcOperand::Use(CalcPlace::Global(id)) => self
                 .cur_program()
                 .globals
                 .get(id.0)
@@ -436,67 +440,71 @@ impl<'h> Vm3<'h> {
         };
         matches!(
             ty,
-            Some(OxTy::Object(
+            Some(CalcTy::Object(
                 calcvba_oxir::ObjClass::Class(_) | calcvba_oxir::ObjClass::Iface(_)
             ))
         )
     }
 
-    fn operand_is_variant(&self, operand: &OxOperand) -> bool {
+    fn operand_is_variant(&self, operand: &CalcOperand) -> bool {
         let Some(frame) = self.frames.last() else {
             return false;
         };
         let function = &self.cur_program().funcs[frame.func.0];
         let ty = match operand {
-            OxOperand::Use(OxPlace::Local(id)) => function.locals.get(id.0).map(|local| &local.ty),
-            OxOperand::Use(OxPlace::Temp(id)) => function.temps.get(id.0),
-            OxOperand::Use(OxPlace::Global(id)) => self
+            CalcOperand::Use(CalcPlace::Local(id)) => {
+                function.locals.get(id.0).map(|local| &local.ty)
+            }
+            CalcOperand::Use(CalcPlace::Temp(id)) => function.temps.get(id.0),
+            CalcOperand::Use(CalcPlace::Global(id)) => self
                 .cur_program()
                 .globals
                 .get(id.0)
                 .map(|global| &global.ty),
             _ => None,
         };
-        ty == Some(&OxTy::Variant)
+        ty == Some(&CalcTy::Variant)
     }
 
     /// Whether `operand` is a place declared `As Object` (an untyped object variable).
-    fn operand_is_untyped_object(&self, operand: &OxOperand) -> bool {
+    fn operand_is_untyped_object(&self, operand: &CalcOperand) -> bool {
         let Some(frame) = self.frames.last() else {
             return false;
         };
         let function = &self.cur_program().funcs[frame.func.0];
         let ty = match operand {
-            OxOperand::Use(OxPlace::Local(id)) => function.locals.get(id.0).map(|local| &local.ty),
-            OxOperand::Use(OxPlace::Temp(id)) => function.temps.get(id.0),
-            OxOperand::Use(OxPlace::Global(id)) => self
+            CalcOperand::Use(CalcPlace::Local(id)) => {
+                function.locals.get(id.0).map(|local| &local.ty)
+            }
+            CalcOperand::Use(CalcPlace::Temp(id)) => function.temps.get(id.0),
+            CalcOperand::Use(CalcPlace::Global(id)) => self
                 .cur_program()
                 .globals
                 .get(id.0)
                 .map(|global| &global.ty),
             _ => None,
         };
-        matches!(ty, Some(OxTy::Object(calcvba_oxir::ObjClass::Untyped)))
+        matches!(ty, Some(CalcTy::Object(calcvba_oxir::ObjClass::Untyped)))
     }
 
     /// Initial slot value for a statically typed VBA variable. Dynamic array variables are
     /// arrays before allocation for `IsArray`, but have no SAFEARRAY descriptor/bounds until
     /// `ReDim`.
     fn initial_value_for_slot(
-        program: &OxProgram,
-        ty: &OxTy,
+        program: &CalcProgram,
+        ty: &CalcTy,
         array_element: Option<&ArrayElementType>,
     ) -> Result<Variant, Vm3Error> {
         match ty {
-            OxTy::Array(element, _) => {
-                if let OxTy::Record(id) = element.as_ref()
+            CalcTy::Array(element, _) => {
+                if let CalcTy::Record(id) = element.as_ref()
                     && let Ok(layout) =
                         calcvba_rt_abi::vba_record_layout_for_program_record(program, *id)
                 {
                     return Ok(Variant::unallocated_record_array(layout));
                 }
                 let element = (match element.as_ref() {
-                    OxTy::Record(id) => program
+                    CalcTy::Record(id) => program
                         .record_layout(*id)
                         .map(|fields| ArrayElementType::Record(fields.to_vec())),
                     _ => None,
@@ -507,25 +515,25 @@ impl<'h> Vm3<'h> {
                 calcvba_bundle::array_runtime::unallocated_typed_array(&element)
                     .map_err(|e| Vm3Error::Fault(Fault::new(7, e)))
             }
-            OxTy::Object(_) => Ok(Variant::nothing()),
+            CalcTy::Object(_) => Ok(Variant::nothing()),
             _ => Ok(Variant::empty()),
         }
     }
 
-    fn array_element_type_for_ox_ty(ty: &OxTy) -> Option<ArrayElementType> {
+    fn array_element_type_for_ox_ty(ty: &CalcTy) -> Option<ArrayElementType> {
         let element = match ty {
-            OxTy::Bool => ArrayElementType::Boolean,
-            OxTy::Byte => ArrayElementType::Byte,
-            OxTy::Integer => ArrayElementType::Integer,
-            OxTy::Long => ArrayElementType::Long,
-            OxTy::LongLong => ArrayElementType::LongLong,
-            OxTy::Single => ArrayElementType::Single,
-            OxTy::Double => ArrayElementType::Double,
-            OxTy::Currency => ArrayElementType::Currency,
-            OxTy::Date => ArrayElementType::Date,
-            OxTy::Str => ArrayElementType::String,
-            OxTy::FixedStr(len) => ArrayElementType::FixedString(*len as usize),
-            OxTy::Variant => ArrayElementType::Variant,
+            CalcTy::Bool => ArrayElementType::Boolean,
+            CalcTy::Byte => ArrayElementType::Byte,
+            CalcTy::Integer => ArrayElementType::Integer,
+            CalcTy::Long => ArrayElementType::Long,
+            CalcTy::LongLong => ArrayElementType::LongLong,
+            CalcTy::Single => ArrayElementType::Single,
+            CalcTy::Double => ArrayElementType::Double,
+            CalcTy::Currency => ArrayElementType::Currency,
+            CalcTy::Date => ArrayElementType::Date,
+            CalcTy::Str => ArrayElementType::String,
+            CalcTy::FixedStr(len) => ArrayElementType::FixedString(*len as usize),
+            CalcTy::Variant => ArrayElementType::Variant,
             _ => ArrayElementType::Variant,
         };
         Some(element)
@@ -534,7 +542,7 @@ impl<'h> Vm3<'h> {
     /// Build a program's mutable runtime tables: one shared `&'static` runtime descriptor per
     /// class from `calcvba_rt_abi::runtime_class_descriptors_for_program`, the
     /// `(binding,event)→handler` route table, and the zeroed module-global slots.
-    fn build_loaded(program: &'h OxProgram) -> Result<LoadedProgram<'h>, Vm3Error> {
+    fn build_loaded(program: &'h CalcProgram) -> Result<LoadedProgram<'h>, Vm3Error> {
         let class_descriptors = runtime_class_descriptors_for_program(program);
         let mut event_routes: HashMap<(i32, i32), usize> = HashMap::new();
         for route in &program.event_routes {
@@ -587,7 +595,7 @@ impl<'h> Vm3<'h> {
     /// Run `program` to completion and return the finished VM (read the result snapshot
     /// with [`Vm3::slot`]). Mirrors vm2: the global initializer runs first, then `Main`
     /// in an entry frame that is never popped.
-    pub fn run(program: &'h OxProgram, host: &'h dyn HostServices) -> Result<Self, Vm3Error> {
+    pub fn run(program: &'h CalcProgram, host: &'h dyn HostServices) -> Result<Self, Vm3Error> {
         let mut vm = Self::activate(program, host)?;
         vm.run_entry()?;
         Ok(vm)
@@ -603,13 +611,16 @@ impl<'h> Vm3<'h> {
     /// imports are resolved by `unit_name` and must all be present, else the link fails naming
     /// the missing unit. Each program's module-global initializer runs in its own program
     /// context; the entry's `Main` is run later by `run_entry`.
-    pub fn link(programs: &[&'h OxProgram], host: &'h dyn HostServices) -> Result<Self, Vm3Error> {
+    pub fn link(
+        programs: &[&'h CalcProgram],
+        host: &'h dyn HostServices,
+    ) -> Result<Self, Vm3Error> {
         Self::link_with_budget(programs, host, None)
     }
 
     /// Link with a budget covering initialization and all nested calls.
     pub fn link_with_budget(
-        programs: &[&'h OxProgram],
+        programs: &[&'h CalcProgram],
         host: &'h dyn HostServices,
         steps: Option<u64>,
     ) -> Result<Self, Vm3Error> {
@@ -919,7 +930,10 @@ impl<'h> Vm3<'h> {
     /// one `OxProgram`; this is [`Vm3::link`] over `[program]` (which leaks the `&'static` class
     /// descriptors, builds the event routes, runs the initializer, and resets the drain queue
     /// exactly once).
-    pub fn activate(program: &'h OxProgram, host: &'h dyn HostServices) -> Result<Self, Vm3Error> {
+    pub fn activate(
+        program: &'h CalcProgram,
+        host: &'h dyn HostServices,
+    ) -> Result<Self, Vm3Error> {
         Self::link(&[program], host)
     }
 
@@ -3329,8 +3343,8 @@ impl<'h> Vm3<'h> {
         let term = &self.exec.programs[cur_prog].program.funcs[cur_func.0].blocks[blk_idx as usize]
             .terminator;
         match term {
-            OxTerminator::Jump(b) => self.goto(top, *b),
-            OxTerminator::Branch {
+            CalcTerminator::Jump(b) => self.goto(top, *b),
+            CalcTerminator::Branch {
                 cond,
                 then_blk,
                 else_blk,
@@ -3341,20 +3355,20 @@ impl<'h> Vm3<'h> {
                 })?;
                 self.goto(top, if taken { *then_blk } else { *else_blk });
             }
-            OxTerminator::Return => {
+            CalcTerminator::Return => {
                 if self.frames.len() == base + 1 {
                     return Ok(true);
                 }
                 self.do_return()?;
             }
-            OxTerminator::Halt => {
+            CalcTerminator::Halt => {
                 if self.run_depth > 1 {
                     return Err(Vm3Error::Halted);
                 }
                 self.halt_to(base);
                 return Ok(true);
             }
-            OxTerminator::FaultDispatch {
+            CalcTerminator::FaultDispatch {
                 resume,
                 resume_next,
             } => match self
@@ -3368,21 +3382,21 @@ impl<'h> Vm3<'h> {
                     self.goto(top, block);
                 }
             },
-            OxTerminator::Resume => match self.exec.err_engine.resume(ResumeTarget::Same) {
+            CalcTerminator::Resume => match self.exec.err_engine.resume(ResumeTarget::Same) {
                 Ok(block) => self.goto(top, block),
                 Err(fault) => self.route_fault(fault)?,
             },
-            OxTerminator::ResumeNext => match self.exec.err_engine.resume(ResumeTarget::Next) {
+            CalcTerminator::ResumeNext => match self.exec.err_engine.resume(ResumeTarget::Next) {
                 Ok(block) => self.goto(top, block),
                 Err(fault) => self.route_fault(fault)?,
             },
-            OxTerminator::ResumeLabel(b) => {
+            CalcTerminator::ResumeLabel(b) => {
                 match self.exec.err_engine.resume(ResumeTarget::Label(*b)) {
                     Ok(block) => self.goto(top, block),
                     Err(fault) => self.route_fault(fault)?,
                 }
             }
-            OxTerminator::Raise {
+            CalcTerminator::Raise {
                 number,
                 source,
                 description,
@@ -3391,7 +3405,7 @@ impl<'h> Vm3<'h> {
                 inherit,
             } => {
                 let number = self.operand(number)?;
-                let mut value = |operand: &Option<OxOperand>| {
+                let mut value = |operand: &Option<CalcOperand>| {
                     operand.as_ref().map(|op| self.operand(op)).transpose()
                 };
                 let args = [
@@ -3407,15 +3421,15 @@ impl<'h> Vm3<'h> {
                     .fault_from_raise_args(args.each_ref().map(Option::as_ref), *inherit);
                 self.route_fault(fault)?;
             }
-            OxTerminator::GoSub { target, ret } => {
+            CalcTerminator::GoSub { target, ret } => {
                 self.frames[top].gosub_stack.push(*ret);
                 self.goto(top, *target);
             }
-            OxTerminator::GoSubReturn => match self.frames[top].gosub_stack.pop() {
+            CalcTerminator::GoSubReturn => match self.frames[top].gosub_stack.pop() {
                 Some(ret) => self.goto(top, ret),
                 None => self.raise_runtime_error(3)?,
             },
-            OxTerminator::Unreachable => {
+            CalcTerminator::Unreachable => {
                 return Err(Vm3Error::Malformed(
                     "reached an Unreachable terminator".into(),
                 ));
@@ -4474,21 +4488,21 @@ impl<'h> Vm3<'h> {
     }
 
     /// Execute one straight-line instruction against the top frame.
-    fn exec(&mut self, inst: &OxInst) -> Result<(), Vm3Error> {
+    fn exec(&mut self, inst: &CalcInst) -> Result<(), Vm3Error> {
         match inst {
-            OxInst::AsNew { place, binding } => {
+            CalcInst::AsNew { place, binding } => {
                 let loc = self.resolve(place);
                 self.as_new_slots.insert(loc, binding.clone());
             }
-            OxInst::Assign { dst, value } => {
+            CalcInst::Assign { dst, value } => {
                 let v = self.operand(value)?;
                 self.store_assigned(dst, v)?;
             }
-            OxInst::Box { dst, src, .. } => {
+            CalcInst::Box { dst, src, .. } => {
                 let v = self.operand(src)?;
                 self.store_assigned(dst, v)?;
             }
-            OxInst::Unbox {
+            CalcInst::Unbox {
                 dst,
                 src,
                 to,
@@ -4503,7 +4517,7 @@ impl<'h> Vm3<'h> {
             // `dst := (current != original)` — VBA-`Variant`-equality change detection that
             // guards a compound `ByRef` copy-out (mirrors vm2's `Op::VariantChanged`, which
             // compares with `Variant`'s `PartialEq`).
-            OxInst::VariantChanged {
+            CalcInst::VariantChanged {
                 dst,
                 current,
                 original,
@@ -4511,7 +4525,7 @@ impl<'h> Vm3<'h> {
                 let changed = variant_changed(&self.operand(current)?, &self.operand(original)?);
                 self.store(dst, Variant::from_bool(changed))?;
             }
-            OxInst::Arith {
+            CalcInst::Arith {
                 dst,
                 op,
                 lhs,
@@ -4532,7 +4546,7 @@ impl<'h> Vm3<'h> {
                 };
                 self.store_arith(dst, out)?;
             }
-            OxInst::Div { dst, lhs, rhs } => {
+            CalcInst::Div { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
                 let out = match self.operator_pair(left, right, true)? {
@@ -4541,7 +4555,7 @@ impl<'h> Vm3<'h> {
                 };
                 self.store_arith(dst, out)?;
             }
-            OxInst::Pow { dst, lhs, rhs } => {
+            CalcInst::Pow { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
                 let out = match self.operator_pair(left, right, true)? {
@@ -4550,12 +4564,12 @@ impl<'h> Vm3<'h> {
                 };
                 self.store_arith(dst, out)?;
             }
-            OxInst::Neg { dst, src, mode } => {
+            CalcInst::Neg { dst, src, mode } => {
                 let value = self.operand(src)?;
                 let v = self.arithmetic_value(value)?;
                 self.store_arith(dst, arith::neg(&v, *mode))?;
             }
-            OxInst::Concat { dst, lhs, rhs } => {
+            CalcInst::Concat { dst, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
                 let out = match self.operator_pair(left, right, false)? {
@@ -4564,7 +4578,7 @@ impl<'h> Vm3<'h> {
                 };
                 self.store_arith(dst, out)?;
             }
-            OxInst::Compare {
+            CalcInst::Compare {
                 dst,
                 op,
                 lhs,
@@ -4581,7 +4595,7 @@ impl<'h> Vm3<'h> {
                     arith::compare_declared(&l, &r, *mode, cmp_op(*op), *coercion),
                 )?;
             }
-            OxInst::Logical { dst, op, lhs, rhs } => {
+            CalcInst::Logical { dst, op, lhs, rhs } => {
                 let left = self.operand(lhs)?;
                 let right = self.operand(rhs)?;
                 let out = match self.operator_pair(left, right, false)? {
@@ -4596,7 +4610,7 @@ impl<'h> Vm3<'h> {
                 };
                 self.store_arith(dst, out)?;
             }
-            OxInst::Not { dst, src } => {
+            CalcInst::Not { dst, src } => {
                 let value = self.operand(src)?;
                 let v = self.arithmetic_value(value)?;
                 self.store_arith(dst, arith::not(&v))?;
@@ -4604,33 +4618,33 @@ impl<'h> Vm3<'h> {
             // Reduce a condition to a Boolean by VBA truthiness (the elaboration emits
             // this before a conditional `Branch`); the `is_truthy` rule + error code are
             // exactly what vm2's `JumpIfZero` uses.
-            OxInst::Truthy { dst, src } => {
+            CalcInst::Truthy { dst, src } => {
                 let value = self.operand(src)?;
                 let v = self.arithmetic_value(value)?;
                 let out = arith::is_truthy(&v).map(Variant::from_bool);
                 self.store_arith(dst, out)?;
             }
-            OxInst::Coerce { dst, src, target } => {
+            CalcInst::Coerce { dst, src, target } => {
                 let value = self.operand(src)?;
                 // A conversion reads an object's default member (`n = w`, `LongArg(w)`); the
                 // widen to Variant keeps the object.
-                let v = if matches!(target, OxCoerceTarget::ImplicitVariant) {
+                let v = if matches!(target, CalcCoerceTarget::ImplicitVariant) {
                     value
                 } else {
                     self.arithmetic_value(value)?
                 };
                 let out = match target {
-                    OxCoerceTarget::Numeric(t) => arith::coerce_numeric(&v, *t),
-                    OxCoerceTarget::Str => arith::coerce_string(&v),
-                    OxCoerceTarget::FixedStr(n) => arith::coerce_fixed_string(&v, *n as usize),
+                    CalcCoerceTarget::Numeric(t) => arith::coerce_numeric(&v, *t),
+                    CalcCoerceTarget::Str => arith::coerce_string(&v),
+                    CalcCoerceTarget::FixedStr(n) => arith::coerce_fixed_string(&v, *n as usize),
                     // A widen-to-Variant carries no value change.
-                    OxCoerceTarget::ImplicitVariant => Ok(v),
+                    CalcCoerceTarget::ImplicitVariant => Ok(v),
                 };
                 self.store_arith(dst, out)?;
             }
             // A compiled VBA procedure call (intra-unit). The `AddressOf`-reference
             // `CallProcRef` is M3-7.
-            OxInst::CallProc { dst, proc, args } => {
+            CalcInst::CallProc { dst, proc, args } => {
                 self.call_proc_in(self.cur, *dst, *proc, args)?
             }
             // A cross-bundle call. vm3 links only the synthetic `VBA` library bundle today,
@@ -4638,11 +4652,11 @@ impl<'h> Vm3<'h> {
             // run through the same `invoke_native_lib` bridge as `CallNative { Builtin }`. A
             // reference to another VBA *project* needs a multi-`OxProgram` linker (deferred —
             // surfaced as an explicit `Unimplemented`, never a silent skip).
-            OxInst::CallExtern { dst, import, args } => self.call_extern(*dst, *import, args)?,
+            CalcInst::CallExtern { dst, import, args } => self.call_extern(*dst, *import, args)?,
             // A base-library built-in is classified into the disjoint context-free or
             // contextual `calcvba-lib` dispatcher; `Declare Lib` marshalling is M3.
-            OxInst::CallNative { dst, callee, args } => match callee {
-                OxNativeCallee::Builtin(id) => {
+            CalcInst::CallNative { dst, callee, args } => match callee {
+                CalcNativeCallee::Builtin(id) => {
                     let mut argv = self.native_args(args)?;
                     let result = match self.vba_object_len(*id, &argv)? {
                         Some(value) => value,
@@ -4658,7 +4672,7 @@ impl<'h> Vm3<'h> {
                 // A `Declare Lib` external call marshals through the host's dynamic-link HAL —
                 // the identical `invoke_descriptor_variants` contract vm2 drives — capturing
                 // `Err.LastDllError` and applying ByRef write-backs (M3-7).
-                OxNativeCallee::Declare { descriptor_id } => {
+                CalcNativeCallee::Declare { descriptor_id } => {
                     let result = self.declare_call(*descriptor_id, args)?;
                     if let Some(dst) = dst {
                         self.store(dst, result)?;
@@ -4668,13 +4682,13 @@ impl<'h> Vm3<'h> {
             // `AddressOf <proc>` materializes a procedure reference value (a `ProcRef`
             // Variant carrying the proc index); it is later invoked through `CallProcRef`
             // or marshaled to a native callback slot by a `Declare` (M3-7).
-            OxInst::LoadProcRef { dst, proc } => {
+            CalcInst::LoadProcRef { dst, proc } => {
                 self.store(dst, Variant::from_proc_ref(proc.0))?;
             }
             // Call through a runtime-resolved procedure reference (the `AddressOf` value):
             // resolve the index, validate it, then dispatch through the standard call
             // machinery (ByRef aliasing, frame push, return copy-out — identical to `CallProc`).
-            OxInst::CallProcRef { dst, target, args } => {
+            CalcInst::CallProcRef { dst, target, args } => {
                 let proc = self
                     .operand(target)?
                     .as_proc_ref()
@@ -4688,20 +4702,20 @@ impl<'h> Vm3<'h> {
             // `On Error` sets the activation's handler policy and — per MS-VBAL §5.4.4.1
             // (doc rule R5) — unconditionally resets the `Err` object. (The active-error
             // latch is cleared only by `Resume`/`Exit`, not here.)
-            OxInst::SetErrorHandler(handler) => {
+            CalcInst::SetErrorHandler(handler) => {
                 self.exec.err_engine.set_error_handler(handler);
             }
             // Read an `Err` property.
-            OxInst::ErrFieldGet { dst, field } => {
+            CalcInst::ErrFieldGet { dst, field } => {
                 let v = self.exec.err_engine.field_value(*field);
                 self.store(dst, v)?;
             }
-            OxInst::ErlGet { dst } => {
+            CalcInst::ErlGet { dst } => {
                 self.store(dst, Variant::from_i32(self.exec.err_engine.erl_line))?;
             }
             // Write an `Err` property. `Err.LastDllError` is read-only; accepted user
             // assignments to it should have been rejected by the binder.
-            OxInst::ErrFieldSet { field, src } => {
+            CalcInst::ErrFieldSet { field, src } => {
                 let value = self.operand(src)?;
                 if *field == ErrField::LastDllError {
                     return Err(Vm3Error::Malformed("Err.LastDllError is read-only".into()));
@@ -4712,14 +4726,14 @@ impl<'h> Vm3<'h> {
                     .map_err(Vm3Error::Fault)?;
             }
             // `Err.Clear` → reset the `Err` object.
-            OxInst::ClearErr => self.exec.err_engine.clear_err(),
-            OxInst::ClearErrOnExit => self.exec.err_engine.clear_err_on_exit(),
+            CalcInst::ClearErr => self.exec.err_engine.clear_err(),
+            CalcInst::ClearErrOnExit => self.exec.err_engine.clear_err_on_exit(),
 
             // ── Pointer helpers ──────────────────────────────────────────────────────
             // `VarPtr`/`StrPtr`/`ObjPtr` give the real address of the storage (or the BSTR /
             // interface pointer it holds), located by `calcvba_runtime::address` exactly as
             // the JIT does. An r-value operand is a statement temporary.
-            OxInst::AddrOf {
+            CalcInst::AddrOf {
                 dst,
                 kind,
                 base,
@@ -4731,10 +4745,10 @@ impl<'h> Vm3<'h> {
             // A ByRef argument that is an array element or UDT field: a reference to it, so
             // the callee reads and writes the storage itself (the JIT's
             // `rt_jit_make_ref_to_slot` does the same).
-            OxInst::MakeRef { dst, base, path } => {
+            CalcInst::MakeRef { dst, base, path } => {
                 // `v(i)` passed ByRef where the Variant `v` holds an object: the default
                 // member's value is passed, as for any property result.
-                if let (OxAddrBase::Place(place), [OxAddrStep::Index(indices)]) =
+                if let (CalcAddrBase::Place(place), [CalcAddrStep::Index(indices)]) =
                     (base, path.as_slice())
                 {
                     let loc = self.resolve(place);
@@ -4774,8 +4788,8 @@ impl<'h> Vm3<'h> {
                     .ref_locks
                     .extend(locks.into_iter().map(|lock| (temp, lock)));
             }
-            OxInst::ForEachEnd { iter } => {
-                if let OxPlace::Temp(iter_temp) = iter {
+            CalcInst::ForEachEnd { iter } => {
+                if let CalcPlace::Temp(iter_temp) = iter {
                     let frame = self.frames.last_mut().expect("executing frame");
                     if let Some(at) = frame
                         .loop_locks
@@ -4786,7 +4800,7 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            OxInst::ReleaseRef { src } => {
+            CalcInst::ReleaseRef { src } => {
                 if let Loc::Temp(frame_index, temp) = self.resolve(src) {
                     self.frames[frame_index]
                         .ref_locks
@@ -4796,7 +4810,7 @@ impl<'h> Vm3<'h> {
             // A statement boundary drives finalization timing: run any parked
             // `Class_Terminate`s released by the previous statement (the error model takes its
             // `Resume` seeds from `FaultDispatch`, not from here).
-            OxInst::StmtBoundary {
+            CalcInst::StmtBoundary {
                 clear_temps_from, ..
             } => {
                 // VBA statement-granular timing: run parked `Class_Terminate`s, then dispatch any
@@ -4804,14 +4818,14 @@ impl<'h> Vm3<'h> {
                 self.clear_statement_temps(*clear_temps_from);
                 self.maybe_drain();
             }
-            OxInst::SetLineNumber { line } => {
+            CalcInst::SetLineNumber { line } => {
                 if let Some(frame) = self.frames.last_mut() {
                     frame.current_line = *line;
                 }
             }
 
             // `Let`/`Set` legality check (M3-4).
-            OxInst::ValidateAssignment {
+            CalcInst::ValidateAssignment {
                 src,
                 intent,
                 target_kind,
@@ -4822,7 +4836,7 @@ impl<'h> Vm3<'h> {
             }
 
             // ── Arrays / For Each (M3-2) ─────────────────────────────────────────────
-            OxInst::ArrayLiteral {
+            CalcInst::ArrayLiteral {
                 dst,
                 values,
                 aliases,
@@ -4846,7 +4860,7 @@ impl<'h> Vm3<'h> {
                     self.param_array_aliases.insert(dst_loc, alias_locs);
                 }
             }
-            OxInst::ArrayAppend { dst, array, item } => {
+            CalcInst::ArrayAppend { dst, array, item } => {
                 let mut elems = match self.operand(array)?.as_safearray() {
                     Some(arr) => arr.variant_elements().unwrap_or_default(),
                     None => Vec::new(),
@@ -4857,7 +4871,7 @@ impl<'h> Vm3<'h> {
                     Variant::from_safearray(SafeArray::from_variants(elems)),
                 )?;
             }
-            OxInst::ArrayRedim {
+            CalcInst::ArrayRedim {
                 dst,
                 upper_bounds,
                 lower_bounds,
@@ -4872,7 +4886,7 @@ impl<'h> Vm3<'h> {
                 element,
                 (*preserve, *fixed, *explicit_element),
             )?,
-            OxInst::ArrayGet {
+            CalcInst::ArrayGet {
                 dst,
                 array,
                 indices,
@@ -4887,7 +4901,7 @@ impl<'h> Vm3<'h> {
                 let recv = self.operand(array)?;
                 self.index_value_into(recv, indices, dst)?;
             }
-            OxInst::ArraySet {
+            CalcInst::ArraySet {
                 array,
                 indices,
                 value,
@@ -4906,7 +4920,7 @@ impl<'h> Vm3<'h> {
                 let arr_v = self.set_index_in_value(recv, indices, &v)?;
                 self.store(array, arr_v)?;
             }
-            OxInst::FieldArrayGet {
+            CalcInst::FieldArrayGet {
                 dst,
                 object,
                 field,
@@ -4958,7 +4972,7 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            OxInst::FieldArraySet {
+            CalcInst::FieldArraySet {
                 object,
                 field,
                 indices,
@@ -5005,7 +5019,7 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            OxInst::ArrayErase { array, element } => {
+            CalcInst::ArrayErase { array, element } => {
                 let location = self.resolve(array);
                 if self
                     .read_loc_ref(location)?
@@ -5107,7 +5121,7 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            OxInst::Bound {
+            CalcInst::Bound {
                 dst,
                 which,
                 array,
@@ -5127,15 +5141,15 @@ impl<'h> Vm3<'h> {
                 };
                 self.store(dst, Variant::from_i32(value))?;
             }
-            OxInst::ForEachInit { iter, source } => {
+            CalcInst::ForEachInit { iter, source } => {
                 let src = self.operand(source)?;
                 let array_source = if src.safearray_bounds_len().is_some() {
                     match source {
-                        OxOperand::Use(place @ (OxPlace::Local(_) | OxPlace::Global(_))) => {
+                        CalcOperand::Use(place @ (CalcPlace::Local(_) | CalcPlace::Global(_))) => {
                             Some(self.resolve(place))
                         }
                         // A reference to a dynamic-array field (`For Each x In t.d`).
-                        OxOperand::Use(place @ OxPlace::Temp(_))
+                        CalcOperand::Use(place @ CalcPlace::Temp(_))
                             if self
                                 .read_loc_ref(self.resolve(place))?
                                 .is_some_and(|cell| cell.byref_target().is_some()) =>
@@ -5148,7 +5162,7 @@ impl<'h> Vm3<'h> {
                     None
                 };
                 // VBA locks the array for the loop (`cLocks` + 1).
-                if let (Some(source), OxPlace::Temp(iter_temp)) = (array_source, iter)
+                if let (Some(source), CalcPlace::Temp(iter_temp)) = (array_source, iter)
                     && let Some(lock) = self.read_loc_ref(source)?.and_then(Variant::lock_array)
                 {
                     let frame = self.frames.last_mut().expect("executing frame");
@@ -5173,7 +5187,7 @@ impl<'h> Vm3<'h> {
                     },
                 );
             }
-            OxInst::ForEachNext {
+            CalcInst::ForEachNext {
                 iter,
                 item,
                 has_value,
@@ -5252,18 +5266,18 @@ impl<'h> Vm3<'h> {
             }
 
             // ── Records / UDT (M3-3) — value aggregates with native VBA layout ────────
-            OxInst::NewRecord { dst, fields } => {
+            CalcInst::NewRecord { dst, fields } => {
                 let anon = vba_record_layout_for_fields(fields)
                     .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))?;
                 let frame = self.frames.last().expect("NewRecord frame");
                 let program = self.exec.programs[frame.prog].program;
                 let function = &program.funcs[frame.func.0];
                 let dst_ty = match dst {
-                    OxPlace::Local(id) => &function.locals[id.0].ty,
-                    OxPlace::Temp(id) => &function.temps[id.0],
-                    OxPlace::Global(id) => &program.globals[id.0].ty,
+                    CalcPlace::Local(id) => &function.locals[id.0].ty,
+                    CalcPlace::Temp(id) => &function.temps[id.0],
+                    CalcPlace::Global(id) => &program.globals[id.0].ty,
                 };
-                let layout = if let OxTy::Record(id) = dst_ty
+                let layout = if let CalcTy::Record(id) = dst_ty
                     && let Ok(named) =
                         calcvba_rt_abi::vba_record_layout_for_program_record(program, *id)
                     && named.matches_structural(&anon)
@@ -5276,8 +5290,8 @@ impl<'h> Vm3<'h> {
                     .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))?;
                 self.store(dst, Variant::from_vba_record(record))?;
             }
-            OxInst::RecordGet { dst, record, index } => {
-                let value = if let OxOperand::Use(place) = record {
+            CalcInst::RecordGet { dst, record, index } => {
+                let value = if let CalcOperand::Use(place) = record {
                     let loc = self.resolve(place);
                     if (self.as_new_slots.is_empty() || !self.as_new_slots.contains_key(&loc))
                         && let Some(source) = self.read_loc_ref(loc)?
@@ -5300,7 +5314,7 @@ impl<'h> Vm3<'h> {
                 };
                 self.store(dst, value)?;
             }
-            OxInst::RecordArrayGet {
+            CalcInst::RecordArrayGet {
                 dst,
                 record,
                 index,
@@ -5309,7 +5323,7 @@ impl<'h> Vm3<'h> {
                 let value = self.record_array_get(record, *index, indices)?;
                 self.store(dst, value)?;
             }
-            OxInst::RecordSet {
+            CalcInst::RecordSet {
                 record,
                 index,
                 value,
@@ -5330,7 +5344,7 @@ impl<'h> Vm3<'h> {
                     self.store(record, target)?;
                 }
             }
-            OxInst::RecordLSet { record, value } => {
+            CalcInst::RecordLSet { record, value } => {
                 let source = self.operand(value)?;
                 let mut target = self.read(record)?;
                 target
@@ -5338,7 +5352,7 @@ impl<'h> Vm3<'h> {
                     .map_err(|e| Vm3Error::Fault(Fault::new(13, e)))?;
                 self.store(record, target)?;
             }
-            OxInst::RecordArraySet {
+            CalcInst::RecordArraySet {
                 record,
                 index,
                 indices,
@@ -5349,37 +5363,37 @@ impl<'h> Vm3<'h> {
             }
 
             // ── Objects / lifecycle / type identity (M3-5) ───────────────────────────
-            OxInst::NewObject { dst, class } => {
+            CalcInst::NewObject { dst, class } => {
                 let object = self.new_project_instance(class.0)?;
                 self.store(dst, object)?;
             }
-            OxInst::NewExtern { dst, import } => {
+            CalcInst::NewExtern { dst, import } => {
                 let object = self.new_extern_instance(*import)?;
                 self.store(dst, object)?;
             }
-            OxInst::Predeclared { dst, class } => {
+            CalcInst::Predeclared { dst, class } => {
                 let object = self.predeclared_instance(class.0)?;
                 self.store(dst, object)?;
             }
-            OxInst::PredeclaredExtern { dst, import } => {
+            CalcInst::PredeclaredExtern { dst, import } => {
                 let object = self.predeclared_extern_instance(*import)?;
                 self.store(dst, object)?;
             }
-            OxInst::PredeclaredSet { class, value } => {
+            CalcInst::PredeclaredSet { class, value } => {
                 let object = self.operand(value)?;
                 self.set_predeclared_instance(self.cur, class.0, object)?;
             }
-            OxInst::PredeclaredExternSet { import, value } => {
+            CalcInst::PredeclaredExternSet { import, value } => {
                 let object = self.operand(value)?;
                 self.set_predeclared_extern_instance(*import, object)?;
             }
-            OxInst::FieldGet { dst, object, field } => {
+            CalcInst::FieldGet { dst, object, field } => {
                 let recv = self.operand(object)?;
                 let instance = variant_to_object(&recv)?;
                 let value = self.read_project_field_as_new(&instance, *field)?;
                 self.store(dst, value)?;
             }
-            OxInst::FieldSet {
+            CalcInst::FieldSet {
                 object,
                 field,
                 value,
@@ -5389,12 +5403,12 @@ impl<'h> Vm3<'h> {
                 let instance = variant_to_object(&recv)?;
                 instance.project_field_set(*field, v);
             }
-            OxInst::CompareObjectIs { dst, lhs, rhs } => {
+            CalcInst::CompareObjectIs { dst, lhs, rhs } => {
                 let a = object_identity_for_is(&self.operand(lhs)?)?;
                 let b = object_identity_for_is(&self.operand(rhs)?)?;
                 self.store(dst, Variant::from_bool(a == b))?;
             }
-            OxInst::TypeOfIs {
+            CalcInst::TypeOfIs {
                 dst,
                 object,
                 type_name,
@@ -5404,7 +5418,7 @@ impl<'h> Vm3<'h> {
             }
 
             // ── Events / WithEvents (M3-6) ───────────────────────────────────────────
-            OxInst::WithEventsGet {
+            CalcInst::WithEventsGet {
                 dst,
                 owner,
                 binding,
@@ -5421,7 +5435,7 @@ impl<'h> Vm3<'h> {
                     .unwrap_or_else(Variant::nothing);
                 self.store(dst, value)?;
             }
-            OxInst::WithEventsSet {
+            CalcInst::WithEventsSet {
                 dst,
                 owner,
                 binding,
@@ -5459,7 +5473,7 @@ impl<'h> Vm3<'h> {
                 }
                 self.store(dst, v)?;
             }
-            OxInst::WithEventsClearOwner { dst, owner } => {
+            CalcInst::WithEventsClearOwner { dst, owner } => {
                 let owner_ref = variant_to_object(&self.operand(owner)?)?;
                 let owner_raw = owner_ref.raw();
                 self.unsubscribe_com_owner(owner_raw);
@@ -5469,7 +5483,7 @@ impl<'h> Vm3<'h> {
                     .retain(|key, _| withevents_owner_raw(*key) != owner_raw);
                 self.store(dst, Variant::from_i32(0))?;
             }
-            OxInst::WithEventsFirstOwner {
+            CalcInst::WithEventsFirstOwner {
                 dst,
                 source,
                 binding,
@@ -5496,7 +5510,7 @@ impl<'h> Vm3<'h> {
                     None => self.store(dst, Variant::from_i32(0))?,
                 }
             }
-            OxInst::WithEventsNextOwner { dst } => {
+            CalcInst::WithEventsNextOwner { dst } => {
                 let next =
                     self.exec
                         .events
@@ -5517,7 +5531,7 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            OxInst::RaiseEvent {
+            CalcInst::RaiseEvent {
                 source,
                 event,
                 args,
@@ -5600,7 +5614,7 @@ impl<'h> Vm3<'h> {
             // Native early calls never rediscover metadata or fall back to Invoke.
             // A receiver that is a project instance (a typed call through an `Implements`
             // interface) dispatches internally by the member's name.
-            OxInst::ComCallEarly {
+            CalcInst::ComCallEarly {
                 dst,
                 method,
                 invoke_kind,
@@ -5634,7 +5648,7 @@ impl<'h> Vm3<'h> {
             }
 
             // ── Late-bound member dispatch (M3-6: project instances; M3-8: COM) ──────
-            OxInst::ComCallLate {
+            CalcInst::ComCallLate {
                 dst,
                 recv,
                 name,
@@ -5660,7 +5674,7 @@ impl<'h> Vm3<'h> {
             }
             // `CallByName(obj, "Member", vbMethod|vbGet|vbLet|vbSet, args…)` — the genuinely
             // dynamic by-name dispatch. The runtime `calltype` integer selects the accessor.
-            OxInst::CallByName {
+            CalcInst::CallByName {
                 dst,
                 object,
                 name,
@@ -5732,9 +5746,9 @@ impl<'h> Vm3<'h> {
     fn call_proc_in(
         &mut self,
         target_prog: usize,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         proc: FuncId,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<(), Vm3Error> {
         // The callee runs against `target_prog` (its own program for a cross-project call); the
         // arguments + result dst are resolved below in the CALLER's context (`cur`), so a ByRef
@@ -5748,7 +5762,7 @@ impl<'h> Vm3<'h> {
         let dst_loc = dst.map(|p| self.resolve(&p));
         if self.cache.typed_entries[target_prog][proc.0].is_some()
             && args.len() == callee.param_count
-            && args.iter().all(|arg| matches!(arg, OxArg::ByVal(_)))
+            && args.iter().all(|arg| matches!(arg, CalcArg::ByVal(_)))
         {
             self.guard_call_depth()?;
             let mut values =
@@ -5756,7 +5770,7 @@ impl<'h> Vm3<'h> {
                     Variant::empty()
                 });
             for (i, arg) in args.iter().enumerate() {
-                let OxArg::ByVal(operand) = arg else {
+                let CalcArg::ByVal(operand) = arg else {
                     unreachable!("checked ByVal")
                 };
                 values[i] = self.operand(operand)?;
@@ -5776,7 +5790,7 @@ impl<'h> Vm3<'h> {
         let mut pending_param_array_aliases = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             match arg {
-                OxArg::ByVal(op) => {
+                CalcArg::ByVal(op) => {
                     let param_array_aliases = self.param_array_aliases_for_operand(op);
                     let v = self.operand(op)?;
                     if let Some(slot) = frame.local_mut(i) {
@@ -5787,7 +5801,7 @@ impl<'h> Vm3<'h> {
                             .push((Loc::Local(frame_index, i), param_array_aliases));
                     }
                 }
-                OxArg::ByRef(place) => {
+                CalcArg::ByRef(place) => {
                     let param_ty = callee.locals.get(i).map(|local| &local.ty);
                     match self.byref_reference(place, param_ty)? {
                         Some(reference) => frame.slots[i] = reference,
@@ -5796,7 +5810,7 @@ impl<'h> Vm3<'h> {
                         }
                     }
                 }
-                OxArg::Omitted => {
+                CalcArg::Omitted => {
                     if let Some(slot) = frame.local_mut(i) {
                         *slot = match callee.locals.get(i).and_then(omitted_param_value) {
                             Some(value) => value?,
@@ -5829,9 +5843,9 @@ impl<'h> Vm3<'h> {
     /// and keeping a library function bit-identical however it is routed.
     fn call_extern(
         &mut self,
-        dst: Option<OxPlace>,
+        dst: Option<CalcPlace>,
         import: ImportId,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<(), Vm3Error> {
         let imp = self.cur_program().imports.get(import.0).ok_or_else(|| {
             Vm3Error::Malformed(format!("CallExtern names unknown import {}", import.0))
@@ -5932,7 +5946,7 @@ impl<'h> Vm3<'h> {
     /// Marshal a cross-bundle library call's arguments to plain values: a native library
     /// body reads positional values (a ByRef argument by its *value*), and an omitted
     /// optional is `Empty` — matching vm2's `extern_native_args`.
-    fn extern_args(&mut self, args: &[OxArg]) -> Result<Vec<Variant>, Vm3Error> {
+    fn extern_args(&mut self, args: &[CalcArg]) -> Result<Vec<Variant>, Vm3Error> {
         marshal_ox_args(
             args,
             |arg| match arg {
@@ -5953,8 +5967,8 @@ impl<'h> Vm3<'h> {
     /// error 7 rather than aborting the host on an infallible allocation.
     fn build_bounds(
         &mut self,
-        upper_bounds: &[OxOperand],
-        lower_bounds: &[OxOperand],
+        upper_bounds: &[CalcOperand],
+        lower_bounds: &[CalcOperand],
     ) -> Result<Vec<SafeArrayBound>, Vm3Error> {
         let mut bounds = Vec::with_capacity(upper_bounds.len());
         for (i, upper_op) in upper_bounds.iter().enumerate() {
@@ -5989,7 +6003,7 @@ impl<'h> Vm3<'h> {
     /// subscript out of range (9).
     fn flat_index(
         &mut self,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
         bounds: &[SafeArrayBound],
     ) -> Result<usize, Vm3Error> {
         if indices.len() != bounds.len() {
@@ -6027,10 +6041,10 @@ impl<'h> Vm3<'h> {
     /// the general path.
     fn array_get_fast(
         &mut self,
-        array: &OxOperand,
-        indices: &[OxOperand],
+        array: &CalcOperand,
+        indices: &[CalcOperand],
     ) -> Result<Option<Variant>, Vm3Error> {
-        let OxOperand::Use(place) = array else {
+        let CalcOperand::Use(place) = array else {
             return Ok(None);
         };
         let loc = self.resolve(place);
@@ -6069,8 +6083,8 @@ impl<'h> Vm3<'h> {
     /// Returns `Ok(false)` when the receiver is not a place-resident array.
     fn array_set_fast(
         &mut self,
-        array: &OxPlace,
-        indices: &[OxOperand],
+        array: &CalcPlace,
+        indices: &[CalcOperand],
         value: &Variant,
     ) -> Result<bool, Vm3Error> {
         let loc = self.resolve(array);
@@ -6109,9 +6123,9 @@ impl<'h> Vm3<'h> {
         Ok(true)
     }
 
-    fn param_array_aliases_for_operand(&self, op: &OxOperand) -> Option<Vec<Option<Loc>>> {
+    fn param_array_aliases_for_operand(&self, op: &CalcOperand) -> Option<Vec<Option<Loc>>> {
         match op {
-            OxOperand::Use(place) => self.param_array_aliases.get(&self.resolve(place)).cloned(),
+            CalcOperand::Use(place) => self.param_array_aliases.get(&self.resolve(place)).cloned(),
             _ => None,
         }
     }
@@ -6175,11 +6189,11 @@ impl<'h> Vm3<'h> {
 
     fn record_array_get(
         &mut self,
-        record: &OxOperand,
+        record: &CalcOperand,
         index: usize,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
     ) -> Result<Variant, Vm3Error> {
-        let OxOperand::Use(place) = record else {
+        let CalcOperand::Use(place) = record else {
             return Err(Vm3Error::Fault(Fault::new(
                 13,
                 "record array field requires a place",
@@ -6210,9 +6224,9 @@ impl<'h> Vm3<'h> {
 
     fn record_array_set(
         &mut self,
-        record: &OxPlace,
+        record: &CalcPlace,
         index: usize,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
         value: &Variant,
     ) -> Result<(), Vm3Error> {
         let loc = self.resolve(record);
@@ -6245,7 +6259,7 @@ impl<'h> Vm3<'h> {
     /// The array (SAFEARRAY) value of an operand, else type mismatch (13).
     /// A null array marker is still an array value in VBA, but has no descriptor/bounds;
     /// indexing and bounds queries surface subscript out of range (9).
-    fn array_of(&mut self, op: &OxOperand) -> Result<SafeArray, Vm3Error> {
+    fn array_of(&mut self, op: &CalcOperand) -> Result<SafeArray, Vm3Error> {
         let value = self.operand(op)?;
         if Self::is_unallocated_array_value(&value) {
             return Err(Vm3Error::Fault(Fault::new(9, "array has no bounds")));
@@ -6262,8 +6276,8 @@ impl<'h> Vm3<'h> {
     fn index_value_into(
         &mut self,
         recv: Variant,
-        indices: &[OxOperand],
-        dst: &OxPlace,
+        indices: &[CalcOperand],
+        dst: &CalcPlace,
     ) -> Result<(), Vm3Error> {
         let arr = match recv.as_safearray() {
             Some(arr) => arr,
@@ -6311,7 +6325,7 @@ impl<'h> Vm3<'h> {
     fn set_index_in_value(
         &mut self,
         mut recv: Variant,
-        indices: &[OxOperand],
+        indices: &[CalcOperand],
         value: &Variant,
     ) -> Result<Variant, Vm3Error> {
         let arr = match recv.as_safearray() {
@@ -6363,7 +6377,7 @@ impl<'h> Vm3<'h> {
     /// (default dimension 1), validated against the array's rank → subscript out of range (9).
     fn array_bound_index(
         &mut self,
-        dimension: Option<&OxOperand>,
+        dimension: Option<&CalcOperand>,
         bounds: &[SafeArrayBound],
     ) -> Result<usize, Vm3Error> {
         let dim = match dimension {
@@ -6391,9 +6405,9 @@ impl<'h> Vm3<'h> {
     /// VT_VARIANT).
     fn array_redim(
         &mut self,
-        dst: &OxPlace,
-        upper_bounds: &[OxOperand],
-        lower_bounds: &[OxOperand],
+        dst: &CalcPlace,
+        upper_bounds: &[CalcOperand],
+        lower_bounds: &[CalcOperand],
         element: &ArrayElementType,
         policy: (bool, bool, bool),
     ) -> Result<(), Vm3Error> {
@@ -6402,14 +6416,14 @@ impl<'h> Vm3<'h> {
         let program = self.exec.programs[frame.prog].program;
         let function = &program.funcs[frame.func.0];
         let ty = match dst {
-            OxPlace::Local(id) => &function.locals[id.0].ty,
-            OxPlace::Temp(id) => &function.temps[id.0],
-            OxPlace::Global(id) => &program.globals[id.0].ty,
+            CalcPlace::Local(id) => &function.locals[id.0].ty,
+            CalcPlace::Temp(id) => &function.temps[id.0],
+            CalcPlace::Global(id) => &program.globals[id.0].ty,
         };
-        let inherit_current = !explicit_element && matches!(ty, OxTy::Variant);
+        let inherit_current = !explicit_element && matches!(ty, CalcTy::Variant);
         // A plain `ReDim` of a Variant gets a new descriptor; an array variable, or `Preserve`,
         // keeps it (Excel, probe redim7c).
-        let keep_descriptor = preserve || !matches!(ty, OxTy::Variant);
+        let keep_descriptor = preserve || !matches!(ty, CalcTy::Variant);
         let cur_value = self.read(dst)?;
         let selected = calcvba_bundle::array_runtime::resolve_redim_element(
             &cur_value,
@@ -6422,8 +6436,8 @@ impl<'h> Vm3<'h> {
         let nominal_record_layout = if let ArrayElementType::Record(fields) = element {
             let anon = vba_record_layout_for_fields(fields).ok();
             let from_decl = match ty {
-                OxTy::Array(elem, _) => match elem.as_ref() {
-                    OxTy::Record(id) => {
+                CalcTy::Array(elem, _) => match elem.as_ref() {
+                    CalcTy::Record(id) => {
                         calcvba_rt_abi::vba_record_layout_for_program_record(program, *id).ok()
                     }
                     _ => None,
@@ -6540,7 +6554,7 @@ impl<'h> Vm3<'h> {
     /// new array value.
     fn store_redimmed(
         &mut self,
-        dst: &OxPlace,
+        dst: &CalcPlace,
         array: SafeArray,
         keep_descriptor: bool,
     ) -> Result<(), Vm3Error> {
@@ -6598,7 +6612,7 @@ impl<'h> Vm3<'h> {
     /// passes — so falling through to `Ok` here is behaviorally exact.
     fn validate_assignment(
         &mut self,
-        src: &OxOperand,
+        src: &CalcOperand,
         intent: AssignmentIntent,
         target_kind: AssignmentTargetKind,
         target_name: &str,
@@ -6617,7 +6631,7 @@ impl<'h> Vm3<'h> {
             // A non-object Variant `Set` into a Variant is a Type mismatch; into an object
             // variable (or from a non-Variant) it is "Object required" (Excel).
             Intent::Set if !is_object => Err(Vm3Error::Fault(
-                if matches!(src, OxOperand::Use(_))
+                if matches!(src, CalcOperand::Use(_))
                     && self.operand_is_variant(src)
                     && target_kind == Kind::Variant
                 {
@@ -6801,7 +6815,7 @@ impl<'h> Vm3<'h> {
         target_prog: usize,
         proc: FuncId,
         me: Variant,
-        args: &[OxArg],
+        args: &[CalcArg],
     ) -> Result<Variant, Vm3Error> {
         self.guard_call_depth()?;
         // Preserve the caller's program across the nested run_loop: it leaves `cur` at the
@@ -6823,16 +6837,16 @@ impl<'h> Vm3<'h> {
             let formal = callee.locals.get(li);
             let place_value;
             let actual = match arg {
-                OxArg::ByVal(op) => op,
-                OxArg::ByRef(place)
+                CalcArg::ByVal(op) => op,
+                CalcArg::ByRef(place)
                     if formal
                         .and_then(|local| local.param.as_ref())
                         .is_some_and(|p| !p.by_ref) =>
                 {
-                    place_value = OxOperand::Use(*place);
+                    place_value = CalcOperand::Use(*place);
                     &place_value
                 }
-                OxArg::ByRef(place) => {
+                CalcArg::ByRef(place) => {
                     let loc = self.resolve(place);
                     match self.byref_reference(place, formal.map(|local| &local.ty))? {
                         Some(reference) => frame.slots[li] = reference,
@@ -6842,7 +6856,7 @@ impl<'h> Vm3<'h> {
                     }
                     continue;
                 }
-                OxArg::Omitted => {
+                CalcArg::Omitted => {
                     let seeded = formal.and_then(omitted_param_value).transpose()?;
                     if let Some(slot) = frame.local_mut(li) {
                         *slot = seeded.unwrap_or_else(|| Variant::from_error_code(MISSING_ARG));
@@ -7083,7 +7097,7 @@ impl<'h> Vm3<'h> {
     /// `TypeOf <object> Is <Type>`: for a project instance, match the bare type name against
     /// the instance's class name or any `Implements`ed interface; for a foreign/COM object,
     /// delegate to the host (unreachable until `CreateObject` lands in M3-8, but mirrors vm2).
-    fn type_of_is(&mut self, object: &OxOperand, type_name: &str) -> Result<bool, Vm3Error> {
+    fn type_of_is(&mut self, object: &CalcOperand, type_name: &str) -> Result<bool, Vm3Error> {
         let v = self.operand(object)?;
         // `TypeOf` on a non-object (`Empty`, `Null`, a number) is False, and so is it on
         // `Nothing` — except for an `As Object` variable holding Nothing, which raises 91
@@ -7143,8 +7157,8 @@ impl<'h> Vm3<'h> {
         &self,
         target_prog: usize,
         proc: FuncId,
-        args: &[OxCallArg],
-    ) -> Result<Vec<OxArg>, Vm3Error> {
+        args: &[CalcCallArg],
+    ) -> Result<Vec<CalcArg>, Vm3Error> {
         let callee = self
             .exec
             .programs
@@ -7155,23 +7169,23 @@ impl<'h> Vm3<'h> {
             .iter()
             .map(|arg| {
                 let lowered = match arg {
-                    OxCallArg::ByRef(place)
-                    | OxCallArg::Named {
+                    CalcCallArg::ByRef(place)
+                    | CalcCallArg::Named {
                         by_ref: Some(place),
                         ..
-                    } => OxArg::ByRef(*place),
-                    OxCallArg::Operand(op)
-                    | OxCallArg::ByValOverride(op)
-                    | OxCallArg::Named { value: op, .. } => OxArg::ByVal(op.clone()),
-                    OxCallArg::Omitted => OxArg::Omitted,
-                    OxCallArg::Const(_) => {
+                    } => CalcArg::ByRef(*place),
+                    CalcCallArg::Operand(op)
+                    | CalcCallArg::ByValOverride(op)
+                    | CalcCallArg::Named { value: op, .. } => CalcArg::ByVal(op.clone()),
+                    CalcCallArg::Omitted => CalcArg::Omitted,
+                    CalcCallArg::Const(_) => {
                         return Err(Vm3Error::Malformed(
                             "a Const argument in a project method call".into(),
                         ));
                     }
                 };
                 let name = match arg {
-                    OxCallArg::Named { name, .. } => Some(name.as_str()),
+                    CalcCallArg::Named { name, .. } => Some(name.as_str()),
                     _ => None,
                 };
                 Ok((lowered, name))
@@ -7180,7 +7194,7 @@ impl<'h> Vm3<'h> {
         Ok(calcvba_rt_abi::order_project_arguments(callee, actuals)
             .map_err(Vm3Error::Fault)?
             .into_iter()
-            .map(|arg| arg.unwrap_or(OxArg::Omitted))
+            .map(|arg| arg.unwrap_or(CalcArg::Omitted))
             .collect())
     }
 
@@ -7189,7 +7203,7 @@ impl<'h> Vm3<'h> {
         object: ObjectRef,
         me: Variant,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         let runtime_kind = calcvba_rt_abi::runtime_invoke_kind_from_typelib(invoke_kind);
         let obj_bundle = object.bundle_id() as usize;
@@ -7245,7 +7259,7 @@ impl<'h> Vm3<'h> {
         me: Variant,
         name: &str,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
         public_only: bool,
     ) -> Result<Variant, Vm3Error> {
         self.dispatch_project_method_resolved(
@@ -7267,7 +7281,7 @@ impl<'h> Vm3<'h> {
         early_member: Option<&calcvba_com::TypeLibMemberMetadata>,
         name: &str,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
         public_only: bool,
     ) -> Result<Variant, Vm3Error> {
         // A built-in `Collection` carries the reserved sentinel route key; its members dispatch
@@ -7308,7 +7322,7 @@ impl<'h> Vm3<'h> {
         obj_bundle: usize,
         member: &'static calcvba_runtime::RuntimeMemberDescriptor,
         requested_kind: calcvba_runtime::RuntimeMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         match member.backing {
             calcvba_runtime::RuntimeMemberBacking::Proc(proc) => {
@@ -7333,7 +7347,7 @@ impl<'h> Vm3<'h> {
         member: &'static calcvba_runtime::RuntimeMemberDescriptor,
         field_token: i32,
         requested_kind: calcvba_runtime::RuntimeMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         use calcvba_runtime::{RuntimeMemberInvokeKind, RuntimeValueType};
         match requested_kind {
@@ -7439,14 +7453,16 @@ impl<'h> Vm3<'h> {
         }
     }
 
-    fn eval_call_arg_value(&mut self, arg: &OxCallArg) -> Result<Variant, Vm3Error> {
+    fn eval_call_arg_value(&mut self, arg: &CalcCallArg) -> Result<Variant, Vm3Error> {
         match arg {
-            OxCallArg::Operand(op)
-            | OxCallArg::ByValOverride(op)
-            | OxCallArg::Named { value: op, .. } => self.operand(op),
-            OxCallArg::ByRef(place) => self.read(place),
-            OxCallArg::Const(n) => Ok(Variant::from_i32(*n)),
-            OxCallArg::Omitted => Err(Vm3Error::Fault(Fault::new(449, default_error_message(449)))),
+            CalcCallArg::Operand(op)
+            | CalcCallArg::ByValOverride(op)
+            | CalcCallArg::Named { value: op, .. } => self.operand(op),
+            CalcCallArg::ByRef(place) => self.read(place),
+            CalcCallArg::Const(n) => Ok(Variant::from_i32(*n)),
+            CalcCallArg::Omitted => {
+                Err(Vm3Error::Fault(Fault::new(449, default_error_message(449))))
+            }
         }
     }
 
@@ -7587,7 +7603,7 @@ impl<'h> Vm3<'h> {
         &mut self,
         object: &ObjectRef,
         name: &str,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         let native = Self::vba_collection_native_method(name).ok_or_else(|| {
             Vm3Error::Fault(Fault::new(
@@ -7604,7 +7620,7 @@ impl<'h> Vm3<'h> {
                 return self.collection_new_enum_object(object);
             }
         };
-        let has_named = args.iter().any(|a| matches!(a, OxCallArg::Named { .. }));
+        let has_named = args.iter().any(|a| matches!(a, CalcCallArg::Named { .. }));
         if !has_named && args.len() <= 4 {
             let mut argv = [
                 Variant::empty(),
@@ -7614,11 +7630,13 @@ impl<'h> Vm3<'h> {
             ];
             for (dst, a) in argv.iter_mut().zip(args.iter()) {
                 *dst = match a {
-                    OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => self.operand(op)?,
-                    OxCallArg::ByRef(place) => self.read(place)?,
-                    OxCallArg::Omitted => Variant::from_error_code(MISSING_ARG),
-                    OxCallArg::Named { value, .. } => self.operand(value)?,
-                    OxCallArg::Const(_) => {
+                    CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => {
+                        self.operand(op)?
+                    }
+                    CalcCallArg::ByRef(place) => self.read(place)?,
+                    CalcCallArg::Omitted => Variant::from_error_code(MISSING_ARG),
+                    CalcCallArg::Named { value, .. } => self.operand(value)?,
+                    CalcCallArg::Const(_) => {
                         return Err(Vm3Error::Malformed(
                             "a Const argument in a Collection method call".into(),
                         ));
@@ -7635,7 +7653,7 @@ impl<'h> Vm3<'h> {
         let names: Vec<_> = args
             .iter()
             .map(|arg| match arg {
-                OxCallArg::Named { name, .. } => Some(name.clone()),
+                CalcCallArg::Named { name, .. } => Some(name.clone()),
                 _ => None,
             })
             .collect();
@@ -7653,12 +7671,12 @@ impl<'h> Vm3<'h> {
         object: &ObjectRef,
         name: &str,
         kind: ProjectMemberKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         let names: Vec<_> = args
             .iter()
             .map(|arg| {
-                if let OxCallArg::Named { name, .. } = arg {
+                if let CalcCallArg::Named { name, .. } = arg {
                     Some(name.clone())
                 } else {
                     None
@@ -7673,14 +7691,14 @@ impl<'h> Vm3<'h> {
     /// Marshal a Collection member's call args to by-value `Variant`s (omitted → `MISSING_ARG`,
     /// the sentinel the shared dispatcher recognises). The built-in Collection never writes
     /// back, so a ByRef arg is read by value.
-    fn collection_args(&mut self, args: &[OxCallArg]) -> Result<Vec<Variant>, Vm3Error> {
+    fn collection_args(&mut self, args: &[CalcCallArg]) -> Result<Vec<Variant>, Vm3Error> {
         args.iter()
             .map(|a| match a {
-                OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => self.operand(op),
-                OxCallArg::ByRef(place) => self.read(place),
-                OxCallArg::Named { value, .. } => self.operand(value),
-                OxCallArg::Omitted => Ok(Variant::from_error_code(MISSING_ARG)),
-                OxCallArg::Const(_) => Err(Vm3Error::Malformed(
+                CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => self.operand(op),
+                CalcCallArg::ByRef(place) => self.read(place),
+                CalcCallArg::Named { value, .. } => self.operand(value),
+                CalcCallArg::Omitted => Ok(Variant::from_error_code(MISSING_ARG)),
+                CalcCallArg::Const(_) => Err(Vm3Error::Malformed(
                     "a Const argument in a Collection method call".into(),
                 )),
             })
@@ -7689,7 +7707,7 @@ impl<'h> Vm3<'h> {
 
     /// Evaluate a list of index operands to by-value `Variant`s (a Collection default-member
     /// `c(i)` call's indices are plain operands, not `OxCallArg`s).
-    fn operands_to_values(&mut self, ops: &[OxOperand]) -> Result<Vec<Variant>, Vm3Error> {
+    fn operands_to_values(&mut self, ops: &[CalcOperand]) -> Result<Vec<Variant>, Vm3Error> {
         ops.iter().map(|op| self.operand(op)).collect()
     }
 
@@ -7842,7 +7860,7 @@ impl<'h> Vm3<'h> {
         &mut self,
         recv_v: Variant,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         let object = variant_to_object(&recv_v)?;
         match object_member_route(&object) {
@@ -7925,7 +7943,7 @@ impl<'h> Vm3<'h> {
         recv_v: Variant,
         name: &str,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
         public_only: bool,
     ) -> Result<Variant, Vm3Error> {
         let object = variant_to_object(&recv_v)?;
@@ -7953,22 +7971,24 @@ impl<'h> Vm3<'h> {
         object: ObjectRef,
         member: calcvba_com::call::ComMember<'_>,
         invoke_kind: TypeLibMemberInvokeKind,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         // The argument cells: ByVal values (borrowed by the call), and for a ByRef place the
         // `VT_BYREF` reference to its storage, which the callee writes through.
         let mut cells = Vec::with_capacity(args.len());
         for arg in args {
             cells.push(match arg {
-                OxCallArg::ByRef(place)
-                | OxCallArg::Named {
+                CalcCallArg::ByRef(place)
+                | CalcCallArg::Named {
                     by_ref: Some(place),
                     ..
                 } => Some(self.com_reference(place)?),
-                OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => Some(self.operand(op)?),
-                OxCallArg::Named { value, .. } => Some(self.operand(value)?),
-                OxCallArg::Omitted => None,
-                OxCallArg::Const(n) => Some(Variant::from_i32(*n)),
+                CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => {
+                    Some(self.operand(op)?)
+                }
+                CalcCallArg::Named { value, .. } => Some(self.operand(value)?),
+                CalcCallArg::Omitted => None,
+                CalcCallArg::Const(n) => Some(Variant::from_i32(*n)),
             });
         }
         let call_args = com_call_args(args, &cells);
@@ -8006,7 +8026,7 @@ impl<'h> Vm3<'h> {
     /// already holds a reference (an element passed ByRef) is passed on, a typed variable is
     /// `VT_BYREF | vt` to its storage, and a Variant variable is `VT_BYREF | VT_VARIANT` to its
     /// cell.
-    fn com_reference(&mut self, place: &OxPlace) -> Result<Variant, Vm3Error> {
+    fn com_reference(&mut self, place: &CalcPlace) -> Result<Variant, Vm3Error> {
         let typed = self.place_ty(place).is_byref_variant_reference();
         let loc = self.resolve(place);
         let cell = self
@@ -8031,20 +8051,22 @@ impl<'h> Vm3<'h> {
         &mut self,
         object: ObjectRef,
         member: &calcvba_com::TypeLibMemberMetadata,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         let mut cells = Vec::with_capacity(args.len());
         for arg in args {
             cells.push(match arg {
-                OxCallArg::ByRef(place)
-                | OxCallArg::Named {
+                CalcCallArg::ByRef(place)
+                | CalcCallArg::Named {
                     by_ref: Some(place),
                     ..
                 } => Some(self.com_reference(place)?),
-                OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => Some(self.operand(op)?),
-                OxCallArg::Named { value, .. } => Some(self.operand(value)?),
-                OxCallArg::Omitted => None,
-                OxCallArg::Const(n) => Some(Variant::from_i32(*n)),
+                CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => {
+                    Some(self.operand(op)?)
+                }
+                CalcCallArg::Named { value, .. } => Some(self.operand(value)?),
+                CalcCallArg::Omitted => None,
+                CalcCallArg::Const(n) => Some(Variant::from_i32(*n)),
             });
         }
         let call_args = com_call_args(args, &cells);
@@ -8207,7 +8229,7 @@ impl<'h> Vm3<'h> {
         Ok(())
     }
 
-    fn native_args(&mut self, args: &[OxCallArg]) -> Result<Vec<Variant>, Vm3Error> {
+    fn native_args(&mut self, args: &[CalcCallArg]) -> Result<Vec<Variant>, Vm3Error> {
         marshal_ox_call_args(
             args,
             |arg| match arg {
@@ -8225,7 +8247,7 @@ impl<'h> Vm3<'h> {
     fn declare_call(
         &mut self,
         descriptor_id: u32,
-        args: &[OxCallArg],
+        args: &[CalcCallArg],
     ) -> Result<Variant, Vm3Error> {
         // `cur_program()` returns `&'h OxProgram` (a reference independent of the `&mut self`
         // borrow), so the descriptor borrow does not conflict with the mutable calls below.
@@ -8243,15 +8265,17 @@ impl<'h> Vm3<'h> {
         let mut cells = Vec::with_capacity(args.len());
         for arg in args {
             cells.push(match arg {
-                OxCallArg::ByRef(place)
-                | OxCallArg::Named {
+                CalcCallArg::ByRef(place)
+                | CalcCallArg::Named {
                     by_ref: Some(place),
                     ..
                 } => Some(self.com_reference(place)?),
-                OxCallArg::Operand(op) | OxCallArg::ByValOverride(op) => Some(self.operand(op)?),
-                OxCallArg::Named { value, .. } => Some(self.operand(value)?),
-                OxCallArg::Omitted => None,
-                OxCallArg::Const(n) => Some(Variant::from_i32(*n)),
+                CalcCallArg::Operand(op) | CalcCallArg::ByValOverride(op) => {
+                    Some(self.operand(op)?)
+                }
+                CalcCallArg::Named { value, .. } => Some(self.operand(value)?),
+                CalcCallArg::Omitted => None,
+                CalcCallArg::Const(n) => Some(Variant::from_i32(*n)),
             });
         }
 
@@ -8400,13 +8424,13 @@ impl<'h> Vm3<'h> {
         }
     }
 
-    fn callback_arg_for_type(raw: isize, ty: &OxTy) -> Variant {
+    fn callback_arg_for_type(raw: isize, ty: &CalcTy) -> Variant {
         match ty {
-            OxTy::Byte => Variant::from_u8(raw as u8),
-            OxTy::Integer => Variant::from_i16(raw as i16),
-            OxTy::Long => Variant::from_i32(raw as i32),
-            OxTy::LongLong => Variant::from_i64(raw as i64),
-            OxTy::Bool => Variant::from_bool(raw != 0),
+            CalcTy::Byte => Variant::from_u8(raw as u8),
+            CalcTy::Integer => Variant::from_i16(raw as i16),
+            CalcTy::Long => Variant::from_i32(raw as i32),
+            CalcTy::LongLong => Variant::from_i64(raw as i64),
+            CalcTy::Bool => Variant::from_bool(raw != 0),
             _ => Variant::from_i64(raw as i64),
         }
     }
@@ -8534,7 +8558,7 @@ impl<'h> Vm3<'h> {
     /// Store the result of a fallible kernel op, raising its fault on error.
     fn store_arith(
         &mut self,
-        dst: &OxPlace,
+        dst: &CalcPlace,
         out: Result<Variant, ArithError>,
     ) -> Result<(), Vm3Error> {
         let v = out.map_err(|e| Vm3Error::Fault(Fault::from_arith(e)))?;
@@ -8550,14 +8574,14 @@ impl<'h> Vm3<'h> {
     /// Resolve an [`OxPlace`] against the top frame to a concrete frame-stack [`Loc`],
     /// following a ByRef parameter's alias to its caller-side backing.
     #[inline]
-    fn resolve(&self, place: &OxPlace) -> Loc {
+    fn resolve(&self, place: &CalcPlace) -> Loc {
         let top = self.frames.len() - 1;
         match place {
-            OxPlace::Global(g) => Loc::Global(self.cur, g.0),
-            OxPlace::Local(l) => self.frames[top]
+            CalcPlace::Global(g) => Loc::Global(self.cur, g.0),
+            CalcPlace::Local(l) => self.frames[top]
                 .alias_of(l.0)
                 .unwrap_or(Loc::Local(top, l.0)),
-            OxPlace::Temp(t) => Loc::Temp(top, t.0),
+            CalcPlace::Temp(t) => Loc::Temp(top, t.0),
         }
     }
 
@@ -8715,8 +8739,8 @@ impl<'h> Vm3<'h> {
     fn address_of(
         &mut self,
         kind: PtrKind,
-        base: &OxAddrBase,
-        path: &[OxAddrStep],
+        base: &CalcAddrBase,
+        path: &[CalcAddrStep],
     ) -> Result<i64, Vm3Error> {
         use calcvba_runtime::address;
         let steps = self.address_steps(path)?;
@@ -8733,13 +8757,13 @@ impl<'h> Vm3<'h> {
     /// them.
     fn address_steps(
         &mut self,
-        path: &[OxAddrStep],
+        path: &[CalcAddrStep],
     ) -> Result<Vec<calcvba_runtime::address::AddressStep>, Vm3Error> {
         use calcvba_runtime::address::AddressStep;
         let mut steps = Vec::with_capacity(path.len());
         for step in path {
             steps.push(match step {
-                OxAddrStep::Index(indices) => {
+                CalcAddrStep::Index(indices) => {
                     let mut subscripts = Vec::with_capacity(indices.len());
                     for index in indices {
                         let value = self.operand(index)?;
@@ -8748,22 +8772,22 @@ impl<'h> Vm3<'h> {
                     }
                     AddressStep::Index(subscripts)
                 }
-                OxAddrStep::Field(index) => AddressStep::Field(*index),
+                CalcAddrStep::Field(index) => AddressStep::Field(*index),
             });
         }
         Ok(steps)
     }
 
     /// The engine cell an `AddrOf`/`MakeRef` path starts from.
-    fn address_root(&mut self, base: &OxAddrBase) -> Result<*mut Variant, Vm3Error> {
+    fn address_root(&mut self, base: &CalcAddrBase) -> Result<*mut Variant, Vm3Error> {
         Ok(match base {
-            OxAddrBase::Place(place) => {
+            CalcAddrBase::Place(place) => {
                 let loc = self.resolve(place);
                 self.read_loc_mut(loc)?
                     .map(|cell| cell as *mut Variant)
                     .ok_or_else(|| Vm3Error::Malformed(format!("unaddressable {loc:?}")))?
             }
-            OxAddrBase::ObjectField { object, field } => {
+            CalcAddrBase::ObjectField { object, field } => {
                 let object = self.operand(object)?;
                 let object = object
                     .as_object_ref()
@@ -8882,11 +8906,11 @@ impl<'h> Vm3<'h> {
     /// cell (`None`: the parameter aliases it).
     fn byref_reference(
         &mut self,
-        place: &OxPlace,
-        param_ty: Option<&OxTy>,
+        place: &CalcPlace,
+        param_ty: Option<&CalcTy>,
     ) -> Result<Option<Variant>, Vm3Error> {
         let declared = self.place_ty(place);
-        if param_ty != Some(&OxTy::Variant) || !declared.is_byref_variant_reference() {
+        if param_ty != Some(&CalcTy::Variant) || !declared.is_byref_variant_reference() {
             return Ok(None);
         }
         let loc = self.resolve(place);
@@ -8898,24 +8922,24 @@ impl<'h> Vm3<'h> {
             return Ok(None);
         };
         // SAFETY: the caller's frame or global slot outlives the callee and keeps its type.
-        Ok(unsafe { calcvba_rt_abi::byref_variant_payload(&OxTy::Variant, &declared, cell) })
+        Ok(unsafe { calcvba_rt_abi::byref_variant_payload(&CalcTy::Variant, &declared, cell) })
     }
 
     /// The declared type of `place` in the current frame.
-    fn place_ty(&self, place: &OxPlace) -> OxTy {
+    fn place_ty(&self, place: &CalcPlace) -> CalcTy {
         let frame = self.frames.last().expect("executing frame");
         let program = self.exec.programs[frame.prog].program;
         let function = &program.funcs[frame.func.0];
         match place {
-            OxPlace::Local(id) => function.locals[id.0].ty.clone(),
-            OxPlace::Temp(id) => function.temps[id.0].clone(),
-            OxPlace::Global(id) => program.globals[id.0].ty.clone(),
+            CalcPlace::Local(id) => function.locals[id.0].ty.clone(),
+            CalcPlace::Temp(id) => function.temps[id.0].clone(),
+            CalcPlace::Global(id) => program.globals[id.0].ty.clone(),
         }
     }
 
     /// Store an assigned value: an array copied into a variable takes that variable's storage
     /// kind (`Variant::adopt_assignment_target_fixedness`), as the JIT's `rt_jit_store_variant`.
-    fn store_assigned(&mut self, place: &OxPlace, mut v: Variant) -> Result<(), Vm3Error> {
+    fn store_assigned(&mut self, place: &CalcPlace, mut v: Variant) -> Result<(), Vm3Error> {
         let loc = self.resolve(place);
         if (v.raw_vt() & 0xF000) == 0x2000 && !matches!(loc, Loc::Temp(..)) {
             let target = match loc {
@@ -8931,13 +8955,13 @@ impl<'h> Vm3<'h> {
     }
 
     #[inline]
-    fn store(&mut self, place: &OxPlace, v: Variant) -> Result<(), Vm3Error> {
+    fn store(&mut self, place: &CalcPlace, v: Variant) -> Result<(), Vm3Error> {
         let loc = self.resolve(place);
         self.write_loc(loc, v)
     }
 
     #[inline]
-    fn read(&mut self, place: &OxPlace) -> Result<Variant, Vm3Error> {
+    fn read(&mut self, place: &CalcPlace) -> Result<Variant, Vm3Error> {
         let loc = self.resolve(place);
         self.read_loc_as_new(loc)
     }
@@ -8959,14 +8983,14 @@ impl<'h> Vm3<'h> {
         Ok(object)
     }
 
-    fn instantiate_as_new(&mut self, binding: OxAsNew) -> Result<Variant, Vm3Error> {
+    fn instantiate_as_new(&mut self, binding: CalcAsNew) -> Result<Variant, Vm3Error> {
         self.instantiate_as_new_in_bundle(self.cur, binding)
     }
 
     fn instantiate_as_new_in_bundle(
         &mut self,
         bundle: usize,
-        binding: OxAsNew,
+        binding: CalcAsNew,
     ) -> Result<Variant, Vm3Error> {
         if bundle >= self.exec.programs.len() {
             return Err(Vm3Error::Malformed(format!(
@@ -8976,9 +9000,9 @@ impl<'h> Vm3<'h> {
         let saved = self.cur;
         self.cur = bundle;
         let result = match binding {
-            OxAsNew::ProjectClass { class } => self.new_project_instance(class.0),
-            OxAsNew::ExternClass { import } => self.new_extern_instance(import),
-            OxAsNew::ComClass { prog_id } => {
+            CalcAsNew::ProjectClass { class } => self.new_project_instance(class.0),
+            CalcAsNew::ExternClass { import } => self.new_extern_instance(import),
+            CalcAsNew::ComClass { prog_id } => {
                 self.invoke_native_lib(NativeImplId::CreateObject, &[Variant::from_string(prog_id)])
             }
         };
@@ -8986,7 +9010,7 @@ impl<'h> Vm3<'h> {
         result
     }
 
-    fn class_field_as_new_binding(&self, object: &ObjectRef, field: i32) -> Option<OxAsNew> {
+    fn class_field_as_new_binding(&self, object: &ObjectRef, field: i32) -> Option<CalcAsNew> {
         if !object.is_project_instance() || object.route_key() == VBA_COLLECTION_ROUTE_KEY {
             return None;
         }
@@ -9021,10 +9045,10 @@ impl<'h> Vm3<'h> {
         Ok(object)
     }
 
-    fn operand(&mut self, op: &OxOperand) -> Result<Variant, Vm3Error> {
+    fn operand(&mut self, op: &CalcOperand) -> Result<Variant, Vm3Error> {
         match op {
-            OxOperand::Const(c) => Ok(ox_const_variant(c)),
-            OxOperand::Use(p) => self.read(p),
+            CalcOperand::Const(c) => Ok(ox_const_variant(c)),
+            CalcOperand::Use(p) => self.read(p),
         }
     }
 }
@@ -9378,33 +9402,33 @@ fn try_parse_ascii_int_f64(units: &[u16]) -> Option<f64> {
 #[inline]
 fn write_fast_coerced_project_scalar(
     src: &Variant,
-    formal: &calcvba_oxir::OxLocal,
+    formal: &calcvba_oxir::CalcLocal,
     dst: &mut Variant,
 ) -> bool {
     let vt = src.raw_vt();
     match (&formal.ty, vt) {
-        (OxTy::Variant, _) if Variant::raw_vt_is_trivial_copy(vt) => dst.copy_trivial_from(src),
-        (OxTy::Long, 3) => {
+        (CalcTy::Variant, _) if Variant::raw_vt_is_trivial_copy(vt) => dst.copy_trivial_from(src),
+        (CalcTy::Long, 3) => {
             dst.set_i32(src.as_i32().unwrap());
             true
         }
-        (OxTy::Double, 5) if src.as_f64().is_some_and(f64::is_finite) => {
+        (CalcTy::Double, 5) if src.as_f64().is_some_and(f64::is_finite) => {
             dst.set_f64(src.as_f64().unwrap());
             true
         }
-        (OxTy::Double, 3) => {
+        (CalcTy::Double, 3) => {
             dst.set_f64(f64::from(src.as_i32().unwrap()));
             true
         }
-        (OxTy::Double, 2) => {
+        (CalcTy::Double, 2) => {
             dst.set_f64(f64::from(src.as_i16().unwrap()));
             true
         }
-        (OxTy::Bool, 11) => {
+        (CalcTy::Bool, 11) => {
             dst.set_bool(src.as_bool().unwrap());
             true
         }
-        (OxTy::Integer, 2) => dst.copy_trivial_from(src),
+        (CalcTy::Integer, 2) => dst.copy_trivial_from(src),
         _ => false,
     }
 }
@@ -9412,18 +9436,18 @@ fn write_fast_coerced_project_scalar(
 #[inline]
 fn fast_coerce_project_arg(
     value: Variant,
-    formal: &calcvba_oxir::OxLocal,
+    formal: &calcvba_oxir::CalcLocal,
 ) -> Result<Variant, Vm3Error> {
     let vt = value.raw_vt();
     match (&formal.ty, vt) {
-        (OxTy::Variant, _) => Ok(value),
-        (OxTy::Long, 3) => Ok(value),
-        (OxTy::Double, 5) if value.as_f64().is_some_and(f64::is_finite) => Ok(value),
-        (OxTy::Double, 3) => Ok(Variant::from_f64(f64::from(value.as_i32().unwrap()))),
-        (OxTy::Double, 2) => Ok(Variant::from_f64(f64::from(value.as_i16().unwrap()))),
-        (OxTy::Str, 8) => Ok(value),
-        (OxTy::Bool, 11) => Ok(value),
-        (OxTy::Integer, 2) => Ok(value),
+        (CalcTy::Variant, _) => Ok(value),
+        (CalcTy::Long, 3) => Ok(value),
+        (CalcTy::Double, 5) if value.as_f64().is_some_and(f64::is_finite) => Ok(value),
+        (CalcTy::Double, 3) => Ok(Variant::from_f64(f64::from(value.as_i32().unwrap()))),
+        (CalcTy::Double, 2) => Ok(Variant::from_f64(f64::from(value.as_i16().unwrap()))),
+        (CalcTy::Str, 8) => Ok(value),
+        (CalcTy::Bool, 11) => Ok(value),
+        (CalcTy::Integer, 2) => Ok(value),
         _ => calcvba_rt_abi::coerce_project_argument(&value, formal).map_err(arith_fault),
     }
 }
@@ -9546,11 +9570,11 @@ fn com_call_kind(kind: TypeLibMemberInvokeKind) -> calcvba_com::call::ComCallKin
 
 /// Whether `arg` passes a place ByRef: a positional `ByRef`, or a late-bound named argument
 /// over an l-value (Excel passes `o.Bump n:=lk` ByRef, as `o.Bump lk`).
-fn arg_is_by_ref(arg: &OxCallArg) -> bool {
+fn arg_is_by_ref(arg: &CalcCallArg) -> bool {
     matches!(
         arg,
-        OxCallArg::ByRef(_)
-            | OxCallArg::Named {
+        CalcCallArg::ByRef(_)
+            | CalcCallArg::Named {
                 by_ref: Some(_),
                 ..
             }
@@ -9560,7 +9584,7 @@ fn arg_is_by_ref(arg: &OxCallArg) -> bool {
 /// The argument list of a COM object call over the cells built for `args` (`None` for an
 /// omitted argument; a ByRef place's cell is its reference).
 fn com_call_args<'a>(
-    args: &'a [OxCallArg],
+    args: &'a [CalcCallArg],
     cells: &'a [Option<Variant>],
 ) -> Vec<calcvba_com::call::ComArg<'a>> {
     args.iter()
@@ -9570,14 +9594,14 @@ fn com_call_args<'a>(
                 (arg, Some(reference)) if arg_is_by_ref(arg) => {
                     calcvba_com::call::ComArgValue::Reference(reference)
                 }
-                (OxCallArg::ByValOverride(_), Some(value)) => {
+                (CalcCallArg::ByValOverride(_), Some(value)) => {
                     calcvba_com::call::ComArgValue::ByValOverride(value)
                 }
                 (_, Some(value)) => calcvba_com::call::ComArgValue::Value(value),
                 (_, None) => calcvba_com::call::ComArgValue::Missing,
             },
             name: match arg {
-                OxCallArg::Named { name, .. } => Some(name.as_str()),
+                CalcCallArg::Named { name, .. } => Some(name.as_str()),
                 _ => None,
             },
         })
@@ -9592,7 +9616,7 @@ fn variant_to_object(value: &Variant) -> Result<ObjectRef, Vm3Error> {
 /// Missing for a Variant, else its type's zero (`Optional n As Long` is 0, as a declared local
 /// is). `None` for a parameter that is not optional (or a `ParamArray`), and for an optional
 /// object, record or array, which keep their slot's initial value.
-pub fn omitted_param_value(local: &calcvba_oxir::OxLocal) -> Option<Result<Variant, Vm3Error>> {
+pub fn omitted_param_value(local: &calcvba_oxir::CalcLocal) -> Option<Result<Variant, Vm3Error>> {
     let info = local.param.as_ref()?;
     if !info.optional || info.variadic {
         return None;
@@ -9600,7 +9624,7 @@ pub fn omitted_param_value(local: &calcvba_oxir::OxLocal) -> Option<Result<Varia
     if let Some(default) = &info.default {
         return Some(param_default_value(default, &local.ty));
     }
-    if local.ty == OxTy::Variant {
+    if local.ty == CalcTy::Variant {
         return Some(Ok(Variant::from_error_code(MISSING_ARG)));
     }
     scalar_zero(&local.ty).map(Ok)
@@ -9609,11 +9633,11 @@ pub fn omitted_param_value(local: &calcvba_oxir::OxLocal) -> Option<Result<Varia
 /// An omitted `Optional` parameter's declared default, coerced to the parameter type as the
 /// binder coerces the default it fills in (`Optional n As Long = 5` is Long 5; a Variant
 /// parameter keeps the constant's own type, `= 3` is Integer 3).
-fn param_default_value(default: &OxConst, ty: &OxTy) -> Result<Variant, Vm3Error> {
+fn param_default_value(default: &CalcConst, ty: &CalcTy) -> Result<Variant, Vm3Error> {
     let value = ox_const_variant(default);
     match ty {
-        OxTy::Str => arith::coerce_string(&value),
-        OxTy::FixedStr(len) => arith::coerce_fixed_string(&value, *len as usize),
+        CalcTy::Str => arith::coerce_string(&value),
+        CalcTy::FixedStr(len) => arith::coerce_fixed_string(&value, *len as usize),
         ty => match calcvba_oxir::passes::numeric_target(ty) {
             Some(target) => arith::coerce_numeric(&value, target),
             None => Ok(value),
@@ -9622,79 +9646,79 @@ fn param_default_value(default: &OxConst, ty: &OxTy) -> Result<Variant, Vm3Error
     .map_err(arith_fault)
 }
 
-fn variant_matches_ox_ty(value: &Variant, ty: &OxTy) -> bool {
+fn variant_matches_ox_ty(value: &Variant, ty: &CalcTy) -> bool {
     match ty {
-        OxTy::Variant => true,
-        OxTy::Bool => value.vtype() == VarType::Boolean,
-        OxTy::Byte => value.vtype() == VarType::Byte,
-        OxTy::Integer => value.vtype() == VarType::Integer,
-        OxTy::Long => value.vtype() == VarType::Long,
-        OxTy::LongLong => value.vtype() == VarType::LongLong,
-        OxTy::Single => value.vtype() == VarType::Single,
-        OxTy::Double => value.vtype() == VarType::Double,
-        OxTy::Currency => value.vtype() == VarType::Currency,
-        OxTy::Date => value.vtype() == VarType::Date,
-        OxTy::Decimal => value.vtype() == VarType::Decimal,
-        OxTy::Str | OxTy::FixedStr(_) => value.vtype() == VarType::String,
-        OxTy::Object(_) => value.vtype() == VarType::Object,
-        OxTy::Record(_) => value.vtype() == VarType::Record,
-        OxTy::Array(_, _) => value.vtype() == VarType::ArrayVariant,
-        OxTy::ProcRef => value.vtype() == VarType::ProcRef,
+        CalcTy::Variant => true,
+        CalcTy::Bool => value.vtype() == VarType::Boolean,
+        CalcTy::Byte => value.vtype() == VarType::Byte,
+        CalcTy::Integer => value.vtype() == VarType::Integer,
+        CalcTy::Long => value.vtype() == VarType::Long,
+        CalcTy::LongLong => value.vtype() == VarType::LongLong,
+        CalcTy::Single => value.vtype() == VarType::Single,
+        CalcTy::Double => value.vtype() == VarType::Double,
+        CalcTy::Currency => value.vtype() == VarType::Currency,
+        CalcTy::Date => value.vtype() == VarType::Date,
+        CalcTy::Decimal => value.vtype() == VarType::Decimal,
+        CalcTy::Str | CalcTy::FixedStr(_) => value.vtype() == VarType::String,
+        CalcTy::Object(_) => value.vtype() == VarType::Object,
+        CalcTy::Record(_) => value.vtype() == VarType::Record,
+        CalcTy::Array(_, _) => value.vtype() == VarType::ArrayVariant,
+        CalcTy::ProcRef => value.vtype() == VarType::ProcRef,
     }
 }
 
 /// A short label for an instruction kind (for the `Unimplemented` message).
-fn inst_kind(inst: &OxInst) -> &'static str {
+fn inst_kind(inst: &CalcInst) -> &'static str {
     match inst {
-        OxInst::CallProc { .. } => "CallProc",
-        OxInst::CallProcRef { .. } => "CallProcRef",
-        OxInst::CallExtern { .. } => "CallExtern",
-        OxInst::CallNative { .. } => "CallNative (builtin/Declare)",
-        OxInst::CallByName { .. } => "CallByName",
-        OxInst::ComCallEarly { .. } => "ComCallEarly",
-        OxInst::ComCallLate { .. } => "ComCallLate",
-        OxInst::Box { .. } => "Box",
-        OxInst::Unbox { .. } => "Unbox",
-        OxInst::ValidateAssignment { .. } => "ValidateAssignment",
-        OxInst::LoadProcRef { .. } => "LoadProcRef",
-        OxInst::CompareObjectIs { .. } => "CompareObjectIs",
-        OxInst::TypeOfIs { .. } => "TypeOfIs",
-        OxInst::NewObject { .. } | OxInst::NewExtern { .. } => "New",
-        OxInst::Predeclared { .. }
-        | OxInst::PredeclaredExtern { .. }
-        | OxInst::PredeclaredSet { .. }
-        | OxInst::PredeclaredExternSet { .. } => "Predeclared",
-        OxInst::NewRecord { .. } => "NewRecord",
-        OxInst::FieldGet { .. } | OxInst::FieldSet { .. } => "object field access",
-        OxInst::RecordGet { .. }
-        | OxInst::RecordSet { .. }
-        | OxInst::RecordLSet { .. }
-        | OxInst::RecordArrayGet { .. }
-        | OxInst::RecordArraySet { .. } => "record field access",
-        OxInst::ArrayLiteral { .. }
-        | OxInst::ArrayAppend { .. }
-        | OxInst::ArrayRedim { .. }
-        | OxInst::ArrayGet { .. }
-        | OxInst::ArraySet { .. }
-        | OxInst::ArrayErase { .. }
-        | OxInst::Bound { .. } => "array op",
-        OxInst::ForEachInit { .. } | OxInst::ForEachNext { .. } => "For Each",
-        OxInst::WithEventsGet { .. }
-        | OxInst::WithEventsSet { .. }
-        | OxInst::WithEventsClearOwner { .. }
-        | OxInst::WithEventsFirstOwner { .. }
-        | OxInst::WithEventsNextOwner { .. } => "WithEvents",
-        OxInst::RaiseEvent { .. } => "RaiseEvent",
-        OxInst::AddrOf { .. } => "pointer helper",
-        OxInst::MakeRef { .. } | OxInst::ReleaseRef { .. } => "ByRef reference",
-        OxInst::ForEachEnd { .. } => "For Each",
-        OxInst::ErrFieldGet { .. } => "Err field read",
-        OxInst::ErlGet { .. } => "Erl read",
-        OxInst::ErrFieldSet { .. } => "Err field write",
-        OxInst::SetErrorHandler(_) => "On Error",
-        OxInst::SetLineNumber { .. } => "line number label",
-        OxInst::AddRef { .. } | OxInst::Release { .. } => "refcount effect",
-        OxInst::DrainTerminations => "DrainTerminations",
+        CalcInst::CallProc { .. } => "CallProc",
+        CalcInst::CallProcRef { .. } => "CallProcRef",
+        CalcInst::CallExtern { .. } => "CallExtern",
+        CalcInst::CallNative { .. } => "CallNative (builtin/Declare)",
+        CalcInst::CallByName { .. } => "CallByName",
+        CalcInst::ComCallEarly { .. } => "ComCallEarly",
+        CalcInst::ComCallLate { .. } => "ComCallLate",
+        CalcInst::Box { .. } => "Box",
+        CalcInst::Unbox { .. } => "Unbox",
+        CalcInst::ValidateAssignment { .. } => "ValidateAssignment",
+        CalcInst::LoadProcRef { .. } => "LoadProcRef",
+        CalcInst::CompareObjectIs { .. } => "CompareObjectIs",
+        CalcInst::TypeOfIs { .. } => "TypeOfIs",
+        CalcInst::NewObject { .. } | CalcInst::NewExtern { .. } => "New",
+        CalcInst::Predeclared { .. }
+        | CalcInst::PredeclaredExtern { .. }
+        | CalcInst::PredeclaredSet { .. }
+        | CalcInst::PredeclaredExternSet { .. } => "Predeclared",
+        CalcInst::NewRecord { .. } => "NewRecord",
+        CalcInst::FieldGet { .. } | CalcInst::FieldSet { .. } => "object field access",
+        CalcInst::RecordGet { .. }
+        | CalcInst::RecordSet { .. }
+        | CalcInst::RecordLSet { .. }
+        | CalcInst::RecordArrayGet { .. }
+        | CalcInst::RecordArraySet { .. } => "record field access",
+        CalcInst::ArrayLiteral { .. }
+        | CalcInst::ArrayAppend { .. }
+        | CalcInst::ArrayRedim { .. }
+        | CalcInst::ArrayGet { .. }
+        | CalcInst::ArraySet { .. }
+        | CalcInst::ArrayErase { .. }
+        | CalcInst::Bound { .. } => "array op",
+        CalcInst::ForEachInit { .. } | CalcInst::ForEachNext { .. } => "For Each",
+        CalcInst::WithEventsGet { .. }
+        | CalcInst::WithEventsSet { .. }
+        | CalcInst::WithEventsClearOwner { .. }
+        | CalcInst::WithEventsFirstOwner { .. }
+        | CalcInst::WithEventsNextOwner { .. } => "WithEvents",
+        CalcInst::RaiseEvent { .. } => "RaiseEvent",
+        CalcInst::AddrOf { .. } => "pointer helper",
+        CalcInst::MakeRef { .. } | CalcInst::ReleaseRef { .. } => "ByRef reference",
+        CalcInst::ForEachEnd { .. } => "For Each",
+        CalcInst::ErrFieldGet { .. } => "Err field read",
+        CalcInst::ErlGet { .. } => "Erl read",
+        CalcInst::ErrFieldSet { .. } => "Err field write",
+        CalcInst::SetErrorHandler(_) => "On Error",
+        CalcInst::SetLineNumber { .. } => "line number label",
+        CalcInst::AddRef { .. } | CalcInst::Release { .. } => "refcount effect",
+        CalcInst::DrainTerminations => "DrainTerminations",
         // The handled instructions never reach here.
         _ => "instruction",
     }
@@ -9730,8 +9754,8 @@ mod tests {
         ProcessEnvHal, TimeLocaleHal, TypeLibCacheScope, TypeLibMetadataBlob,
         TypeLibResolveRequest, TypeLibResolvedIdentity, UiInteractionHal,
     };
-    use calcvba_oxir::program::{OxFunc, OxLocal, OxParamInfo};
-    use calcvba_oxir::ty::OxTy;
+    use calcvba_oxir::program::{CalcFunc, CalcLocal, CalcParamInfo};
+    use calcvba_oxir::ty::CalcTy;
     use calcvba_runtime::DynLinkSymbol;
     use calcvba_runtime::object_ref::{
         Guid, IUnknownVtbl, RUNTIME_E_NOINTERFACE, RawRuntimeIUnknown,
@@ -9785,7 +9809,7 @@ mod tests {
     /// read back a snapshot slot.
     fn run_core(prog: &CoreProgram) -> Vm3<'_> {
         // Leak the elaborated program so the returned VM can borrow it for the test.
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -9893,12 +9917,12 @@ mod tests {
         }
     }
 
-    fn ox_param_local(name: &str) -> OxLocal {
-        OxLocal {
+    fn ox_param_local(name: &str) -> CalcLocal {
+        CalcLocal {
             name: name.into(),
-            ty: OxTy::Long,
+            ty: CalcTy::Long,
             array_element: None,
-            param: Some(OxParamInfo {
+            param: Some(CalcParamInfo {
                 optional: false,
                 by_ref: false,
                 variadic: false,
@@ -9908,8 +9932,8 @@ mod tests {
         }
     }
 
-    fn ox_func_with_params(name: &str, locals: Vec<OxLocal>, param_count: usize) -> OxFunc {
-        OxFunc {
+    fn ox_func_with_params(name: &str, locals: Vec<CalcLocal>, param_count: usize) -> CalcFunc {
+        CalcFunc {
             name: name.into(),
             kind: ProcedureKind::Sub,
             locals,
@@ -9994,7 +10018,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -10004,9 +10028,9 @@ mod tests {
             .project_call_args(
                 0,
                 FuncId(1),
-                &[OxCallArg::Named {
+                &[CalcCallArg::Named {
                     name: "x".into(),
-                    value: OxOperand::Const(OxConst::I32(21)),
+                    value: CalcOperand::Const(CalcConst::I32(21)),
                     by_ref: None,
                 }],
             )
@@ -10014,7 +10038,7 @@ mod tests {
         assert_eq!(args.len(), 1);
         assert!(matches!(
             &args[0],
-            OxArg::ByVal(OxOperand::Const(OxConst::I32(21)))
+            CalcArg::ByVal(CalcOperand::Const(CalcConst::I32(21)))
         ));
     }
 
@@ -10348,7 +10372,7 @@ mod tests {
             vec![local("n", VarTypeRef::Builtin(BuiltinType::Long))],
             vec![assign(lc(0), CoreValue::Const(CoreConst::I32(42)))],
         );
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -10413,7 +10437,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -10600,7 +10624,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -10876,7 +10900,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -10975,7 +10999,7 @@ mod tests {
             Vec::new(),
         );
         let prog = procs_program(vec![main, add]);
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -11642,7 +11666,7 @@ mod tests {
 
     /// Elaborate a hand-built `CoreProgram` and run it on vm3 with a chosen host.
     fn run_core_with_host<'h>(prog: &CoreProgram, host: &'h dyn HostServices) -> Vm3<'h> {
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         Vm3::run(oxp, host).expect("vm3 run")
@@ -11817,8 +11841,8 @@ mod tests {
         // CallProcRef: Double(21) = 42 via a runtime-resolved proc index. These ops are
         // latent in the front-end (no producer yet) but consumed by the JIT, so the program
         // is built directly in OxIR. Mirrors vm2's `call_proc_ref_dispatches_through_address_of`.
-        fn ox_local(name: &str, ty: OxTy, param: Option<OxParamInfo>) -> OxLocal {
-            OxLocal {
+        fn ox_local(name: &str, ty: CalcTy, param: Option<CalcParamInfo>) -> CalcLocal {
+            CalcLocal {
                 name: name.into(),
                 ty,
                 array_element: None,
@@ -11826,79 +11850,79 @@ mod tests {
                 escaped: false,
             }
         }
-        let main = OxFunc {
+        let main = CalcFunc {
             name: "Main".into(),
             kind: ProcedureKind::Sub,
             locals: vec![
-                ox_local("arg", OxTy::Long, None),  // Local 0
-                ox_local("f", OxTy::ProcRef, None), // Local 1 (the AddressOf value)
-                ox_local("n", OxTy::Long, None),    // Local 2 (result, snapshot slot 2)
+                ox_local("arg", CalcTy::Long, None),  // Local 0
+                ox_local("f", CalcTy::ProcRef, None), // Local 1 (the AddressOf value)
+                ox_local("n", CalcTy::Long, None),    // Local 2 (result, snapshot slot 2)
             ],
             temps: Vec::new(),
             param_count: 0,
             return_local: None,
-            blocks: vec![OxBlock {
+            blocks: vec![CalcBlock {
                 id: BlockId(0),
                 instrs: vec![
-                    OxInst::Assign {
-                        dst: OxPlace::Local(LocalId(0)),
-                        value: OxOperand::Const(OxConst::I32(21)),
+                    CalcInst::Assign {
+                        dst: CalcPlace::Local(LocalId(0)),
+                        value: CalcOperand::Const(CalcConst::I32(21)),
                     },
-                    OxInst::LoadProcRef {
-                        dst: OxPlace::Local(LocalId(1)),
+                    CalcInst::LoadProcRef {
+                        dst: CalcPlace::Local(LocalId(1)),
                         proc: FuncId(1),
                     },
-                    OxInst::CallProcRef {
-                        dst: Some(OxPlace::Local(LocalId(2))),
-                        target: OxOperand::local(LocalId(1)),
-                        args: vec![OxArg::ByVal(OxOperand::local(LocalId(0)))],
+                    CalcInst::CallProcRef {
+                        dst: Some(CalcPlace::Local(LocalId(2))),
+                        target: CalcOperand::local(LocalId(1)),
+                        args: vec![CalcArg::ByVal(CalcOperand::local(LocalId(0)))],
                     },
                 ],
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             }],
             entry: BlockId(0),
         };
-        let double = OxFunc {
+        let double = CalcFunc {
             name: "Double".into(),
             kind: ProcedureKind::Function,
             locals: vec![
                 ox_local(
                     "x",
-                    OxTy::Long,
-                    Some(OxParamInfo {
+                    CalcTy::Long,
+                    Some(CalcParamInfo {
                         optional: false,
                         by_ref: false,
                         variadic: false,
                         default: None,
                     }),
                 ), // Local 0 (param)
-                ox_local("Double", OxTy::Long, None), // Local 1 (return)
+                ox_local("Double", CalcTy::Long, None), // Local 1 (return)
             ],
             temps: Vec::new(),
             param_count: 1,
             return_local: Some(LocalId(1)),
-            blocks: vec![OxBlock {
+            blocks: vec![CalcBlock {
                 id: BlockId(0),
-                instrs: vec![OxInst::Arith {
-                    dst: OxPlace::Local(LocalId(1)),
+                instrs: vec![CalcInst::Arith {
+                    dst: CalcPlace::Local(LocalId(1)),
                     op: ArithOp::Add,
-                    lhs: OxOperand::local(LocalId(0)),
-                    rhs: OxOperand::local(LocalId(0)),
+                    lhs: CalcOperand::local(LocalId(0)),
+                    rhs: CalcOperand::local(LocalId(0)),
                     mode: NumericMode::Widening,
                 }],
                 fault_target: None,
-                terminator: OxTerminator::Return,
+                terminator: CalcTerminator::Return,
             }],
             entry: BlockId(0),
         };
-        let program = OxProgram {
+        let program = CalcProgram {
             funcs: vec![main, double],
             entry: Some(FuncId(0)),
             unit_name: "T".into(),
             ..Default::default()
         };
-        let oxp: &'static OxProgram = Box::leak(Box::new(program));
+        let oxp: &'static CalcProgram = Box::leak(Box::new(program));
         let host: &'static NullHostServices =
             Box::leak(Box::new(NullHostServices::new(HostPolicy::default())));
         let vm = Vm3::run(oxp, host).expect("vm3 run");
@@ -11954,7 +11978,7 @@ mod tests {
                 args: Vec::new(),
             })],
         );
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(&procs_program(vec![spin])).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -11970,7 +11994,7 @@ mod tests {
 
     /// Run a single-proc program and expect it to end with an uncaught fault of `code`.
     fn run_expecting_fault(prog: &CoreProgram, code: i32) {
-        let oxp: &'static OxProgram = Box::leak(Box::new(
+        let oxp: &'static CalcProgram = Box::leak(Box::new(
             calcvba_oxir::elaborate::elaborate(prog).expect("elaborate"),
         ));
         let host: &'static NullHostServices =
@@ -12166,18 +12190,18 @@ pub mod typed;
 
 /// The value a declared scalar of type `ty` starts with (`Long` 0, `String` ""), for a slot
 /// that no assignment has reached; `None` for Variant, object, record and array slots.
-fn scalar_zero(ty: &OxTy) -> Option<Variant> {
+fn scalar_zero(ty: &CalcTy) -> Option<Variant> {
     Some(match ty {
-        OxTy::Bool => Variant::from_bool(false),
-        OxTy::Byte => Variant::from_u8(0),
-        OxTy::Integer => Variant::from_i16(0),
-        OxTy::Long => Variant::from_i32(0),
-        OxTy::LongLong => Variant::from_i64(0),
-        OxTy::Single => Variant::from_f32(0.0),
-        OxTy::Double => Variant::from_f64(0.0),
-        OxTy::Currency => Variant::from_currency_scaled_i64(0),
-        OxTy::Date => Variant::from_date_f64(0.0),
-        OxTy::Str => Variant::from_string(""),
+        CalcTy::Bool => Variant::from_bool(false),
+        CalcTy::Byte => Variant::from_u8(0),
+        CalcTy::Integer => Variant::from_i16(0),
+        CalcTy::Long => Variant::from_i32(0),
+        CalcTy::LongLong => Variant::from_i64(0),
+        CalcTy::Single => Variant::from_f32(0.0),
+        CalcTy::Double => Variant::from_f64(0.0),
+        CalcTy::Currency => Variant::from_currency_scaled_i64(0),
+        CalcTy::Date => Variant::from_date_f64(0.0),
+        CalcTy::Str => Variant::from_string(""),
         _ => return None,
     })
 }

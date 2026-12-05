@@ -4,8 +4,8 @@
 //! * [`read_project`] lists a project's modules (name, kind, source offset, source length) and
 //!   decodes a module's source on request. It never compiles or runs anything.
 //! * [`write_project`] authors a deterministic project from module source.
-//! * [`cfb`], [`cfb_write`] and [`compress`] are the compound file reader and writer and the
-//!   MS-OVBA compression they sit on, for hosts that need the layers.
+//! * [`cfb`], [`cfb_write`], [`compress`] and [`directory`] expose the compound file,
+//!   MS-OVBA compression and complete project directory records.
 //!
 //! The crate has no file, process or thread access, so it builds for `wasm32-unknown-unknown`.
 #![forbid(unsafe_code)]
@@ -13,6 +13,7 @@
 pub mod cfb;
 pub mod cfb_write;
 pub mod compress;
+pub mod directory;
 mod project;
 mod write;
 

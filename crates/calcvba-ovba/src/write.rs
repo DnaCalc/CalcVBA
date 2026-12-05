@@ -2,6 +2,7 @@
 
 use crate::cfb_write::{self, Node};
 use crate::compress::compress as compress_vba_stream;
+use crate::directory;
 use std::collections::BTreeSet;
 use std::fmt::{self, Write};
 
@@ -44,6 +45,8 @@ pub enum WriteError {
     ModuleName(String),
     /// This module's source contains attributes, a NUL or text outside Windows-1252.
     Source(String),
+    /// The project's directory could not be encoded.
+    Directory(directory::Error),
     /// The source project exceeds a size limit.
     Limit(&'static str),
 }
@@ -58,6 +61,7 @@ impl fmt::Display for WriteError {
                 f,
                 "invalid source in VBA module {name:?}: expected Windows-1252 code without module attributes or NUL"
             ),
+            Self::Directory(error) => error.fmt(f),
             Self::Limit(limit) => write!(f, "VBA project exceeds {limit} limit"),
         }
     }
@@ -96,7 +100,7 @@ pub fn write_project(modules: &[SourceModule<'_>]) -> Result<Vec<u8>, WriteError
     }
     streams.push((
         "dir".to_owned(),
-        Node::Stream(compress_vba_stream(&directory(modules))),
+        Node::Stream(compress_vba_stream(&encode_directory(modules)?)),
     ));
     cfb_write::write(vec![
         (
@@ -160,29 +164,25 @@ fn encoded_source(module: &SourceModule<'_>) -> Result<Vec<u8>, WriteError> {
     Ok(encoded.into_owned())
 }
 
-fn directory(modules: &[SourceModule<'_>]) -> Vec<u8> {
-    let mut dir = Vec::new();
-    // MS-OVBA 2.3.4.2.1, PROJECTINFORMATION, in record order.
-    record(&mut dir, 0x01, &3u32.to_le_bytes()); // Win64
-    record(&mut dir, 0x4a, &6u32.to_le_bytes()); // VBA7 compatibility
-    record(&mut dir, 0x02, &0x0409u32.to_le_bytes()); // LCID
-    record(&mut dir, 0x14, &0x0409u32.to_le_bytes()); // invoke LCID
-    record(&mut dir, 0x03, &1252u16.to_le_bytes()); // code page
-    record(&mut dir, 0x04, PROJECT_NAME.as_bytes());
-    for id in [0x05, 0x40, 0x06, 0x3d] {
-        // description and HelpFile, both representations
-        record(&mut dir, id, &[]);
-    }
-    record(&mut dir, 0x07, &[0; 4]); // help context
-    record(&mut dir, 0x08, &[0; 4]); // library flags
-    record(&mut dir, 0x09, &1u32.to_le_bytes()); // version major, followed by version minor
-    dir.extend_from_slice(&0u16.to_le_bytes());
-    record(&mut dir, 0x0c, &[]); // constants
-    record(&mut dir, 0x3c, &[]);
-
-    // Excel and VBA are intrinsic to the host. These are the regular additional
-    // registered libraries of a new Excel VBA project (MS-OVBA 2.3.4.2.2).
-    for (name, libid) in [
+fn encode_directory(modules: &[SourceModule<'_>]) -> Result<Vec<u8>, WriteError> {
+    let properties = directory::ProjectProperties {
+        name: PROJECT_NAME.into(),
+        codepage: 1252,
+        sys_kind: 3,
+        compat_version: Some(6),
+        lcid: 0x0409,
+        lcid_invoke: 0x0409,
+        description: String::new(),
+        help_file: String::new(),
+        help_context: 0,
+        lib_flags: 0,
+        version_major: 1,
+        version_minor: 0,
+        constants: String::new(),
+    };
+    // Excel and VBA are intrinsic to the host. These are the additional
+    // registered libraries of a new Excel VBA project.
+    let references = [
         (
             "stdole",
             r"*\G{00020430-0000-0000-C000-000000000046}#2.0#0#C:\Windows\System32\stdole2.tlb#OLE Automation",
@@ -191,46 +191,25 @@ fn directory(modules: &[SourceModule<'_>]) -> Vec<u8> {
             "Office",
             r"*\G{2DF8D04C-5BFA-101B-BDE5-00AA0044DE52}#2.0#0#C:\Program Files\Common Files\Microsoft Shared\OFFICE16\MSO.DLL#Microsoft Office 16.0 Object Library",
         ),
-    ] {
-        record(&mut dir, 0x16, name.as_bytes());
-        record(&mut dir, 0x3e, &utf16(name));
-        let mut registered = (libid.len() as u32).to_le_bytes().to_vec();
-        registered.extend_from_slice(libid.as_bytes());
-        registered.extend_from_slice(&[0; 6]); // reserved
-        record(&mut dir, 0x0d, &registered);
-    }
-
-    // MS-OVBA 2.3.4.2.3, PROJECTMODULES and one MODULE record per input module.
-    record(&mut dir, 0x0f, &(modules.len() as u16).to_le_bytes());
-    record(&mut dir, 0x13, &[0; 2]); // project cookie
-    for module in modules {
-        let name = module.name.as_bytes();
-        let wide = utf16(module.name);
-        record(&mut dir, 0x19, name);
-        record(&mut dir, 0x47, &wide);
-        record(&mut dir, 0x1a, name); // stream name
-        record(&mut dir, 0x32, &wide);
-        record(&mut dir, 0x1c, &[]); // description
-        record(&mut dir, 0x48, &[]);
-        record(&mut dir, 0x31, &[0; 4]); // source offset
-        record(&mut dir, 0x1e, &[0; 4]); // help context
-        record(&mut dir, 0x2c, &[0; 2]); // module cookie
-        let id = if module.kind == SourceModuleKind::Standard {
-            0x21
-        } else {
-            0x22
-        };
-        record(&mut dir, id, &[]);
-        record(&mut dir, 0x2b, &[]); // module terminator
-    }
-    record(&mut dir, 0x10, &[]); // directory terminator
-    dir
-}
-
-fn record(dir: &mut Vec<u8>, id: u16, bytes: &[u8]) {
-    dir.extend_from_slice(&id.to_le_bytes());
-    dir.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    dir.extend_from_slice(bytes);
+    ]
+    .map(|(name, libid)| directory::Reference {
+        name: name.into(),
+        kind: directory::ReferenceKind::Registered { libid: libid.into() },
+    });
+    let modules = modules
+        .iter()
+        .map(|module| directory::Module {
+            name: module.name.into(),
+            stream_name: module.name.into(),
+            procedural: module.kind == SourceModuleKind::Standard,
+            description: String::new(),
+            help_context: 0,
+            text_offset: 0,
+            read_only: false,
+            private: false,
+        })
+        .collect::<Vec<_>>();
+    directory::write(&properties, &references, &modules).map_err(WriteError::Directory)
 }
 
 fn utf16(name: &str) -> Vec<u8> {

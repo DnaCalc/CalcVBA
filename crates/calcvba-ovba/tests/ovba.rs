@@ -13,6 +13,36 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn directory_codec_retains_metadata_from_a_saved_excel_project() {
+    use calcvba_ovba::{cfb::Compound, directory};
+
+    let blob = fixture("MetadataWorkbook.vbaProject.bin");
+    let compound = Compound::open(&blob).unwrap();
+    let packed = compound.read("VBA/dir").unwrap().unwrap();
+    let bytes = decompress(&packed, Limits::default().max_dir_bytes).unwrap();
+    let dir = directory::read(&bytes, 16).unwrap();
+    assert_eq!(dir.properties.description, "Café \"project\"");
+    assert_eq!(dir.properties.constants, "Enabled = -1 : Number = 255");
+    assert_eq!(dir.properties.help_context, 1873);
+    assert_eq!(
+        dir.references
+            .iter()
+            .map(|reference| reference.name.as_str())
+            .collect::<Vec<_>>(),
+        ["stdole", "Office", "MSForms"]
+    );
+    assert!(matches!(
+        dir.references[2].kind,
+        directory::ReferenceKind::Control { .. }
+    ));
+    assert!(
+        dir.modules
+            .iter()
+            .any(|module| module.name == "ExampleForm" && module.private)
+    );
+}
+
+#[test]
 fn extracted_storage_retains_its_class_id_and_state_bits() {
     use calcvba_ovba::cfb::Compound;
     use calcvba_ovba::cfb_write::{Node, write};

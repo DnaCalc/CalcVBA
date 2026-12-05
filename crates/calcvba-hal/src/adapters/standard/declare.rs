@@ -224,7 +224,10 @@ pub(super) fn plan(
             super::win32_declare::address(shim),
             matches!(
                 shim,
-                Win32Declare::GetTempPathWide | Win32Declare::MultiByteToWideChar
+                Win32Declare::GetTempPathWide
+                    | Win32Declare::GetUserNameWide
+                    | Win32Declare::GetComputerNameWide
+                    | Win32Declare::MultiByteToWideChar
             ),
         )?;
         plan.capture_os_error = false;

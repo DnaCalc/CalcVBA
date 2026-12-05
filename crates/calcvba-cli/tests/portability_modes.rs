@@ -231,6 +231,49 @@ fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn faithful_declares_write_windows_identity_buffers_and_counts() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-identity.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .env("USER", "CvbIdentity")
+            .env("HOSTNAME", "CVB-PORTABLE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        // Excel 20625 records both success counts and the short user-name buffer.
+        // GetComputerNameW documents ERROR_BUFFER_OVERFLOW for the short buffer.
+        assert_eq!(
+            stderr
+                .lines()
+                .map(|line| line.split_whitespace().collect::<String>())
+                .collect::<Vec<_>>(),
+            [
+                "user|True|True|True|True|0",
+                "user-short|True|True|122|0",
+                "computer|True|True|True|True|0",
+                "computer-short|True|True|111|0",
+            ],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn faithful_declare_get_temp_path_writes_the_mapped_utf16_path() {
     let root = std::env::temp_dir().join(format!("calcvba-declare-temp-{}", std::process::id()));
     let temp = root.join("Témp");

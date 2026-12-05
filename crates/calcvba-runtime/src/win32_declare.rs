@@ -11,6 +11,8 @@ pub enum Win32Declare {
     QueryPerformanceFrequency,
     StringLengthWide,
     GetTempPathWide,
+    GetUserNameWide,
+    GetComputerNameWide,
     MultiByteToWideChar,
     MoveMemory,
     MoveMemoryLongCount,
@@ -24,6 +26,15 @@ impl Win32Declare {
         params: &[(&str, bool)],
         result: Option<&str>,
     ) -> Option<Self> {
+        if library.eq_ignore_ascii_case("advapi32") || library.eq_ignore_ascii_case("advapi32.dll")
+        {
+            return match (entry, params, result) {
+                ("GetUserNameW", [("LongPtr", false), ("Long", true)], Some("Long")) => {
+                    Some(Self::GetUserNameWide)
+                }
+                _ => None,
+            };
+        }
         if !library.eq_ignore_ascii_case("kernel32")
             && !library.eq_ignore_ascii_case("kernel32.dll")
         {
@@ -71,6 +82,9 @@ impl Win32Declare {
             ("lstrlenW", [("LongPtr", false)], Some("Long")) => Some(Self::StringLengthWide),
             ("GetTempPathW", [("Long", false), ("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetTempPathWide)
+            }
+            ("GetComputerNameW", [("LongPtr", false), ("Long", true)], Some("Long")) => {
+                Some(Self::GetComputerNameWide)
             }
             (
                 "MultiByteToWideChar",

@@ -16,6 +16,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::QueryPerformanceFrequency => performance_frequency as *const (),
         Win32Declare::StringLengthWide => string_length_wide as *const (),
         Win32Declare::GetTempPathWide => get_temp_path_wide as *const (),
+        Win32Declare::GetUserNameWide => get_user_name_wide as *const (),
+        Win32Declare::GetComputerNameWide => get_computer_name_wide as *const (),
         Win32Declare::MultiByteToWideChar => multi_byte_to_wide_char as *const (),
         Win32Declare::MoveMemory => move_memory as *const (),
         Win32Declare::MoveMemoryLongCount => move_memory_long_count as *const (),
@@ -134,6 +136,99 @@ unsafe extern "C" fn get_temp_path_wide(
         unsafe { buffer.add(index).write_unaligned(unit) };
     }
     required - 1
+}
+
+unsafe extern "C" fn get_user_name_wide(
+    host: *const StandardHostServices,
+    buffer: *mut u16,
+    size: *mut u32,
+) -> i32 {
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    // SAFETY: the Declare caller supplies the host, buffer and DWORD size.
+    unsafe {
+        write_identity_name(
+            host,
+            buffer,
+            size,
+            "USERNAME",
+            ERROR_INSUFFICIENT_BUFFER,
+            true,
+        )
+    }
+}
+
+unsafe extern "C" fn get_computer_name_wide(
+    host: *const StandardHostServices,
+    buffer: *mut u16,
+    size: *mut u32,
+) -> i32 {
+    const ERROR_BUFFER_OVERFLOW: i32 = 111;
+    // SAFETY: the Declare caller supplies the host, buffer and DWORD size.
+    unsafe {
+        write_identity_name(
+            host,
+            buffer,
+            size,
+            "COMPUTERNAME",
+            ERROR_BUFFER_OVERFLOW,
+            false,
+        )
+    }
+}
+
+unsafe fn write_identity_name(
+    host: *const StandardHostServices,
+    buffer: *mut u16,
+    size: *mut u32,
+    environment_name: &str,
+    short_buffer_error: i32,
+    count_terminator_on_success: bool,
+) -> i32 {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const ERROR_ENVVAR_NOT_FOUND: i32 = 203;
+
+    // SAFETY: the Declare plan passes the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let fail = |code| {
+        host.last_dll_error.set(code);
+        0
+    };
+    if size.is_null() {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    let environment_name = std::ffi::OsStr::new(environment_name);
+    let Some((_, name)) = host
+        .windows_environment()
+        .into_iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(environment_name))
+        .filter(|(_, name)| !name.is_empty())
+    else {
+        return fail(ERROR_ENVVAR_NOT_FOUND);
+    };
+    let name: Vec<_> = name
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let Ok(required) = u32::try_from(name.len()) else {
+        return fail(ERROR_INVALID_PARAMETER);
+    };
+    // SAFETY: the caller supplies a readable and writable DWORD.
+    if unsafe { size.read_unaligned() } < required {
+        // SAFETY: the caller supplies a writable DWORD for the required size.
+        unsafe { size.write_unaligned(required) };
+        return fail(short_buffer_error);
+    }
+    if buffer.is_null() {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    for (index, unit) in name.into_iter().enumerate() {
+        // SAFETY: the caller supplies writable storage for at least `required` units.
+        unsafe { buffer.add(index).write_unaligned(unit) };
+    }
+    // SAFETY: the caller supplies a writable DWORD.
+    unsafe { size.write_unaligned(required - u32::from(!count_terminator_on_success)) };
+    1
 }
 
 unsafe extern "C" fn multi_byte_to_wide_char(

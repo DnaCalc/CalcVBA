@@ -100,8 +100,20 @@ fn mapped_read_only_file_can_change_attributes_and_clear_read_only() {
         r#"
 Sub Main()
     Open "C:\Notes.txt" For Output As #1
+    Print #1, "keep"
     Close #1
     SetAttr "C:\notes.txt", vbReadOnly
+    Debug.Print GetAttr("C:\Notes.txt")
+    On Error Resume Next
+    Open "C:\NOTES.txt" For Output As #1
+    Debug.Print Err.Number
+    Debug.Print Err.Description
+    On Error GoTo 0
+    Open "C:\Notes.txt" For Input As #1
+    Dim contents As String
+    Line Input #1, contents
+    Close #1
+    Debug.Print contents
     SetAttr "C:\NOTES.txt", vbReadOnly + vbHidden
     Debug.Print GetAttr("C:\Notes.txt")
     SetAttr "C:\Notes.txt", vbNormal
@@ -121,8 +133,10 @@ End Sub
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert_eq!(
-            stderr.split_whitespace().collect::<Vec<_>>(),
-            ["3", "0", "32"]
+            stderr.lines().collect::<Vec<_>>(),
+            // Excel 16.0.20625 (portable-host-ww33): ReadOnly sets bit 1 and
+            // Opening for Output raises 75 without truncating the file.
+            ["1", "75", "Path/File access error", "keep", "3", "0", "32"]
         );
     }
 }

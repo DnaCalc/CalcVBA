@@ -302,7 +302,7 @@ fn io_error_code(err: &std::io::Error, not_found: i32, other: i32) -> i32 {
 }
 
 /// Opening a path for writing: a directory is Path/File access error (75) whatever the host's
-/// error for it is (Windows says access denied, which is 70 for a real read-only file).
+/// error for it is.
 fn write_open_error_code(err: &std::io::Error, path: &Path, files: &LocalFileSystem) -> i32 {
     if files.is_dir(path) {
         return 75;
@@ -984,6 +984,20 @@ impl FileSystemHal for StandardHostServices {
                         (data, len, 0)
                     }
                     1 => {
+                        // Excel 20625 reports Path/File access error for Output on a read-only
+                        // file. Check the attribute before the host can truncate the file.
+                        if self
+                            .file_attributes(host_path)
+                            .is_ok_and(|attributes| attributes & VB_READONLY != 0)
+                        {
+                            return Err(HalError::adapter_fault(
+                                self.profile,
+                                capability,
+                                "open",
+                                calcvba_runtime::default_error_message(75),
+                            )
+                            .with_host_error_code(75));
+                        }
                         self.files
                             .open_write(host_path, true, self.file_time())
                             .map_err(|err| {
@@ -3159,19 +3173,21 @@ mod vba_file_tests {
                 "directory, mode {mode}"
             );
         }
-        // A read-only file: Permission denied (70).
+        // Excel returns 75 for a read-only Output target. Append and Binary still
+        // use the host error translation for a failed write open.
         let ro = dir.0.join("ro.txt");
         std::fs::write(&ro, b"x").unwrap();
         let mut perms = std::fs::metadata(&ro).unwrap().permissions();
         perms.set_readonly(true);
         std::fs::set_permissions(&ro, perms).unwrap();
-        for mode in [1, super::MODE_APPEND, super::MODE_BINARY] {
+        for (mode, expected) in [(1, 75), (super::MODE_APPEND, 70), (super::MODE_BINARY, 70)] {
             assert_eq!(
                 code(open(&host, dir.path("ro.txt"), mode, 1, 0)),
-                Some(70),
+                Some(expected),
                 "read-only file, mode {mode}"
             );
         }
+        assert_eq!(std::fs::read(ro).unwrap(), b"x");
     }
 
     #[test]

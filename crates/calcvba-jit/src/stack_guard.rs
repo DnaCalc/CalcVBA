@@ -1,7 +1,7 @@
 //! Native stack headroom for JIT-to-JIT calls.
 //!
 //! A VBA call is a native call, so deep recursion consumes the host thread's own stack. The
-//! frame count limit alone (`MAX_JIT_FRAMES`) does not stop a thread with a small stack (the
+//! logical VBA stack budget alone does not stop a thread with a small stack (the
 //! 2 MiB default of a spawned Rust thread, 1 MiB of a Windows thread) from overflowing it, which
 //! aborts the process. VBA raises error 28, "Out of stack space", instead, so a call also stops
 //! when the thread's stack is nearly used up.

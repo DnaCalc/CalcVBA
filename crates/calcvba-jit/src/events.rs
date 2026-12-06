@@ -69,6 +69,7 @@ impl EventExecutor for JitEventExecutor {
         ];
         let temps = call.args;
         let frame = JitFrame {
+            stack_used: 0,
             program_index: call.program,
             local_types: Vec::new(),
             temp_types: vec![CalcTy::Variant; temps.len()],
@@ -83,7 +84,7 @@ impl EventExecutor for JitEventExecutor {
             current_line: 0,
         };
         // SAFETY: as above; this push borrow ends before the handler is entered.
-        unsafe { &mut *run }.frames.push(frame);
+        unsafe { &mut *run }.push_frame(frame);
         // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
         // spans the handler.
         let result = unsafe {
@@ -294,6 +295,7 @@ impl EventExecutor for JitEventExecutor {
                 ];
                 let temps = args.to_vec();
                 let frame = JitFrame {
+                    stack_used: 0,
                     program_index,
                     local_types: Vec::new(),
                     temp_types: vec![CalcTy::Variant; temps.len()],
@@ -308,7 +310,7 @@ impl EventExecutor for JitEventExecutor {
                     current_line: 0,
                 };
                 // SAFETY: bounded push borrow ends before compiled entry.
-                unsafe { &mut *run }.frames.push(frame);
+                unsafe { &mut *run }.push_frame(frame);
                 // SAFETY: temporary frame owns the argument cells for this synchronous call; no
                 // run borrow spans the member body.
                 let result = unsafe {

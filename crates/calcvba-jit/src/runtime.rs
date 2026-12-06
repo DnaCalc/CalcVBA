@@ -321,6 +321,7 @@ impl<'p> CompiledImage<'p> {
             ];
             let temps: Vec<Variant> = args.to_vec();
             let frame = JitFrame {
+                stack_used: 0,
                 program_index,
                 local_types: Vec::new(),
                 temp_types: vec![CalcTy::Variant; temps.len()],
@@ -335,7 +336,7 @@ impl<'p> CompiledImage<'p> {
                 current_line: 0,
             };
             // SAFETY: the run is live; this push borrow ends before the member is entered.
-            unsafe { &mut *run }.frames.push(frame);
+            unsafe { &mut *run }.push_frame(frame);
             // SAFETY: the temporary frame owns the argument cells for this synchronous call, and
             // no run borrow spans the member.
             let result = unsafe {
@@ -689,6 +690,11 @@ impl<'p> CompiledImage<'p> {
                 ))
             })?;
         let entry = snapshot_entry.unwrap_or(entry);
+        let mut frame = new_jit_frame(program, program_index, f)?;
+        if frame.stack_used > calcvba_rt_abi::stack_budget::STACK_BUDGET {
+            // SAFETY: the live execution state is borrowed only to report this fault.
+            return Ok(unsafe { rt_raise_out_of_stack(state) });
+        }
         let mut saved_err = RtSavedErrState::default();
         // SAFETY: `state` is the live execution state for this invocation and
         // `saved_err` is initialized, uniquely borrowed output storage.
@@ -696,7 +702,6 @@ impl<'p> CompiledImage<'p> {
         if enter_status != ST_OK {
             return Ok(enter_status);
         }
-        let mut frame = new_jit_frame(program, program_index, f)?;
         for (slot, value) in frame.locals.iter_mut().zip(args) {
             *slot = value.clone();
         }
@@ -707,7 +712,7 @@ impl<'p> CompiledImage<'p> {
             run_ref.frames.clear();
             run_ref.explicit_refs.clear();
             run_ref.param_array_aliases.clear();
-            run_ref.frames.push(frame);
+            run_ref.push_frame(frame);
         }
         // SAFETY: `entry` was produced by Cranelift for the exact `JitEntryFn`
         // signature in `Compiler::entry_signature`; `run` and `state` live for the call.
@@ -814,6 +819,23 @@ pub(crate) struct JitRun {
     pub(crate) program_count: usize,
 }
 
+impl JitRun {
+    fn stack_used(&self) -> u64 {
+        self.frames.last().map_or(0, |frame| frame.stack_used)
+    }
+
+    pub(crate) fn stack_limit_reached(&self, func: &CalcFunc) -> bool {
+        use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
+        crate::stack_guard::native_stack_nearly_exhausted()
+            || self.stack_used().saturating_add(frame_cost(func)) > STACK_BUDGET
+    }
+
+    pub(crate) fn push_frame(&mut self, mut frame: JitFrame) {
+        frame.stack_used = self.stack_used().saturating_add(frame.stack_used);
+        self.frames.push(frame);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct JitProcInvokeCtx {
     pub(crate) run: *mut JitRun,
@@ -888,7 +910,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         // SAFETY: the short read-only borrow ends before any runtime/entry call.
         let frame_limit_reached = {
             // SAFETY: null was rejected and this shared borrow ends before entry.
-            unsafe { frame_limit_reached((&*ctx.run).frames.len()) }
+            unsafe { (&*ctx.run).stack_limit_reached(func) }
         };
         if frame_limit_reached {
             // SAFETY: the callback context validation above established that
@@ -910,7 +932,7 @@ pub(crate) unsafe extern "C" fn jit_proc_invoke(
         {
             // SAFETY: no other typed run borrow is live; the borrow ends before entry.
             let run = unsafe { &mut *ctx.run };
-            run.frames.push(frame);
+            run.push_frame(frame);
         }
         // SAFETY: function pointer bounds were checked above.
         let entry = unsafe { *image.functions.add(proc) };
@@ -958,6 +980,8 @@ pub(crate) struct JitForEachState {
 }
 
 pub(crate) struct JitFrame {
+    // Logical stack cost through this activation, or just its cost before push.
+    pub(crate) stack_used: u64,
     pub(crate) program_index: usize,
     pub(crate) local_types: Vec<CalcTy>,
     pub(crate) temp_types: Vec<CalcTy>,
@@ -1037,6 +1061,7 @@ pub(crate) fn new_jit_frame(
         .map(|ty| default_slot_value(program, ty))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(JitFrame {
+        stack_used: calcvba_rt_abi::stack_budget::frame_cost(func),
         program_index,
         local_types: func.locals.iter().map(|local| local.ty.clone()).collect(),
         temp_types: func.temps.clone(),

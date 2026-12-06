@@ -146,6 +146,10 @@ unsafe fn run_callback(
     let Some(func) = program.funcs.get(proc) else {
         return 0;
     };
+    // SAFETY: the run is live for this callback and the read ends before entry.
+    if unsafe { &*run }.stack_limit_reached(func) {
+        return 0;
+    }
     let Ok(mut frame) = new_jit_frame(program, program_index, func) else {
         return 0;
     };
@@ -160,7 +164,7 @@ unsafe fn run_callback(
         return 0;
     }
     // SAFETY: no other typed run borrow is live; it ends before entry.
-    unsafe { &mut *run }.frames.push(frame);
+    unsafe { &mut *run }.push_frame(frame);
     // SAFETY: bounds were checked above.
     let entry = unsafe { *image.functions.add(proc) };
     // SAFETY: the JIT entry ABI with the run's stable roots; no typed borrow spans the call.

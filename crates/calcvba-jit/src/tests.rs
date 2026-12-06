@@ -2092,7 +2092,7 @@ fn jit_initializer_fault_status_is_observed() {
 }
 
 #[test]
-fn jit_call_helper_seats_out_of_stack_at_vm3_frame_ceiling() {
+fn jit_call_helper_raises_error_28_at_stack_budget() {
     unsafe extern "C" fn unreachable_entry(_run: *mut JitRun, _state: *mut RawExecState) -> i32 {
         panic!("frame-depth guard must fire before invoking the callee")
     }
@@ -2109,9 +2109,7 @@ fn jit_call_helper_seats_out_of_stack_at_vm3_frame_ceiling() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: (0..MAX_JIT_FRAMES)
-            .map(|_| new_jit_frame(&program, 0, &program.funcs[0]).expect("frame"))
-            .collect(),
+        frames: Vec::new(),
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -2120,6 +2118,9 @@ fn jit_call_helper_seats_out_of_stack_at_vm3_frame_ceiling() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
     };
+    let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
+    frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
+    run.push_frame(frame);
     let host = NullHostServices::new(HostPolicy::default());
     let mut exec = ExecState::new(&host);
     exec.programs = vec![build_loaded(&program).expect("loaded")];
@@ -2134,7 +2135,7 @@ fn jit_call_helper_seats_out_of_stack_at_vm3_frame_ceiling() {
 }
 
 #[test]
-fn jit_compiled_static_call_seats_out_of_stack_at_vm3_frame_ceiling() {
+fn jit_compiled_static_call_raises_error_28_at_stack_budget() {
     let program = static_call_frame_guard_program();
     assert_eq!(verify_program(&program), Ok(()));
     let engine = JitEngine;
@@ -2152,9 +2153,7 @@ fn jit_compiled_static_call_seats_out_of_stack_at_vm3_frame_ceiling() {
     let mut run = JitRun {
         globals: globals_table.as_mut_ptr(),
         global_count: globals_table.len(),
-        frames: (0..MAX_JIT_FRAMES)
-            .map(|_| new_jit_frame(&program, 0, &program.funcs[0]).expect("frame"))
-            .collect(),
+        frames: Vec::new(),
         explicit_refs: Vec::new(),
         for_each: HashMap::new(),
         as_new_slots: HashMap::new(),
@@ -2163,6 +2162,9 @@ fn jit_compiled_static_call_seats_out_of_stack_at_vm3_frame_ceiling() {
         programs: program_images.as_ptr(),
         program_count: program_images.len(),
     };
+    let mut frame = new_jit_frame(&program, 0, &program.funcs[0]).expect("frame");
+    frame.stack_used = calcvba_rt_abi::stack_budget::STACK_BUDGET;
+    run.push_frame(frame);
     let state = exec_state_as_raw(&mut exec);
     let entry = compiled.functions[0][0];
 

@@ -48,7 +48,7 @@ use calcvba_ir::value::{
     CalcConst, CalcNativeCallee, CalcOperand, CalcPlace, CmpOp, ErrField, LogicalOp, PtrKind,
 };
 use calcvba_ir::{
-    BlockId, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
+    BlockId, CalcFunc, CalcInst, CalcProgram, CalcTerminator, CalcTy, FuncId, ImportId, LocalId,
 };
 use calcvba_rt_abi::{
     ClassOperandPick, ErrorMode, EventBinding, ExecState, Fault, FaultAction, LoadedProgram,
@@ -195,6 +195,8 @@ struct Frame {
     prog: usize,
     /// The function this frame is executing.
     func: FuncId,
+    /// Total logical stack cost through this activation.
+    stack_used: u64,
     /// The current block, bytecode PC inside `CompiledFunc::ops`, and block-entry flag.
     block: BlockId,
     pc: usize,
@@ -1060,7 +1062,6 @@ impl<'h> Vm3<'h> {
         func: FuncId,
         args: Vec<Variant>,
     ) -> Result<Variant, Vm3Error> {
-        self.guard_call_depth()?;
         let target = self
             .exec
             .programs
@@ -1262,6 +1263,7 @@ impl<'h> Vm3<'h> {
         self.ensure_compiled(prog, func);
         let program = self.exec.programs[prog].program;
         let f = &program.funcs[func.0];
+        let stack_used = self.guard_call_depth(f)?;
         let code = self.cache.compiled[prog][func.0]
             .as_deref()
             .expect("compiled above");
@@ -1276,6 +1278,7 @@ impl<'h> Vm3<'h> {
             }
             pooled.prog = prog;
             pooled.func = func;
+            pooled.stack_used = stack_used;
             pooled.block = f.entry;
             pooled.pc = pc;
             pooled.at_block_start = true;
@@ -1292,6 +1295,7 @@ impl<'h> Vm3<'h> {
             Frame {
                 prog,
                 func,
+                stack_used,
                 block: f.entry,
                 pc,
                 at_block_start: true,
@@ -3457,7 +3461,7 @@ impl<'h> Vm3<'h> {
             && self.cache.typed_entries[cur_prog][call.proc.0].is_some()
             && call.args.len() == callee.param_count
         {
-            self.guard_call_depth()?;
+            self.guard_call_depth(callee)?;
             let mut values =
                 std::array::from_fn::<_, { calcvba_rt_abi::host_entry::MAX_TYPED_ARGS }, _>(|_| {
                     Variant::empty()
@@ -3478,7 +3482,6 @@ impl<'h> Vm3<'h> {
                 return Ok(false);
             }
         }
-        self.guard_call_depth()?;
         let mut frame =
             self.new_frame_pooled(cur_prog, call.proc, call.args.len(), dst_loc, None)?;
         let frame_index = self.frames.len();
@@ -4232,7 +4235,6 @@ impl<'h> Vm3<'h> {
         {
             return Ok(None);
         }
-        self.guard_call_depth()?;
         let dst_loc = dst.map(|p| self.resolve_packed(top, cur_prog, p));
         let me = self.eval_packed_op(top, cur_prog, code, recv)?;
         let base = self.frames.len();
@@ -5755,7 +5757,7 @@ impl<'h> Vm3<'h> {
             && args.len() == callee.param_count
             && args.iter().all(|arg| matches!(arg, CalcArg::ByVal(_)))
         {
-            self.guard_call_depth()?;
+            self.guard_call_depth(callee)?;
             let mut values =
                 std::array::from_fn::<_, { calcvba_rt_abi::host_entry::MAX_TYPED_ARGS }, _>(|_| {
                     Variant::empty()
@@ -5812,7 +5814,6 @@ impl<'h> Vm3<'h> {
             }
         }
 
-        self.guard_call_depth()?;
         // Push the callee and hand control to it; each procedure starts with no active
         // handler, and the caller's mode is restored from the frame when it returns. The
         // dispatch loop runs the callee and `do_return`/`propagate_fault` pops it — there
@@ -6808,7 +6809,6 @@ impl<'h> Vm3<'h> {
         me: Variant,
         args: &[CalcArg],
     ) -> Result<Variant, Vm3Error> {
-        self.guard_call_depth()?;
         // Preserve the caller's program across the nested run_loop: it leaves `cur` at the
         // callee's program (run_loop re-derives cur per iteration), so the caller's post-call
         // resolves (store dst / extern_args) would otherwise use the wrong program. The caller
@@ -6923,7 +6923,6 @@ impl<'h> Vm3<'h> {
         suppress: bool,
         capture: Option<(&mut [Variant], &[usize])>,
     ) -> Result<Variant, Vm3Error> {
-        self.guard_call_depth()?;
         // Preserve the caller's program across the nested run_loop: it leaves `cur` at the
         // callee's program (run_loop re-derives cur per iteration), so the caller's post-call
         // resolves (store dst / extern_args) would otherwise use the wrong program. The caller
@@ -8441,7 +8440,6 @@ impl<'h> Vm3<'h> {
         args: Vec<Variant>,
         suppress: bool,
     ) -> Result<Variant, Vm3Error> {
-        self.guard_call_depth()?;
         let saved_cur = self.cur;
         // Suppressed native callback handlers must not overwrite the caller-visible Err object.
         let suppressed_err_engine = suppress.then(|| self.exec.err_engine.clone());
@@ -8483,12 +8481,11 @@ impl<'h> Vm3<'h> {
         }
     }
 
-    /// Bound runaway recursion at vm2's frame ceiling, raising error 28 ("Out of stack
-    /// space") as a fault, not a panic. The dispatch loop holds frames on the heap (no
-    /// native recursion), so the same ceiling vm2 uses is reachable without overflow.
-    fn guard_call_depth(&self) -> Result<(), Vm3Error> {
-        const MAX_FRAMES: usize = 2_600;
-        if self.frames.len() >= MAX_FRAMES {
+    fn guard_call_depth(&self, func: &CalcFunc) -> Result<u64, Vm3Error> {
+        use calcvba_rt_abi::stack_budget::{STACK_BUDGET, frame_cost};
+        let used = self.frames.last().map_or(0, |frame| frame.stack_used);
+        let stack_used = used.saturating_add(frame_cost(func));
+        if stack_used > STACK_BUDGET {
             return Err(Vm3Error::Fault(Fault {
                 code: 28,
                 message: "Out of stack space".into(),
@@ -8497,7 +8494,7 @@ impl<'h> Vm3<'h> {
                 help_context: None,
             }));
         }
-        Ok(())
+        Ok(stack_used)
     }
 
     #[inline]

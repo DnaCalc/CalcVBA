@@ -1,25 +1,11 @@
-//! dc-unljy: both runtimes raise error 28 for runaway recursion; the depth they reach is
-//! recorded here so a change to either budget is visible.
-//!
-//! Excel's own depth (Excel 16.0.20625, x64, 2026-12-02, ww32; VBE Debug > Compile, then Application.Run
-//! of `On Error Resume Next: Rec 1`, `depth` set at each entry, error 28 "Out of stack space" every time):
-//!   Private Sub Rec(ByVal n As Long) (no locals)                      2557
-//!   Private Function Rec(ByVal n As Long) As Long, no locals          2554, 2555
-//!   Function with `Dim buf(1 To 64) As Double`                         1918
-//!   Function with three Variant locals and a String local              959
-//! Excel's limit is a stack-byte budget, so it falls with the frame's size (Variant and String locals cost far
-//! more than their byte size); a few frames of jitter between runs. Both runtimes here use a frame count, deeper
-//! than Excel's in every case, so a program Excel can run recurses at least as deep here. The assertion below is
-//! that, for the plain Sub (our `Recurse`).
+//! Excel 16.0.20625 x64 (ww32, 2026-12-02) reached these depths before error 28.
+//! Each procedure was compiled in the VBE, then invoked from an error-handling Sub.
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-/// Excel's depth for the plain recursive Sub (see the header).
-const EXCEL_PLAIN_SUB_DEPTH: i32 = 2557;
-
-fn depth_and_error(config: HostConfig, locals: &str) -> (i32, i32) {
+fn depth_and_error(config: HostConfig, procedure: &str) -> (i32, i32) {
     let manifest = SymbolProjectManifest {
         project_name: "Depth".into(),
         project_kind: ProjectKind::Source,
@@ -28,7 +14,7 @@ fn depth_and_error(config: HostConfig, locals: &str) -> (i32, i32) {
             module_kind: ModuleKind::Procedural,
             attributes: ModuleAttributes::named("Main"),
             source: format!(
-                "Public Depth As Long\nPublic Failure As Long\nSub Recurse()\n{locals}\nDepth = Depth + 1\nRecurse\nEnd Sub\nSub Main()\nOn Error Resume Next\nRecurse\nFailure = Err.Number\nEnd Sub\n"
+                "Public Depth As Long\nPublic Failure As Long\n{procedure}\nSub Main()\nOn Error Resume Next\nRecurse 1\nFailure = Err.Number\nEnd Sub\n"
             ),
         }],
         references: Vec::new(),
@@ -47,16 +33,37 @@ fn depth_and_error(config: HostConfig, locals: &str) -> (i32, i32) {
 }
 
 #[test]
-fn runaway_recursion_raises_error_28_on_both_runtimes() {
-    for locals in ["", "Dim a As Long, b As Double, s As String"] {
-        for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
-            let (depth, failure) = depth_and_error(config, locals);
-            assert_eq!(failure, 28, "{name} {locals:?}: depth {depth}");
-            assert!(
-                depth >= EXCEL_PLAIN_SUB_DEPTH,
-                "{name} {locals:?}: only {depth} frames, Excel reaches {EXCEL_PLAIN_SUB_DEPTH}"
-            );
-            eprintln!("depth {name} locals={locals:?}: {depth}");
+fn runaway_recursion_reaches_excel_depth_for_each_frame_shape() {
+    let mut cases = vec![(
+        "Sub",
+        "Private Sub Recurse(ByVal n As Long)\nDepth = n\nRecurse n + 1\nEnd Sub".into(),
+        2557..=2557,
+    )];
+    for (name, locals, expected) in [
+        ("Function", "", 2554..=2555),
+        ("Double array", "Dim buf(1 To 64) As Double", 1918..=1918),
+        (
+            "Variant and String",
+            "Dim a As Variant, b As Variant, c As Variant, s As String",
+            959..=959,
+        ),
+    ] {
+        cases.push((name, format!(
+            "Private Function Recurse(ByVal n As Long) As Long\n{locals}\nDepth = n\nRecurse = Recurse(n + 1)\nEnd Function"
+        ), expected));
+    }
+    let mut mismatches = Vec::new();
+    for (name, procedure, expected) in cases {
+        for (backend, config) in [("VM3", HostConfig::vm3()), ("JIT", HostConfig::jit())] {
+            let (depth, failure) = depth_and_error(config, &procedure);
+            eprintln!("{backend} {name}: depth {depth}, error {failure}");
+            if failure != 28 || !expected.contains(&depth) {
+                mismatches.push((backend, name, depth, failure, expected.clone()));
+            }
         }
     }
+    assert!(
+        mismatches.is_empty(),
+        "Excel error 28 differences: {mismatches:?}"
+    );
 }

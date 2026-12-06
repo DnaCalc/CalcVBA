@@ -8,13 +8,6 @@ pub const JIT_NOT_IMPLEMENTED_MESSAGE: &str =
 pub(crate) const AREA_GLOBAL: u32 = 0;
 pub(crate) const AREA_LOCAL: u32 = 1;
 pub(crate) const AREA_TEMP: u32 = 2;
-pub(crate) const MAX_JIT_FRAMES: usize = 2_600;
-
-/// Whether one more JIT frame must raise error 28: the frame limit is reached, or the thread's
-/// native stack is nearly used up (a small thread stack overflows before 50 000 frames).
-pub(crate) fn frame_limit_reached(frames: usize) -> bool {
-    frames >= MAX_JIT_FRAMES || crate::stack_guard::native_stack_nearly_exhausted()
-}
 pub(crate) const MISSING_ARG: i32 = 0x8002_0004u32 as i32;
 pub(crate) const JIT_LIBRARY_STRING_ALIAS: i32 = 1;
 pub(crate) const JIT_LIBRARY_PUBLIC_STRCONV: i32 = 2;

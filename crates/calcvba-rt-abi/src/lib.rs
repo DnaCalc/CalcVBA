@@ -67,6 +67,7 @@ pub mod automatic_events;
 pub mod library;
 pub mod native_export;
 pub mod object_types;
+pub mod stack_budget;
 
 /// Coerce an array subscript or ReDim bound to a VBA Long.
 pub fn array_subscript(value: &Variant) -> Result<i32, ArithError> {

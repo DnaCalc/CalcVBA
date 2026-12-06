@@ -2257,10 +2257,8 @@ mod tests {
             [0; 3]
         );
         // SAFETY: the staged value owns this live array descriptor.
-        assert_ne!(
-            unsafe { SafeArrayFeatures(array_storage(array.as_ptr())) } & FADF_FIXEDSIZE_VALUE,
-            0
-        );
+        let features = unsafe { SafeArrayFeatures(array_storage(array.as_ptr())) };
+        assert_ne!(features & FADF_FIXEDSIZE_VALUE, 0);
         assert_eq!(observed.observation_tag(), Some(tag));
         let stored = outer.safearray_element(0).unwrap().unwrap();
         assert_eq!(

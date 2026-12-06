@@ -1,0 +1,171 @@
+function	family	backend	excel_builds	rows	matched	differing	refused	worst_ulp	class	calcvba_commit	last_run
+Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
+Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Sqr	maths	vm3	-	0	0	0	0	-	-	-	-
+Sqr	maths	jit	-	0	0	0	0	-	-	-	-
+Abs	maths	vm3	-	0	0	0	0	-	-	-	-
+Abs	maths	jit	-	0	0	0	0	-	-	-	-
+Sgn	maths	vm3	-	0	0	0	0	-	-	-	-
+Sgn	maths	jit	-	0	0	0	0	-	-	-	-
+Int	maths	vm3	-	0	0	0	0	-	-	-	-
+Int	maths	jit	-	0	0	0	0	-	-	-	-
+Fix	maths	vm3	-	0	0	0	0	-	-	-	-
+Fix	maths	jit	-	0	0	0	0	-	-	-	-
+Round	maths	vm3	-	0	0	0	0	-	-	-	-
+Round	maths	jit	-	0	0	0	0	-	-	-	-
+Rnd	maths	vm3	-	0	0	0	0	-	-	-	-
+Rnd	maths	jit	-	0	0	0	0	-	-	-	-
+Randomize	maths	vm3	-	0	0	0	0	-	-	-	-
+Randomize	maths	jit	-	0	0	0	0	-	-	-	-
+Hex	maths	vm3	-	0	0	0	0	-	-	-	-
+Hex	maths	jit	-	0	0	0	0	-	-	-	-
+Oct	maths	vm3	-	0	0	0	0	-	-	-	-
+Oct	maths	jit	-	0	0	0	0	-	-	-	-
+CInt	maths	vm3	-	0	0	0	0	-	-	-	-
+CInt	maths	jit	-	0	0	0	0	-	-	-	-
+CLng	maths	vm3	-	0	0	0	0	-	-	-	-
+CLng	maths	jit	-	0	0	0	0	-	-	-	-
+CLngLng	maths	vm3	-	0	0	0	0	-	-	-	-
+CLngLng	maths	jit	-	0	0	0	0	-	-	-	-
+CByte	maths	vm3	-	0	0	0	0	-	-	-	-
+CByte	maths	jit	-	0	0	0	0	-	-	-	-
+CSng	maths	vm3	-	0	0	0	0	-	-	-	-
+CSng	maths	jit	-	0	0	0	0	-	-	-	-
+CCur	maths	vm3	-	0	0	0	0	-	-	-	-
+CCur	maths	jit	-	0	0	0	0	-	-	-	-
+CDec	maths	vm3	-	0	0	0	0	-	-	-	-
+CDec	maths	jit	-	0	0	0	0	-	-	-	-
+^	maths	vm3	-	0	0	0	0	-	-	-	-
+^	maths	jit	-	0	0	0	0	-	-	-	-
++ - * unary-	maths	vm3	-	0	0	0	0	-	-	-	-
++ - * unary-	maths	jit	-	0	0	0	0	-	-	-	-
+/	maths	vm3	-	0	0	0	0	-	-	-	-
+/	maths	jit	-	0	0	0	0	-	-	-	-
+\	maths	vm3	-	0	0	0	0	-	-	-	-
+\	maths	jit	-	0	0	0	0	-	-	-	-
+Mod	maths	vm3	-	0	0	0	0	-	-	-	-
+Mod	maths	jit	-	0	0	0	0	-	-	-	-
+Currency and Decimal arithmetic	maths	vm3	-	0	0	0	0	-	-	-	-
+Currency and Decimal arithmetic	maths	jit	-	0	0	0	0	-	-	-	-
+CDbl	conversion	vm3	-	0	0	0	0	-	-	-	-
+CDbl	conversion	jit	-	0	0	0	0	-	-	-	-
+CStr	conversion	vm3	-	0	0	0	0	-	-	-	-
+CStr	conversion	jit	-	0	0	0	0	-	-	-	-
+Str	conversion	vm3	-	0	0	0	0	-	-	-	-
+Str	conversion	jit	-	0	0	0	0	-	-	-	-
+Val	conversion	vm3	-	0	0	0	0	-	-	-	-
+Val	conversion	jit	-	0	0	0	0	-	-	-	-
+CBool	conversion	vm3	-	0	0	0	0	-	-	-	-
+CBool	conversion	jit	-	0	0	0	0	-	-	-	-
+CDate	conversion	vm3	-	0	0	0	0	-	-	-	-
+CDate	conversion	jit	-	0	0	0	0	-	-	-	-
+CVDate	conversion	vm3	-	0	0	0	0	-	-	-	-
+CVDate	conversion	jit	-	0	0	0	0	-	-	-	-
+CVar	conversion	vm3	-	0	0	0	0	-	-	-	-
+CVar	conversion	jit	-	0	0	0	0	-	-	-	-
+CVErr	conversion	vm3	-	0	0	0	0	-	-	-	-
+CVErr	conversion	jit	-	0	0	0	0	-	-	-	-
+Error	conversion	vm3	-	0	0	0	0	-	-	-	-
+Error	conversion	jit	-	0	0	0	0	-	-	-	-
+Format	conversion	vm3	-	0	0	0	0	-	-	-	-
+Format	conversion	jit	-	0	0	0	0	-	-	-	-
+FormatNumber	conversion	vm3	-	0	0	0	0	-	-	-	-
+FormatNumber	conversion	jit	-	0	0	0	0	-	-	-	-
+FormatCurrency	conversion	vm3	-	0	0	0	0	-	-	-	-
+FormatCurrency	conversion	jit	-	0	0	0	0	-	-	-	-
+FormatPercent	conversion	vm3	-	0	0	0	0	-	-	-	-
+FormatPercent	conversion	jit	-	0	0	0	0	-	-	-	-
+FormatDateTime	conversion	vm3	-	0	0	0	0	-	-	-	-
+FormatDateTime	conversion	jit	-	0	0	0	0	-	-	-	-
+implicit coercion	conversion	vm3	-	0	0	0	0	-	-	-	-
+implicit coercion	conversion	jit	-	0	0	0	0	-	-	-	-
+= <> < > <= >=	conversion	vm3	-	0	0	0	0	-	-	-	-
+= <> < > <= >=	conversion	jit	-	0	0	0	0	-	-	-	-
+IsNumeric	conversion	vm3	-	0	0	0	0	-	-	-	-
+IsNumeric	conversion	jit	-	0	0	0	0	-	-	-	-
+IsDate	conversion	vm3	-	0	0	0	0	-	-	-	-
+IsDate	conversion	jit	-	0	0	0	0	-	-	-	-
+VarType	conversion	vm3	-	0	0	0	0	-	-	-	-
+VarType	conversion	jit	-	0	0	0	0	-	-	-	-
+TypeName	conversion	vm3	-	0	0	0	0	-	-	-	-
+TypeName	conversion	jit	-	0	0	0	0	-	-	-	-
+Partition	conversion	vm3	-	0	0	0	0	-	-	-	-
+Partition	conversion	jit	-	0	0	0	0	-	-	-	-
+IIf	conversion	vm3	-	0	0	0	0	-	-	-	-
+IIf	conversion	jit	-	0	0	0	0	-	-	-	-
+Choose	conversion	vm3	-	0	0	0	0	-	-	-	-
+Choose	conversion	jit	-	0	0	0	0	-	-	-	-
+Switch	conversion	vm3	-	0	0	0	0	-	-	-	-
+Switch	conversion	jit	-	0	0	0	0	-	-	-	-
+RGB	conversion	vm3	-	0	0	0	0	-	-	-	-
+RGB	conversion	jit	-	0	0	0	0	-	-	-	-
+QBColor	conversion	vm3	-	0	0	0	0	-	-	-	-
+QBColor	conversion	jit	-	0	0	0	0	-	-	-	-
+Asc AscB AscW	text	vm3	-	0	0	0	0	-	-	-	-
+Asc AscB AscW	text	jit	-	0	0	0	0	-	-	-	-
+Chr ChrB ChrW	text	vm3	-	0	0	0	0	-	-	-	-
+Chr ChrB ChrW	text	jit	-	0	0	0	0	-	-	-	-
+Len LenB	text	vm3	-	0	0	0	0	-	-	-	-
+Len LenB	text	jit	-	0	0	0	0	-	-	-	-
+Left Right Mid and B forms	text	vm3	-	0	0	0	0	-	-	-	-
+Left Right Mid and B forms	text	jit	-	0	0	0	0	-	-	-	-
+InStr InStrB InStrRev	text	vm3	-	0	0	0	0	-	-	-	-
+InStr InStrB InStrRev	text	jit	-	0	0	0	0	-	-	-	-
+LCase UCase	text	vm3	-	0	0	0	0	-	-	-	-
+LCase UCase	text	jit	-	0	0	0	0	-	-	-	-
+Trim LTrim RTrim	text	vm3	-	0	0	0	0	-	-	-	-
+Trim LTrim RTrim	text	jit	-	0	0	0	0	-	-	-	-
+Space String	text	vm3	-	0	0	0	0	-	-	-	-
+Space String	text	jit	-	0	0	0	0	-	-	-	-
+Replace	text	vm3	-	0	0	0	0	-	-	-	-
+Replace	text	jit	-	0	0	0	0	-	-	-	-
+Split Join Filter	text	vm3	-	0	0	0	0	-	-	-	-
+Split Join Filter	text	jit	-	0	0	0	0	-	-	-	-
+StrComp	text	vm3	-	0	0	0	0	-	-	-	-
+StrComp	text	jit	-	0	0	0	0	-	-	-	-
+StrConv	text	vm3	-	0	0	0	0	-	-	-	-
+StrConv	text	jit	-	0	0	0	0	-	-	-	-
+StrReverse	text	vm3	-	0	0	0	0	-	-	-	-
+StrReverse	text	jit	-	0	0	0	0	-	-	-	-
+&	text	vm3	-	0	0	0	0	-	-	-	-
+&	text	jit	-	0	0	0	0	-	-	-	-
+Like	text	vm3	-	0	0	0	0	-	-	-	-
+Like	text	jit	-	0	0	0	0	-	-	-	-
+Mid LSet RSet statements	text	vm3	-	0	0	0	0	-	-	-	-
+Mid LSet RSet statements	text	jit	-	0	0	0	0	-	-	-	-
+DateSerial TimeSerial	datetime	vm3	-	0	0	0	0	-	-	-	-
+DateSerial TimeSerial	datetime	jit	-	0	0	0	0	-	-	-	-
+DateValue TimeValue	datetime	vm3	-	0	0	0	0	-	-	-	-
+DateValue TimeValue	datetime	jit	-	0	0	0	0	-	-	-	-
+DateAdd	datetime	vm3	-	0	0	0	0	-	-	-	-
+DateAdd	datetime	jit	-	0	0	0	0	-	-	-	-
+DateDiff DatePart	datetime	vm3	-	0	0	0	0	-	-	-	-
+DateDiff DatePart	datetime	jit	-	0	0	0	0	-	-	-	-
+Year Month Day Weekday Hour Minute Second	datetime	vm3	-	0	0	0	0	-	-	-	-
+Year Month Day Weekday Hour Minute Second	datetime	jit	-	0	0	0	0	-	-	-	-
+MonthName WeekdayName	datetime	vm3	-	0	0	0	0	-	-	-	-
+MonthName WeekdayName	datetime	jit	-	0	0	0	0	-	-	-	-
+Date arithmetic	datetime	vm3	-	0	0	0	0	-	-	-	-
+Date arithmetic	datetime	jit	-	0	0	0	0	-	-	-	-
+Calendar	datetime	vm3	-	0	0	0	0	-	-	-	-
+Calendar	datetime	jit	-	0	0	0	0	-	-	-	-
+Now Date Time Timer	datetime	vm3	-	0	0	0	0	-	-	-	-
+Now Date Time Timer	datetime	jit	-	0	0	0	0	-	-	-	-
+FV PV Pmt IPmt PPmt	financial	vm3	-	0	0	0	0	-	-	-	-
+FV PV Pmt IPmt PPmt	financial	jit	-	0	0	0	0	-	-	-	-
+NPer Rate	financial	vm3	-	0	0	0	0	-	-	-	-
+NPer Rate	financial	jit	-	0	0	0	0	-	-	-	-
+NPV IRR MIRR	financial	vm3	-	0	0	0	0	-	-	-	-
+NPV IRR MIRR	financial	jit	-	0	0	0	0	-	-	-	-
+SLN SYD DDB	financial	vm3	-	0	0	0	0	-	-	-	-
+SLN SYD DDB	financial	jit	-	0	0	0	0	-	-	-	-

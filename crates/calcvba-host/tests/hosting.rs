@@ -47,6 +47,72 @@ End Function
 }
 
 #[test]
+fn typed_module_values_keep_observations_through_value_copies() {
+    let tag = std::num::NonZeroU32::new(53).unwrap();
+    for (declaration, plain) in [
+        ("Double", Variant::from_f64(20.5)),
+        ("String", Variant::from_string("cached text")),
+    ] {
+        let derived = if declaration == "Double" {
+            "Public Function ReadDerived() As Variant\nReadDerived = held + 1\nEnd Function\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            r#"
+Private held As {declaration}
+Public Sub Remember(ByVal incoming As Variant)
+    Dim copy As {declaration}
+    copy = incoming
+    held = copy
+End Sub
+Public Function ReadHeld() As Variant
+    ReadHeld = held
+End Function
+{derived}
+"#
+        );
+        let module = Module::load("Memory", &source).unwrap();
+        for backend in backends() {
+            let session = module.prepare(backend).unwrap();
+            let store = session
+                .bind("Memory", "Remember", ProcedureKind::Sub)
+                .unwrap();
+            let read = session
+                .bind("Memory", "ReadHeld", ProcedureKind::Function)
+                .unwrap();
+            let mut observed = plain.clone();
+            assert!(observed.set_observation_tag(tag));
+            session.call_bound(&store, &[observed], 1000).unwrap();
+            let retained = session.call_bound(&read, &[], 1000).unwrap();
+            assert_eq!(retained, plain, "{backend:?} {declaration}");
+            assert_eq!(
+                retained.observation_tag(),
+                Some(tag),
+                "{backend:?} {declaration}"
+            );
+            if !derived.is_empty() {
+                let add = session
+                    .bind("Memory", "ReadDerived", ProcedureKind::Function)
+                    .unwrap();
+                let value = session.call_bound(&add, &[], 1000).unwrap();
+                assert_eq!(value, Variant::from_f64(21.5), "{backend:?}");
+                assert_eq!(value.observation_tag(), None, "{backend:?}");
+            }
+            session
+                .call_bound(&store, std::slice::from_ref(&plain), 1000)
+                .unwrap();
+            let replaced = session.call_bound(&read, &[], 1000).unwrap();
+            assert_eq!(
+                replaced.observation_tag(),
+                None,
+                "{backend:?} {declaration}"
+            );
+        }
+    }
+}
+
+#[test]
 #[cfg(not(windows))]
 fn portable_dictionary_binary_string_lookup_fits_execution_budget() {
     let source = r#"

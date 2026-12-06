@@ -624,6 +624,11 @@ impl<'a> LowerFunc<'a> {
                     self.emit_store_currency_i64(builder, module, *dst, value)
                 }
                 CalcTy::Double => {
+                    // A slot-to-slot copy also transports a workbook observation on the value.
+                    if let CalcOperand::Use(place) = value {
+                        self.ensure_double_place(*place)?;
+                        return self.emit_store_variant(builder, module, *dst, value);
+                    }
                     let value = self.lower_operand_f64(builder, module, value)?;
                     self.emit_store_f64(builder, module, *dst, value)
                 }
@@ -941,6 +946,15 @@ impl<'a> LowerFunc<'a> {
                     }
                     CalcCoerceTarget::Numeric(NumericCoerceTarget::Double) => {
                         self.ensure_double_place(*dst)?;
+                        if matches!(src, CalcOperand::Use(_)) {
+                            return self.emit_variant_numeric_coerce_slot_call(
+                                builder,
+                                module,
+                                *dst,
+                                NumericCoerceTarget::Double,
+                                src,
+                            );
+                        }
                         let value = self.lower_operand_f64(builder, module, src)?;
                         self.emit_store_f64(builder, module, *dst, value)
                     }

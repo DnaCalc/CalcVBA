@@ -1287,7 +1287,15 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
                 Err(ArithError::overflow())
             }
         }
-        NumericCoerceTarget::Double => Ok(Variant::from_f64(num(v)?)),
+        NumericCoerceTarget::Double => {
+            let mut result = Variant::from_f64(num(v)?);
+            if v.vtype() == VarType::Double
+                && let Some(tag) = v.observation_tag()
+            {
+                result.set_observation_tag(tag);
+            }
+            Ok(result)
+        }
         NumericCoerceTarget::Currency => {
             if let Some(scaled) = exact_currency_operand(v) {
                 return checked_currency(scaled?);

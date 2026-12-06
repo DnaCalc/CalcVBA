@@ -2147,7 +2147,9 @@ impl<'h> Vm3<'h> {
                                     v.as_i16().map(|n| FastNum::I32(i32::from(n)))
                                 }
                                 (NumericCoerceTarget::Long, 0) => Some(FastNum::I32(0)),
-                                (NumericCoerceTarget::Double, 5) => {
+                                (NumericCoerceTarget::Double, 5)
+                                    if v.observation_tag().is_none() =>
+                                {
                                     v.as_f64().filter(|x| x.is_finite()).map(FastNum::F64)
                                 }
                                 (NumericCoerceTarget::Double, 3) => {

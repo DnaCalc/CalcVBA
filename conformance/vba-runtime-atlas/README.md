@@ -72,9 +72,11 @@ On any host, both backends:
     cargo test -p calcvba-differential --test vba_runtime_atlas
 
 Sets with Excel answers must match bit for bit (less `known-differences.txt`); sets without
-answers must give the same answers on VM3 and the JIT. For status lines, digests and bank rows:
+answers must give the same answers on VM3 and the JIT. The ordinary run covers the canary and
+captured sets; `VBA_ATLAS_ALL=1` adds the bulk sets (`mathshape`, `*-shape`), and
+`VBA_ATLAS_ONLY=<set>,<set>` picks sets by name. For status lines, digests and bank rows:
 
-    VBA_ATLAS_REPORT=<dir> cargo test -p calcvba-differential --test vba_runtime_atlas
+    VBA_ATLAS_ALL=1 VBA_ATLAS_REPORT=<dir> cargo test -p calcvba-differential --test vba_runtime_atlas
     python -I conformance/vba-runtime-atlas/atlas.py judge <dir> --status [--bank <dir> --lane <lane>]
 
 Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Excel's answer as

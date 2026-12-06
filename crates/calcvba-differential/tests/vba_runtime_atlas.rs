@@ -10,7 +10,9 @@
 //! A set without Excel answers still runs: VM3 and the JIT must agree on it.
 //! Rows that still differ are listed in `known-differences.txt` as `<backend> <set> <id>`.
 //!
-//! `VBA_ATLAS_ONLY=<set>,<set>` limits the run. With `VBA_ATLAS_REPORT=<dir>` every run's
+//! The ordinary check runs the canary and captured sets; `VBA_ATLAS_ALL=1` adds the bulk sets
+//! (`mathshape` and every `*-shape`, whose words calcvba-lib's own tests also replay where they
+//! exist). `VBA_ATLAS_ONLY=<set>,<set>` limits the run. With `VBA_ATLAS_REPORT=<dir>` every run's
 //! answers go to `<dir>/<set>.<backend>.tsv`, which `atlas.py judge` turns into status lines,
 //! digests and bank rows.
 
@@ -112,7 +114,13 @@ fn sets() -> Vec<Set> {
     let only: Option<BTreeSet<String>> = std::env::var("VBA_ATLAS_ONLY")
         .ok()
         .map(|s| s.split(',').map(str::to_string).collect());
-    let wanted = |name: &str| only.as_ref().is_none_or(|o| o.contains(name));
+    // The bulk sets (MathShape's words and the *-shape sets) run with VBA_ATLAS_ALL=1 or by name;
+    // the ordinary check runs the canaries and the captured sets.
+    let all = std::env::var("VBA_ATLAS_ALL").as_deref() == Ok("1");
+    let wanted = |name: &str| match &only {
+        Some(o) => o.contains(name),
+        None => all || !(name == "mathshape" || name.ends_with("-shape")),
+    };
     let mut out = Vec::new();
     if wanted("mathshape") {
         out.push(mathshape());

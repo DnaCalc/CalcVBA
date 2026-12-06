@@ -30,6 +30,7 @@ struct Vtable {
     text: unsafe extern "system" fn(*mut c_void, i16, *mut *mut u16) -> i32,
     arrays:
         unsafe extern "system" fn(*mut c_void, VariantCore, *mut c_void, *mut *mut c_void) -> i32,
+    by_ref_array: extern "system" fn(*mut c_void, *mut *mut c_void, *mut i32) -> i32,
 }
 
 unsafe extern "system" fn query(this: *mut c_void, iid: *const Guid, out: *mut *mut c_void) -> i32 {
@@ -104,7 +105,12 @@ static VTABLE: Vtable = Vtable {
     identity,
     text,
     arrays,
+    by_ref_array,
 };
+
+extern "system" fn by_ref_array(_this: *mut c_void, _: *mut *mut c_void, _: *mut i32) -> i32 {
+    0
+}
 
 unsafe extern "system" fn arrays(
     _this: *mut c_void,
@@ -437,4 +443,60 @@ fn bound_sysv_slot_passes_variant_and_typed_arrays_and_adopts_the_result() {
     drop(result);
     drop(object);
     assert_eq!(receiver.references, 0);
+}
+
+#[test]
+fn foreign_result_owner_refuses_byref_safearray_arguments_before_querying_interface() {
+    let mut receiver = probe(true);
+    // SAFETY: the receiver stays live on this thread until its owned reference is dropped.
+    let object = unsafe { ObjectRef::from_raw_iunknown_owned((&raw mut receiver).cast()) }.unwrap();
+    let mut member = TypeLibMemberMetadata {
+        name: "ByRefArray".into(),
+        token: 5,
+        vtable_slot: Some(11),
+        requires_argument: true,
+        invoke_kind: TypeLibMemberInvokeKind::Method,
+        parameter_names: vec!["array".into()],
+        parameter_optional: vec![false],
+        parameter_optional_defaults: vec![],
+        is_default_member: false,
+        parameter_types: vec![TypeLibParamType::Variant],
+        parameter_wire_types: vec![TypeLibWireType::ByRefSafeArrayVariant],
+        parameter_iids: vec![],
+        return_type: Some(TypeLibParamType::Long),
+        return_wire_type: None,
+        callconv_is_stdcall: true,
+        is_dual: true,
+        interface_iid: Some(interface_iid()),
+        source_typekind: Some(SourceTypeKind::Interface),
+        vtable_slot_bound: Some(12),
+    };
+    for (vt, wire) in [
+        (0x200c, TypeLibWireType::ByRefSafeArrayVariant),
+        (
+            0x2003,
+            TypeLibWireType::ByRefSafeArray {
+                element_vt: 3,
+                record_info: None,
+            },
+        ),
+    ] {
+        member.parameter_wire_types[0] = wire;
+        let mut array = std::ptr::null_mut::<c_void>();
+        // SAFETY: the unallocated SAFEARRAY pointer slot remains live for the call.
+        let reference = unsafe { Variant::by_ref(vt, (&raw mut array).cast()) };
+        // SAFETY: this descriptor matches VTABLE.by_ref_array, which transfers no payload.
+        let fault = unsafe {
+            calcvba_com::sysv::invoke_with_result(
+                &object,
+                &member,
+                &[ComArg::reference(&reference)],
+                &|_, _| unreachable!("the argument is an exact SAFEARRAY alias"),
+                &|_, _| Ok(Variant::empty()),
+            )
+        }
+        .unwrap_err();
+        assert_eq!(fault.number, 438);
+        assert_eq!(receiver.typed_queries, 0);
+    }
 }

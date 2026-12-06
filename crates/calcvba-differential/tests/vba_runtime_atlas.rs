@@ -379,6 +379,8 @@ fn atlas_probe_round_trips_cells_and_refuses_bad_rows() {
         "i2:ffff",
         "i4:80000000",
         "i4:7fffffff",
+        "i8:8000000000000000",
+        "i8:0000000100000000",
         "ui1:ff",
         "bool:ffff",
         "bool:0000",

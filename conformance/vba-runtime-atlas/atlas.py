@@ -1,6 +1,6 @@
 """The VBA runtime atlas's file side (dc-759hh.2; README.md). Standard library only.
 
-  python -I atlas.py rows                     rewrite the generated row sets (rows/maths-edges.rows,
+  python -I atlas.py rows                     rewrite the generated row sets (rows/maths-edges.rows, the shape sets,
                                               rows/probe-cells.rows, rows/pow-shape.rows)
   python -I atlas.py spec <run-dir> [set ..]  Excel side: batch files, batches.txt, AtlasRun.bas and
                                               spec.json for scripts/run-excel-probe-session.ps1
@@ -207,7 +207,90 @@ def pow_shape():
     return [(f"pow-shape.{i + 1}", "^", r8(a) + " " + r8(b)) for i, (a, b) in enumerate(pairs)]
 
 
-PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", "i4:7fffffff", "ui1:ff",
+def cy(units):
+    """A Currency cell of `units` ten-thousandths."""
+    return "cy:%016x" % (units & 0xFFFFFFFFFFFFFFFF)
+
+
+def i8(n):
+    return "i8:%016x" % (n & 0xFFFFFFFFFFFFFFFF)
+
+
+def i2(n):
+    return "i2:%04x" % (n & 0xFFFF)
+
+
+def i4(n):
+    return "i4:%08x" % (n & 0xFFFFFFFF)
+
+
+def round_shape():
+    """Round: decimal ties as stored Doubles, exact .5 ties, near ties, many digit counts, Currency."""
+    calls = [("Round", r8(k * 0.005) + " " + i4(2)) for k in range(1, 401)]
+    calls += [("Round", r8(k * 0.05) + " " + i4(1)) for k in range(1, 201)]
+    calls += [("Round", r8(k + 0.5)) for k in range(-100, 101)]
+    for k in range(0, 51):
+        w = bits(k + 0.5)
+        calls += [("Round", r8w(w - 1)), ("Round", r8w(w + 1))]
+    calls += [("Round", r8(1.23456789012345 * 10.0 ** e) + " " + i4(d)) for e in range(-10, 21) for d in (0, 3, 6, 9, 12)]
+    calls += [("Round", r8(math.pi * 10.0 ** e) + " " + i4(d)) for e in range(-3, 4) for d in range(15, 23)]
+    calls += [("Round", cy(5 * k) + " " + i4(3)) for k in range(-100, 101)]
+    return [(f"round-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def conv_shape():
+    """The integer, Currency and Single conversions over ties and near ties, LongLong edges, Hex/Oct."""
+    calls = []
+    for fn in ("CInt", "CLng", "CByte", "CLngLng", "CCur"):
+        calls += [(fn, r8(k + 0.5)) for k in range(-10, 11)]
+        calls += [(fn, r8(k * 0.1)) for k in range(-30, 31)]
+    calls += [("CCur", r8(k * 0.00005)) for k in range(1, 301)]
+    calls += [("CSng", r8w(0x3FF0000000000000 + (2 * k + 1) * 0x10000000)) for k in range(0, 101)]
+    calls += [("CSng", r8(k * 0.1)) for k in range(1, 101)]
+    calls += [("CLngLng", r8w(0x43E0000000000000 - k)) for k in range(0, 5)]
+    calls += [("CLngLng", r8w(0xC3E0000000000000 + d)) for d in (-1, 0, 1)]
+    calls += [("CLngLng", c) for c in (cy(-(2 ** 63)), cy(2 ** 63 - 1), cy(5), cy(15), cy(25), cy(-5))]
+    for fn in ("Hex", "Oct", "Abs", "Int", "Fix", "Sgn", "CDbl", "CLng", "CCur", "Neg"):
+        calls += [(fn, i8(n)) for n in (-(2 ** 63), 2 ** 63 - 1, -1, 0, 2 ** 53 + 1, -(2 ** 31) - 1)]
+    for fn in ("Hex", "Oct"):
+        calls += [(fn, r8(x)) for x in (2.0 ** 31, 2.0 ** 32, 2.0 ** 53, 2.0 ** 31 - 0.5, -(2.0 ** 31) - 0.5,
+                                          2.0 ** 63 - 1024, 4294967295.5, -0.5, 0.5, 1.5)]
+    return [(f"conv-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def cy_shape():
+    """Currency arithmetic and the integer operators: rounding of products and quotients, operand
+    rounding of \\ and Mod, overflow promotion of Integer and Long."""
+    calls = []
+    for a in range(1, 41):
+        for b in (5000, 3, 12345, -1, 7):
+            calls += [("*", cy(a * 7) + " " + cy(b)), ("/", cy(a * 7) + " " + cy(b))]
+    calls += [("*", cy(12345) + " " + r8(k * 0.1)) for k in range(1, 101)]
+    calls += [("/", cy(12345) + " " + r8(k * 0.1)) for k in range(1, 101)]
+    calls += [("+", cy(1) + " " + r8(k * 0.00001)) for k in range(1, 101)]
+    for fn in ("Int", "Fix", "Abs", "Round"):
+        calls += [(fn, cy(k * 7)) for k in range(-25, 26)]
+    for op in ("\\", "Mod"):
+        calls += [(op, r8(k * 0.5) + " " + r8(b)) for k in range(-20, 21) for b in (2.5, -1.5, 3.0, 0.5)]
+    for op in ("+", "-", "*"):
+        calls += [(op, i2(32767 - a) + " " + i2(b)) for a in range(0, 3) for b in (1, 2, 3, -32768)]
+        calls += [(op, i4(2 ** 31 - 1 - a) + " " + i4(b)) for a in range(0, 3) for b in (1, 2, -(2 ** 31))]
+        calls += [(op, i2(300) + " " + i2(200)), (op, i4(65536) + " " + i4(65536)),
+                  (op, i2(32767) + " r4:3f800000"), (op, i4(2 ** 31 - 1) + " " + cy(10000))]
+    return [(f"cy-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def rnd_shape():
+    """Rnd(-x): the seed each negative argument gives (Double and Single arguments)."""
+    calls = [("Rnd", r8(-k * 0.37)) for k in range(1, 301)]
+    calls += [("Rnd", r8(-(2.0 ** k))) for k in range(-40, 61)]
+    calls += [("Rnd", "r4:%08x" % (0x80000000 | struct.unpack("<I", struct.pack("<f", k * 0.37))[0]))
+              for k in range(1, 51)]
+    return [(f"rnd-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", "i4:7fffffff",
+               "i8:8000000000000000", "i8:7fffffffffffffff", "ui1:ff",
                "bool:ffff", "bool:0000", "error:000007d7", "r4:ff7fffff", "r4:80000000", "r4:00000001",
                "r4:7fc00000", "r8:8000000000000000", "r8:7fefffffffffffff", "r8:0000000000000001",
                "r8:7ff8000000000000", "r8:7ff0000000000000", "cy:8000000000000000", "cy:00000000000186a0",
@@ -234,6 +317,10 @@ def cmd_rows():
                "maths edges: special words, k*pi/2, 2^k, the trig error-5 words, Exp and Log ranges, ties, ^ and operators")
     write_rows("probe-cells", probe_cells(), "the probe's own check: CVar returns every cell unchanged")
     write_rows("pow-shape", pow_shape(), "^ over 2,000 Double pairs, to identify the C runtime pow (score-crt)")
+    write_rows("round-shape", round_shape(), "Round: decimal and .5 ties, near ties, digit counts 0..22, Currency")
+    write_rows("conv-shape", conv_shape(), "CInt CLng CByte CLngLng CCur CSng ties; LongLong edges; Hex and Oct")
+    write_rows("cy-shape", cy_shape(), "Currency * / + rounding; Int Fix Abs Round of Currency; \\ and Mod operand rounding; Integer and Long overflow")
+    write_rows("rnd-shape", rnd_shape(), "Rnd(-x) seeds for Double and Single arguments")
 
 
 def cmd_score_crt(*names):

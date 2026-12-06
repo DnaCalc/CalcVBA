@@ -4,8 +4,13 @@ Option Explicit
 ' A row is "id<TAB>function<TAB>args"; args are space-separated "subtype:hex" cells. The answer is
 ' "id<TAB>result<TAB>err": the result's subtype and stored bits, "-" when the call raised, and
 ' Err.Number. Bits go through LSet between user-defined types, never through printed digits.
-' Subtypes: empty null i2 i4 r4 r8 cy date bstr error bool ui1 (README.md, "Row format").
+' Subtypes: empty null i2 i4 i8 r4 r8 cy date bstr error bool ui1 (README.md, "Row format").
 
+#If Win64 Then
+Private Type TLongLong
+    v As LongLong
+End Type
+#End If
 Private Type TDouble
     v As Double
 End Type
@@ -58,6 +63,27 @@ Private Function HexWords(w As TWords) As String
     HexWords = HexWord(w.hi) & HexWord(w.lo)
 End Function
 
+' A LongLong from its words, and back (64-bit VBA only).
+Private Function LongLongOf(ByVal h As String) As Variant
+#If Win64 Then
+    Dim w As TWords, q As TLongLong
+    w = Words(h)
+    LSet q = w
+    LongLongOf = q.v
+#Else
+    Err.Raise 1001, "AtlasProbe", "i8 needs 64-bit VBA"
+#End If
+End Function
+
+Private Function LongLongHex(v As Variant) As String
+#If Win64 Then
+    Dim w As TWords, q As TLongLong
+    q.v = v
+    LSet w = q
+    LongLongHex = HexWords(w)
+#End If
+End Function
+
 ' ---- cells ---------------------------------------------------------------------------------
 
 ' The Variant a "subtype:hex" cell describes.
@@ -82,6 +108,7 @@ Private Function Value(ByVal cell As String) As Variant
         Case "i4"
             If Len(h) <> 8 Then Err.Raise 1001, "AtlasProbe", "i4 needs 8 hex digits"
             Value = Word32(h)
+        Case "i8": Value = LongLongOf(h)
         Case "ui1"
             If Len(h) <> 2 Then Err.Raise 1001, "AtlasProbe", "ui1 needs 2 hex digits"
             Value = CByte(Word32(h))
@@ -131,6 +158,7 @@ Private Function Cell(v As Variant) As String
         Case vbNull: Cell = "null"
         Case vbInteger: Cell = "i2:" & Right$(HexWord(CLng(v)), 4)
         Case vbLong: Cell = "i4:" & HexWord(v)
+        Case 20: Cell = "i8:" & LongLongHex(v)
         Case vbByte: Cell = "ui1:" & Right$(HexWord(CLng(v)), 2)
         Case vbBoolean: Cell = "bool:" & IIf(v, "ffff", "0000")
         Case vbError: Cell = "error:" & HexWord(CLng(v))
@@ -181,6 +209,9 @@ Private Function Apply(ByVal fn As String, a() As Variant, ByVal n As Long) As V
         Case "2 Round": Apply = Round(a(1), a(2))
         Case "1 CInt": Apply = CInt(a(1))
         Case "1 CLng": Apply = CLng(a(1))
+#If Win64 Then
+        Case "1 CLngLng": Apply = CLngLng(a(1))
+#End If
         Case "1 CSng": Apply = CSng(a(1))
         Case "1 CDbl": Apply = CDbl(a(1))
         Case "1 CCur": Apply = CCur(a(1))

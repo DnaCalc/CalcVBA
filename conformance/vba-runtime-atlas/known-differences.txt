@@ -46,5 +46,5 @@ vm3-jit maths-edges maths-edges.180
 vm3-jit maths-edges maths-edges.181
 vm3-jit maths-edges maths-edges.182
 vm3-jit maths-edges maths-edges.183
-vm3-jit probe-cells probe-cells.19
-vm3-jit probe-cells probe-cells.20
+vm3-jit probe-cells probe-cells.21
+vm3-jit probe-cells probe-cells.22

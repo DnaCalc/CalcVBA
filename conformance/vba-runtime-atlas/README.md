@@ -39,6 +39,7 @@ spaces, each `subtype:hex` with lower-case hex, high word first:
 | `bool` | 4: `0000` or `ffff` | `False`, `True` |
 | `error` | 8 | `CVErr` of the number |
 | `r4`, `r8`, `date`, `cy` | 8, 16, 16, 16 | the words, `LSet` onto a Single, Double, Date or Currency |
+| `i8` | 16 | the words, `LSet` onto a LongLong (64-bit VBA only) |
 | `bstr` | 4 per UTF-16 unit | `ChrW$` of each unit |
 
 Each argument reaches the function as a Variant of that subtype; nothing is converted first.
@@ -48,7 +49,7 @@ cannot run answers `refused` with 1001 (a malformed cell) or 1002 (no such call 
 A result that raises when the probe copies it into a typed field answers `unreadable` and that
 error number (CalcVBA raises 6 there for infinite and NaN Doubles today; Excel's answers to
 `maths-edges` and `probe-cells` show whether VBA does).
-Results of other subtypes (Decimal, LongLong) print as `vt<VarType>`; they are not encoded yet
+Results of other subtypes (Decimal) print as `vt<VarType>`; they are not encoded yet
 (dc-759hh.3 owns Currency and Decimal).
 
 Digests are SHA-256 over the tag line `dnacalc-vba-atlas-rows/1` or `dnacalc-vba-atlas-answers/1`
@@ -102,8 +103,12 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `maths-edges` | 1,656 | not yet: special words (signed zero, subnormals, infinities, NaNs), k*pi/2 neighbours, 2^k, the trig error-5 words, Exp and Log range edges, rounding ties for Round, Int, Fix and the conversions, `^` and the arithmetic operators over subtype pairs, Rnd seeds |
 | `probe-cells` | 26 | not yet: `CVar` of every cell kind, which must come back unchanged (the probe's own check in Excel) |
 | `pow-shape` | 2,000 | not yet: `^` over Double pairs (fractional and integer exponents, wide magnitudes, negative bases) |
+| `round-shape` | 1,315 | not yet: Round over decimal ties as stored Doubles, exact and near .5 ties, digit counts 0..22, Currency |
+| `conv-shape` | 1,005 | not yet: CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct |
+| `cy-shape` | 1,307 | not yet: Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
+| `rnd-shape` | 451 | not yet: the value `Rnd(-x)` gives for Double and Single seeds |
 
-`atlas.py rows` regenerates the last three. `maths-edges` and `probe-cells` are the maths
+`atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
 canaries: the test runs them on every host and after every change to CalcVBA's maths.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows

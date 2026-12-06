@@ -13,10 +13,10 @@ hash-pinned sources:
   `um`/`shared` include roots. Its 1,468-byte output is retained only as the
   one-TypeInfo `msft-tlb-probe-v1` generic-parser probe; it cannot satisfy a
   controlled bundle row.
-- The repository `tools/OxVba.TestEventServer` project was built with
+- The repository `tools/CalcVba.TestEventServer` project was built with
   `PlatformTarget=x64`, then exported by .NET Framework 4.8.1 x64 `TlbExp`
-  4.8.9037.0. Its 6,628-byte, 10-TypeInfo output is `msft-tlb-v1`, pinned at
-  SHA-256 `9bdbc6a597d233296bd39adba69db9765552fdcce0261c6102b2e19d4d4c1a12`.
+  4.8.9037.0. Its 7,400-byte, 10-TypeInfo output (rebuilt 2026-12-06 from the current TestEventServer.cs, dc-3nkq2; the earlier 6,628-byte output matched the 89aff9e8c source) is `msft-tlb-v1`, pinned at
+  SHA-256 `bac0f0de6e064c263a8c32e3f4ffee5b024905508d2d0c60edbe486f601b924a`.
 
 Recorded producers are MSVC 14.51.36231, Windows SDK 10.0.26100.0, and the
 TlbExp lane above. The manifest pins each adjacent or repository-scoped source

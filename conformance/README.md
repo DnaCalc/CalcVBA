@@ -10,6 +10,8 @@ Captured Excel return values and their VBA probes live under `oracle/`.
 - `jit_v2/`: focused JIT inputs, including shared native-call ABI cases.
 - `vm_package/`: package and value-model source inputs.
 - `golden/`, `harness/`, `divergences/`: expected values and additional probes.
+- `vba-runtime-atlas/`: the runtime surface against Excel VBA's stored bits, row by row
+  (inventory, status lines, the probe module both sides run, row sets and Excel answers).
 
 Run `./scripts/check.ps1` for the ordinary repository check. Live Excel
 comparisons are opt-in; see the root README and `scripts/README.md`.

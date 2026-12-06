@@ -1,16 +1,16 @@
 function	family	backend	excel_builds	rows	matched	differing	refused	worst_ulp	class	calcvba_commit	last_run
-Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	2e830245	2026-12-06
-Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
-Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
-Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
-Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
-Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
-Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	2e830245	2026-12-06
+Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b85d33f4+changes	2026-12-06
+Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
+Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
+Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
+Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
+Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
+Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b85d33f4+changes	2026-12-06
 Sqr	maths	vm3	-	0	0	0	0	-	-	-	-
 Sqr	maths	jit	-	0	0	0	0	-	-	-	-
 Abs	maths	vm3	-	0	0	0	0	-	-	-	-
@@ -47,8 +47,8 @@ CDec	maths	vm3	-	0	0	0	0	-	-	-	-
 CDec	maths	jit	-	0	0	0	0	-	-	-	-
 ^	maths	vm3	-	0	0	0	0	-	-	-	-
 ^	maths	jit	-	0	0	0	0	-	-	-	-
-+ - * unary-	maths	vm3	-	0	0	0	0	-	-	-	-
-+ - * unary-	maths	jit	-	0	0	0	0	-	-	-	-
++ - * Neg	maths	vm3	-	0	0	0	0	-	-	-	-
++ - * Neg	maths	jit	-	0	0	0	0	-	-	-	-
 /	maths	vm3	-	0	0	0	0	-	-	-	-
 /	maths	jit	-	0	0	0	0	-	-	-	-
 \	maths	vm3	-	0	0	0	0	-	-	-	-

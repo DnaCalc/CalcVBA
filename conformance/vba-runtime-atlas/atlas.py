@@ -1,0 +1,537 @@
+"""The VBA runtime atlas's file side (dc-759hh.2; README.md). Standard library only.
+
+  python -I atlas.py rows                     rewrite the generated row sets (rows/maths-edges.rows,
+                                              rows/probe-cells.rows, rows/pow-shape.rows)
+  python -I atlas.py spec <run-dir> [set ..]  Excel side: batch files, batches.txt, AtlasRun.bas and
+                                              spec.json for scripts/run-excel-probe-session.ps1
+                                              (default: every set without Excel answers, and mathshape)
+  python -I atlas.py save <run-dir>           Excel side: the .out files into excel/<set>.tsv with the
+                                              reading and digests, one line per set in excel/runs.tsv
+  python -I atlas.py score-crt [set ..]      Windows: Excel's answers against msvcr100/110/120 and
+                                              ucrtbase sin cos atan exp log sqrt pow (ctypes)
+  python -I atlas.py judge <report-dir> [--status] [--bank <dir> --lane <lane>]
+                                              Excel's answers against CalcVBA's (the files written by
+                                              VBA_ATLAS_REPORT=<report-dir> cargo test -p
+                                              calcvba-differential --test vba_runtime_atlas): counts per
+                                              function and backend; --status rewrites status.tsv;
+                                              --bank writes a WitnessSet per set and function for the
+                                              rows that differ
+"""
+
+import csv
+import datetime
+import glob
+import hashlib
+import json
+import math
+import os
+import platform
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
+ROWS = os.path.join(HERE, "rows")
+EXCEL = os.path.join(HERE, "excel")
+MATHSHAPE = os.path.join(REPO, "docs", "research", "math-shape", "MathShape.excel.txt")
+BATCH_ROWS = 2000
+ROWS_TAG = "dnacalc-vba-atlas-rows/1"
+ANSWERS_TAG = "dnacalc-vba-atlas-answers/1"
+BACKENDS = ("vm3", "jit")
+CLASSES = ["exact", "last_bit", "numeric", "gross", "structural"]
+
+
+# ---- files ----------------------------------------------------------------------------------
+
+def data_lines(text):
+    for line in text.replace("\r", "").split("\n"):
+        if line and not line.startswith("#") and not line.startswith("id\t"):
+            yield line
+
+
+def read_rows(path):
+    with open(path, encoding="utf-8") as f:
+        return [tuple((line.split("\t", 2) + ["", ""])[:3]) for line in data_lines(f.read())]
+
+
+def read_answers(path):
+    """(meta, {id: (result, err)}) from an answers file; meta from its '# key<TAB>value' lines."""
+    meta, answers = {}, {}
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    for line in text.replace("\r", "").split("\n"):
+        if line.startswith("# ") and "\t" in line:
+            key, value = line[2:].split("\t", 1)
+            meta[key] = value
+    for line in data_lines(text):
+        parts = line.split("\t")
+        answers[parts[0]] = (parts[1], parts[2] if len(parts) > 2 else "")
+    return meta, answers
+
+
+def mathshape():
+    """The words MathShape.bas captured (2026-11-20) as rows and Excel answers."""
+    names = {"sin": "Sin", "cos": "Cos", "tan": "Tan", "atn": "Atn", "exp": "Exp", "log": "Log"}
+    rows, answers = [], {}
+    with open(MATHSHAPE, encoding="utf-8") as f:
+        for i, line in enumerate(f.read().split("\n")):
+            if not line.strip():
+                continue
+            fn, x, y = line.split()
+            rid = f"mathshape.{i + 1}"
+            rows.append((rid, names[fn], "r8:" + x.lower()))
+            answers[rid] = ("-", y[3:]) if y.startswith("ERR") else ("r8:" + y.lower(), "0")
+    meta = {"source": "docs/research/math-shape/MathShape.bas", "excel_build": "16.0.20527",
+            "platform": "Windows", "bitness": "64-bit", "cpu": "AMD Ryzen 7 4800H",
+            "capture_date": "2026-11-20"}
+    return rows, answers, meta
+
+
+def all_sets():
+    """{name: (rows, answers or None, meta)}: mathshape and every rows/<set>.rows."""
+    out = {"mathshape": mathshape()}
+    for path in sorted(glob.glob(os.path.join(ROWS, "*.rows"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        answers_path = os.path.join(EXCEL, name + ".tsv")
+        meta, answers = read_answers(answers_path) if os.path.exists(answers_path) else ({}, None)
+        out[name] = (read_rows(path), answers, meta)
+    return out
+
+
+def digest(tag, lines):
+    h = hashlib.sha256((tag + "\n").encode("utf-8"))
+    for line in lines:
+        h.update((line + "\n").encode("utf-8"))
+    return h.hexdigest()
+
+
+def rows_digest(rows):
+    return digest(ROWS_TAG, ("\t".join(r) for r in rows))
+
+
+def answers_digest(rows, answers):
+    return digest(ANSWERS_TAG, ("\t".join((r[0],) + tuple(answers.get(r[0], ("<missing>", "")))) for r in rows))
+
+
+# ---- generated row sets ---------------------------------------------------------------------
+
+def r8w(bits):
+    return "r8:%016x" % (bits & 0xFFFFFFFFFFFFFFFF)
+
+
+def r8(x):
+    return r8w(struct.unpack("<Q", struct.pack("<d", x))[0])
+
+
+def bits(x):
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+SPECIAL = [0x0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000,
+           0xFFF8000000000000, 0x7FF0000000000001, 0x1, 0x000FFFFFFFFFFFFF, 0x0010000000000000,
+           0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x3FF0000000000000, 0xBFF0000000000000,
+           0x3FE0000000000000, 0x4000000000000000]
+
+
+def maths_edges():
+    """Edge inputs for the maths family that Excel has not answered yet (README, "Canaries")."""
+    calls = []
+    unary = ["Sin", "Cos", "Tan", "Atn", "Exp", "Log", "Sqr", "Abs", "Sgn", "Int", "Fix", "Round",
+             "CInt", "CLng", "CByte", "CCur", "CSng", "Hex", "Oct"]
+    for fn in unary:
+        calls += [(fn, r8w(w)) for w in SPECIAL]
+    for fn in ["Sin", "Cos", "Tan"]:
+        for k in range(1, 17):
+            w = bits(k * math.pi / 2)
+            calls += [(fn, r8w(w + d)) for d in (-2, -1, 0, 1, 2)]
+        calls += [(fn, r8(2.0 ** k)) for k in range(-30, 63)]
+        for w in (0x43DFFFFFFDDAD22F, 0x43DFFFFFFDDAD230, 0xC3DFFFFFFDDAD22F, 0xC3DFFFFFFDDAD230,
+                  0x43E0000000000000):
+            calls.append((fn, r8w(w)))
+    for w in (0x40862E42FEFA39EF, 0xC086232BDD7ABCD2, 0xC0874910D52D3051, 0xC0874910D52D3052):
+        calls += [("Exp", r8w(w + d)) for d in range(-3, 4)]
+    calls += [("Exp", r8(float(k))) for k in range(-750, 711, 10)]
+    calls += [("Log", r8w(0x3FF0000000000000 + d)) for d in (-4, -3, -2, -1, 1, 2, 3, 4)]
+    calls += [("Log", r8(2.0 ** k)) for k in [-1074, -1073, -1050] + list(range(-1022, 1024, 31))]
+    calls += [("Log", r8(x)) for x in (math.e, 10.0, 0.1, 1e-300, 1e300)]
+    calls += [("Atn", r8(2.0 ** k)) for k in range(-30, 61, 2)]
+    calls += [("Atn", r8w(w)) for w in (0x3FF0000000000001, 0x3FEFFFFFFFFFFFFF)]
+    calls += [("Atn", r8(x)) for x in (math.sqrt(2) - 1, 1e300, -1e300)]
+    calls += [("Sqr", r8(x)) for x in (2.0, 3.0, 5.0, 1e-310, 0.5)]
+    calls += [("Sqr", r8w(w)) for w in (0x4010000000000001, 0x400FFFFFFFFFFFFF, 0x8000000000000001)]
+    for fn in ["Abs", "Sgn", "Int", "Fix", "Round", "CInt", "CLng", "CByte", "CCur", "Hex", "Oct"]:
+        calls += [(fn, r8(x)) for x in (0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 254.5, 255.5, 32767.5,
+                                         -32768.5, 2147483647.5, -2147483648.5, 4503599627370495.5,
+                                         1e15 + 0.5, 1e300, 0.00005, 0.00015, -0.00005)]
+    for fn in ["Abs", "Int", "Fix", "Sgn", "Hex", "Oct"]:
+        calls += [(fn, c) for c in ("i2:8000", "i2:7fff", "i4:80000000", "i4:7fffffff",
+                                    "cy:8000000000000000", "cy:7fffffffffffffff", "cy:0000000000000005",
+                                    "cy:fffffffffffffffb", "ui1:ff", "bool:ffff", "empty", "date:bff8000000000000")]
+    calls += [("CSng", r8w(w)) for w in (0x3FF0000010000000, 0x3FF0000030000000, 0x3FF000000FFFFFFF,
+                                         0x47EFFFFFE0000000, 0x47EFFFFFDFFFFFFF, 0x36A0000000000000,
+                                         0x3690000000000000, 0x3690000000000001)]
+    for x, d in ((2.675, 2), (1.005, 2), (0.125, 2), (0.375, 2), (2.5, 0), (3.5, 0), (-2.5, 0),
+                 (1234.5678, 2), (1234.5678, -1), (0.1 + 0.2, 15), (math.pi, 22), (1e300, 2), (2.5, 1)):
+        calls.append(("Round", r8(x) + " i4:%08x" % (d & 0xFFFFFFFF)))
+    pairs = [(0.0, 0.0), (0.0, -1.0), (0.0, 0.5), (-8.0, 1 / 3), (-2.0, 3.0), (-2.0, 0.5), (2.0, 1024.0),
+             (2.0, 1023.0), (2.0, -1074.0), (2.0, -1075.0), (10.0, 308.0), (10.0, 309.0), (1.0, 1e308),
+             (-1.0, 1e308), (-1.0, 1e15 + 1), (2.0, 0.5), (3.0, -2.0), (1.0000001, 1e9), (0.5, 1074.0),
+             (0.5, 1075.0), (math.e, 709.0), (-0.0, -1.0), (-0.0, 3.0), (-0.0, 0.5)]
+    pairs += [(10.0, float(k)) for k in range(-10, 26)]
+    pairs += [(1.1, float(k)) for k in range(1, 41)]
+    calls += [("^", r8(a) + " " + r8(b)) for a, b in pairs]
+    calls += [("^", c) for c in ("i2:0002 i2:000a", "i2:0002 i2:0010", "i4:00000003 r8:" + "%016x" % bits(0.5),
+                                 "cy:0000000000004e20 i2:0003", "i2:fffe i2:0003")]
+    ops = ["+", "-", "*", "/", "\\", "Mod"]
+    operands = ["i2:7fff i2:0001", "i2:8000 i2:ffff", "i4:7fffffff i4:00000001", "i4:00010000 i4:00010000",
+                "cy:7fffffffffffffff cy:0000000000002710", "cy:0000000000000001 cy:0000000000000001",
+                "cy:0000000000004e20 cy:0000000000007530", r8(2.5) + " " + r8(1.5), r8(-2.5) + " " + r8(1.5),
+                r8(0.0) + " " + r8(0.0), r8(1.0) + " " + r8(0.0), r8(1e308) + " " + r8(1e308),
+                "i2:0007 r4:40000000", "r4:3f800000 r4:33800000", "bool:ffff i2:0001", "empty i2:0005"]
+    for op in ops:
+        calls += [(op, o) for o in operands]
+    calls += [("Neg", c) for c in ("i2:8000", "i4:80000000", "cy:8000000000000000", r8(0.0), "empty")]
+    calls += [("Rnd", r8(x)) for x in (-1.0, -0.5, -2.0 ** -30, -1e300, -12345.678)]
+    return [(f"maths-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def pow_shape():
+    """`^` over a dense spread of Double operands, to identify the C runtime pow (as MathShape did
+    for Sin..Log): fractional exponents, integer exponents, wide magnitudes, negative bases."""
+    exponents = [0.5, 1.5, 2.37, -1.3, 7.7, 30.1, -45.3, 100.7, 0.01, 3.0]
+    pairs = [(k * 0.0107, exponents[k % len(exponents)]) for k in range(1, 1001)]
+    pairs += [(1.0 + k * 0.0137, float(k % 41 - 10)) for k in range(1, 501)]
+    pairs += [(10.0 ** (k / 10.0) * 1.1, [1.37, -0.73, 2.0][k % 3]) for k in range(1, 201)]
+    pairs += [(-(k * 0.37), float(k % 9)) for k in range(1, 301)]
+    return [(f"pow-shape.{i + 1}", "^", r8(a) + " " + r8(b)) for i, (a, b) in enumerate(pairs)]
+
+
+PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", "i4:7fffffff", "ui1:ff",
+               "bool:ffff", "bool:0000", "error:000007d7", "r4:ff7fffff", "r4:80000000", "r4:00000001",
+               "r4:7fc00000", "r8:8000000000000000", "r8:7fefffffffffffff", "r8:0000000000000001",
+               "r8:7ff8000000000000", "r8:7ff0000000000000", "cy:8000000000000000", "cy:00000000000186a0",
+               "date:c0f2d5a000000000", "bstr:", "bstr:0041d83dde00ffff"]
+
+
+def probe_cells():
+    """CVar of every cell kind: Excel's answers must repeat the arguments (the probe's own check)."""
+    rows = [(f"probe-cells.{i + 1}", "CVar", c) for i, c in enumerate(PROBE_CELLS)]
+    rows.append((f"probe-cells.{len(rows) + 1}", "Sin", "r8:4415af1d78b58c40"))
+    return rows
+
+
+def write_rows(name, rows, why):
+    os.makedirs(ROWS, exist_ok=True)
+    with open(os.path.join(ROWS, name + ".rows"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# {ROWS_TAG}\n# {why}\n# generated by atlas.py rows\nid\tfunction\targs\n")
+        f.writelines("\t".join(r) + "\n" for r in rows)
+    print(name, len(rows), "rows", rows_digest(rows))
+
+
+def cmd_rows():
+    write_rows("maths-edges", maths_edges(),
+               "maths edges: special words, k*pi/2, 2^k, the trig error-5 words, Exp and Log ranges, ties, ^ and operators")
+    write_rows("probe-cells", probe_cells(), "the probe's own check: CVar returns every cell unchanged")
+    write_rows("pow-shape", pow_shape(), "^ over 2,000 Double pairs, to identify the C runtime pow (score-crt)")
+
+
+def cmd_score_crt(*names):
+    """Windows only: how many Excel answers of each set equal each C runtime's function (ctypes,
+    documented CRT exports), per function; Tan is scored as sin/cos (score_crts.py)."""
+    import ctypes
+    libs = {}
+    for n in ["msvcr100", "msvcr110", "msvcr120", "ucrtbase"]:
+        try:
+            libs[n] = ctypes.CDLL(n)
+        except OSError as e:
+            print("skip", n, e)
+    crt = {"Sin": "sin", "Cos": "cos", "Atn": "atan", "Exp": "exp", "Log": "log", "Sqr": "sqrt", "^": "pow"}
+    sets = all_sets()
+    for name in names or [n for n, s in sets.items() if s[1] is not None]:
+        rows, answers, _ = sets[name]
+        for lib_name, lib in libs.items():
+            for f in set(crt.values()):
+                fn = getattr(lib, f)
+                fn.restype = ctypes.c_double
+                fn.argtypes = [ctypes.c_double] * (2 if f == "pow" else 1)
+            counts = {}
+            for rid, fn, args in rows:
+                cells = args.split()
+                if (fn not in crt and fn != "Tan") or not all(c.startswith("r8:") for c in cells):
+                    continue
+                result, err = answers.get(rid, ("", ""))
+                if err != "0" or not result.startswith("r8:"):
+                    continue
+                xs = [struct.unpack("<d", struct.pack("<Q", int(c[3:], 16)))[0] for c in cells]
+                y = lib.sin(xs[0]) / lib.cos(xs[0]) if fn == "Tan" else getattr(lib, crt[fn])(*xs)
+                got = r8w(struct.unpack("<Q", struct.pack("<d", y))[0])
+                n, same = counts.get(fn, (0, 0))
+                counts[fn] = (n + 1, same + (got == result))
+            print(name, lib_name, {f: f"{s}/{n}" for f, (n, s) in sorted(counts.items())})
+
+
+# ---- Excel side -----------------------------------------------------------------------------
+
+def cmd_spec(run_dir, *names):
+    run_dir = os.path.abspath(run_dir)
+    sets = all_sets()
+    if not names:
+        names = [n for n, (_, answers, _) in sets.items() if answers is None or n == "mathshape"]
+    batches_dir = os.path.join(run_dir, "batches")
+    os.makedirs(batches_dir, exist_ok=True)
+    listed, manifest = [], {"run": os.path.basename(run_dir), "sets": []}
+    for name in names:
+        rows = sets[name][0]
+        entry = {"name": name, "rows": len(rows), "rows_digest": rows_digest(rows), "batches": []}
+        for k in range(0, len(rows), BATCH_ROWS):
+            batch = f"{name}-{k // BATCH_ROWS + 1:04d}"
+            path = os.path.join(batches_dir, batch + ".rows")
+            with open(path, "w", encoding="ascii", newline="\r\n") as f:
+                f.writelines("\t".join(r) + "\n" for r in rows[k:k + BATCH_ROWS])
+            listed.append(path)
+            entry["batches"].append(batch)
+        manifest["sets"].append(entry)
+    list_path = os.path.join(run_dir, "batches.txt")
+    with open(list_path, "w", encoding="ascii", newline="\r\n") as f:
+        f.writelines(p + "\n" for p in listed)
+    runner = os.path.join(run_dir, "AtlasRun.bas")
+    with open(runner, "w", encoding="ascii", newline="\r\n") as f:
+        f.write('Attribute VB_Name = "AtlasRun"\nOption Explicit\n\n'
+                "Public Function Run() As String\n"
+                '    Run = AtlasProbe.RunList("' + list_path.replace('"', '""') + '") & " " & AtlasProbe.Bitness()\n'
+                "End Function\n")
+    spec = {"cases": [{"id": "atlas", "entry": "AtlasRun.Run", "modules": [
+        {"name": "AtlasProbe", "kind": 1, "path": os.path.join(HERE, "AtlasProbe.bas")},
+        {"name": "AtlasRun", "kind": 1, "path": runner}]}]}
+    with open(os.path.join(run_dir, "spec.json"), "w", encoding="utf-8") as f:
+        json.dump(spec, f, indent=1)
+    with open(os.path.join(run_dir, "sets.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=1)
+    print(len(listed), "batches,", sum(s["rows"] for s in manifest["sets"]), "rows:", ", ".join(names))
+
+
+def newest(pattern):
+    paths = sorted(glob.glob(pattern), key=os.path.getmtime)
+    return paths[-1] if paths else None
+
+
+def cmd_save(run_dir):
+    run_dir = os.path.abspath(run_dir)
+    with open(os.path.join(run_dir, "sets.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    env_path = newest(os.path.join(run_dir, "session-*", "excel-environment.json"))
+    env = json.load(open(env_path, encoding="utf-8-sig")) if env_path else {}
+    results_path = newest(os.path.join(run_dir, "session-*", "results.json"))
+    summary = ""
+    if results_path:
+        results = json.load(open(results_path, encoding="utf-8-sig"))
+        results = results if isinstance(results, list) else [results]
+        summary = " ".join(str(r.get("run_value") or r.get("run_error") or r.get("compile_status")) for r in results)
+    print("session:", summary)
+    meta = {
+        "source": f"conformance/vba-runtime-atlas/AtlasProbe.bas, run {manifest['run']}",
+        "excel_build": f"{env.get('version', '?')}.{env.get('build', '?')}",
+        "platform": "Windows",
+        "bitness": "64-bit" if "win64" in summary else ("32-bit" if "win32" in summary else "?"),
+        "cpu": os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or "?",
+        "capture_date": datetime.date.today().isoformat(),
+    }
+    sets = all_sets()
+    os.makedirs(EXCEL, exist_ok=True)
+    ledger = os.path.join(EXCEL, "runs.tsv")
+    if not os.path.exists(ledger):
+        with open(ledger, "w", encoding="utf-8", newline="\n") as f:
+            f.write("run\tset\texcel_build\tbitness\tcpu\tcapture_date\trows\trows_digest\tanswers_digest\tstored\n")
+    for entry in manifest["sets"]:
+        name, rows = entry["name"], sets[entry["name"]][0]
+        answers = {}
+        for batch in entry["batches"]:
+            out = os.path.join(run_dir, "batches", batch + ".out")
+            if not os.path.exists(out):
+                print(name, "incomplete:", batch, "has no answers; run the session again")
+                break
+            with open(out, encoding="ascii") as f:
+                for line in data_lines(f.read()):
+                    parts = line.split("\t")
+                    answers[parts[0]] = (parts[1], parts[2])
+        missing = [r[0] for r in rows if r[0] not in answers]
+        if missing:
+            print(name, len(missing), "rows unanswered, first", missing[0], "- not saved")
+            continue
+        digest_r, digest_a = rows_digest(rows), answers_digest(rows, answers)
+        stored = "answers"
+        if name == "mathshape":
+            captured = sets[name][1]
+            differ = [r for r in rows if answers[r[0]] != captured[r[0]]]
+            print(name, len(rows) - len(differ), "of", len(rows), "equal to MathShape.excel.txt")
+            stored = "digest" if not differ else "differences"
+            if differ:
+                write_answers(os.path.join(EXCEL, "mathshape-rerun.tsv"), meta, differ, answers, digest_r, digest_a)
+        else:
+            write_answers(os.path.join(EXCEL, name + ".tsv"), meta, rows, answers, digest_r, digest_a)
+        with open(ledger, "a", encoding="utf-8", newline="\n") as f:
+            f.write("\t".join([manifest["run"], name, meta["excel_build"], meta["bitness"], meta["cpu"],
+                               meta["capture_date"], str(len(rows)), digest_r, digest_a, stored]) + "\n")
+        print(name, len(rows), "rows saved as", stored, digest_a)
+
+
+def write_answers(path, meta, rows, answers, digest_r, digest_a):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# {ANSWERS_TAG}\n")
+        for key in ("source", "excel_build", "platform", "bitness", "cpu", "capture_date"):
+            f.write(f"# {key}\t{meta[key]}\n")
+        f.write(f"# rows_digest\t{digest_r}\n# answers_digest\t{digest_a}\nid\tresult\terr\n")
+        f.writelines(f"{r[0]}\t{answers[r[0]][0]}\t{answers[r[0]][1]}\n" for r in rows)
+
+
+# ---- judge ----------------------------------------------------------------------------------
+
+def ordered(cell):
+    tag, _, h = cell.partition(":")
+    n = int(h, 16)
+    width = 64 if tag == "r8" else 32
+    sign = 1 << (width - 1)
+    return -(n & (sign - 1)) if n & sign else n
+
+
+def classify(excel, ours):
+    """(class, ulps) of CalcVBA's (result, err) against Excel's."""
+    if excel == ours:
+        return "exact", 0
+    (er, ee), (cr, ce) = excel, ours
+    if ee != ce or er.partition(":")[0] != cr.partition(":")[0] or "-" in (er, cr):
+        return "structural", None
+    if er.startswith(("r8:", "r4:")):
+        ulps = abs(ordered(er) - ordered(cr))
+        return ("last_bit" if ulps <= 4 else "numeric" if ulps <= 1 << 32 else "gross"), ulps
+    return "gross", None
+
+
+def inventory():
+    with open(os.path.join(HERE, "inventory.tsv"), encoding="utf-8") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    by_token = {}
+    for r in rows:
+        for token in r["name"].split():
+            by_token.setdefault(token, r["name"])
+    return rows, by_token
+
+
+def bank_arg(cell):
+    return "0x" + cell[3:] if cell.startswith("r8:") else "text:" + cell
+
+
+def bank_result(result, err):
+    return "0x" + result[3:] if result.startswith("r8:") and err == "0" else f"text:{result} err={err}"
+
+
+def git(*args):
+    try:
+        return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def cmd_judge(report_dir, *opts):
+    opts = list(opts)
+    write_status = "--status" in opts
+    bank_dir = opts[opts.index("--bank") + 1] if "--bank" in opts else None
+    lane = opts[opts.index("--lane") + 1] if "--lane" in opts else "?"
+    inv, by_token = inventory()
+    family = {r["name"]: r["family"] for r in inv}
+    commit = git("rev-parse", "--short=8", "HEAD") or "?"
+    if git("status", "--porcelain", "--", "crates"):
+        commit += "+changes"
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    stats = {}
+    bank = {}
+    for name, (rows, answers, meta) in all_sets().items():
+        if answers is None:
+            continue
+        for backend in BACKENDS:
+            path = os.path.join(report_dir, f"{name}.{backend}.tsv")
+            if not os.path.exists(path):
+                continue
+            _, ours = read_answers(path)
+            counts = {}
+            for rid, fn, args in rows:
+                if rid not in answers:
+                    continue
+                key = (by_token.get(fn, fn), backend)
+                s = stats.setdefault(key, {"rows": 0, "matched": 0, "differing": 0, "refused": 0,
+                                           "worst_ulp": 0, "class": "exact", "builds": set()})
+                s["rows"] += 1
+                s["builds"].add(meta.get("excel_build", "?"))
+                excel, mine = answers[rid], ours.get(rid, ("<missing>", ""))
+                if "refused" in (excel[0], mine[0]):
+                    s["refused"] += 1
+                    continue
+                cls, ulps = classify(excel, mine)
+                if cls == "exact":
+                    s["matched"] += 1
+                    continue
+                s["differing"] += 1
+                if CLASSES.index(cls) > CLASSES.index(s["class"]):
+                    s["class"] = cls
+                if ulps is not None:
+                    s["worst_ulp"] = max(s["worst_ulp"], ulps)
+                counts[cls] = counts.get(cls, 0) + 1
+                bank.setdefault((name, fn), {"meta": meta, "rows": {}})["rows"].setdefault(rid, {
+                    "id": rid, "args": [bank_arg(c) for c in args.split()],
+                    "expected_bits": bank_result(*excel), "reading": "r0", "backends": {}}
+                )["backends"][backend] = bank_result(*mine)
+            print(f"{name} {backend}: {len(rows)} rows, differing {sum(counts.values())} {counts or ''}"
+                  f" answers digest {answers_digest(rows, ours)} (Excel {answers_digest(rows, answers)})")
+    if write_status:
+        lines = ["function\tfamily\tbackend\texcel_builds\trows\tmatched\tdiffering\trefused\tworst_ulp\tclass"
+                 "\tcalcvba_commit\tlast_run"]
+        names = [r["name"] for r in inv] + sorted({k[0] for k in stats} - set(family))
+        for fn in names:
+            for backend in BACKENDS:
+                s = stats.get((fn, backend))
+                if not s:
+                    lines.append(f"{fn}\t{family.get(fn, '?')}\t{backend}\t-\t0\t0\t0\t0\t-\t-\t-\t-")
+                    continue
+                cls = s["class"] if s["matched"] + s["differing"] else "-"
+                lines.append("\t".join([fn, family.get(fn, "?"), backend, ",".join(sorted(s["builds"])),
+                                        str(s["rows"]), str(s["matched"]), str(s["differing"]), str(s["refused"]),
+                                        str(s["worst_ulp"]), cls, commit, today]))
+        with open(os.path.join(HERE, "status.tsv"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        print("status.tsv:", len(lines) - 1, "lines")
+    if bank_dir and bank:
+        os.makedirs(bank_dir, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        for (name, fn), entry in sorted(bank.items()):
+            meta = entry["meta"]
+            for row in entry["rows"].values():
+                # calc_func: CalcVBA's answer, or each backend's when VM3 and the JIT differ.
+                answers = row.pop("backends")
+                values = set(answers.values())
+                row["calc_func"] = values.pop() if len(values) == 1 else "text:" + "; ".join(
+                    f"{b} {answers[b]}" for b in BACKENDS if b in answers)
+            witness = {
+                "format": "dnacalc-witness-set/1",
+                "function": "VBA." + fn,
+                "selection": f"vba-runtime-atlas set {name}: rows where CalcVBA differs from Excel VBA",
+                "readings": [{"id": "r0", "source": f"{meta.get('source', '?')} ({lane}, {stamp})",
+                              "excel_build": meta.get("excel_build"), "platform": meta.get("platform"),
+                              "bitness": meta.get("bitness"), "cpu": meta.get("cpu"),
+                              "invocation": {"input_transport": "vba-atlas-probe",
+                                             "capture_date": meta.get("capture_date")}}],
+                "witnesses": list(entry["rows"].values()),
+            }
+            safe = "".join(c if c.isalnum() else "_" for c in fn)
+            path = os.path.join(bank_dir, f"vba-atlas-{name}-{safe}.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(witness, f, indent=1)
+            print("bank:", path, len(entry["rows"]), "rows")
+
+
+if __name__ == "__main__":
+    commands = {"rows": cmd_rows, "spec": cmd_spec, "save": cmd_save, "judge": cmd_judge,
+                "score-crt": cmd_score_crt}
+    if len(sys.argv) < 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__)
+    commands[sys.argv[1]](*sys.argv[2:])

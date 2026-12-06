@@ -1,0 +1,50 @@
+# VBA runtime atlas rows CalcVBA still answers differently from Excel VBA (vba_runtime_atlas.rs).
+# One per line: <backend> <set> <id>, backend vm3 or jit; "vm3-jit" marks a row of a set Excel
+# has not answered yet on which VM3 and the JIT disagree. Every group names its owning bead.
+
+# dc-759hh.3: a Variant holding an infinite or NaN Double. VM3 raises 6 when the probe copies it
+# into a Double field ("unreadable 6"); the JIT copies the bits (and quiets the signalling NaN
+# 7ff0000000000001 in Sqr and Round). Excel's answers to maths-edges and probe-cells decide
+# which engine moves.
+vm3-jit maths-edges maths-edges.5
+vm3-jit maths-edges maths-edges.6
+vm3-jit maths-edges maths-edges.7
+vm3-jit maths-edges maths-edges.21
+vm3-jit maths-edges maths-edges.22
+vm3-jit maths-edges maths-edges.23
+vm3-jit maths-edges maths-edges.37
+vm3-jit maths-edges maths-edges.38
+vm3-jit maths-edges maths-edges.39
+vm3-jit maths-edges maths-edges.53
+vm3-jit maths-edges maths-edges.54
+vm3-jit maths-edges maths-edges.55
+vm3-jit maths-edges maths-edges.83
+vm3-jit maths-edges maths-edges.85
+vm3-jit maths-edges maths-edges.86
+vm3-jit maths-edges maths-edges.87
+vm3-jit maths-edges maths-edges.99
+vm3-jit maths-edges maths-edges.101
+vm3-jit maths-edges maths-edges.102
+vm3-jit maths-edges maths-edges.103
+vm3-jit maths-edges maths-edges.115
+vm3-jit maths-edges maths-edges.116
+vm3-jit maths-edges maths-edges.117
+vm3-jit maths-edges maths-edges.118
+vm3-jit maths-edges maths-edges.119
+vm3-jit maths-edges maths-edges.147
+vm3-jit maths-edges maths-edges.148
+vm3-jit maths-edges maths-edges.149
+vm3-jit maths-edges maths-edges.150
+vm3-jit maths-edges maths-edges.151
+vm3-jit maths-edges maths-edges.163
+vm3-jit maths-edges maths-edges.164
+vm3-jit maths-edges maths-edges.165
+vm3-jit maths-edges maths-edges.166
+vm3-jit maths-edges maths-edges.167
+vm3-jit maths-edges maths-edges.179
+vm3-jit maths-edges maths-edges.180
+vm3-jit maths-edges maths-edges.181
+vm3-jit maths-edges maths-edges.182
+vm3-jit maths-edges maths-edges.183
+vm3-jit probe-cells probe-cells.19
+vm3-jit probe-cells probe-cells.20

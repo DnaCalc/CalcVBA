@@ -17,7 +17,96 @@ are numbers.
 | File | Contents |
 | --- | --- |
 | `inventory.tsv` | Every value-computing part of the runtime, one line each: family, name, kind, VBE7 or MS-VBAL signature, CalcVBA's implementation, the evidence held today, what pins the answer, the first canary inputs and the owning bead. |
-| `status.tsv` | One line per inventory name and backend: rows, matched, differing, refused, worst ulp distance, worst class, the CalcVBA commit and the date of the last run. |
+| `status.tsv` | One line per inventory name and backend: rows, matched, differing, refused, worst ulp distance, worst class (exact, last_bit up to 4 ulps, numeric, gross, structural), the CalcVBA commit and the date of the last run. `atlas.py judge --status` writes it. |
+| `AtlasProbe.bas` | The VBA probe module we wrote. Excel VBA and CalcVBA run this same file. |
+| `atlas.py` | The file side: `rows` (generated sets), `spec` and `save` (the Excel run), `judge` (status lines, digests, bank rows). |
+| `rows/<set>.rows` | Input rows. |
+| `excel/<set>.tsv` | Excel's answers to a set, with the reading and digests in `#` lines. `excel/runs.tsv` has one line per Excel run and set. |
+| `known-differences.txt` | Rows CalcVBA still answers differently, as `<backend> <set> <id>`. |
+
+The replay is `crates/calcvba-differential/tests/vba_runtime_atlas.rs`.
+
+## Row format
+
+A row is `id<TAB>function<TAB>args`. `function` is the VBA name (`Sin`, `CInt`, `Round`),
+an operator symbol (`^ + - * / \ Mod`) or `Neg` for unary minus. `args` are cells separated by
+spaces, each `subtype:hex` with lower-case hex, high word first:
+
+| Subtype | Hex digits | Built in VBA from |
+| --- | --- | --- |
+| `empty`, `null` | none | `Empty`, `Null` |
+| `i2`, `i4`, `ui1` | 4, 8, 2 | the integer |
+| `bool` | 4: `0000` or `ffff` | `False`, `True` |
+| `error` | 8 | `CVErr` of the number |
+| `r4`, `r8`, `date`, `cy` | 8, 16, 16, 16 | the words, `LSet` onto a Single, Double, Date or Currency |
+| `bstr` | 4 per UTF-16 unit | `ChrW$` of each unit |
+
+Each argument reaches the function as a Variant of that subtype; nothing is converted first.
+An answer is `id<TAB>result<TAB>err`: the result cell, read back through `LSet` the same way,
+and `Err.Number` (0). A call that raised answers `-` and its error number. A row the probe
+cannot run answers `refused` with 1001 (a malformed cell) or 1002 (no such call in the probe).
+A result that raises when the probe copies it into a typed field answers `unreadable` and that
+error number (CalcVBA raises 6 there for infinite and NaN Doubles today; Excel's answers to
+`maths-edges` and `probe-cells` show whether VBA does).
+Results of other subtypes (Decimal, LongLong) print as `vt<VarType>`; they are not encoded yet
+(dc-759hh.3 owns Currency and Decimal).
+
+Digests are SHA-256 over the tag line `dnacalc-vba-atlas-rows/1` or `dnacalc-vba-atlas-answers/1`
+and then every row or answer line, each followed by a line feed, in set order. A run whose
+answers equal a reading already held keeps only the digest (`stored` = `digest` in
+`excel/runs.tsv`); answers that differ are written out.
+
+## The probe
+
+`AtlasProbe.EvalRow` reads one row and answers it; `RunText` answers a block of rows;
+`RunList` takes a file listing batch files (`<name>.rows`, full paths), answers each batch that
+has no `<name>.out` yet into `<name>.out.tmp` and renames it when complete, so a run that stops
+resumes at the first unfinished batch. CalcVBA's replay runs the same `RunList` on VM3 and the
+JIT with real files (the host's own runtime profile), 2,000 rows per batch as on the Excel side.
+
+## Running
+
+On any host, both backends:
+
+    cargo test -p calcvba-differential --test vba_runtime_atlas
+
+Sets with Excel answers must match bit for bit (less `known-differences.txt`); sets without
+answers must give the same answers on VM3 and the JIT. For status lines, digests and bank rows:
+
+    VBA_ATLAS_REPORT=<dir> cargo test -p calcvba-differential --test vba_runtime_atlas
+    python -I conformance/vba-runtime-atlas/atlas.py judge <dir> --status [--bank <dir> --lane <lane>]
+
+Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Excel's answer as
+`expected_bits` and CalcVBA's as `calc_func` (each backend's when VM3 and the JIT disagree).
+Only differing rows are written.
+
+In Excel (Windows, with the DnaCalc clone beside this one):
+
+    py -3 -I conformance\vba-runtime-atlas\atlas.py spec temp\vba-atlas\<run>
+    pwsh -NoProfile -File ..\DnaCalc\tools\excel-session\on-private-desktop.ps1 `
+      -Command "pwsh -NoProfile -File scripts\run-excel-probe-session.ps1 -Directory temp\vba-atlas\<run>\session-1 -SpecPath temp\vba-atlas\<run>\spec.json" `
+      -Log temp\vba-atlas\<run>\desk.log -GuardOut temp\vba-atlas\<run>\guard.json -SessionRoot temp\vba-atlas\<run>\desk-1
+    py -3 -I conformance\vba-runtime-atlas\atlas.py save temp\vba-atlas\<run>
+
+`spec` writes the batch files, `AtlasRun.bas` (a one-line runner naming the batch list) and the
+session spec; the session compiles both modules through the visible VBE and runs
+`AtlasRun.Run`. If it stops part-way, run the session again with a new `session-<n>` directory:
+finished batches are kept. `save` checks every row was answered and writes `excel/<set>.tsv`.
+
+## Sets
+
+| Set | Rows | Excel answers |
+| --- | ---: | --- |
+| `mathshape` | 9,600 | `docs/research/math-shape/MathShape.excel.txt` (2026-11-20); the rows are derived from it |
+| `maths-edges` | 1,656 | not yet: special words (signed zero, subnormals, infinities, NaNs), k*pi/2 neighbours, 2^k, the trig error-5 words, Exp and Log range edges, rounding ties for Round, Int, Fix and the conversions, `^` and the arithmetic operators over subtype pairs, Rnd seeds |
+| `probe-cells` | 26 | not yet: `CVar` of every cell kind, which must come back unchanged (the probe's own check in Excel) |
+| `pow-shape` | 2,000 | not yet: `^` over Double pairs (fractional and integer exponents, wide magnitudes, negative bases) |
+
+`atlas.py rows` regenerates the last three. `maths-edges` and `probe-cells` are the maths
+canaries: the test runs them on every host and after every change to CalcVBA's maths.
+`pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
+many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
+(DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.
 
 ## Families, in order
 

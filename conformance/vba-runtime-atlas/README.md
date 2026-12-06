@@ -106,7 +106,7 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `probe-cells` | 26 | not yet: `CVar` of every cell kind, which must come back unchanged (the probe's own check in Excel) |
 | `pow-shape` | 2,000 | not yet: `^` over Double pairs (fractional and integer exponents, wide magnitudes, negative bases) |
 | `round-shape` | 1,315 | not yet: Round over decimal ties as stored Doubles, exact and near .5 ties, digit counts 0..22, Currency |
-| `conv-shape` | 1,005 | not yet: CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct |
+| `conv-shape` | 1,068 | not yet: CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct, and `CStr(CDec(x))` (the digits CDec keeps from Doubles and Singles, and whether text keeps the Decimal scale) |
 | `cy-shape` | 1,307 | not yet: Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
 | `rnd-shape` | 451 | not yet: the value `Rnd(-x)` gives for Double and Single seeds |
 

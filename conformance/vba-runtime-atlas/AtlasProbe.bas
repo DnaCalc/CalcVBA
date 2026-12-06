@@ -222,6 +222,8 @@ Private Function Apply(ByVal fn As String, a() As Variant, ByVal n As Long) As V
         Case "1 CDate": Apply = CDate(a(1))
         Case "1 CStr": Apply = CStr(a(1))
         Case "1 CVar": Apply = CVar(a(1))
+        ' Decimal results have no cell yet: their text shows the digits and scale CDec keeps.
+        Case "1 CStr(CDec)": Apply = CStr(CDec(a(1)))
         Case "1 Hex": Apply = Hex(a(1))
         Case "1 Oct": Apply = Oct(a(1))
         Case "1 Str": Apply = Str(a(1))

@@ -255,6 +255,17 @@ def conv_shape():
     for fn in ("Hex", "Oct"):
         calls += [(fn, r8(x)) for x in (2.0 ** 31, 2.0 ** 32, 2.0 ** 53, 2.0 ** 31 - 0.5, -(2.0 ** 31) - 0.5,
                                           2.0 ** 63 - 1024, 4294967295.5, -0.5, 0.5, 1.5)]
+    # CDec: the digits kept from Double and Single sources, and whether text keeps the scale.
+    calls += [("CStr(CDec)", r8(x)) for x in (0.1, 1 / 3, 2 / 3, 1e-5, 123456789012345678.0, 0.1 + 0.2,
+                                              1e28, 7.9e28, 1e-28, 5e-29, math.pi, -2.5, 1e15 + 0.3)]
+    calls += [("CStr(CDec)", r8(k * 0.1)) for k in range(1, 31)]
+    calls += [("CStr(CDec)", "r4:%08x" % struct.unpack("<I", struct.pack("<f", x))[0]) for x in (0.1, 1 / 3, 16777217.0)]
+    calls += [("CStr(CDec)", bstr) for bstr in (
+        "bstr:" + "".join("%04x" % ord(c) for c in s) for s in (
+            "1.10", "1.1", "1.100000", "100", "1E2", "0.000", "-0.0", "79228162514264337593543950335",
+            "7.9228162514264337593543950335", "0.0000000000000000000000000001", "0.00000000000000000000000000001",
+            "12345678901234567890.123456789"))]
+    calls += [("CStr(CDec)", c) for c in (cy(1), cy(-15), cy(2 ** 63 - 1), i8(2 ** 63 - 1), i4(-(2 ** 31)))]
     return [(f"conv-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 

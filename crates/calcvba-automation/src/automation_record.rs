@@ -1516,8 +1516,8 @@ unsafe fn is_automation_record_array_cell(cell: *const c_void) -> bool {
     }
 }
 
-/// True when a `SAFEARRAY(VT_VARIANT)` contains any `VT_ARRAY | VT_RECORD` element (recursively).
-unsafe fn variant_safearray_contains_record_array(
+/// True when a `SAFEARRAY(VT_VARIANT)` contains a record array or a tagged scalar.
+unsafe fn variant_safearray_needs_projection(
     psa: *mut c_void,
     automation_only: bool,
     depth: usize,
@@ -1540,7 +1540,8 @@ unsafe fn variant_safearray_contains_record_array(
             return Ok(());
         }
         // SAFETY: `elem` points to a live `VARIANT` element.
-        let vt = unsafe { elem.cast::<u16>().read_unaligned() };
+        let core = unsafe { elem.cast::<VariantCore>().read_unaligned() };
+        let vt = core.raw_vt();
         if vt == VT_ARRAY_RECORD {
             // SAFETY: `elem` is a live `0x2024` `VARIANT` cell.
             if !automation_only || unsafe { is_automation_record_array_cell(elem) } {
@@ -1548,24 +1549,26 @@ unsafe fn variant_safearray_contains_record_array(
             }
         } else if vt == VT_ARRAY_VARIANT {
             // SAFETY: `elem` is a live `0x200C` `VARIANT` cell whose payload holds a `SAFEARRAY*`.
-            let nested_has_record = unsafe {
+            let nested_needs_projection = unsafe {
                 let nested_psa = elem
                     .cast::<u8>()
                     .add(PAYLOAD_OFFSET)
                     .cast::<*mut c_void>()
                     .read_unaligned();
-                variant_safearray_contains_record_array(nested_psa, automation_only, depth + 1)
+                variant_safearray_needs_projection(nested_psa, automation_only, depth + 1)
             };
-            if nested_has_record {
+            if nested_needs_projection {
                 found = true;
             }
+        } else if core.observation_tag().is_some() {
+            found = true;
         }
         Ok(())
     });
     found
 }
 
-/// Project a runtime `SAFEARRAY(VT_VARIANT)` containing UDT arrays into an Automation
+/// Project a runtime `SAFEARRAY(VT_VARIANT)` containing UDT arrays or observations into an Automation
 /// `SAFEARRAY(VT_VARIANT)` whose elements are valid Automation `VARIANT`s.
 unsafe fn project_variant_safearray_to_automation(
     psa: *mut c_void,
@@ -1575,17 +1578,12 @@ unsafe fn project_variant_safearray_to_automation(
     }
     // SAFETY: `psa` is a live runtime `SAFEARRAY(VT_VARIANT)`.
     let bounds = unsafe { read_automation_safearray_bounds(psa) }?;
+    // SAFETY: `psa` is still live.
+    let fixed = unsafe { SafeArrayFeatures(psa) } & FADF_FIXEDSIZE_VALUE != 0;
     // Allocate via `SafeArray` so descriptor layout matches `oleaut::safe_array_destroy`.
-    let out_sa = SafeArray::from_shape_typed(bounds.clone(), VT_VARIANT_VALUE)
-        .and_then(|_| {
-            let total = bounds
-                .iter()
-                .try_fold(1usize, |a, b| a.checked_mul(b.count as usize))
-                .ok_or_else(|| "overflow".to_string())?;
-            let empties = vec![Variant::empty(); total];
-            SafeArray::from_typed_variants_nd(bounds.clone(), VT_VARIANT_VALUE, empties)
-        })
-        .map_err(|_| E_OUTOFMEMORY)?;
+    let out_sa = SafeArray::from_zeroed_intrinsic_nd(&bounds, VT_VARIANT_VALUE)
+        .map_err(|_| E_OUTOFMEMORY)?
+        .with_fixed_size(fixed);
     let out_raw = out_sa.into_raw_safearray_ptr();
     let guard = SafeArrayRollbackGuard(out_raw);
     for_each_nd_index(&bounds, |_flat, indices| {
@@ -1615,6 +1613,8 @@ unsafe fn recover_variant_safearray_from_automation(
 ) -> Result<SafeArray, HResult> {
     // SAFETY: `psa` is a live `SAFEARRAY(VT_VARIANT)`.
     let bounds = unsafe { read_automation_safearray_bounds(psa) }?;
+    // SAFETY: `psa` is still live.
+    let fixed = unsafe { SafeArrayFeatures(psa) } & FADF_FIXEDSIZE_VALUE != 0;
     let total = bounds.iter().try_fold(1usize, |acc, b| {
         acc.checked_mul(b.count as usize).ok_or(DISP_E_TYPEMISMATCH)
     })?;
@@ -1631,7 +1631,9 @@ unsafe fn recover_variant_safearray_from_automation(
         values.push(v);
         Ok(())
     })?;
-    SafeArray::from_typed_variants_nd(bounds, VT_VARIANT_VALUE, values).map_err(|_| E_OUTOFMEMORY)
+    SafeArray::from_typed_variants_nd(bounds, VT_VARIANT_VALUE, values)
+        .map(|array| array.with_fixed_size(fixed))
+        .map_err(|_| E_OUTOFMEMORY)
 }
 
 /// Clear a live `VARIANT` cell that may hold either an Automation `0x2024` (or `0x200C` holding
@@ -1659,7 +1661,7 @@ pub unsafe fn clear_automation_variant_cell(cell: *mut c_void) -> Result<(), HRe
                 .add(PAYLOAD_OFFSET)
                 .cast::<*mut c_void>()
                 .read_unaligned();
-            (psa, variant_safearray_contains_record_array(psa, true, 0))
+            (psa, variant_safearray_needs_projection(psa, true, 0))
         };
         if has_auto_records {
             // Clear each Automation `0x2024` element before letting `SafeArray` drop the outer
@@ -1728,7 +1730,7 @@ pub unsafe fn write_runtime_variant_to_automation_cell(
     if vt == VT_ARRAY_VARIANT {
         let src_psa = value.raw_safearray_ptr();
         // SAFETY: `src_psa` is live or null.
-        if unsafe { variant_safearray_contains_record_array(src_psa, false, 0) } {
+        if unsafe { variant_safearray_needs_projection(src_psa, false, 0) } {
             // SAFETY: `src_psa` is a live runtime `SAFEARRAY(VT_VARIANT)`.
             let projected = unsafe { project_variant_safearray_to_automation(src_psa) }?;
             let guard = SafeArrayRollbackGuard(projected);
@@ -1746,7 +1748,8 @@ pub unsafe fn write_runtime_variant_to_automation_cell(
             return Ok(());
         }
     }
-    let cloned = value.clone();
+    let mut cloned = value.clone();
+    cloned.clear_observation_tag();
     // SAFETY: `dst` is a live initialized cell; clearing handles any prior Automation `0x2024`.
     unsafe { clear_automation_variant_cell(dst) }?;
     // SAFETY: `dst` is `VT_EMPTY`; overwrite with `cloned`.
@@ -1873,7 +1876,7 @@ pub unsafe fn automation_variant_to_runtime_variant(
                 }
             };
             // SAFETY: `psa` is a live `SAFEARRAY(VT_VARIANT)` when non-null.
-            if !psa.is_null() && unsafe { variant_safearray_contains_record_array(psa, true, 0) } {
+            if !psa.is_null() && unsafe { variant_safearray_needs_projection(psa, true, 0) } {
                 // SAFETY: `psa` is a live Automation `SAFEARRAY(VT_VARIANT)`.
                 let recovered = unsafe { recover_variant_safearray_from_automation(psa, resolve) }?;
                 return Ok(Variant::from_safearray(recovered));
@@ -1885,6 +1888,7 @@ pub unsafe fn automation_variant_to_runtime_variant(
         if hr < 0 {
             return Err(hr);
         }
+        copied.clear_observation_tag();
         return Ok(copied);
     }
     Err(DISP_E_TYPEMISMATCH)
@@ -2203,6 +2207,95 @@ mod tests {
         assert_eq!(
             before.balance_to(current_thread_live_handle_counts()),
             Default::default()
+        );
+    }
+
+    #[test]
+    fn automation_staging_clears_scalar_and_nested_observation_tags() {
+        fn reserved(cell: *const c_void) -> [u16; 3] {
+            // SAFETY: the test supplies a live Automation VARIANT.
+            let core = unsafe { cell.cast::<VariantCore>().read_unaligned() };
+            [core.reserved1(), core.reserved2(), core.reserved3()]
+        }
+
+        fn array_storage(array: *const c_void) -> *mut c_void {
+            // SAFETY: the test supplies a live VARIANT holding a SAFEARRAY.
+            unsafe {
+                array
+                    .cast::<u8>()
+                    .add(PAYLOAD_OFFSET)
+                    .cast::<*mut c_void>()
+                    .read_unaligned()
+            }
+        }
+
+        fn first_element(array: *const c_void) -> *const c_void {
+            let storage = array_storage(array);
+            // SAFETY: the test supplies a live SAFEARRAY(VT_VARIANT) with a zero-based element.
+            unsafe {
+                let mut element = ptr::null_mut();
+                assert_eq!(
+                    SafeArrayPtrOfIndex(storage, [0].as_ptr(), &mut element),
+                    S_OK
+                );
+                assert!(!element.is_null());
+                element
+            }
+        }
+
+        let tag = std::num::NonZeroU32::new(0x0123_4567).unwrap();
+        let mut observed = Variant::from_f64(20.0);
+        assert!(observed.set_observation_tag(tag));
+        let inner = Variant::from_safearray(SafeArray::from_variants(vec![observed.clone()]));
+        let outer =
+            Variant::from_safearray(SafeArray::from_variants(vec![inner]).with_fixed_size(true));
+        let scalar = AutomationVariant::from_runtime(&observed).unwrap();
+        let array = AutomationVariant::from_runtime(&outer).unwrap();
+        assert_eq!(reserved(scalar.as_ptr()), [0; 3]);
+        assert_eq!(
+            reserved(first_element(first_element(array.as_ptr()))),
+            [0; 3]
+        );
+        // SAFETY: the staged value owns this live array descriptor.
+        assert_ne!(
+            unsafe { SafeArrayFeatures(array_storage(array.as_ptr())) } & FADF_FIXEDSIZE_VALUE,
+            0
+        );
+        assert_eq!(observed.observation_tag(), Some(tag));
+        let stored = outer.safearray_element(0).unwrap().unwrap();
+        assert_eq!(
+            stored
+                .safearray_element(0)
+                .unwrap()
+                .unwrap()
+                .observation_tag(),
+            Some(tag)
+        );
+    }
+
+    #[test]
+    fn foreign_array_elements_cannot_introduce_observation_tags() {
+        let tag = std::num::NonZeroU32::new(0x0123_4567).unwrap();
+        let mut observed = Variant::from_f64(20.0);
+        assert!(observed.set_observation_tag(tag));
+        let outside =
+            Variant::from_safearray(SafeArray::from_variants(vec![observed]).with_fixed_size(true));
+        // SAFETY: this test owns a live Automation VARIANT throughout the copy.
+        let read = unsafe {
+            automation_variant_to_runtime_variant(outside.as_variant_cell_ptr(), None, &|_, _| None)
+        }
+        .unwrap();
+        let element = read.safearray_element(0).unwrap().unwrap();
+        assert_eq!(element.as_f64(), Some(20.0));
+        assert_eq!(element.observation_tag(), None);
+        assert!(read.as_safearray().unwrap().is_fixed_size());
+        assert_eq!(
+            outside
+                .safearray_element(0)
+                .unwrap()
+                .unwrap()
+                .observation_tag(),
+            Some(tag),
         );
     }
 

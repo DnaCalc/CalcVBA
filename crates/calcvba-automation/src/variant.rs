@@ -401,7 +401,7 @@ impl VariantCore {
         )
     }
 
-    fn observation_tag(&self) -> Option<NonZeroU32> {
+    pub(crate) fn observation_tag(&self) -> Option<NonZeroU32> {
         if self.reserved1 != OBSERVATION_TAG_MARKER || !self.permits_observation_tag() {
             return None;
         }
@@ -957,6 +957,10 @@ impl Variant {
     /// Host observation associated with this scalar, if any.
     pub fn observation_tag(&self) -> Option<NonZeroU32> {
         self.core.observation_tag()
+    }
+
+    pub(crate) fn clear_observation_tag(&mut self) {
+        self.core.clear_observation_tag();
     }
 
     pub fn reserved1(&self) -> u16 {

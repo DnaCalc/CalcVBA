@@ -54,9 +54,11 @@ Private Function HexWord(ByVal w As Long) As String
 End Function
 
 Private Function Words(ByVal h As String) As TWords
+    Dim w As TWords
     If Len(h) <> 16 Then Err.Raise 1001, "AtlasProbe", "need 16 hex digits"
-    Words.hi = Word32(Left$(h, 8))
-    Words.lo = Word32(Right$(h, 8))
+    w.hi = Word32(Left$(h, 8))
+    w.lo = Word32(Right$(h, 8))
+    Words = w
 End Function
 
 Private Function HexWords(w As TWords) As String
@@ -87,15 +89,15 @@ End Function
 ' ---- cells ---------------------------------------------------------------------------------
 
 ' The Variant a "subtype:hex" cell describes.
-Private Function Value(ByVal cell As String) As Variant
+Private Function Value(ByVal cellText As String) As Variant
     Dim p As Long, tag As String, h As String, i As Long, s As String, n As Long
     Dim w As TWords, one As TWord, d As TDouble, f As TSingle, c As TCurrency, t As TDate
-    p = InStr(1, cell, ":", vbBinaryCompare)
+    p = InStr(1, cellText, ":", vbBinaryCompare)
     If p = 0 Then
-        tag = cell
+        tag = cellText
     Else
-        tag = Left$(cell, p - 1)
-        h = Mid$(cell, p + 1)
+        tag = Left$(cellText, p - 1)
+        h = Mid$(cellText, p + 1)
     End If
     Select Case tag
         Case "empty": Value = Empty
@@ -152,7 +154,7 @@ End Function
 ' The "subtype:hex" cell of a result.
 Private Function Cell(v As Variant) As String
     Dim w As TWords, one As TWord, d As TDouble, f As TSingle, c As TCurrency, t As TDate
-    Dim i As Long, s As String
+    Dim i As Long, s As String, units As String
     Select Case VarType(v)
         Case vbEmpty: Cell = "empty"
         Case vbNull: Cell = "null"
@@ -181,9 +183,9 @@ Private Function Cell(v As Variant) As String
         Case vbString
             s = v
             For i = 1 To Len(s)
-                Cell = Cell & Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
+                units = units & Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
             Next
-            Cell = "bstr:" & Cell
+            Cell = "bstr:" & units
         Case Else
             Cell = "vt" & VarType(v)
     End Select

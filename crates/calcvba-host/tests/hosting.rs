@@ -11,6 +11,42 @@ fn backends() -> Vec<Backend> {
 const ADD: &str = "Public Function Add2(ByVal x As Double, ByVal y As Double) As Double\nAdd2 = x + y\nEnd Function\n";
 
 #[test]
+fn module_variant_keeps_its_observation_between_calls() {
+    let source = r#"
+Private held As Variant
+Public Sub Remember(ByVal incoming As Variant)
+    held = incoming
+End Sub
+Public Function ReadHeld() As Variant
+    ReadHeld = held
+End Function
+"#;
+    let module = Module::load("Memory", source).unwrap();
+    let tag = std::num::NonZeroU32::new(23).unwrap();
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        let store = session
+            .bind("Memory", "Remember", ProcedureKind::Sub)
+            .unwrap();
+        let read = session
+            .bind("Memory", "ReadHeld", ProcedureKind::Function)
+            .unwrap();
+        for plain in [Variant::from_f64(20.5), Variant::from_string("cached text")] {
+            let mut observed = plain.clone();
+            assert!(observed.set_observation_tag(tag));
+            session.call_bound(&store, &[observed], 1000).unwrap();
+            let retained = session.call_bound(&read, &[], 1000).unwrap();
+            assert_eq!(retained, plain, "{backend:?}");
+            assert_eq!(retained.observation_tag(), Some(tag), "{backend:?}");
+
+            session.call_bound(&store, &[plain], 1000).unwrap();
+            let current = session.call_bound(&read, &[], 1000).unwrap();
+            assert_eq!(current.observation_tag(), None, "{backend:?}");
+        }
+    }
+}
+
+#[test]
 #[cfg(not(windows))]
 fn portable_dictionary_binary_string_lookup_fits_execution_budget() {
     let source = r#"

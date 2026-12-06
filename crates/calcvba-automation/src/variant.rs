@@ -6,7 +6,10 @@ use crate::{
     safe_array::{SafeArray, SafeArrayBound, VT_VARIANT_VALUE},
     vba_record::{VbaRecord, VbaRecordLayout},
 };
+use std::num::NonZeroU32;
 use std::sync::Arc;
+
+const OBSERVATION_TAG_MARKER: u16 = 0x4a5e;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
@@ -379,6 +382,40 @@ impl PartialEq for VariantCore {
 impl Eq for VariantCore {}
 
 impl VariantCore {
+    fn permits_observation_tag(&self) -> bool {
+        matches!(
+            VarType::from_u16(self.vt),
+            Some(
+                VarType::Empty
+                    | VarType::Null
+                    | VarType::Integer
+                    | VarType::Long
+                    | VarType::Single
+                    | VarType::Double
+                    | VarType::Currency
+                    | VarType::Date
+                    | VarType::String
+                    | VarType::Error
+                    | VarType::Boolean
+            )
+        )
+    }
+
+    fn observation_tag(&self) -> Option<NonZeroU32> {
+        if self.reserved1 != OBSERVATION_TAG_MARKER || !self.permits_observation_tag() {
+            return None;
+        }
+        NonZeroU32::new(u32::from(self.reserved2) | (u32::from(self.reserved3) << 16))
+    }
+
+    fn clear_observation_tag(&mut self) {
+        if self.observation_tag().is_some() {
+            self.reserved1 = 0;
+            self.reserved2 = 0;
+            self.reserved3 = 0;
+        }
+    }
+
     /// Construct a fully initialized raw core with zero reserved words.
     ///
     /// `bytes` use the simulated x64 little-endian carrier representation. The
@@ -588,9 +625,11 @@ impl VariantCore {
         let _ = (first.expose_provenance(), second.expose_provenance());
         let mut out = [0u8; WIRE_SIZE];
         out[0..2].copy_from_slice(&self.vt.to_le_bytes());
-        out[2..4].copy_from_slice(&self.reserved1.to_le_bytes());
-        out[4..6].copy_from_slice(&self.reserved2.to_le_bytes());
-        out[6..8].copy_from_slice(&self.reserved3.to_le_bytes());
+        if self.observation_tag().is_none() {
+            out[2..4].copy_from_slice(&self.reserved1.to_le_bytes());
+            out[4..6].copy_from_slice(&self.reserved2.to_le_bytes());
+            out[6..8].copy_from_slice(&self.reserved3.to_le_bytes());
+        }
         out[8..16].copy_from_slice(&self.data_bytes());
         out[16..].copy_from_slice(&self.data.tail());
         out
@@ -615,6 +654,7 @@ impl VariantCore {
         let mut payload = [0u8; 8];
         payload.copy_from_slice(&bytes[8..16]);
         let mut core = Self::from_raw_parts(vtype_raw, reserved1, reserved2, reserved3, payload);
+        core.clear_observation_tag();
         if vtype_raw == VarType::Record as u16 || vtype_raw == VT_ARRAY_OF_RECORDS {
             let mut all = [0u8; crate::abi::PAYLOAD_SIZE];
             all.copy_from_slice(&bytes[8..]);
@@ -902,6 +942,23 @@ impl Variant {
         self.core
     }
 
+    /// Associate a host observation with a scalar value in a Variant slot.
+    /// The tag survives value copies and is excluded from VBA equality and wire bytes.
+    pub fn set_observation_tag(&mut self, tag: NonZeroU32) -> bool {
+        if !self.core.permits_observation_tag() {
+            return false;
+        }
+        self.core.reserved1 = OBSERVATION_TAG_MARKER;
+        self.core.reserved2 = tag.get() as u16;
+        self.core.reserved3 = (tag.get() >> 16) as u16;
+        true
+    }
+
+    /// Host observation associated with this scalar, if any.
+    pub fn observation_tag(&self) -> Option<NonZeroU32> {
+        self.core.observation_tag()
+    }
+
     pub fn reserved1(&self) -> u16 {
         self.core.reserved1()
     }
@@ -1017,7 +1074,8 @@ impl Variant {
         }
     }
 
-    fn adopt_core(core: VariantCore) -> Self {
+    fn adopt_core(mut core: VariantCore) -> Self {
+        core.clear_observation_tag();
         // The callee allocated what the cell holds; from here the runtime frees it, so the live
         // counters see it as one of its own.
         let vt = core.raw_vt();
@@ -1058,10 +1116,7 @@ impl Variant {
                 let ptr = core.pointer().cast::<u16>();
                 // SAFETY: guaranteed by this unsafe fn's caller.
                 let cloned = unsafe { borrow_raw_bstr(ptr) }.try_to_owned()?;
-                Ok(Self::from_core(VariantCore::from_pointer(
-                    VarType::String as u16,
-                    cloned.into_raw_bstr(),
-                )))
+                Ok(Self::copied_string(core, cloned))
             }
             VarType::Object => {
                 let ptr = core.pointer().cast::<RawRuntimeIUnknown>();
@@ -2419,10 +2474,7 @@ impl Variant {
                 let source = self.core.pointer().cast::<u16>();
                 // SAFETY: this String Variant keeps `source` live for the borrow.
                 let cloned = unsafe { borrow_raw_bstr(source) }.try_to_owned()?;
-                Ok(Self::from_core(VariantCore::from_pointer(
-                    VarType::String as u16,
-                    cloned.into_raw_bstr(),
-                )))
+                Ok(Self::copied_string(self.core, cloned))
             }
             VarType::Object => {
                 crate::vba_record::owning_boundary("variant-object-clone")?;
@@ -2453,6 +2505,17 @@ impl Variant {
             }
             _ => Ok(Self::from_core(self.core)),
         }
+    }
+
+    fn copied_string(source: VariantCore, cloned: BStr) -> Self {
+        let mut value = Self::from_core(VariantCore::from_pointer(
+            VarType::String as u16,
+            cloned.into_raw_bstr(),
+        ));
+        if let Some(tag) = source.observation_tag() {
+            value.set_observation_tag(tag);
+        }
+        value
     }
     #[cold]
     #[inline(never)]
@@ -3195,6 +3258,31 @@ mod tests {
         let b = Variant::from_decimal96(Decimal96::from_parts(1, 0, 0, 2, false));
         assert_ne!(a, b);
         assert_ne!(a.value_reserved(), b.value_reserved());
+    }
+
+    #[test]
+    fn string_copy_preserves_the_host_observation() {
+        let plain = Variant::from_string("cached text");
+        let mut original = plain.clone();
+        let tag = std::num::NonZeroU32::new(0x10_0017).unwrap();
+        assert!(original.set_observation_tag(tag));
+        let copied = original.try_clone().unwrap();
+        assert_eq!(copied, plain);
+        assert_eq!(copied.observation_tag(), Some(tag));
+        // SAFETY: the owning original keeps the BSTR alive during the copy.
+        let trusted_copy = unsafe { Variant::from_trusted_cell(&original.core()) }.unwrap();
+        assert_eq!(trusted_copy.observation_tag(), Some(tag));
+
+        let mut number = Variant::from_f64(10.5);
+        assert!(number.set_observation_tag(tag));
+        let wire = number.to_wire_bytes();
+        assert_eq!(wire, Variant::from_f64(10.5).to_wire_bytes());
+        assert_eq!(
+            Variant::from_wire_bytes(wire).unwrap().observation_tag(),
+            None
+        );
+        number.set_f64_over_scalar(10.5);
+        assert_eq!(number.observation_tag(), None);
     }
 
     #[test]

@@ -1,0 +1,32 @@
+# dnacalc-vba-atlas-answers/1
+# source	conformance/excel-measurements/vba-library/probes/P_Sqr.bas (P_Sqr.excel.txt)
+# excel_build	16.0.20527
+# platform	Windows
+# bitness	64-bit
+# cpu	AMD Ryzen 7 4800H
+# capture_date	2026-11-18
+# rows_digest	c08cc3f0fbd54f10f088b97c4e38b27d5b82e4ad2fb9f72afb4718030d681e79
+# answers_digest	b2d1611e94bdcb8d4dfd87dc0f80c5eb64e17a1a1ead3aaa1390246e545d622a
+id	result	err
+sqr-captured.1	r8:0000000000000000	0
+sqr-captured.2	r8:3ff0000000000000	0
+sqr-captured.3	r8:3ff6a09e667f3bcd	0
+sqr-captured.4	r8:4000000000000000	0
+sqr-captured.5	r8:3fe0000000000000	0
+sqr-captured.6	r8:3ffbb67ae8584caa	0
+sqr-captured.7	r8:40094c583ada5b53	0
+sqr-captured.8	r8:20ca2fe76a3f9475	0
+sqr-captured.9	r8:5f138d352e5096af	0
+sqr-captured.10	r8:5fefffffffffffff	0
+sqr-captured.11	r8:1e60000000000000	0
+sqr-captured.12	r8:3ff0000000000000	0
+sqr-captured.13	r8:40c5b38e373b76fe	0
+sqr-captured.14	r8:419d6f3454000000	0
+sqr-captured.15	-	5
+sqr-captured.16	-	5
+sqr-captured.17	r8:3fd43d136248490f	0
+sqr-captured.18	r8:3fe6a09e667f3bcd	0
+sqr-captured.19	-	94
+sqr-captured.20	r8:0000000000000000	0
+sqr-captured.21	-	5
+sqr-captured.22	-	13

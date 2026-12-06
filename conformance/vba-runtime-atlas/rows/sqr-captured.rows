@@ -1,0 +1,26 @@
+# dnacalc-vba-atlas-rows/1
+# P_Sqr cases 1-22 (vba-library probe), inputs as their Double or Variant values
+# transcribed from P_Sqr.bas and P_Sqr.excel.txt
+id	function	args
+sqr-captured.1	Sqr	r8:0000000000000000
+sqr-captured.2	Sqr	r8:3ff0000000000000
+sqr-captured.3	Sqr	r8:4000000000000000
+sqr-captured.4	Sqr	r8:4010000000000000
+sqr-captured.5	Sqr	r8:3fd0000000000000
+sqr-captured.6	Sqr	r8:4008000000000000
+sqr-captured.7	Sqr	r8:4024000000000000
+sqr-captured.8	Sqr	r8:01a56e1fc2f8f359
+sqr-captured.9	Sqr	r8:7e37e43c8800759c
+sqr-captured.10	Sqr	r8:7fefffffffffffff
+sqr-captured.11	Sqr	r8:0000000000000001
+sqr-captured.12	Sqr	r8:3ff0000000000001
+sqr-captured.13	Sqr	r8:419d6f3454000000
+sqr-captured.14	Sqr	r8:434b13114b9c51dc
+sqr-captured.15	Sqr	r8:bff0000000000000
+sqr-captured.16	Sqr	r8:81a56e1fc2f8f359
+sqr-captured.17	Sqr	r8:3fb999999999999a
+sqr-captured.18	Sqr	bstr:0030002e0035
+sqr-captured.19	Sqr	null
+sqr-captured.20	Sqr	empty
+sqr-captured.21	Sqr	bool:ffff
+sqr-captured.22	Sqr	bstr:006100620063

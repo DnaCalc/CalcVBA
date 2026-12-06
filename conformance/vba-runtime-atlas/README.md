@@ -98,6 +98,7 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | Set | Rows | Excel answers |
 | --- | ---: | --- |
 | `mathshape` | 9,600 | `docs/research/math-shape/MathShape.excel.txt` (2026-11-20); the rows are derived from it |
+| `sqr-captured` | 22 | `P_Sqr.excel.txt` (2026-11-18), transcribed: Sqr over literals, a numeric string, Null, Empty, True and text |
 | `maths-edges` | 1,656 | not yet: special words (signed zero, subnormals, infinities, NaNs), k*pi/2 neighbours, 2^k, the trig error-5 words, Exp and Log range edges, rounding ties for Round, Int, Fix and the conversions, `^` and the arithmetic operators over subtype pairs, Rnd seeds |
 | `probe-cells` | 26 | not yet: `CVar` of every cell kind, which must come back unchanged (the probe's own check in Excel) |
 | `pow-shape` | 2,000 | not yet: `^` over Double pairs (fractional and integer exponents, wide magnitudes, negative bases) |

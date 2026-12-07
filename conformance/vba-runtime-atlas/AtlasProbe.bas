@@ -369,6 +369,34 @@ Private Function ApplyText(ByVal fn As String, a() As Variant, ByVal n As Long) 
             s = a(1)
             RSet s = a(2)
             ApplyText = s
+        Case Else: ApplyText = ApplyDate(fn, a, n)
+    End Select
+End Function
+
+' Date and time functions (dc-759hh.6). Date arithmetic is "+" and "-" over date cells.
+Private Function ApplyDate(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Select Case n & " " & fn
+        Case "3 DateSerial": ApplyDate = DateSerial(a(1), a(2), a(3))
+        Case "3 TimeSerial": ApplyDate = TimeSerial(a(1), a(2), a(3))
+        Case "3 DateAdd": ApplyDate = DateAdd(a(1), a(2), a(3))
+        Case "3 DateDiff": ApplyDate = DateDiff(a(1), a(2), a(3))
+        Case "5 DateDiff": ApplyDate = DateDiff(a(1), a(2), a(3), a(4), a(5))
+        Case "2 DatePart": ApplyDate = DatePart(a(1), a(2))
+        Case "4 DatePart": ApplyDate = DatePart(a(1), a(2), a(3), a(4))
+        Case "1 Weekday": ApplyDate = Weekday(a(1))
+        Case "2 Weekday": ApplyDate = Weekday(a(1), a(2))
+        Case "1 Year": ApplyDate = Year(a(1))
+        Case "1 Month": ApplyDate = Month(a(1))
+        Case "1 Day": ApplyDate = Day(a(1))
+        Case "1 Hour": ApplyDate = Hour(a(1))
+        Case "1 Minute": ApplyDate = Minute(a(1))
+        Case "1 Second": ApplyDate = Second(a(1))
+        Case "1 DateValue": ApplyDate = DateValue(a(1))
+        Case "1 TimeValue": ApplyDate = TimeValue(a(1))
+        Case "1 MonthName": ApplyDate = MonthName(a(1))
+        Case "2 MonthName": ApplyDate = MonthName(a(1), a(2))
+        Case "1 WeekdayName": ApplyDate = WeekdayName(a(1))
+        Case "3 WeekdayName": ApplyDate = WeekdayName(a(1), a(2), a(3))
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
     End Select
 End Function

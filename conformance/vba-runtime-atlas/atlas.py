@@ -649,6 +649,123 @@ def like_shape():
     return [(f"like-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+# ---- date and time (dc-759hh.6) -------------------------------------------------------------
+
+INTERVALS = ["yyyy", "q", "m", "y", "d", "w", "ww", "h", "n", "s"]
+
+# Serials: ordinary, month ends, leap days, the 1900 boundary, negative serials (the time part
+# counts forward from the day), the range edges, and half-second ties.
+SERIALS = [0.0, 0.5, 1.0, -1.0, -0.5, -1.5, -1.75, 2.0 / 3, 59.0, 60.0, 61.0, 366.0, 36526.0, 36526.75,
+           43830.0, 43831.0, 43861.0, 43890.0, 43891.0, 44196.0, 44197.0, 2958465.0, 2958465.99999,
+           2958465.9999999, -657434.0, -657434.99999, 43831.999994212963, 43831.99999999,
+           43831.0 + 0.5 / 86400, 43831.0 + 1.5 / 86400, 43831.0 + 59.5 / 86400, 43831.0 + 3599.5 / 86400,
+           -1.0 - 0.5 / 86400, 45000.123456789]
+
+
+def date_edges():
+    """Date and time canaries (dc-759hh.6): DateSerial and TimeSerial carries and range errors,
+    DateAdd/DateDiff/DatePart over every interval and week option, Weekday, the part functions of
+    fractional and negative serials, DateValue and TimeValue, MonthName and WeekdayName, Date
+    arithmetic."""
+    calls = []
+    for y in (-1, 0, 29, 30, 99, 100, 1899, 1900, 2000, 9999, 10000, 32767, 32768, 1.5, 2.5):
+        for m in (1, 0, 13, -11):
+            calls.append(("DateSerial", " ".join([r8(y), r8(m), r8(1)])))
+    for m in (-1, 0, 1, 12, 13, 25, -11, -12, -13, 1.5, 2.5, 0.5, 32767, -32768, 32768):
+        for d in (-1, 0, 1, 28, 29, 31, 32, 60, -365, 1.5, 0.5, 2.5):
+            calls.append(("DateSerial", " ".join([r8(2020), r8(m), r8(d)])))
+    calls += [("DateSerial", c) for c in ("null " + r8(1) + " " + r8(1), bstr("2020") + " " + bstr("1") + " " + bstr("1"),
+                                          "empty empty empty", date(1.5) + " " + r8(1) + " " + r8(1),
+                                          r8(9999) + " " + r8(12) + " " + r8(32), r8(100) + " " + r8(1) + " " + r8(0))]
+    for h in (0, 23, 24, -1, 25, 32767, -32768, 32768, 1.5, 2.5):
+        for mi in (0, 59, 60, -1, 1440, 2.5):
+            for s in (0, 59, 60, -1, 86400, 0.5, 1.5):
+                if (h, mi) == (0, 0) or s == 0:
+                    calls.append(("TimeSerial", " ".join([r8(h), r8(mi), r8(s)])))
+    for iv in INTERVALS + ["YYYY", "D", "x", "", "yy", "ms"]:
+        for n in (1, -1, 0, 0.5, 1.5, 2.5, -0.5, -1.5, 12, 1e6, 3e6, -3e6):
+            for x in (43861.0, 43890.0, 2958465.0, -657434.0, -0.5, 36526.75, 43831.999994212963):
+                if n in (1, -1, 0.5, 1.5, 2.5, -0.5) or x in (43861.0, 2958465.0):
+                    calls.append(("DateAdd", " ".join([bstr(iv), r8(n), date(x)])))
+    calls += [("DateAdd", c) for c in (bstr("d") + " " + r8(1) + " " + bstr("2020/01/31"),
+                                       bstr("d") + " null " + date(1.0), bstr("d") + " " + r8(1) + " null",
+                                       bstr("m") + " " + bstr("1") + " " + date(43861.0), "null " + r8(1) + " " + date(1.0),
+                                       bstr("d") + " " + r8(1) + " " + r8(1.5), bstr("d") + " " + cy(15000) + " " + date(1.0))]
+    pairs = [(43831.0, 43831.0), (43830.0, 43831.0), (43831.0, 43830.0), (43830.99, 43831.01), (-0.5, 0.5),
+             (-1.5, 1.5), (-1.25, -0.75), (0.25, 0.75), (43831.0, 44197.0), (43900.0, 43960.0), (-657434.0, 2958465.0),
+             (43831.999994212963, 43832.0), (0.0, 1.0 / 86400 * 0.5), (36526.75, 36526.0), (43838.0, 43845.0)]
+    for iv in INTERVALS:
+        calls += [("DateDiff", " ".join([bstr(iv), date(a_), date(b_)])) for a_, b_ in pairs]
+    for iv in ("ww", "w", "d", "yyyy"):
+        for fd in range(0, 8):
+            for fw in range(0, 4):
+                calls += [("DateDiff", " ".join([bstr(iv), date(a_), date(b_), i4(fd), i4(fw)]))
+                          for a_, b_ in ((43830.0, 43845.0), (44195.0, 44200.0))]
+    calls += [("DateDiff", c) for c in (bstr("d") + " null " + date(1.0), bstr("x") + " " + date(1.0) + " " + date(2.0),
+                                        bstr("d") + " " + bstr("2020/01/01") + " " + bstr("2020/03/01"),
+                                        bstr("d") + " " + r8(1.5) + " " + r8(2.25),
+                                        bstr("ww") + " " + date(1.0) + " " + date(30.0) + " " + i4(8) + " " + i4(1),
+                                        bstr("ww") + " " + date(1.0) + " " + date(30.0) + " " + i4(1) + " " + i4(4))]
+    for iv in INTERVALS:
+        calls += [("DatePart", bstr(iv) + " " + date(x)) for x in SERIALS]
+    for iv in ("ww", "w", "y", "d", "q"):
+        for fd in range(0, 8):
+            for fw in range(0, 4):
+                calls += [("DatePart", " ".join([bstr(iv), date(x), i4(fd), i4(fw)]))
+                          for x in (43830.0, 43831.0, 43834.0, 44196.0, 44561.0)]
+    for x in SERIALS:
+        d = date(x)
+        calls += [(fn, d) for fn in ("Year", "Month", "Day", "Hour", "Minute", "Second", "Weekday")]
+    for fd in range(-1, 9):
+        calls += [("Weekday", date(x) + " " + i4(fd)) for x in (43831.0, -1.5, 0.0)]
+    others = [r8(43831.75), r8(-0.5), cy(15000), "i4:0000ab17", bstr("2020/01/02 13:30:45"), bstr("13:30:45"),
+              bstr("abc"), "null", "empty", "bool:ffff", r8(2958466.0), r8(-657435.0), r8(1e10)]
+    for fn in ("Year", "Month", "Day", "Hour", "Minute", "Second", "Weekday", "DateValue", "TimeValue"):
+        calls += [(fn, c) for c in others]
+    for fn in ("DateValue", "TimeValue"):
+        calls += [(fn, bstr(s)) for s in DATE_TEXTS]
+    for k in (-1, 0, 1, 2, 9, 12, 13, 32767, 32768, 1.5, 2.5, 2147483648.0, -2147483649.0):
+        calls += [("MonthName", r8(k)), ("MonthName", r8(k) + " bool:ffff")]
+    calls += [("MonthName", c) for c in ("null", bstr("3"), "empty", r8(9) + " null")]
+    for k in (0, 1, 7, 8, -1, 32768, 1.5, 2147483648.0):
+        for fd in (0, 1, 2, 7, 8, -1):
+            calls.append(("WeekdayName", " ".join([r8(k), "bool:0000", i4(fd)])))
+        calls.append(("WeekdayName", r8(k)))
+    for a_, b_ in ((date(43831.0), r8(1.5)), (date(-0.5), r8(1.0)), (date(-1.25), r8(0.5)), (date(2958465.5), r8(1.0)),
+                   (date(-657434.0), r8(-1.0)), (date(43831.0), date(43831.0)), (date(1.5), cy(5000)),
+                   (date(1.0), bstr("1")), (date(1.0), "i2:0001"), (date(1.0), "bool:ffff"), (date(1.0), "null"),
+                   (r8(1.0), date(-1.5)), (date(0.0), r8(-0.25)), (date(-0.25), r8(0.5))):
+        calls += [("+", a_ + " " + b_), ("-", a_ + " " + b_)]
+    calls += [(op, date(43831.5) + " " + r8(2.0)) for op in ("*", "/", "\\", "Mod", "^")]
+    calls += [("Neg", date(x)) for x in (1.5, -1.5, 0.0)]
+    calls += [("CDate", r8(x)) for x in (-657434.0, -657434.5, -657434.9999999, -657435.0, 2958465.9999999,
+                                          2958466.0, 2958465.99999999999, 1e300, float("nan"))]
+    return [(f"date-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def date_shape():
+    """Date and time bulk rows (dc-759hh.6): the part functions over a dense spread of serials
+    (fractional days at every second tie, negative serials), DateAdd month arithmetic at month
+    ends, and week numbers over ten years."""
+    calls = []
+    xs = [43831.0 + k / 86400.0 + 0.5 / 86400.0 * (k % 2) for k in range(0, 200)]
+    xs += [-k * 0.3 - 0.0001 for k in range(1, 101)]
+    xs += [k * 1234.567891 for k in range(1, 101)]
+    for x in xs:
+        d = date(x)
+        calls += [(fn, d) for fn in ("Hour", "Minute", "Second", "Day", "Weekday")]
+    for y in range(2018, 2023):
+        for mo in range(1, 13):
+            for dd in (28, 29, 30, 31):
+                x = (datetime.date(y, mo, 1) - datetime.date(1899, 12, 30)).days + dd - 1
+                for n in (1, -1, 12, 13):
+                    calls.append(("DateAdd", bstr("m") + " " + r8(n) + " " + date(float(x))))
+    for k in range(0, 3650, 3):
+        x = 42000.0 + k
+        calls += [("DatePart", bstr("ww") + " " + date(x) + " " + i4(fd) + " " + i4(fw)) for fd, fw in ((1, 1), (2, 2), (2, 3), (1, 3))]
+    return [(f"date-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def write_rows(name, rows, why, origin="generated by atlas.py rows"):
     os.makedirs(ROWS, exist_ok=True)
     with open(os.path.join(ROWS, name + ".rows"), "w", encoding="utf-8", newline="\n") as f:
@@ -673,6 +790,10 @@ def cmd_rows():
                "text canaries: lengths, slicing and argument rounding, InStr/InStrRev/Replace/StrComp compare modes,"
                " case and StrConv, character codes, trimming, Split/Filter/Join, Mid/LSet/RSet statements")
     write_rows("like-shape", like_shape(), "Like over 53 patterns and 31 texts, binary and text compare")
+    write_rows("date-edges", date_edges(),
+               "date canaries: DateSerial/TimeSerial carries and ranges, DateAdd/DateDiff/DatePart intervals and week"
+               " options, part functions of fractional and negative serials, DateValue/TimeValue, names, Date arithmetic")
+    write_rows("date-shape", date_shape(), "part functions over dense serials, DateAdd at month ends, week numbers")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
 

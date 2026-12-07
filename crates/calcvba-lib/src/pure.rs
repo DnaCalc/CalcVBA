@@ -2481,7 +2481,8 @@ fn weekday_number(year: i32, month: u32, day: u32, first: i32) -> i32 {
 }
 
 pub fn month_name(args: &[Variant]) -> LibResult<Variant> {
-    let n = as_usize(need(args, 0)?)?;
+    // Month is INT (32-bit) in VBE7's type library: past the Long range it overflows (6).
+    let n = usize::try_from(as_i32(need(args, 0)?)?).unwrap_or(0);
     let abbreviate = abbreviate_name(args)?;
     let region = calcvba_runtime::regional::current();
     let names = if abbreviate {
@@ -4874,6 +4875,18 @@ mod tests {
                 .map(<[u8]>::len),
             Some(6)
         );
+    }
+
+    /// VBE7's type library declares MonthName's Month as INT (32-bit): past the Long range it
+    /// overflows (6) as it is coerced; inside it, a month outside 1..12 is an invalid call (5).
+    #[test]
+    fn month_name_overflows_past_long_and_refuses_other_months() {
+        for month in [2147483648.0, -2147483649.0] {
+            assert_eq!(month_name(&[Variant::from_f64(month)]).unwrap_err().code, 6);
+        }
+        for month in [0.0, 13.0, -1.0, 32768.0, 2147483647.0, -2147483648.0] {
+            assert_eq!(month_name(&[Variant::from_f64(month)]).unwrap_err().code, 5);
+        }
     }
 
     #[test]

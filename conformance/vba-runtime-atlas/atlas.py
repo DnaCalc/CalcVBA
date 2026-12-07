@@ -315,6 +315,204 @@ def probe_cells():
     return rows
 
 
+# ---- conversion and Format (dc-759hh.4) -----------------------------------------------------
+
+def bstr(text):
+    """A String cell: UTF-16 units of `text`."""
+    units = text.encode("utf-16-le")
+    return "bstr:" + "".join("%04x" % (units[k] | units[k + 1] << 8) for k in range(0, len(units), 2))
+
+
+def r4(x):
+    return "r4:%08x" % struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def date(x):
+    return "date:%016x" % bits(x)
+
+
+def next_up(x):
+    return struct.unpack("<d", struct.pack("<Q", bits(x) + 1))[0]
+
+
+def tie_doubles():
+    """Doubles whose decimal expansion sits on or next to a rounding tie at the 15th significant
+    digit (CStr, Str and Format keep 15): exact binary ties (n + 0.5 with 15 integer digits), and
+    16-digit decimal ties stored just above or below, so exact and 17-digit intermediate rounding
+    give different digits."""
+    from decimal import Decimal
+    xs = [100000000000000.5, 100000000000001.5, 999999999999999.5, 123456789012345.5,
+          123456789012344.5, 1000000000000000.5, 450359962737049.5, 562949953421311.5]
+    for text in ("0.1234567890123455", "0.1234567890123465", "1.000000000000005", "1.000000000000015",
+                 "2.675000000000005", "9.999999999999995", "0.9999999999999995", "1234567.890123455",
+                 "1.234567890123455E-10", "1.234567890123455E+20", "5.000000000000005", "0.3000000000000005"):
+        x = float(text)
+        xs += [x, next_up(x), -next_up(-x)]
+    # Doubles whose 17-digit rounding lands on a 15-digit tie that the exact value does not.
+    k, found = 1, 0
+    while found < 24 and k < 200000:
+        x = 1.0 + k * 1.1102230246251565e-16 * 7919
+        exact = Decimal(x)
+        seventeen = Decimal("%.16e" % x)
+        q = lambda d: d.scaleb(-d.adjusted()).quantize(Decimal("1e-14"))
+        if q(exact) != q(seventeen) or str(seventeen.scaleb(-seventeen.adjusted()))[16:18] == "50":
+            xs.append(x)
+            found += 1
+        k += 1
+    return xs
+
+
+NUMBER_TEXTS = [
+    "0", "-0", "1", "+1", " 1 ", "\t1", "1\t", "\n1", "1\n", " 1", "1 ", "　1", "１２",
+    "12abc", "abc", "", " ", "1.5", ".5", "5.", "-.5", "1e3", "1E3", "1e+3", "1e-3", "1d3", "1D-3",
+    "1e", "1e+", "e3", "1.2.3", "1,000", "1,000.5", "1,00", ",5", "1 000", "(5)", "5-", "-5-", "--5",
+    "+-5", "- 5", "$5", "R5", "5%", "&H10", "&h10", "&HFFFF", "&H7FFF", "&H8000", "&HFFFFFFFF",
+    "&H7FFFFFFF", "&H80000000", "&H100000000", "&HFFFFFFFFFFFFFFFF", "&O777", "&O17777777777",
+    "&O37777777777", "&O", "&H", "&HG", "&B101", "0x10", "1_000", "True", "False", "true", "#TRUE#",
+    "Yes", "1e308", "1e309", "-1e309", "1e-324", "1e-400", "2.2250738585072011e-308",
+    "4.9406564584124654e-324", "2.4703282292062327e-324", "2.4703282292062328e-324",
+    "1.7976931348623157e308", "1.7976931348623158e308", "1.7976931348623159e308",
+    "9007199254740993", "9007199254740993.0000001", "9007199254740995", "9007199254740992.5",
+    "0.1", "0.30000000000000004", "123456789012345678901234567890", "0.000000000000000000001",
+    "1." + "0" * 30 + "1", "3.14159265358979323846264338327950288", "32767.5", "32768", "-32768.5",
+    "2147483647.5", "2147483648", "255.5", "256", "-0.5", "0.5", "1.5", "2.5", "922337203685477.5807",
+    "922337203685477.58075", "-922337203685477.5808", "922337203685477.5808", "0.00005", "0.00015",
+    "1/2", "2020/01/02", "1:30", "12:00 PM", "Infinity", "NaN", "1.#INF", "-1.#IND",
+]
+
+DATE_TEXTS = [
+    "2020/01/02", "2020-01-02", "01/02/2020", "13/02/2020", "02/13/2020", "1/2/3", "1/2", "2/30/2020",
+    "2020/02/30", "Jan 2, 2020", "2 January 2020", "January 2020", "2020 Jan 2", "Sept 1, 2020",
+    "1:30", "1:30:45", "13:30", "25:00", "1:30 PM", "1:30 pm", "1:30 a", "12:00 AM", "12:00 PM",
+    "0:00", "2020/01/02 13:30", "1 2 3", "99/12/31", "29/12/31", "30/12/31", "100/1/1", "9999/12/31",
+    "10000/1/1", "1899/12/30", "1/1/100", "1/1/99", "31/12/1899", "Monday", "#1/2/2020#", "1.2.2020",
+    "2020.01.02", "12", "12:", ":30", "1:60", "1:30:60", "23:59:59.5", "noon",
+]
+
+DOUBLES_TO_TEXT = [0.0, -0.0, 1.0, -1.0, 0.5, 0.1, 0.1 + 0.2, 1 / 3, 2 / 3, 10 / 3, 100.0, 123.456,
+                   -123.456, 1e14, 1e15 - 1, 1e15, 1e15 + 1, 1e16, 1.5e15, 2.0 ** 53, 2.0 ** 53 + 2, 1e21,
+                   1e22, 1e100, 1.7976931348623157e308, 1e-4, 1e-5, 1.5e-5, 9.9999999999999e-5, 1e-6,
+                   1e-300, 5e-324, 2.2250738585072014e-308, 4.4501477170144023e-308, 255.5, 32767.5,
+                   2147483647.5, -2147483648.0, 9.5, 1.05, 2.675, 1e-10, 1.23456789012345e-7, 0.000123456789012345678,
+                   12345678901234567890.0, 999999999999999.4, 0.999999999999999, 0.9999999999999999]
+
+
+def conv_edges():
+    """Conversion and Format canaries (dc-759hh.4): numbers to text (CStr, Str, Format), text to
+    numbers and dates (CDbl, Val, CCur, CSng, CLng, CInt, CBool, CDate, IsNumeric, IsDate),
+    named formats, FormatNumber/Currency/Percent/DateTime, comparisons, & and the small helpers."""
+    calls = []
+    to_text = ["CStr", "Str", "Format"]
+    for fn in to_text:
+        calls += [(fn, r8w(w)) for w in SPECIAL]
+        calls += [(fn, r8(x)) for x in DOUBLES_TO_TEXT]
+        calls += [(fn, r8(x)) for x in tie_doubles()]
+        calls += [(fn, r4(x)) for x in (0.1, 1 / 3, 16777217.0, 1234566.5, 1234567.5, 1e-45, 3.4e38, 1e7, 9999999.0,
+                                         99999995.0, 0.00001, 1.5e-5, -0.0)]
+        calls += [(fn, c) for c in ("r4:7f800000", "r4:7fc00000", "r4:00000001")]
+        calls += [(fn, cy(u)) for u in (0, 1, -15, 10000, 123456789, 2 ** 63 - 1, -(2 ** 63), 5, 50000)]
+        calls += [(fn, date(x)) for x in (0.0, 0.5, 1.0, -1.0, -0.5, -1.5, 36526.5, 2958465.0, 2958465.99999,
+                                          -657434.0, 1.0 / 86400, 0.5 / 86400, 1.5 / 86400, 43831.999994212963,
+                                          43831.99999999, 60.0, 61.0, 2.0 / 3)]
+        calls += [(fn, c) for c in ("empty", "null", "bool:ffff", "bool:0000", "i2:8000", "i4:7fffffff",
+                                    "ui1:ff", "error:0000000d", "i8:8000000000000000", "i8:7fffffffffffffff",
+                                    bstr("abc"), bstr(""), bstr("1.50"))]
+    from_text = ["CDbl", "Val", "CCur", "CSng", "CLng", "CInt", "CByte", "CBool", "CDate", "IsNumeric", "IsDate"]
+    for fn in from_text:
+        calls += [(fn, bstr(s)) for s in NUMBER_TEXTS]
+    for fn in ("CDate", "IsDate", "CDbl"):
+        calls += [(fn, bstr(s)) for s in DATE_TEXTS]
+    numbers = [r8(x) for x in (0.0, -0.0, 1.0, -1.0, 0.5, 1234.5678, -1234.5678, 0.005, 0.015, 0.025, 2.5, 1e15,
+                               1e-5, 123456789.987654, 36526.75, -0.4, 0.6, 1e300, 5e-324)]
+    numbers += ["empty", "null", "bool:ffff", "bool:0000", "i2:8000", cy(123456789), cy(-5), date(36526.75),
+                bstr("1234.5"), bstr("abc"), bstr("2020/01/02"), "r8:7ff0000000000000", "r8:7ff8000000000000"]
+    names = ["General Number", "Currency", "Fixed", "Standard", "Percent", "Scientific", "Yes/No", "True/False",
+             "On/Off", "General Date", "Long Date", "Medium Date", "Short Date", "Long Time", "Medium Time",
+             "Short Time", "general number", "CURRENCY", " Fixed", "Standard ", "c", "ttttt", "ddddd", "dddddd"]
+    calls += [("Format", v + " " + bstr(m)) for m in names for v in numbers]
+    for fn in ("FormatNumber", "FormatCurrency", "FormatPercent"):
+        calls += [(fn, v) for v in numbers]
+        for d in (-1, 0, 1, 2, 3, 6, 15, 20, 255, 256, -2):
+            calls += [(fn, v + " " + i4(d)) for v in (r8(1234.5678), r8(-0.125), r8(0.005), r8(0.015), r8(2.5),
+                                                      r8(0.0), cy(15), bstr("0.5"))]
+        for lead in (-2, -1, 0):
+            for paren in (-2, -1, 0):
+                for group in (-2, -1, 0):
+                    calls += [(fn, v + " " + i4(2) + " " + i4(lead) + " " + i4(paren) + " " + i4(group))
+                              for v in (r8(-0.5), r8(-1234567.891), r8(0.25))]
+        calls += [(fn, r8(1.0) + " " + i4(2) + " " + i4(t) + " " + i4(t) + " " + i4(t)) for t in (1, -3, 2)]
+    for named_format in range(-1, 6):
+        calls += [("FormatDateTime", v + " " + i4(named_format)) for v in (
+            date(0.0), date(0.5), date(1.0), date(36526.75), date(-1.25), date(2958465.99999), r8(36526.75),
+            bstr("2020/01/02 13:30"), "empty", "null")]
+    calls += [("FormatDateTime", v) for v in (date(36526.75), date(0.0), r8(1.5), bstr("13:30"), bstr("abc"))]
+    # Comparisons and &: the mixed-subtype rules (numeric text against numbers, Empty, Null, signed zero).
+    pairs = [(r8(1.0), bstr("1")), (bstr("10"), r8(9.0)), (bstr("10"), bstr("9")), (bstr("abc"), r8(1.0)),
+             (r8(0.0), r8(-0.0)), ("empty", bstr("")), ("empty", r8(0.0)), ("empty", "null"), ("null", "null"),
+             (bstr("a"), bstr("A")), (bstr("a"), bstr("b")), (bstr(""), bstr("\u0000")), (date(1.0), r8(1.0)),
+             (cy(1), r8(0.0001)), (r4(0.1), r8(0.1)), ("bool:ffff", r8(-1.0)), ("bool:ffff", bstr("True")),
+             ("bool:ffff", bstr("-1")), (bstr(" 1"), r8(1.0)), (bstr("1e1"), "i2:000a"), (bstr("&H10"), "i2:0010"),
+             ("i8:7fffffffffffffff", r8(9.2233720368547758e18)), (r8(9.2233720368547758e18), "i8:7fffffffffffffff"),
+             (bstr("2020/01/02"), date(43832.0)), (r8(float("nan")), r8(float("nan"))), ("error:0000000d", "i4:0000000d"),
+             (bstr("é"), bstr("é")), (bstr("Ａ"), bstr("A")), (bstr("1,5"), r8(15.0)), (bstr("1.5"), r8(1.5))]
+    for op in ("=", "<>", "<", ">", "<=", ">="):
+        calls += [(op, a + " " + b) for a, b in pairs]
+    calls += [("&", a + " " + b) for a, b in pairs]
+    calls += [("&", c + " " + bstr("|")) for c in (r8(0.1), r8(1e15), r4(0.1), cy(15), date(36526.75), "bool:0000",
+                                                   "error:0000000d", "i8:7fffffffffffffff", r8(-0.0))]
+    for fn in ("IsNumeric", "IsDate", "VarType", "TypeName", "CVErr", "CVDate", "Str$", "QBColor"):
+        calls += [(fn, c) for c in PROBE_CELLS]
+    calls += [("CVErr", c) for c in (r8(5.5), r8(6.5), "i4:0000ffff", "i4:00010000", "i4:ffffffff", bstr("7"))]
+    calls += [("QBColor", r8(x)) for x in (0.5, 1.5, 15.4, 15.5, -0.5, 16.0)]
+    calls += [("RGB", " ".join(r8(x) for x in t)) for t in ((255, 255, 255), (256, 0, 0), (-1, 0, 0), (0.5, 1.5, 2.5),
+                                                              (255.5, 0, 0), (1e10, 0, 0), (-0.5, 0, 0), (-1e10, 0, 0))]
+    calls += [("Partition", " ".join(r8(x) for x in t)) for t in (
+        (5, 0, 100, 10), (-5, -100, 100, 10), (100, 0, 100, 10), (101, 0, 100, 10), (-1, 0, 100, 10), (2.5, 0, 10, 1),
+        (3.5, 0, 10, 1), (5, 0.5, 9.5, 2.5), (5, 0, 9, 20), (0, 0, 0, 1), (5, 10, 0, 1), (5, 0, 10, 0), (5, -1, 10, 1),
+        (99999, 0, 99999, 1000), (2147483647, 0, 2147483647, 1))]
+    calls += [("IIf", c + " " + bstr("T") + " " + bstr("F")) for c in (
+        r8(0.0), r8(-0.0), r8(float("nan")), r8(0.4), bstr("True"), bstr("0"), bstr("x"), "null", "empty", cy(1))]
+    calls += [("Choose", r8(x) + " " + bstr("A") + " " + bstr("B")) for x in (1.0, 1.5, 2.5, 0.5, 2.6, -0.5, 3.0, 0.4999)]
+    return [(f"conv-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+FORMAT_MASKS = ["0", "0.0", "0.00", "0.000", "#", "#.##", "#,##0", "#,##0.00", "0.00%", "0%", "0.00E+00",
+                "0.000E-00", "##0.0E+0", "0.0e+0", "$#,##0.00;($#,##0.00)", "0;-0;\"zero\"", "0.00;;\"z\"",
+                "#,##0,", "#,##0,,", "0.0000000000", "0." + "0" * 20, "#." + "#" * 20, "00000", "000.000",
+                "\"x\"0", "0 \"m\"", "\\$0.00", "0.0#", "0.#0", "#,#", "#,##0.00 ;(#,##0.00)", "@", "@@@@@@",
+                "!@@@@@@", ">", "<", "&&&&&", "@;\"empty\"", "0;0;0;\"null\"", "0.00_)"]
+
+
+def format_shape():
+    """Format over custom masks: decimal ties as stored Doubles at each digit count, exponent
+    forms, sections, grouping, string masks (dc-759hh.4)."""
+    calls = []
+    values = [r8(k * 0.005) for k in range(1, 61)] + [r8(k + 0.5) for k in range(-5, 6)]
+    values += [r8(x) for x in (0.0, -0.0, 1e15 + 0.5, 1e16, 1e20, 1.23456789012345e-12, 123456789.5, 0.125, 0.375,
+                               2.675, 1.005, 1e-7, 9.999999, 99999.99999, 1e300, -1e300, 5e-324)]
+    values += [cy(15), cy(25), cy(-25), r4(0.1), r4(2.5), "i2:7fff", "bool:ffff", bstr("12.345"), bstr("abc"),
+               "empty", "null", date(1.5)]
+    for m in FORMAT_MASKS:
+        calls += [("Format", v + " " + bstr(m)) for v in values]
+    for d in range(0, 23):
+        mask = "0." + "0" * d if d else "0"
+        calls += [("Format", r8(x) + " " + bstr(mask)) for x in (1 / 3, 2 / 3, 0.1, math.pi * 1e5, 1.5e-10)]
+    # Date masks (dc-759hh.6 owns the date values; the mask grammar is Format's).
+    date_masks = ["yyyy-mm-dd", "d/m/yy", "dddd, mmmm d, yyyy", "ddd mmm", "h:nn:ss", "hh:mm:ss AM/PM", "h:mm a/p",
+                  "h:mm AMPM", "ttttt", "c", "q", "w", "ww", "y", "yy", "yyyy", "m", "mm", "mmm", "mmmm", "n", "s",
+                  "h", "dd/mm/yyyy hh:nn", "\"day \"d", "[h]:mm", "mm:ss", "h:m", "Hh:Nn", "aaaa", "oooo", "ddddd",
+                  "dddddd"]
+    dates = [date(x) for x in (0.0, 0.5, 1.0, -1.0, -1.25, 36526.75, 43831.999994212963, 2958465.99999, 60.0, 61.0,
+                                 0.999994212962963, 1.0 / 86400 * 0.5, 45000.123456)] + [r8(36526.75), bstr("13:30")]
+    for m in date_masks:
+        calls += [("Format", v + " " + bstr(m)) for v in dates]
+    for fd in range(0, 8):
+        for fw in range(0, 4):
+            calls += [("Format", v + " " + bstr(m) + " " + i4(fd) + " " + i4(fw))
+                      for v in (date(43831.0), date(43830.0), date(44196.0)) for m in ("ww", "w")]
+    return [(f"format-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def write_rows(name, rows, why, origin="generated by atlas.py rows"):
     os.makedirs(ROWS, exist_ok=True)
     with open(os.path.join(ROWS, name + ".rows"), "w", encoding="utf-8", newline="\n") as f:
@@ -332,6 +530,11 @@ def cmd_rows():
     write_rows("conv-shape", conv_shape(), "CInt CLng CByte CLngLng CCur CSng ties; LongLong edges; Hex and Oct")
     write_rows("cy-shape", cy_shape(), "Currency * / + rounding; Int Fix Abs Round of Currency; \\ and Mod operand rounding; Integer and Long overflow")
     write_rows("rnd-shape", rnd_shape(), "Rnd(-x) seeds for Double and Single arguments")
+    write_rows("conv-edges", conv_edges(),
+               "conversion canaries: CStr Str Format of every subtype and 15-digit ties; text to numbers and dates; named"
+               " formats; FormatNumber/Currency/Percent/DateTime; comparisons and &; IsNumeric IsDate VarType TypeName")
+    write_rows("format-shape", format_shape(),
+               "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
 
 
 def cmd_score_crt(*names):

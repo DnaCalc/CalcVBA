@@ -15,6 +15,10 @@
 //! exist). `VBA_ATLAS_ONLY=<set>,<set>` limits the run. With `VBA_ATLAS_REPORT=<dir>` every run's
 //! answers go to `<dir>/<set>.<backend>.tsv`, which `atlas.py judge` turns into status lines,
 //! digests and bank rows.
+//!
+//! The Excel answers come from the PC whose regional settings are South African (period
+//! decimal, yyyy/MM/dd), as for the library probes; every run here uses that profile, or the
+//! host's own with `VBA_ATLAS_USE_HOST_LOCALE=1`.
 
 use calcvba_differential::{Canon, Executor};
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,10 +261,23 @@ fn run_native(executor: Executor, modules: &[(&str, &str)]) -> Result<String, St
     }
 }
 
+/// Run with the regional settings of the PC that answers the atlas (South African, as the
+/// library probes' `vba_library_excel.rs`), unless `VBA_ATLAS_USE_HOST_LOCALE=1`.
+fn with_excel_locale<T>(run: impl FnOnce() -> T) -> T {
+    use calcvba_runtime::regional::{RegionalSettings, with_settings};
+    if std::env::var("VBA_ATLAS_USE_HOST_LOCALE").as_deref() == Ok("1") {
+        return run();
+    }
+    let mut profile = RegionalSettings::en_za();
+    profile.two_digit_year_max = 2030;
+    with_settings(profile, run)
+}
+
 /// CalcVBA's answers for a whole set on one backend.
 fn answers(executor: Executor, set: &Set) -> BTreeMap<String, String> {
-    let (summary, answers) = run_list(executor, &set.name, &set.rows, BATCH_ROWS, &[])
-        .unwrap_or_else(|e| panic!("{} on {executor:?}: {e}", set.name));
+    let (summary, answers) =
+        with_excel_locale(|| run_list(executor, &set.name, &set.rows, BATCH_ROWS, &[]))
+            .unwrap_or_else(|e| panic!("{} on {executor:?}: {e}", set.name));
     let batches = set.rows.len().div_ceil(BATCH_ROWS);
     assert_eq!(
         summary,

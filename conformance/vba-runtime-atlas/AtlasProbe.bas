@@ -237,6 +237,48 @@ Private Function Apply(ByVal fn As String, a() As Variant, ByVal n As Long) As V
         Case "2 Mod": Apply = a(1) Mod a(2)
         Case "2 +": Apply = a(1) + a(2)
         Case "2 -": Apply = a(1) - a(2)
+        Case Else: Apply = ApplyConversion(fn, a, n)
+    End Select
+End Function
+
+' Conversion and Format (dc-759hh.4): every argument is passed, so an optional one is never missing.
+Private Function ApplyConversion(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Select Case n & " " & fn
+        Case "1 Format": ApplyConversion = Format(a(1))
+        Case "2 Format": ApplyConversion = Format(a(1), a(2))
+        Case "3 Format": ApplyConversion = Format(a(1), a(2), a(3))
+        Case "4 Format": ApplyConversion = Format(a(1), a(2), a(3), a(4))
+        Case "2 Format$": ApplyConversion = Format$(a(1), a(2))
+        Case "1 FormatNumber": ApplyConversion = FormatNumber(a(1))
+        Case "2 FormatNumber": ApplyConversion = FormatNumber(a(1), a(2))
+        Case "5 FormatNumber": ApplyConversion = FormatNumber(a(1), a(2), a(3), a(4), a(5))
+        Case "1 FormatCurrency": ApplyConversion = FormatCurrency(a(1))
+        Case "2 FormatCurrency": ApplyConversion = FormatCurrency(a(1), a(2))
+        Case "5 FormatCurrency": ApplyConversion = FormatCurrency(a(1), a(2), a(3), a(4), a(5))
+        Case "1 FormatPercent": ApplyConversion = FormatPercent(a(1))
+        Case "2 FormatPercent": ApplyConversion = FormatPercent(a(1), a(2))
+        Case "5 FormatPercent": ApplyConversion = FormatPercent(a(1), a(2), a(3), a(4), a(5))
+        Case "1 FormatDateTime": ApplyConversion = FormatDateTime(a(1))
+        Case "2 FormatDateTime": ApplyConversion = FormatDateTime(a(1), a(2))
+        Case "1 Str$": ApplyConversion = Str$(a(1))
+        Case "1 CVDate": ApplyConversion = CVDate(a(1))
+        Case "1 CVErr": ApplyConversion = CVErr(a(1))
+        Case "1 IsNumeric": ApplyConversion = IsNumeric(a(1))
+        Case "1 IsDate": ApplyConversion = IsDate(a(1))
+        Case "1 VarType": ApplyConversion = VarType(a(1))
+        Case "1 TypeName": ApplyConversion = TypeName(a(1))
+        Case "2 =": ApplyConversion = (a(1) = a(2))
+        Case "2 <>": ApplyConversion = (a(1) <> a(2))
+        Case "2 <": ApplyConversion = (a(1) < a(2))
+        Case "2 >": ApplyConversion = (a(1) > a(2))
+        Case "2 <=": ApplyConversion = (a(1) <= a(2))
+        Case "2 >=": ApplyConversion = (a(1) >= a(2))
+        Case "2 &": ApplyConversion = a(1) & a(2)
+        Case "4 Partition": ApplyConversion = Partition(a(1), a(2), a(3), a(4))
+        Case "3 RGB": ApplyConversion = RGB(a(1), a(2), a(3))
+        Case "1 QBColor": ApplyConversion = QBColor(a(1))
+        Case "3 IIf": ApplyConversion = IIf(a(1), a(2), a(3))
+        Case "3 Choose": ApplyConversion = Choose(a(1), a(2), a(3))
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
     End Select
 End Function

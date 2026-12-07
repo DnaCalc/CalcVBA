@@ -72,7 +72,9 @@ On any host, both backends:
     cargo test -p calcvba-differential --test vba_runtime_atlas
 
 Sets with Excel answers must match bit for bit (less `known-differences.txt`); sets without
-answers must give the same answers on VM3 and the JIT. The ordinary run covers the canary and
+answers must give the same answers on VM3 and the JIT. Every run uses the regional settings of
+the PC that answers the atlas (South African: period decimal, yyyy/MM/dd dates, as for the
+library probes); `VBA_ATLAS_USE_HOST_LOCALE=1` uses the host's instead. The ordinary run covers the canary and
 captured sets; `VBA_ATLAS_ALL=1` adds the bulk sets (`mathshape`, `*-shape`), and
 `VBA_ATLAS_ONLY=<set>,<set>` picks sets by name. For status lines, digests and bank rows:
 
@@ -109,9 +111,11 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `conv-shape` | 1,068 | not yet: CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct, and `CStr(CDec(x))` (the digits CDec keeps from Doubles and Singles, and whether text keeps the Decimal scale) |
 | `cy-shape` | 1,307 | not yet: Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
 | `rnd-shape` | 451 | not yet: the value `Rnd(-x)` gives for Double and Single seeds |
+| `conv-edges` | 3,924 | not yet (dc-759hh.4): CStr, Str and Format of every subtype, 15-digit ties (exact binary ties, 16-digit decimal ties stored above and below, 17-digit double-rounding victims), Single, Currency and Date text; CDbl Val CCur CSng CLng CInt CByte CBool CDate IsNumeric IsDate of 118 number texts and 47 date texts; every named format; FormatNumber, FormatCurrency, FormatPercent (digit counts, tri-state options) and FormatDateTime; `= <> < > <= >=` and `&` over mixed subtypes; IsNumeric IsDate VarType TypeName CVErr CVDate Str$ QBColor of every cell kind; RGB, Partition, IIf, Choose |
+| `format-shape` | 4,802 | not yet (dc-759hh.4): Format over 40 custom number masks (ties at k*0.005, sections, exponents, grouping, literals, string masks), 0 to 22 decimals, 33 date masks, and `w`/`ww` over every FirstDayOfWeek and FirstWeekOfYear |
 
 `atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
-canaries: the test runs them on every host and after every change to CalcVBA's maths.
+canaries, `conv-edges` the conversion ones: the test runs them on every host and after every change to CalcVBA's maths or conversions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
 (DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.

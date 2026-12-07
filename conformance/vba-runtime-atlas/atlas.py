@@ -766,6 +766,102 @@ def date_shape():
     return [(f"date-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+# ---- financial (dc-759hh.7) -----------------------------------------------------------------
+
+RATES = [0.0, 1e-300, 1e-17, 1e-12, 1e-10, 1e-6, 0.05 / 12, 0.1, 0.5, 1.0, 10.0, -0.5, -0.99, -1.0, -1.5, -1e-12]
+FLOW_SETS = [[-1000, 300, 400, 500], [-100, 0, 0, 150], [100, -50, -60], [-1, 1], [-1, 2, -1], [1000],
+             [0, 0, 0], [-1e300, 1e300, 1e300], [-500, 100, 100, 100, 100, 100, 100], [-10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+             [-1000, 2000, -1100], [5, 5, 5], [-5, -5, -5], [-1e6, 1, 1, 1], [-100, 1e-300]]
+
+
+def fin_edges():
+    """Financial canaries (dc-759hh.7): the annuity functions over edge rates, period counts and Due
+    values, IPmt and PPmt periods, NPer and Rate without solutions, NPV IRR MIRR over sign patterns
+    and guesses, SLN SYD DDB edges, and every argument as another subtype."""
+    calls = []
+    for r in RATES:
+        for n in (12.0, 0.5, -10.0, 0.0):
+            for due in (0, 1):
+                calls.append(("Pmt", " ".join([r8(r), r8(n), r8(1000), r8(500), r8(due)])))
+                calls.append(("PV", " ".join([r8(r), r8(n), r8(-100), r8(500), r8(due)])))
+                calls.append(("FV", " ".join([r8(r), r8(n), r8(-100), r8(1000), r8(due)])))
+    for due in (2.0, -1.0, 0.5, 1e300):
+        calls += [(fn, " ".join([r8(0.1), r8(12), r8(1000), r8(0), r8(due)])) for fn in ("Pmt", "PV", "FV", "NPer")]
+    for r in (0.0, 0.1, 1e-12, -0.5, -1.0):
+        for per in (1.0, 2.0, 12.0, 0.0, 13.0, 1.5, 0.5, 12.5):
+            for due in (0, 1):
+                calls += [(fn, " ".join([r8(r), r8(per), r8(12), r8(1000), r8(100), r8(due)])) for fn in ("IPmt", "PPmt")]
+    for r in RATES:
+        for pmt_ in (-100.0, 100.0, 0.0):
+            for due in (0, 1):
+                calls.append(("NPer", " ".join([r8(r), r8(pmt_), r8(1000), r8(0), r8(due)])))
+    for n in (12.0, 360.0, 1.0, 0.5, 0.0, -12.0):
+        for pmt_ in (-100.0, 100.0, 0.0):
+            for guess in (0.1, -0.5, 0.0, 10.0, -1.0, -0.99):
+                calls.append(("Rate", " ".join([r8(n), r8(pmt_), r8(1000), r8(0), r8(0), r8(guess)])))
+    calls += [("Rate", " ".join(r8(x) for x in t)) for t in ((360, -1073.64, 200000), (10, -100, 1000), (1, -110, 100),
+                                                               (2, -60, 100), (1e6, -1, 1000), (12, -1e-300, 1))]
+    for r in (0.0, 0.1, -0.5, -1.0, -0.99, 1e-10, 10.0, -2.0):
+        calls += [("NPV", " ".join([r8(r)] + [r8(v) for v in flows])) for flows in FLOW_SETS]
+    for flows in FLOW_SETS:
+        calls.append(("IRR", " ".join(r8(v) for v in flows)))
+        for g in (0.0, 0.5, -0.5, -0.99, -1.0, 1.0, 10.0):
+            calls.append(("IRRGuess", " ".join([r8(g)] + [r8(v) for v in flows])))
+        for fin, rei in ((0.1, 0.1), (0.0, 0.0), (-1.0, 0.1), (0.1, -1.0), (-0.5, 1.0)):
+            calls.append(("MIRR", " ".join([r8(fin), r8(rei)] + [r8(v) for v in flows])))
+    for cost, salv, life in ((30000, 7500, 10), (100, 0, 3), (1, 0, 0), (1e308, -1e308, 1), (0, 0, -1), (5, 10, 0.5)):
+        calls.append(("SLN", " ".join(r8(x) for x in (cost, salv, life))))
+        for per in (1, 2, 0.5, 2.5, 0, -1, life, life + 1):
+            calls.append(("SYD", " ".join(r8(x) for x in (cost, salv, life, per))))
+            for factor in (2.0, 1.5, 0.5, 10.0, 0.0):
+                calls.append(("DDB", " ".join(r8(x) for x in (cost, salv, life, per, factor))))
+    calls += [("DDB", " ".join(r8(x) for x in t)) for t in ((2400, 300, 10, 10), (2400, 3000, 10, 1), (-2400, 300, 10, 1),
+                                                              (1000, 0, 5, 5), (1, 0, 3, 2), (2400, 300, 10, 1.5),
+                                                              (1e15, 1, 12, 6), (2400, 300, 1, 1), (2400, 300, 2, 1),
+                                                              (2400, 300, 2, 2), (2400, 300, 1.5, 1), (2400, 300, 10.5, 10.5))]
+    subs = [bstr("0.1"), bstr("x"), "null", "empty", "bool:ffff", cy(1000), date(1.5), "i2:000c", r4(0.1)]
+    for k in range(3):
+        for c in subs:
+            base = [r8(0.1), r8(12), r8(1000)]
+            base[k] = c
+            calls += [(fn, " ".join(base)) for fn in ("Pmt", "PV", "FV", "NPer", "Rate", "SLN")]
+    calls += [(fn, " ".join([r8(0.1), r8(12), r8(1000), c, r8(0)])) for fn in ("Pmt", "PV") for c in subs]
+    calls += [("NPV", r8(0.1) + " " + c) for c in subs]
+    return [(f"fin-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def fin_shape():
+    """Financial bulk rows (dc-759hh.7): the annuity functions over a dense grid of rates and periods
+    (x87 intermediates and the cancellation at tiny rates), IPmt/PPmt over every period of a loan,
+    NPV and IRR over growing flow lists, Rate over a grid that converges."""
+    calls = []
+    rates = [k * 0.0013 for k in range(1, 61)] + [10.0 ** -k for k in range(3, 16)] + [-k * 0.013 for k in range(1, 21)]
+    for r in rates:
+        for n in (1, 7, 12, 60, 360):
+            calls += [("Pmt", " ".join([r8(r), r8(n), r8(10000.55), r8(100.25), r8(due)])) for due in (0, 1)]
+            calls += [("PV", " ".join([r8(r), r8(n), r8(-123.45), r8(1000), r8(due)])) for due in (0, 1)]
+            calls += [("FV", " ".join([r8(r), r8(n), r8(-123.45), r8(1000), r8(due)])) for due in (0, 1)]
+            calls += [("NPer", " ".join([r8(r), r8(-150.0 - n), r8(5000), r8(10), r8(due)])) for due in (0, 1)]
+    for per in range(1, 61):
+        for due in (0, 1):
+            calls += [(fn, " ".join([r8(0.0725 / 12), r8(per), r8(60), r8(25000.55), r8(100.25), r8(due)]))
+                      for fn in ("IPmt", "PPmt")]
+    for n in range(2, 41):
+        flows = [-1000.0] + [37.0 + k * 3.1 for k in range(1, n)]
+        calls.append(("NPV", " ".join([r8(0.0425)] + [r8(v) for v in flows])))
+        calls.append(("IRR", " ".join(r8(v) for v in flows)))
+        calls.append(("MIRR", " ".join([r8(0.05), r8(0.08)] + [r8(v) for v in flows])))
+    for n in (6, 12, 24, 60, 120, 360):
+        for k in range(1, 31):
+            pmt_ = -(1000.0 / n) * (1 + k * 0.01)
+            calls.append(("Rate", " ".join([r8(n), r8(pmt_), r8(1000)])))
+    for life in range(3, 13):
+        for per in range(1, life + 1):
+            calls += [("DDB", " ".join(r8(x) for x in (2400.55, 300.25, life, per))),
+                      ("SYD", " ".join(r8(x) for x in (2400.55, 300.25, life, per)))]
+    return [(f"fin-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def write_rows(name, rows, why, origin="generated by atlas.py rows"):
     os.makedirs(ROWS, exist_ok=True)
     with open(os.path.join(ROWS, name + ".rows"), "w", encoding="utf-8", newline="\n") as f:
@@ -794,6 +890,10 @@ def cmd_rows():
                "date canaries: DateSerial/TimeSerial carries and ranges, DateAdd/DateDiff/DatePart intervals and week"
                " options, part functions of fractional and negative serials, DateValue/TimeValue, names, Date arithmetic")
     write_rows("date-shape", date_shape(), "part functions over dense serials, DateAdd at month ends, week numbers")
+    write_rows("fin-edges", fin_edges(),
+               "financial canaries: edge rates, periods and Due values; IPmt/PPmt periods; NPer and Rate without"
+               " solutions; NPV IRR MIRR sign patterns and guesses; SLN SYD DDB edges; other subtypes as arguments")
+    write_rows("fin-shape", fin_shape(), "annuity functions over a dense rate grid, every loan period, growing flow lists")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
 

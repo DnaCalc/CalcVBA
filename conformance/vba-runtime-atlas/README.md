@@ -23,6 +23,7 @@ are numbers.
 | `atlas.py` | The file side: `rows` (generated sets), `spec` and `save` (the Excel run), `judge` (status lines, digests, bank rows). |
 | `rows/<set>.rows` | Input rows. |
 | `excel/<set>.tsv` | Excel's answers to a set, with the reading and digests in `#` lines. `excel/runs.tsv` has one line per Excel run and set. |
+| `notes/` | Notes for the Handbook: `financial-vba-vs-worksheet` sets VBA's captured financial answers against the worksheet functions. |
 | `known-differences.txt` | Rows CalcVBA still answers differently, as `<backend> <set> <id>`. |
 
 The replay is `crates/calcvba-differential/tests/vba_runtime_atlas.rs`.
@@ -118,10 +119,12 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `like-shape` | 3,293 | not yet (dc-759hh.5): Like over 53 patterns (wildcards, classes, ranges, `!`, unbalanced and empty brackets, surrogates) and 31 texts, in binary and text compare |
 | `date-edges` | 3,345 | not yet (dc-759hh.6): DateSerial over years -1..32768 and month/day carries (0, 13, -11, halves, past Integer), TimeSerial carries; DateAdd over every interval with fractional, negative and huge counts at month ends and the range edges; DateDiff and DatePart over every interval, FirstDayOfWeek 0-7 and FirstWeekOfYear 0-3; Year Month Day Hour Minute Second Weekday of fractional and negative serials and half-second ties; DateValue and TimeValue of 47 texts; MonthName and WeekdayName (0, 13, past Long); Date arithmetic (`+ - * / \ Mod ^`, Neg) and CDate's range edges |
 | `date-shape` | 7,828 | not yet (dc-759hh.6): Hour Minute Second Day Weekday over 400 dense serials (every second tie, negative serials), DateAdd "m" at every month end of 2018-2022, ww over ten years for four week options |
+| `fin-edges` | 1,580 | not yet (dc-759hh.7): Pmt PV FV over 16 edge rates (0, 1e-300, tiny, -1, below -1), period counts 12, 0.5, -10, 0 and Due 0/1/2/-1/0.5; IPmt and PPmt over periods 0, 0.5, past the end; NPer and Rate without solutions and with every guess; NPV, IRR (with and without a guess) and MIRR over 15 flow lists; SLN SYD DDB edges and factors; strings, Null, Empty, Boolean, Currency, Date, Integer and Single as arguments |
+| `fin-shape` | 4,407 | not yet (dc-759hh.7): Pmt PV FV NPer over 93 rates down to 1e-15 (the x87 intermediates and their cancellation) and five period counts; IPmt and PPmt over every period of a 60-period loan; NPV IRR MIRR over flow lists of 2 to 40 values; Rate over 180 solvable cases; DDB and SYD over every period of lives 3-12 |
 | `format-shape` | 4,802 | not yet (dc-759hh.4): Format over 40 custom number masks (ties at k*0.005, sections, exponents, grouping, literals, string masks), 0 to 22 decimals, 33 date masks, and `w`/`ww` over every FirstDayOfWeek and FirstWeekOfYear |
 
 `atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
-canaries, `conv-edges`, `text-edges` and `date-edges` the conversion, text and date ones: the test runs them on every host and after every change to CalcVBA's maths, conversions, text or date functions.
+canaries; `conv-edges`, `text-edges`, `date-edges` and `fin-edges` the conversion, text, date and financial ones: the test runs them on every host and after every change to CalcVBA's runtime functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
 (DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.

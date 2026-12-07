@@ -397,7 +397,61 @@ Private Function ApplyDate(ByVal fn As String, a() As Variant, ByVal n As Long) 
         Case "2 MonthName": ApplyDate = MonthName(a(1), a(2))
         Case "1 WeekdayName": ApplyDate = WeekdayName(a(1))
         Case "3 WeekdayName": ApplyDate = WeekdayName(a(1), a(2), a(3))
-        Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
+        Case Else: ApplyDate = ApplyFinancial(fn, a, n)
+    End Select
+End Function
+
+' The Double array of a(first) .. a(n), for NPV, IRR and MIRR.
+Private Function Flows(a() As Variant, ByVal first As Long, ByVal n As Long) As Double()
+    Dim d() As Double, i As Long
+    ReDim d(0 To n - first)
+    For i = first To n
+        d(i - first) = a(i)
+    Next
+    Flows = d
+End Function
+
+' Financial functions (dc-759hh.7). NPV takes the rate then the flows; IRR the flows; IRRGuess the
+' guess then the flows; MIRR the finance and reinvest rates then the flows.
+Private Function ApplyFinancial(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Dim d() As Double
+    Select Case n & " " & fn
+        Case "3 Pmt": ApplyFinancial = Pmt(a(1), a(2), a(3))
+        Case "4 Pmt": ApplyFinancial = Pmt(a(1), a(2), a(3), a(4))
+        Case "5 Pmt": ApplyFinancial = Pmt(a(1), a(2), a(3), a(4), a(5))
+        Case "4 IPmt": ApplyFinancial = IPmt(a(1), a(2), a(3), a(4))
+        Case "6 IPmt": ApplyFinancial = IPmt(a(1), a(2), a(3), a(4), a(5), a(6))
+        Case "4 PPmt": ApplyFinancial = PPmt(a(1), a(2), a(3), a(4))
+        Case "6 PPmt": ApplyFinancial = PPmt(a(1), a(2), a(3), a(4), a(5), a(6))
+        Case "3 PV": ApplyFinancial = PV(a(1), a(2), a(3))
+        Case "5 PV": ApplyFinancial = PV(a(1), a(2), a(3), a(4), a(5))
+        Case "3 FV": ApplyFinancial = FV(a(1), a(2), a(3))
+        Case "5 FV": ApplyFinancial = FV(a(1), a(2), a(3), a(4), a(5))
+        Case "3 NPer": ApplyFinancial = NPer(a(1), a(2), a(3))
+        Case "5 NPer": ApplyFinancial = NPer(a(1), a(2), a(3), a(4), a(5))
+        Case "3 Rate": ApplyFinancial = Rate(a(1), a(2), a(3))
+        Case "5 Rate": ApplyFinancial = Rate(a(1), a(2), a(3), a(4), a(5))
+        Case "6 Rate": ApplyFinancial = Rate(a(1), a(2), a(3), a(4), a(5), a(6))
+        Case "3 SLN": ApplyFinancial = SLN(a(1), a(2), a(3))
+        Case "4 SYD": ApplyFinancial = SYD(a(1), a(2), a(3), a(4))
+        Case "4 DDB": ApplyFinancial = DDB(a(1), a(2), a(3), a(4))
+        Case "5 DDB": ApplyFinancial = DDB(a(1), a(2), a(3), a(4), a(5))
+        Case Else
+            Select Case fn
+                Case "NPV"
+                    d = Flows(a, 2, n)
+                    ApplyFinancial = NPV(a(1), d)
+                Case "IRR"
+                    d = Flows(a, 1, n)
+                    ApplyFinancial = IRR(d)
+                Case "IRRGuess"
+                    d = Flows(a, 2, n)
+                    ApplyFinancial = IRR(d, a(1))
+                Case "MIRR"
+                    d = Flows(a, 3, n)
+                    ApplyFinancial = MIRR(d, a(1), a(2))
+                Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
+            End Select
     End Select
 End Function
 

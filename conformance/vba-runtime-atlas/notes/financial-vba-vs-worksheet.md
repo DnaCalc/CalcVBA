@@ -1,11 +1,13 @@
 # VBA's financial functions are not the worksheet ones (note for the Handbook, dc-759hh.7)
 
-VBA's `Pmt IPmt PPmt PV FV NPer Rate SLN SYD DDB` and the worksheet's `PMT IPMT PPMT PV FV NPER RATE
-SLN SYD DDB` take the same arguments in the same order but are separate code. On the 151 cases of
-the vba-library probes whose arguments are plain numbers, Excel VBA's captured answers
-(`../../excel-measurements/vba-library/probes/P_<function>.excel.txt`) were set against Excel's
-worksheet answers to the same Double arguments (asked through Touchstone on 2026-12-07, Excel
-16.0.20527.20150, AMD64 Family 23 Model 96). Every case is in `financial-vba-vs-worksheet.tsv`.
+VBA's `Pmt IPmt PPmt PV FV NPer Rate SLN SYD DDB NPV IRR MIRR` and the worksheet's functions of the
+same names take the same arguments (the worksheet's NPV takes its rate first and the flows after,
+as VBA's does with an array) but are separate code. On the 223 cases of the vba-library probes
+whose arguments are plain numbers, Excel VBA's captured answers
+(`../../excel-measurements/vba-library/probes/P_<module>.excel.txt`) were set against Excel's
+worksheet answers to the same Double arguments, the flows of NPV, IRR and MIRR as one 1xN array
+(asked through Touchstone on 2026-12-07, Excel 16.0.20527.20150, AMD64 Family 23 Model 96).
+Every case is in `financial-vba-vs-worksheet.tsv`.
 
 | Function | Same bits | Both errors | Last bits apart | Signed zero | Structural |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -19,7 +21,10 @@ worksheet answers to the same Double arguments (asked through Touchstone on 2026
 | FV | 6 | 0 | 9 | 0 | 0 |
 | NPer | 2 | 6 | 7 | 0 | 0 |
 | Rate | 0 | 2 | 5 | 0 | 1 |
-| All | 48 | 30 | 68 | 2 | 3 |
+| NPV | 18 | 2 | 17 | 0 | 0 |
+| IRR | 0 | 5 | 11 | 0 | 3 |
+| MIRR | 6 | 4 | 5 | 0 | 1 |
+| All | 72 | 41 | 101 | 2 | 7 |
 
 What differs:
 
@@ -35,6 +40,16 @@ What differs:
   two logarithms, which cancels at tiny rates.
 - Rate never matched to the bit (its iteration differs); Rate(10, -100, 1000) has no solution in
   VBA (error 5) while the worksheet returns -1.963e-10.
+- NPV differs in the last bits on half the cases (VBA's x87 running sum), and far more where the
+  flows cancel: NPV(1E-12, {1E16, -1E16, 1}) is 10000.999999999996 in VBA and
+  10000.999999989996 on the worksheet; NPV(-0.999999999999, {1, 2, 3}) differs from the 8th
+  digit (3.0001992709e36 against 3.0001991043e36).
+- IRR never matched to the bit. VBA gives up (error 5) where the worksheet finds a root:
+  {-1000, 1} (worksheet -0.999), {-100, 0.0001}, and a guess of 100; a guess of -1 is error 5 in
+  VBA and #VALUE! on the worksheet.
+- MIRR with a finance rate of -1 is error 5 in VBA; the worksheet returns 0.126, as for finance
+  rates 0.1 and 0 (the only negative flow is at period 0, which no finance rate discounts). With
+  no negative flow VBA raises 11 (Division by zero) where the worksheet gives #DIV/0!.
 - Zero results: IPmt(0, 1, 12, 1200) and PV(0.1, 0, -100) are -0 in VBA and +0 on the worksheet.
 - DDB with salvage above cost: VBA DDB(2400, 3000, 10, 1) = -600, worksheet 0. With a negative
   cost: VBA 0, worksheet #NUM!.

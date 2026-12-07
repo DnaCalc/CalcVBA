@@ -319,7 +319,7 @@ def probe_cells():
 
 def bstr(text):
     """A String cell: UTF-16 units of `text`."""
-    units = text.encode("utf-16-le")
+    units = text.encode("utf-16-le", "surrogatepass")
     return "bstr:" + "".join("%04x" % (units[k] | units[k + 1] << 8) for k in range(0, len(units), 2))
 
 
@@ -513,6 +513,142 @@ def format_shape():
     return [(f"format-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+# ---- text and Like (dc-759hh.5) ------------------------------------------------------------
+
+TEXTS = ["", "a", "abc", "ABC", "aBc", " a b ", "\ta\t", "　a　", " a ", "a\u0000b",
+         "é", "é", "É", "ß", "SS", "ss", "æ", "ae", "ı", "I", "İ", "i",
+         "σςΣ", "ǅ", "Ａｂ", "аБ", "€", "ā", "😀",
+         "\ud83d", "\ude00", "￿", "co-op", "coop", "it's", "its", "a1", "a10", "a2", "カタ",
+         "かた", "ｶﾀ", "o'neil mc-donald", "hello\tworld\nnew", "x.y_z"]
+
+
+def text_edges():
+    """Text canaries (dc-759hh.5): lengths, slicing and argument rounding, searches and their compare
+    modes, case and StrConv tables, character codes, trimming, Split/Filter/Join, Like, the Mid,
+    LSet and RSet statements."""
+    calls = []
+    t = [bstr(x) for x in TEXTS]
+    for fn in ("Len", "LenB"):
+        calls += [(fn, c) for c in PROBE_CELLS + t[:8]]
+    for fn in ("LCase", "UCase", "Trim", "LTrim", "RTrim", "StrReverse", "Asc", "AscW", "AscB"):
+        calls += [(fn, c) for c in t]
+        calls += [(fn, c) for c in ("null", "empty", r8(12.5), "bool:ffff", date(1.5), cy(15))]
+    counts = [r8(x) for x in (0, 1, 2, 3, 10, -1, 1.5, 2.5, 0.5, -0.5, 2147483647, 2147483648.0)]
+    counts += ["null", "empty", bstr("2"), bstr("x"), "bool:ffff", "i2:0001"]
+    for fn in ("Left", "Right", "LeftB", "RightB", "Left$"):
+        calls += [(fn, bstr("abcdef") + " " + n) for n in counts]
+        calls += [(fn, c + " " + r8(2)) for c in ("null", "empty", r8(12345.678), date(1.5), "bool:0000",
+                                                    bstr("😀x"))]
+    starts = [r8(x) for x in (1, 2, 6, 7, 100, 0, -1, 1.5, 2.5, 0.5)] + ["null", bstr("3")]
+    calls += [("Mid", bstr("abcdef") + " " + st) for st in starts]
+    for fn in ("Mid", "Mid$", "MidB"):
+        calls += [(fn, bstr("abcdef") + " " + st + " " + n) for st in starts[:6] + [starts[7], starts[8]]
+                  for n in (r8(0), r8(2), r8(10), r8(-1), r8(1.5), "null")]
+    calls += [("Mid", c + " " + r8(2) + " " + r8(2)) for c in ("null", "empty", r8(12345.678), "bool:ffff")]
+    hay = ["abcabc", "ABCabc", "", "aßb", "Straße", "æon", "co-op", "😀😀"]
+    needles = ["", "b", "B", "bc", "abcd", "ss", "SS", "ae", "Æ", "coop", "-", "\ude00", "x"]
+    for h in hay:
+        for nd in needles:
+            calls += [("InStr", bstr(h) + " " + bstr(nd)), ("InStrRev", bstr(h) + " " + bstr(nd))]
+            calls += [("InStr", r8(1) + " " + bstr(h) + " " + bstr(nd) + " " + i4(1)),
+                      ("InStrRev", bstr(h) + " " + bstr(nd) + " " + r8(-1) + " " + i4(1)),
+                      ("InStrText", bstr(h) + " " + bstr(nd))]
+    for st in (r8(x) for x in (0, 1, 3, 6, 7, 8, 100, -1, 1.5, 2.5)):
+        calls += [("InStr", st + " " + bstr("abcabc") + " " + bstr(nd)) for nd in ("", "c", "abc")]
+        calls += [("InStrRev", bstr("abcabc") + " " + bstr(nd) + " " + st) for nd in ("", "c", "abc")]
+        calls += [("InStrB", st + " " + bstr("abcabc") + " " + bstr(nd)) for nd in ("", "c", "挀")]
+    for cmp in (r8(x) for x in (-1, 0, 1, 2, 3, 0.5, 1.5)):
+        calls += [("InStr", r8(1) + " " + bstr("ABCabc") + " " + bstr("bc") + " " + cmp),
+                  ("InStrRev", bstr("ABCabc") + " " + bstr("bc") + " " + r8(-1) + " " + cmp),
+                  ("StrComp", bstr("abc") + " " + bstr("ABC") + " " + cmp)]
+    calls += [("InStr", c) for c in ("null " + bstr("a"), bstr("a") + " null", r8(1) + " null " + bstr("a"),
+                                     "null " + bstr("a") + " " + bstr("a"), r8(12345) + " " + r8(3),
+                                     "empty " + bstr(""), bstr("abc") + " empty")]
+    reps = [("abcabc", "b", "X"), ("abcabc", "", "X"), ("abcabc", "bc", ""), ("ABCabc", "b", "X"),
+            ("aaaa", "aa", "b"), ("", "a", "b"), ("abc", "abc", "abcabc")]
+    for h, f, r in reps:
+        calls.append(("Replace", bstr(h) + " " + bstr(f) + " " + bstr(r)))
+        for st in (1, 2, 3, 6, 7, 0):
+            for cnt in (-1, 0, 1, 2):
+                for cmp in (0, 1):
+                    calls.append(("Replace", " ".join([bstr(h), bstr(f), bstr(r), r8(st), r8(cnt), i4(cmp)])))
+    calls += [("Replace", c) for c in ("null " + bstr("a") + " " + bstr("b"), bstr("a") + " null " + bstr("b"),
+                                       r8(12.5) + " " + bstr(".") + " " + bstr(","))]
+    pairs = [("a", "b"), ("b", "a"), ("a", "A"), ("A", "a"), ("a", "B"), ("abc", "abcd"), ("", "a"), ("", ""),
+             ("co-op", "coop"), ("coop", "co-op"), ("it's", "its"), ("a1", "a10"), ("a10", "a2"),
+             ("é", "é"), ("é", "f"), ("ß", "ss"), ("æ", "ae"), ("Ａ", "A"),
+             ("😀", "￿"), ("カ", "か"), ("ｶ", "カ"), ("_", "a"), ("Z", "a"),
+             ("ı", "i"), ("İ", "i")]
+    for a_, b_ in pairs:
+        pa = bstr(a_) + " " + bstr(b_)
+        calls += [("StrComp", pa), ("StrComp", pa + " " + i4(1)), ("=Text", pa), ("<Text", pa), ("LikeText", pa)]
+    calls += [("StrComp", c) for c in ("null " + bstr("a"), bstr("a") + " null", r8(10) + " " + r8(9),
+                                       r8(10) + " " + bstr("9"), "empty " + bstr(""), "bool:ffff " + bstr("True"))]
+    for conv in (1, 2, 3, 4, 8, 16, 32, 64, 128, 0, 256, 3 + 64, 1 + 4, 2 + 8, 1024, -1):
+        calls += [("StrConv", c + " " + i4(conv)) for c in (
+            bstr("hello wORLD"), bstr("o'neil mc-donald x.y_z"), bstr("hello\tworld\nnew x"), bstr("été"),
+            bstr("Ａｂｃ abc 123"), bstr("カタかたｶﾀ"), bstr("ıİ"),
+            bstr("ab"), "null", r8(12.5))]
+    for lcid in (0, 1033, 1031, 1055, 1041, 2052, 1, 0x7FFFFFFF):
+        calls += [("StrConv", bstr(x) + " " + i4(conv) + " " + i4(lcid)) for x in ("ıiİI", "ß") for conv in (1, 2, 3)]
+    for code in (0, 9, 65, 127, 128, 129, 141, 159, 255, 256, -1, 32767, 32768, -32768, -32769, 65535, 65536, 65.5,
+                 66.5, 0x8140, -32447):
+        c = r8(code)
+        calls += [("Chr", c), ("ChrW", c), ("ChrB", c)]
+    calls += [(fn, c) for fn in ("Chr", "ChrW", "ChrB") for c in ("null", "empty", bstr("65"), bstr("x"), "bool:ffff")]
+    calls += [("Space", r8(x)) for x in (0, 1, 3, -1, 2.5, 3.5, 0.5)] + [("Space", c) for c in ("null", bstr("2"))]
+    for n_ in (r8(0), r8(3), r8(-1), r8(2.5)):
+        calls += [("String", n_ + " " + c) for c in (bstr("ab"), bstr(""), r8(65), r8(321), r8(-1), r8(65.5),
+                                                      r8(66.5), r8(65535), r8(65536), r8(-32768), "null",
+                                                      bstr("😀"))]
+    for src in ("a,b,,c", "", ",", "a", "a b  c", "aXbxc", "a::b::c"):
+        for d in (",", "", " ", "x", "::"):
+            calls.append(("Split", bstr(src) + " " + bstr(d)))
+            for lim in (-1, 0, 1, 2):
+                calls.append(("Split", " ".join([bstr(src), bstr(d), r8(lim), i4(1)])))
+    calls += [("Split", c) for c in ("null " + bstr(","), bstr("a,b") + " null", r8(1.5) + " " + bstr("."),
+                                     "empty " + bstr(","))]
+    for src in ("apple,Apple,banana,,APPLE", "a,b", ""):
+        for m in ("app", "", "A", "z"):
+            for inc in ("bool:ffff", "bool:0000"):
+                for cmp in (0, 1):
+                    calls.append(("Filter", " ".join([bstr(src), bstr(m), inc, i4(cmp)])))
+    calls += [("Join", " ".join(c)) for c in ((bstr("a"), bstr("b"), bstr(",")), (bstr("a"), bstr("b"), bstr("")),
+                                              (r8(1.5), "null", bstr("-")), ("empty", "bool:ffff", bstr("|")),
+                                              (bstr("a"), bstr("b"), r8(0)))]
+    for s0, st, ln, rep in (("abcdef", 2, 2, "XYZ"), ("abcdef", 5, 9, "XYZ"), ("abcdef", 7, 1, "X"),
+                            ("abcdef", 0, 1, "X"), ("abcdef", 1, 0, "X"), ("abcdef", 2, -1, "X"), ("abcdef", 1.5, 2, "XY"),
+                            ("abcdef", 2.5, 2.5, "XYZ"), ("", 1, 1, "X"), ("abc", 1, 3, "😀")):
+        calls.append(("MidSet", " ".join([bstr(s0), r8(st), r8(ln), bstr(rep)])))
+        calls.append(("MidSet", " ".join([bstr(s0), r8(st), bstr(rep)])))
+    for s0, v in (("abcdef", "XY"), ("ab", "XYZ"), ("abc", ""), ("", "X"), ("abcd", r8(1.5)), ("abcd", "null")):
+        val = v if v == "null" or v.startswith("r8:") else bstr(v)
+        calls += [("LSet", bstr(s0) + " " + val), ("RSet", bstr(s0) + " " + val)]
+    return [(f"text-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+LIKE_PATTERNS = ["*", "?", "#", "a*", "*a", "a?c", "a#c", "[a-c]", "[!a-c]", "[a-cx-z]", "[]", "[!]", "[a-]",
+                 "[-a]", "[z-a]", "[", "]", "[*]", "[?]", "[#]", "[[]", "[]]", "a*b*c", "*b*", "**", "?*?",
+                 "[!]*", "[a-a]", "[A-Z]", "[a-z]", "[à-ÿ]", "é", "e", "E", "ss", "ß", "[!b]*",
+                 "#*", "##", "[0-9]#", "*[!a-z]*", "?\ude00", "\ud83d?", "??", "[😀]", "a[b", "a]b",
+                 "[-]", "[!-]", "[a!]", "[^a]", "\\a", "a\\*"]
+LIKE_TEXTS = ["", "a", "A", "abc", "ABC", "aXbYc", "a1c", "b", "-", "!", "*", "?", "#", "[", "]", "é",
+              "É", "e", "ss", "ß", "SS", "12", "1a", "😀", "😀😀", "abc def",
+              "a[b", "a]b", "^", "\\a", "z"]
+
+
+def like_shape():
+    """Like over every pattern and text pair, in binary and text compare (dc-759hh.5)."""
+    calls = []
+    for p in LIKE_PATTERNS:
+        for t in LIKE_TEXTS:
+            calls += [("Like", bstr(t) + " " + bstr(p)), ("LikeText", bstr(t) + " " + bstr(p))]
+    calls += [("Like", c) for c in ("null " + bstr("*"), bstr("a") + " null", r8(12) + " " + bstr("##"),
+                                    r8(1.5) + " " + bstr("#.#"), "bool:ffff " + bstr("T*"), "empty " + bstr(""),
+                                    date(1.5) + " " + bstr("*/*"))]
+    return [(f"like-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def write_rows(name, rows, why, origin="generated by atlas.py rows"):
     os.makedirs(ROWS, exist_ok=True)
     with open(os.path.join(ROWS, name + ".rows"), "w", encoding="utf-8", newline="\n") as f:
@@ -533,6 +669,10 @@ def cmd_rows():
     write_rows("conv-edges", conv_edges(),
                "conversion canaries: CStr Str Format of every subtype and 15-digit ties; text to numbers and dates; named"
                " formats; FormatNumber/Currency/Percent/DateTime; comparisons and &; IsNumeric IsDate VarType TypeName")
+    write_rows("text-edges", text_edges(),
+               "text canaries: lengths, slicing and argument rounding, InStr/InStrRev/Replace/StrComp compare modes,"
+               " case and StrConv, character codes, trimming, Split/Filter/Join, Mid/LSet/RSet statements")
+    write_rows("like-shape", like_shape(), "Like over 53 patterns and 31 texts, binary and text compare")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
 
@@ -605,6 +745,7 @@ def cmd_spec(run_dir, *names):
                 "End Function\n")
     spec = {"cases": [{"id": "atlas", "entry": "AtlasRun.Run", "modules": [
         {"name": "AtlasProbe", "kind": 1, "path": os.path.join(HERE, "AtlasProbe.bas")},
+        {"name": "AtlasText", "kind": 1, "path": os.path.join(HERE, "AtlasText.bas")},
         {"name": "AtlasRun", "kind": 1, "path": runner}]}]}
     with open(os.path.join(run_dir, "spec.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f, indent=1)

@@ -195,7 +195,16 @@ fn run_list(
         list_path.display().to_string().replace('"', "\"\"")
     );
     let probe = std::fs::read_to_string(atlas_dir().join("AtlasProbe.bas")).expect("probe");
-    let summary = run_native(executor, &[("Main", &main), ("AtlasProbe", &probe)]);
+    // AtlasText holds the Option Compare Text calls (Like, comparisons, InStr).
+    let text = std::fs::read_to_string(atlas_dir().join("AtlasText.bas")).expect("text probe");
+    let summary = run_native(
+        executor,
+        &[
+            ("Main", &main),
+            ("AtlasProbe", &probe),
+            ("AtlasText", &text),
+        ],
+    );
     let mut answers = BTreeMap::new();
     if summary.is_ok() {
         for k in 0..rows.len().div_ceil(batch_rows) {

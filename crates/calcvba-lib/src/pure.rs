@@ -127,9 +127,16 @@ pub fn left(args: &[Variant]) -> LibResult<Variant> {
     Ok(Variant::from_utf16_units(&units[..n.min(units.len())]))
 }
 
+/// A byte count declared I4 (Long) in VBE7's type library (LeftB and RightB `Length`): past the
+/// Long range it overflows (6) as it is coerced; a negative count is an invalid call (5).
+fn long_byte_count(value: &Variant) -> LibResult<usize> {
+    usize::try_from(as_i32(value)?)
+        .map_err(|_| LibError::invalid_call("expected a non-negative count"))
+}
+
 pub fn left_b(args: &[Variant]) -> LibResult<Variant> {
     let bytes = string_bytes(need(args, 0)?)?;
-    let n = as_usize(need(args, 1)?)?;
+    let n = long_byte_count(need(args, 1)?)?;
     Ok(Variant::from_bstr_bytes(&bytes[..n.min(bytes.len())]))
 }
 
@@ -199,7 +206,7 @@ pub fn right(args: &[Variant]) -> LibResult<Variant> {
 
 pub fn right_b(args: &[Variant]) -> LibResult<Variant> {
     let bytes = string_bytes(need(args, 0)?)?;
-    let n = as_usize(need(args, 1)?)?.min(bytes.len());
+    let n = long_byte_count(need(args, 1)?)?.min(bytes.len());
     Ok(Variant::from_bstr_bytes(&bytes[bytes.len() - n..]))
 }
 
@@ -4847,6 +4854,26 @@ mod tests {
             Some(3)
         );
         assert_eq!(right.string_units(), Some(vec![0x4300]));
+    }
+
+    /// VBE7's type library declares `Length` of LeftB and RightB as I4 (Long), so a Length past
+    /// the Long range overflows (6) while it is coerced, as for Left and Right (P_Left.18).
+    #[test]
+    fn leftb_rightb_overflow_a_length_past_long() {
+        for length in [
+            Variant::from_f64(2147483648.0),
+            Variant::from_f64(-2147483649.0),
+        ] {
+            assert_eq!(left_b(&[vs("ABC"), length.clone()]).unwrap_err().code, 6);
+            assert_eq!(right_b(&[vs("ABC"), length]).unwrap_err().code, 6);
+        }
+        assert_eq!(
+            left_b(&[vs("ABC"), Variant::from_f64(2147483647.0)])
+                .unwrap()
+                .borrowed_string_bytes()
+                .map(<[u8]>::len),
+            Some(6)
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ are numbers.
 | `inventory.tsv` | Every value-computing part of the runtime, one line each: family, name, kind, VBE7 or MS-VBAL signature, CalcVBA's implementation, the evidence held today, what pins the answer, the first canary inputs and the owning bead. |
 | `status.tsv` | One line per inventory name and backend: rows, matched, differing, refused, worst ulp distance, worst class (exact, last_bit up to 4 ulps, numeric, gross, structural), the CalcVBA commit and the date of the last run. `atlas.py judge --status` writes it. |
 | `AtlasProbe.bas` | The VBA probe module we wrote. Excel VBA and CalcVBA run this same file. |
+| `AtlasText.bas` | Its `Option Compare Text` companion: Like, `=`, `<` and InStr in text compare. |
 | `atlas.py` | The file side: `rows` (generated sets), `spec` and `save` (the Excel run), `judge` (status lines, digests, bank rows). |
 | `rows/<set>.rows` | Input rows. |
 | `excel/<set>.tsv` | Excel's answers to a set, with the reading and digests in `#` lines. `excel/runs.tsv` has one line per Excel run and set. |
@@ -41,6 +42,7 @@ spaces, each `subtype:hex` with lower-case hex, high word first:
 | `r4`, `r8`, `date`, `cy` | 8, 16, 16, 16 | the words, `LSet` onto a Single, Double, Date or Currency |
 | `i8` | 16 | the words, `LSet` onto a LongLong (64-bit VBA only) |
 | `bstr` | 4 per UTF-16 unit | `ChrW$` of each unit |
+| `bytes` | 2 per byte | results only: a String of an odd byte count (`ChrB`, `LeftB`, `MidB`), each byte by `AscB` |
 
 Each argument reaches the function as a Variant of that subtype; nothing is converted first.
 An answer is `id<TAB>result<TAB>err`: the result cell, read back through `LSet` the same way,
@@ -112,10 +114,12 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `cy-shape` | 1,307 | not yet: Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
 | `rnd-shape` | 451 | not yet: the value `Rnd(-x)` gives for Double and Single seeds |
 | `conv-edges` | 3,924 | not yet (dc-759hh.4): CStr, Str and Format of every subtype, 15-digit ties (exact binary ties, 16-digit decimal ties stored above and below, 17-digit double-rounding victims), Single, Currency and Date text; CDbl Val CCur CSng CLng CInt CByte CBool CDate IsNumeric IsDate of 118 number texts and 47 date texts; every named format; FormatNumber, FormatCurrency, FormatPercent (digit counts, tri-state options) and FormatDateTime; `= <> < > <= >=` and `&` over mixed subtypes; IsNumeric IsDate VarType TypeName CVErr CVDate Str$ QBColor of every cell kind; RGB, Partition, IIf, Choose |
+| `text-edges` | 2,531 | not yet (dc-759hh.5): Len and LenB of every cell kind; Left Right Mid and the B and $ forms over counts and starts (0, negative, halves, past the end, past Long, Null, text); InStr InStrB InStrRev Replace StrComp in binary and text compare (ligatures, sharp s, hyphens, apostrophes, full-width, surrogates); LCase UCase StrConv (every conversion flag, LCIDs) and the trim family over 45 texts; Asc AscB AscW Chr ChrB ChrW codes; Space and String; Split Filter Join; the Mid, LSet and RSet statements |
+| `like-shape` | 3,293 | not yet (dc-759hh.5): Like over 53 patterns (wildcards, classes, ranges, `!`, unbalanced and empty brackets, surrogates) and 31 texts, in binary and text compare |
 | `format-shape` | 4,802 | not yet (dc-759hh.4): Format over 40 custom number masks (ties at k*0.005, sections, exponents, grouping, literals, string masks), 0 to 22 decimals, 33 date masks, and `w`/`ww` over every FirstDayOfWeek and FirstWeekOfYear |
 
 `atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
-canaries, `conv-edges` the conversion ones: the test runs them on every host and after every change to CalcVBA's maths or conversions.
+canaries, `conv-edges` and `text-edges` the conversion and text ones: the test runs them on every host and after every change to CalcVBA's maths, conversions or text functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
 (DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.

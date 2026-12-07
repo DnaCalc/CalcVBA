@@ -182,6 +182,14 @@ Private Function Cell(v As Variant) As String
             Cell = "date:" & HexWords(w)
         Case vbString
             s = v
+            If LenB(s) Mod 2 = 1 Then
+                ' An odd byte count (ChrB, LeftB, MidB): every byte.
+                For i = 1 To LenB(s)
+                    units = units & Right$(HexWord(AscB(MidB$(s, i, 1))), 2)
+                Next
+                Cell = "bytes:" & units
+                Exit Function
+            End If
             For i = 1 To Len(s)
                 units = units & Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
             Next
@@ -279,6 +287,88 @@ Private Function ApplyConversion(ByVal fn As String, a() As Variant, ByVal n As 
         Case "1 QBColor": ApplyConversion = QBColor(a(1))
         Case "3 IIf": ApplyConversion = IIf(a(1), a(2), a(3))
         Case "3 Choose": ApplyConversion = Choose(a(1), a(2), a(3))
+        Case Else: ApplyConversion = ApplyText(fn, a, n)
+    End Select
+End Function
+
+' An array as text: "<LBound>,<UBound>" then each element after ChrW$(1).
+Private Function ArrayText(v As Variant) As String
+    Dim i As Long, s As String
+    s = LBound(v) & "," & UBound(v)
+    For i = LBound(v) To UBound(v)
+        s = s & ChrW$(1) & v(i)
+    Next
+    ArrayText = s
+End Function
+
+' Text functions, Like and the Mid/LSet/RSet statements (dc-759hh.5). This module compares in
+' binary; AtlasText (Option Compare Text) answers the text-mode Like and comparisons.
+Private Function ApplyText(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Dim s As String
+    Select Case n & " " & fn
+        Case "1 Len": ApplyText = Len(a(1))
+        Case "1 LenB": ApplyText = LenB(a(1))
+        Case "2 Left": ApplyText = Left(a(1), a(2))
+        Case "2 Left$": ApplyText = Left$(a(1), a(2))
+        Case "2 LeftB": ApplyText = LeftB(a(1), a(2))
+        Case "2 Right": ApplyText = Right(a(1), a(2))
+        Case "2 RightB": ApplyText = RightB(a(1), a(2))
+        Case "2 Mid": ApplyText = Mid(a(1), a(2))
+        Case "3 Mid": ApplyText = Mid(a(1), a(2), a(3))
+        Case "3 Mid$": ApplyText = Mid$(a(1), a(2), a(3))
+        Case "3 MidB": ApplyText = MidB(a(1), a(2), a(3))
+        Case "2 InStr": ApplyText = InStr(a(1), a(2))
+        Case "3 InStr": ApplyText = InStr(a(1), a(2), a(3))
+        Case "4 InStr": ApplyText = InStr(a(1), a(2), a(3), a(4))
+        Case "3 InStrB": ApplyText = InStrB(a(1), a(2), a(3))
+        Case "2 InStrRev": ApplyText = InStrRev(a(1), a(2))
+        Case "3 InStrRev": ApplyText = InStrRev(a(1), a(2), a(3))
+        Case "4 InStrRev": ApplyText = InStrRev(a(1), a(2), a(3), a(4))
+        Case "3 Replace": ApplyText = Replace(a(1), a(2), a(3))
+        Case "6 Replace": ApplyText = Replace(a(1), a(2), a(3), a(4), a(5), a(6))
+        Case "2 StrComp": ApplyText = StrComp(a(1), a(2))
+        Case "3 StrComp": ApplyText = StrComp(a(1), a(2), a(3))
+        Case "1 LCase": ApplyText = LCase(a(1))
+        Case "1 UCase": ApplyText = UCase(a(1))
+        Case "2 StrConv": ApplyText = StrConv(a(1), a(2))
+        Case "3 StrConv": ApplyText = StrConv(a(1), a(2), a(3))
+        Case "1 Asc": ApplyText = Asc(a(1))
+        Case "1 AscB": ApplyText = AscB(a(1))
+        Case "1 AscW": ApplyText = AscW(a(1))
+        Case "1 Chr": ApplyText = Chr(a(1))
+        Case "1 ChrB": ApplyText = ChrB(a(1))
+        Case "1 ChrW": ApplyText = ChrW(a(1))
+        Case "1 Trim": ApplyText = Trim(a(1))
+        Case "1 LTrim": ApplyText = LTrim(a(1))
+        Case "1 RTrim": ApplyText = RTrim(a(1))
+        Case "1 Space": ApplyText = Space(a(1))
+        Case "2 String": ApplyText = String(a(1), a(2))
+        Case "1 StrReverse": ApplyText = StrReverse(a(1))
+        Case "2 Split": ApplyText = ArrayText(Split(a(1), a(2)))
+        Case "4 Split": ApplyText = ArrayText(Split(a(1), a(2), a(3), a(4)))
+        Case "4 Filter": ApplyText = ArrayText(Filter(Split(a(1), ","), a(2), a(3), a(4)))
+        Case "3 Join": ApplyText = Join(Array(a(1), a(2)), a(3))
+        Case "2 Like": ApplyText = (a(1) Like a(2))
+        Case "2 LikeText": ApplyText = AtlasText.LikeText(a(1), a(2))
+        Case "2 =Text": ApplyText = AtlasText.EqualText(a(1), a(2))
+        Case "2 <Text": ApplyText = AtlasText.LessText(a(1), a(2))
+        Case "2 InStrText": ApplyText = AtlasText.InStrText(a(1), a(2))
+        Case "4 MidSet"
+            s = a(1)
+            Mid(s, a(2), a(3)) = a(4)
+            ApplyText = s
+        Case "3 MidSet"
+            s = a(1)
+            Mid(s, a(2)) = a(3)
+            ApplyText = s
+        Case "2 LSet"
+            s = a(1)
+            LSet s = a(2)
+            ApplyText = s
+        Case "2 RSet"
+            s = a(1)
+            RSet s = a(2)
+            ApplyText = s
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
     End Select
 End Function

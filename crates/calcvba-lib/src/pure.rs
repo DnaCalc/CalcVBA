@@ -161,7 +161,7 @@ pub fn chr_b(args: &[Variant]) -> LibResult<Variant> {
 /// `MidB(s, start, [length])` — `start` and `length` count BYTES.
 pub fn mid_b(args: &[Variant]) -> LibResult<Variant> {
     let bytes = string_bytes(need(args, 0)?)?;
-    let start = one_based_mid_start(need(args, 1)?)?;
+    let start = mid_function_start(need(args, 1)?)?;
     let from = (start - 1).min(bytes.len());
     let take = match arg_present(args, 2) {
         Some(v) => as_usize(v)?,
@@ -234,7 +234,7 @@ pub fn mid_units(units: &[u16], start: i32, take: Option<i32>) -> LibResult<Vari
 
 pub fn mid(args: &[Variant]) -> LibResult<Variant> {
     let units = borrowed_string_units(need(args, 0)?)?;
-    let start = one_based_mid_start(need(args, 1)?)?;
+    let start = mid_function_start(need(args, 1)?)?;
     // VBA rejects the maximum Long start before checking the string length (P_Mid.23).
     if start == i32::MAX as usize {
         return Err(LibError::invalid_call(default_error_message(5)));
@@ -330,6 +330,13 @@ fn align_stmt(args: &[Variant], right_align: bool) -> LibResult<Variant> {
         out.extend(std::iter::repeat_n(0x20, pad));
     }
     Ok(Variant::from_utf16_units(&out))
+}
+
+/// Start of the Mid and MidB functions, declared I4 (Long) in VBE7's type library: past the Long
+/// range it overflows (6) as it is coerced.
+fn mid_function_start(value: &Variant) -> LibResult<usize> {
+    as_i32(value)?;
+    one_based_mid_start(value)
 }
 
 fn one_based_mid_start(value: &Variant) -> LibResult<usize> {
@@ -4887,6 +4894,36 @@ mod tests {
         for month in [0.0, 13.0, -1.0, 32768.0, 2147483647.0, -2147483648.0] {
             assert_eq!(month_name(&[Variant::from_f64(month)]).unwrap_err().code, 5);
         }
+    }
+
+    /// VBE7's type library declares Start of Mid and MidB as I4 (Long): a Start past the Long
+    /// range overflows (6) as it is coerced, before any test against the string's length.
+    #[test]
+    fn mid_and_midb_overflow_a_start_past_long() {
+        for start in [2147483648.0, 2147483647.5, -2147483649.0] {
+            let start = Variant::from_f64(start);
+            assert_eq!(mid(&[vs("abc"), start.clone()]).unwrap_err().code, 6);
+            assert_eq!(
+                mid(&[vs("abc"), start.clone(), Variant::from_i32(1)])
+                    .unwrap_err()
+                    .code,
+                6
+            );
+            assert_eq!(
+                mid_b(&[vs("abc"), start, Variant::from_i32(1)])
+                    .unwrap_err()
+                    .code,
+                6
+            );
+        }
+        // Inside the Long range a Start past the end is still an empty result.
+        assert_eq!(
+            mid(&[vs("abc"), Variant::from_f64(2147483646.0)])
+                .unwrap()
+                .borrowed_string_units()
+                .map(<[u16]>::len),
+            Some(0)
+        );
     }
 
     #[test]

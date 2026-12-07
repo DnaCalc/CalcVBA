@@ -465,6 +465,58 @@ fn atlas_probe_round_trips_cells_and_refuses_bad_rows() {
     }
 }
 
+/// The probe's own plumbing for the later families: a String of an odd byte count answers as a
+/// `bytes:` cell, AtlasText compares in text mode where AtlasProbe compares in binary, arrays come
+/// back as text, and NPV, IRR and MIRR get their Double arrays from the trailing arguments.
+#[test]
+fn atlas_probe_answers_byte_strings_text_compare_arrays_and_flows() {
+    let r8 = |x: f64| format!("r8:{:016x}", x.to_bits());
+    let lines = [
+        "b.1\tChrB\tr8:4050400000000000".to_string(),
+        "b.2\tLeftB\tbstr:00410042 r8:4008000000000000".to_string(),
+        "t.1\tLike\tbstr:0041 bstr:0061".to_string(),
+        "t.2\tLikeText\tbstr:0041 bstr:0061".to_string(),
+        "t.3\t=Text\tbstr:0041 bstr:0061".to_string(),
+        "t.4\tInStrText\tbstr:00610042 bstr:0062".to_string(),
+        "a.1\tSplit\tbstr:0061002c0062 bstr:002c".to_string(),
+        format!("f.1\tNPV\t{} {} {}", r8(0.0), r8(-1.0), r8(3.0)),
+        format!("f.2\tIRR\t{} {}", r8(-100.0), r8(110.0)),
+        format!(
+            "f.3\tMIRR\t{} {} {} {}",
+            r8(0.1),
+            r8(0.1),
+            r8(-100.0),
+            r8(110.0)
+        ),
+    ];
+    let input = rows(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let (_, out) = run_list(executor, "plumbing", &input, BATCH_ROWS, &[]).unwrap();
+        assert_eq!(out["b.1"], "bytes:41\t0", "{executor:?}");
+        assert_eq!(out["b.2"], "bytes:410042\t0", "{executor:?}");
+        assert_eq!(out["t.1"], "bool:0000\t0", "{executor:?}");
+        assert_eq!(out["t.2"], "bool:ffff\t0", "{executor:?}");
+        assert_eq!(out["t.3"], "bool:ffff\t0", "{executor:?}");
+        assert_eq!(out["t.4"], "i4:00000002\t0", "{executor:?}");
+        // "0,1" then each element after U+0001.
+        assert_eq!(
+            out["a.1"], "bstr:0030002c00310001006100010062\t0",
+            "{executor:?}"
+        );
+        assert_eq!(out["f.1"], format!("{}\t0", r8(2.0)), "{executor:?}");
+        assert!(
+            out["f.2"].starts_with("r8:3fb99999999999"),
+            "{executor:?} {}",
+            out["f.2"]
+        );
+        assert!(
+            out["f.3"].starts_with("r8:3fb99999999999"),
+            "{executor:?} {}",
+            out["f.3"]
+        );
+    }
+}
+
 /// A batch whose answers already exist is not run again, so a stopped run resumes.
 #[test]
 fn run_list_resumes_at_the_first_unanswered_batch() {

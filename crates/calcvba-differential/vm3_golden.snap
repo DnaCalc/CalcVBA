@@ -657,6 +657,8 @@ conformance/tests/while_nested_if_chain.bas	ok[Raw { tag: 2, bytes: [12, 0, 0, 0
 conformance/tests/while_wend_basic.bas	ok[Raw { tag: 2, bytes: [3, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/tests/with_block_basic.bas	err(VBA error 424) raised=true err=FinalErr { number: 424, source: "VBAProject", description: "Object required", last_dll_error: 0 }
 conformance/tests/with_block_member_target_chain.bas	err(VBA error 424) raised=true err=FinalErr { number: 424, source: "VBAProject", description: "Object required", last_dll_error: 0 }
+conformance/vba-runtime-atlas/AtlasProbe.bas	err(bind: Variable not defined: AtlasText) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+conformance/vba-runtime-atlas/AtlasText.bas	ok[] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/vm_package/identity_seed/vmr01_identity_main_scalar.bas	ok[Raw { tag: 3, bytes: [7, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }, Raw { tag: 3, bytes: [12, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/vm_package/identity_seed/vmr01_identity_typed_function.bas	ok[Str("kg")] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 conformance/vm_package/identity_seed/vmr02_descriptor_primitive_string_variant.bas	ok[Raw { tag: 3, bytes: [4, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }, Float { tag: 5, bits: 4612811918334230528 }, Bool(true), Str("ok"), Str("ok")] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }

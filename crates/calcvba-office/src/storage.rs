@@ -352,6 +352,22 @@ fn check_storage_size(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Resul
     Ok(())
 }
 
+/// Lone CR line breaks become CRLF; CRLF and LF are left as they are.
+fn crlf_lines(text: String) -> String {
+    if !text.contains('\r') || !text.split("\r\n").any(|part| part.contains('\r')) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 32);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '\r' && chars.peek() != Some(&'\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project> {
     if bytes.len() > limits.project_bytes {
         return Err(Error::Limit("project bytes"));
@@ -365,10 +381,9 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         limits.directory_bytes,
     )?;
     let directory::ParsedDirectory {
-        mut properties,
+        properties,
         references,
         mut modules,
-        help_file_bytes,
     } = directory::read(&dir, limits.modules)?;
     let project_stream = decode(
         &read_stream(
@@ -380,24 +395,9 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
     )?;
     check_protection(&project_stream)?;
     let classes = declared_classes(&project_stream)?;
-    properties.help_file = if let Some(path) = project_stream
-        .lines()
-        .find_map(|line| line.strip_prefix("HelpFile=\"")?.strip_suffix('"'))
-        // The writer doubles quotes inside the quoted path.
-        .map(|path| path.replace("\"\"", "\""))
-    {
-        let path = path.as_str();
-        let wide = path
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        if help_file_bytes != encode(path, properties.codepage)? && help_file_bytes != wide {
-            return Err(invalid("PROJECT and dir HelpFile paths differ"));
-        }
-        path.to_owned()
-    } else {
-        decode(&help_file_bytes, properties.codepage)?
-    };
+    // The dir's HelpFile is the project's (directory::read takes it as Excel does). Excel opens a
+    // project whose PROJECT HelpFile line disagrees with the dir and reports the dir's path
+    // (dc-711ye, Excel 16.0.20625, 2026-12-08), so PROJECT's line is not compared.
     let mut total = 0usize;
     for module in &mut modules {
         if !crate::valid_name(&module.stream_name) {
@@ -416,7 +416,9 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
             .checked_add(source.len())
             .filter(|n| *n <= limits.total_source_bytes)
             .ok_or(Error::Limit("total source bytes"))?;
-        module.source = decode(&source, properties.codepage)?;
+        // Mac Excel saved module source with CR alone between lines; Excel on Windows opens and
+        // runs such projects (dc-711ye, 2026-12-08: nine corpus .xls with code page 10000 or 932).
+        module.source = crlf_lines(decode(&source, properties.codepage)?);
         for line in project_header_lines(&project_stream) {
             if let Some(value) = line.strip_prefix("Document=") {
                 let (name, version) = value

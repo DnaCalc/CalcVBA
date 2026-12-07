@@ -444,16 +444,10 @@ impl Project {
             {
                 return Err(invalid("invalid or duplicate module identity"));
             }
-            let attribute_name = module
-                .attribute("VB_Name")
-                .and_then(|s| s.strip_prefix('"'))
-                .and_then(|s| s.strip_suffix('"'));
-            if attribute_name != Some(module.name.as_str()) {
-                return Err(invalid(format!(
-                    "module {} VB_Name differs from directory",
-                    module.name
-                )));
-            }
+            // The dir names the module. Excel opens and runs a module whose Attribute VB_Name
+            // is absent, another name, or the same name in other case (dc-711ye, Excel
+            // 16.0.20625, 2026-12-08), and a Unicode dir name whose source attribute is its
+            // lossy code-page image (corpus 96f97327, ЭтаКнига / "????????").
         }
         Ok(())
     }

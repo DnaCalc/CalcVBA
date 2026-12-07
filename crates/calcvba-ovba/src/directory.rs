@@ -202,11 +202,17 @@ impl<'a> Reader<'a> {
         Ok(if wide.is_empty() { ansi } else { wide })
     }
     fn reference_name(&mut self) -> Result<Option<String>> {
-        if self.peek()? == 0x16 {
-            Ok(Some(self.pair(0x16, 0x3e)?))
-        } else {
-            Ok(None)
+        if self.peek()? != 0x16 {
+            return Ok(None);
         }
+        // Older writers leave out the NameUnicode record; Excel opens those projects
+        // (corpus 3ee8b24b, 8d4043e2, 98acb822; dc-711ye, Excel 16.0.20625, 2026-12-08).
+        let ansi = self.text(0x16)?;
+        if self.peek()? != 0x3e {
+            return Ok(Some(ansi));
+        }
+        let wide = self.unicode(0x3e)?;
+        Ok(Some(if wide.is_empty() { ansi } else { wide }))
     }
 }
 
@@ -237,7 +243,12 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
     };
     let lcid = r.long(2)?;
     let lcid_invoke = r.long(0x14)?;
-    let codepage = r.short(3)?;
+    // Excel opens a project whose code page record is 0 and runs it as Windows-1252 on a
+    // 1252 machine (dc-711ye, 2026-12-08; corpus 4a0d3173, 5b3af460, 7ccc048a).
+    let codepage = match r.short(3)? {
+        0 => 1252,
+        codepage => codepage,
+    };
     if codepage::to_encoding(codepage).is_none() {
         return Err(Error::Codepage(codepage));
     }
@@ -245,9 +256,26 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
     let name = r.text(4)?;
     let description = r.pair(5, 0x40)?;
     let help_file_bytes = r.record(6)?.to_vec();
-    if r.record(0x3d)? != help_file_bytes {
-        return Err(invalid("project HelpFile copies differ"));
-    }
+    let help_file_unicode = r.record(0x3d)?;
+    // Excel's VBProject.HelpFile is HelpFile2 read as UTF-16 and ignores HelpFile1 (dc-711ye,
+    // Excel 16.0.20625, 2026-12-08). A cached native save copies the MBCS bytes into both
+    // records; identical records that are not plainly UTF-16 are read as MBCS.
+    // An odd last byte is dropped, as Excel does.
+    let plain_utf16 = help_file_unicode.len() % 2 == 0
+        && help_file_unicode.iter().skip(1).step_by(2).all(|b| *b == 0);
+    let help_file = if help_file_unicode == help_file_bytes.as_slice() && !plain_utf16 {
+        decode(&help_file_bytes, codepage)?
+    } else {
+        String::from_utf16(
+            &help_file_unicode
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .or_else(|_| decode(&help_file_bytes, codepage))?
+    };
     let help_context = r.long(7)?;
     let lib_flags = r.long(8)?;
     r.fixed(9, 4)?;
@@ -266,7 +294,7 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
         codepage,
         name,
         description,
-        help_file: String::new(),
+        help_file,
         help_context,
         lib_flags,
         version_major,
@@ -460,7 +488,7 @@ pub fn write(p: &ProjectProperties, refs: &[Reference], modules: &[Module]) -> R
     w.pair(5, 0x40, &p.description)?;
     // Excel's source-only loader interprets these fields as UTF-16 even
     // though MS-OVBA describes duplicated MBCS. A cached native save uses
-    // MBCS; the reader accepts both and checks against PROJECT's path.
+    // MBCS in both; the reader takes HelpFile2 as UTF-16 unless both copies are that MBCS.
     let help_file = p
         .help_file
         .encode_utf16()

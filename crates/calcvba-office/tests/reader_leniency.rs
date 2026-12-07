@@ -1,0 +1,81 @@
+//! dc-711ye cause 3: project metadata the reader used to refuse, where Excel opens the file, names
+//! the module from the dir and runs it. Each fixture is an owned one-module .xlsm
+//! (Module1.Probe returns 7) with one field changed; Excel 16.0.20625.20174 (Windows code page
+//! 1252) opened every one with macros disabled and enabled, showed no dialog, and returned 7 from
+//! Application.Run (codex-runs/reader-variants, 2026-12-08). The patterns are the ones the
+//! refused corpus projects carry.
+use calcvba_office::OfficeFile;
+use std::path::PathBuf;
+
+fn read(name: &str) -> OfficeFile {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/reader-leniency")
+        .join(format!("{name}.xlsm"));
+    OfficeFile::read(&std::fs::read(path).unwrap(), &Default::default())
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn module1(file: &OfficeFile) -> &str {
+    &file
+        .project
+        .modules
+        .iter()
+        .find(|m| m.name == "Module1")
+        .expect("Module1")
+        .source
+}
+
+#[test]
+fn excel_opens_projects_whose_metadata_the_reader_refused() {
+    for name in [
+        "vbname-other",
+        "vbname-case",
+        "vbname-absent",
+        "vbname-cr-lines",
+        "codepage-0",
+        "helpfile-differ",
+        "helpfile-utf16",
+        "helpfile-project-only",
+        "refname-no-unicode",
+    ] {
+        let file = read(name);
+        let source = module1(&file);
+        assert!(source.contains("    Probe = 7\r\n"), "{name}: {source:?}");
+    }
+}
+
+#[test]
+fn mac_line_breaks_read_as_crlf() {
+    let file = read("vbname-cr-lines");
+    let source = module1(&file);
+    assert!(
+        source.starts_with("Attribute VB_Name = \"Module1\"\r\nOption Explicit\r\n"),
+        "{source:?}"
+    );
+    assert!(!source.replace("\r\n", "").contains('\r'));
+}
+
+#[test]
+fn help_file_is_helpfile2_read_as_utf16_as_excel_reports() {
+    // Excel's VBProject.HelpFile for each fixture.
+    assert_eq!(
+        read("helpfile-utf16").project.properties.help_file,
+        "C:\\Help\\one.chm"
+    );
+    // HelpFile1 held C:\Help\one.chm and HelpFile2 the 15 MBCS bytes of C:\Help\two.chm; Excel
+    // reads HelpFile2 as UTF-16 and drops the odd last byte.
+    assert_eq!(
+        read("helpfile-differ").project.properties.help_file,
+        "\u{3a43}\u{485c}\u{6c65}\u{5c70}\u{7774}\u{2e6f}\u{6863}"
+    );
+    // A PROJECT HelpFile line with an empty dir path: Excel reports the dir's empty path.
+    assert_eq!(
+        read("helpfile-project-only").project.properties.help_file,
+        ""
+    );
+}
+
+#[test]
+fn code_page_0_reads_as_1252() {
+    assert_eq!(read("codepage-0").project.properties.codepage, 1252);
+}

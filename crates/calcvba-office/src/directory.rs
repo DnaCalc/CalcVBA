@@ -7,7 +7,6 @@ pub(crate) struct ParsedDirectory {
     pub properties: ProjectProperties,
     pub references: Vec<Reference>,
     pub modules: Vec<Module>,
-    pub help_file_bytes: Vec<u8>,
 }
 
 pub(crate) fn read(bytes: &[u8], module_limit: usize) -> Result<ParsedDirectory> {
@@ -42,7 +41,6 @@ pub(crate) fn read(bytes: &[u8], module_limit: usize) -> Result<ParsedDirectory>
                 document_version: None,
             })
             .collect(),
-        help_file_bytes: dir.help_file_bytes,
     })
 }
 

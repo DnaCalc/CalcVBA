@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 /// The wire protocol version both sides must agree on.
 pub const PROTOCOL: u32 = 1;
 
+/// The longest line either side reads (16 MiB): module sources are the largest messages.
+pub const MAX_FRAME: usize = 16 << 20;
+
 /// One line of the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -390,19 +393,27 @@ pub fn write_message(out: &mut impl Write, message: &Message) -> io::Result<()> 
     out.flush()
 }
 
-/// Read one message; `Ok(None)` at end of stream.
+/// Read one message; `Ok(None)` at end of stream. A line longer than [`MAX_FRAME`] is
+/// refused as invalid data without reading past the limit.
 pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        if input.read_line(&mut line)? == 0 {
+        let limit = (MAX_FRAME + 1) as u64;
+        if io::Read::take(&mut *input, limit).read_until(b'\n', &mut line)? == 0 {
             return Ok(None);
         }
-        if !line.trim().is_empty() {
+        if line.len() > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a wire message longer than {MAX_FRAME} bytes"),
+            ));
+        }
+        if !line.trim_ascii().is_empty() {
             break;
         }
     }
-    serde_json::from_str(&line)
+    serde_json::from_slice(&line)
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
@@ -555,6 +566,33 @@ mod tests {
     fn a_response_without_body_or_error_is_done() {
         let response: Response = serde_json::from_str(r#"{"id":3}"#).unwrap();
         assert_eq!(response.into_result(), Ok(Reply::Done));
+    }
+
+    /// A reader that counts what it hands out.
+    struct Counted<R> {
+        inner: R,
+        read: usize,
+    }
+
+    impl<R: io::Read> io::Read for Counted<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn an_unterminated_line_stops_at_the_frame_limit() {
+        // cvr1 finding 17: a peer streaming one endless line must not grow the reader's memory.
+        let endless = io::Read::take(io::repeat(b'a'), 4 * MAX_FRAME as u64);
+        let mut input = io::BufReader::new(Counted {
+            inner: endless,
+            read: 0,
+        });
+        let error = read_message(&mut input).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(input.get_ref().read <= MAX_FRAME + 2 * 8192);
     }
 
     #[test]

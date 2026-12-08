@@ -9,6 +9,7 @@ use std::io::{self, BufRead, Write};
 use serde_json::Value;
 
 const MAX_BODY: usize = 64 << 20;
+const MAX_HEADER: usize = 4096;
 
 /// Read one message; `Ok(None)` at end of stream.
 pub fn read_dap(input: &mut impl BufRead) -> io::Result<Option<Value>> {
@@ -16,8 +17,14 @@ pub fn read_dap(input: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut line = String::new();
     loop {
         line.clear();
-        if input.read_line(&mut line)? == 0 {
+        if io::Read::take(&mut *input, MAX_HEADER as u64 + 1).read_line(&mut line)? == 0 {
             return Ok(None);
+        }
+        if line.len() > MAX_HEADER {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a DAP header line longer than 4 KiB",
+            ));
         }
         let header = line.trim_end_matches(['\r', '\n']);
         if header.is_empty() {
@@ -95,6 +102,14 @@ mod tests {
             .concat();
         assert!(text.contains(&escaped), "{text}");
         assert_eq!(read_dap(&mut bytes.as_slice()).unwrap(), Some(message));
+    }
+
+    #[test]
+    fn an_endless_header_line_is_refused_at_its_limit() {
+        let endless = std::io::Read::take(std::io::repeat(b'C'), 64 << 20);
+        let mut input = std::io::BufReader::new(endless);
+        let error = read_dap(&mut input).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

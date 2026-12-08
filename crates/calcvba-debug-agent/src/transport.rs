@@ -156,6 +156,7 @@ impl Link {
 pub struct Listener {
     listener: TcpListener,
     token: Option<String>,
+    handshake: Duration,
 }
 
 impl Listener {
@@ -168,7 +169,16 @@ impl Listener {
                 "the debug agent listens on loopback addresses only",
             ));
         }
-        Ok(Self { listener, token })
+        Ok(Self {
+            listener,
+            token,
+            handshake: Duration::from_secs(10),
+        })
+    }
+
+    /// How long a connecting adapter has to send its attach message (10 s by default).
+    pub fn set_handshake_timeout(&mut self, timeout: Duration) {
+        self.handshake = timeout;
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -180,6 +190,8 @@ impl Listener {
         loop {
             let (stream, _) = self.listener.accept()?;
             stream.set_nodelay(true)?;
+            // A peer that connects and says nothing is dropped after the deadline.
+            stream.set_read_timeout(Some(self.handshake))?;
             let mut input = BufReader::new(stream.try_clone()?);
             let mut output = stream.try_clone()?;
             let attach = read_message(&mut input);
@@ -201,6 +213,7 @@ impl Listener {
             }
             write_message(&mut output, &Message::Hello(hello))?;
             drop(input);
+            stream.set_read_timeout(None)?;
             return Link::start(stream, waker);
         }
     }

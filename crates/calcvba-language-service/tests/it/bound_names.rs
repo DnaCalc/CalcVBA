@@ -264,6 +264,19 @@ fn a_symbol_id_survives_an_edit_above_its_declaration() {
     assert_eq!(refs.len(), 3, "{refs:?}");
 }
 
+// A one-letter implicit variable is named by its own token, not the white
+// space before it (found through the service; bnd1 fixed it in ad2f9510a).
+#[test]
+fn a_one_letter_name_names_its_symbol() {
+    const TEXT: &str = "Sub Main()\r\n    t = 1\r\n    t = t + 1\r\nEnd Sub\r\n";
+    let (ws, project) = workspace(&[("Module1", TEXT)]);
+    let m1 = module_id(&ws, project, "Module1");
+    let (range, symbol) = ws.symbol_at(m1, find(TEXT, "t + 1", 0).start).unwrap();
+    assert_eq!(symbol.name, "t");
+    assert_eq!(text_of(&ws, m1, range), "t");
+    assert_eq!(ws.symbol_references(&symbol, true).len(), 3);
+}
+
 /// `module`'s text with `edits` applied.
 fn applied(
     ws: &Workspace,

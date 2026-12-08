@@ -535,3 +535,29 @@ fn the_name_of_a_named_argument_links_to_the_parameter() {
     assert_eq!(prompt.kind, SemanticSymbolKind::External);
     assert_eq!(prompt.name, "Prompt");
 }
+
+#[test]
+fn a_one_letter_name_is_the_symbols_name() {
+    let source = "Sub Main()\r\n    t = 1\r\n    tt = t\r\n    GoTo a\r\na:\r\nEnd Sub\r\n";
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Module1", ModuleKind::Procedural, source)],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let name_at = |needle: &str| {
+        let offset = source.find(needle).unwrap() as u32;
+        model
+            .symbol_at("VBAProject", "Module1", offset)
+            .map(|s| s.name.clone())
+    };
+    assert_eq!(name_at("t = 1").as_deref(), Some("t"));
+    assert_eq!(name_at("tt =").as_deref(), Some("tt"));
+    assert_eq!(name_at("a\r\n").as_deref(), Some("a"));
+}

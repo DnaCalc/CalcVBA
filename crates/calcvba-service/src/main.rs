@@ -1,4 +1,5 @@
-//! calcvba-service: JSON Lines over stdio (`--stdio`, the default).
+//! calcvba-service: JSON Lines over stdio (`--stdio`, the default) or local
+//! connections (`--listen <endpoint>`).
 //! See docs/design/calcvba-service-protocol.md.
 
 use std::io::{BufRead, Write};
@@ -7,7 +8,10 @@ use std::process::ExitCode;
 use calcvba_service::Server;
 
 fn main() -> ExitCode {
-    for arg in std::env::args().skip(1) {
+    const USAGE: &str = "usage: calcvba-service [--stdio | --listen <endpoint>] [--version]";
+    let mut listen = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stdio" => {}
             "--version" => {
@@ -18,16 +22,29 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
-            "--listen" => {
-                eprintln!("calcvba-service: --listen is not implemented yet; use --stdio");
-                return ExitCode::from(2);
-            }
+            "--listen" => match args.next() {
+                Some(endpoint) => listen = Some(endpoint),
+                None => {
+                    eprintln!("calcvba-service: --listen needs an endpoint");
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             other => {
                 eprintln!("calcvba-service: unknown argument `{other}`");
-                eprintln!("usage: calcvba-service [--stdio] [--version]");
+                eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
         }
+    }
+    if let Some(endpoint) = listen {
+        return match calcvba_service::listen(&endpoint, Server::new()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("calcvba-service: {endpoint}: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let mut server = Server::new();
     let stdin = std::io::stdin();

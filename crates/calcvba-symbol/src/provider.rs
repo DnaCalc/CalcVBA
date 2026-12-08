@@ -1802,6 +1802,48 @@ pub fn build_resolution_environment_with_project_surfaces(
     .map_err(|located| located.error)
 }
 
+/// `source` with its directives applied; with `collect`, each directive
+/// error is recorded with its range and preprocessing goes on.
+fn preprocess_located(
+    source: &str,
+    cc: &cond_comp::CcConstants,
+    module: &crate::manifest::ModuleUnit,
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<String, Box<LocatedSymbolError>> {
+    let (text, found) = cond_comp::preprocess_collecting(source, cc);
+    for (message, range) in found {
+        let error = LocatedSymbolError {
+            error: SymbolModelError::Syntax(message),
+            module: Some(module.module_name.clone()),
+            span: Some(range),
+        };
+        if !collect {
+            return Err(Box::new(error));
+        }
+        errors.push(error);
+    }
+    Ok(text)
+}
+
+/// A constant's error, at the constant's name.
+fn invalid_const(
+    symbols: &SymbolTable,
+    error: SymbolModelError,
+    sym: Option<&SymbolId>,
+) -> Box<LocatedSymbolError> {
+    let provenance = sym
+        .and_then(|sym| symbols.symbol(*sym))
+        .map(|symbol| &symbol.provenance);
+    Box::new(LocatedSymbolError {
+        error,
+        module: provenance.and_then(|p| p.module_name.clone()),
+        span: provenance
+            .and_then(|p| p.span)
+            .map(|span| (span.start, span.end)),
+    })
+}
+
 /// A module's parse error, placed at its first error.
 fn parse_error(module: &str, source: String, parse: &Parse) -> LocatedSymbolError {
     let errors = parse.errors().to_vec();
@@ -1893,8 +1935,7 @@ fn build_environment(
     let mut module_csts: Vec<ModuleCst> = Vec::new();
     let mut type_index = TypeNameIndex::default();
     for (source_index, module) in manifest.modules.iter().enumerate() {
-        let source =
-            cond_comp::preprocess(&module.source, &active_cc).map_err(SymbolModelError::Syntax)?;
+        let source = preprocess_located(&module.source, &active_cc, module, collect, errors)?;
         let parse = calcvba_syntax::parse(&source);
         if !parse.errors().is_empty() {
             let error = parse_error(&module.module_name, source, &parse);
@@ -1959,8 +2000,8 @@ fn build_environment(
         );
         let mut scans: Vec<ModuleScan> = Vec::new();
         for (source_index, module) in referenced.modules.iter().enumerate() {
-            let source = cond_comp::preprocess(&module.source, &referenced_cc)
-                .map_err(SymbolModelError::Syntax)?;
+            let source =
+                preprocess_located(&module.source, &referenced_cc, module, collect, errors)?;
             let parse = calcvba_syntax::parse(&source);
             if !parse.errors().is_empty() {
                 let error = parse_error(&module.module_name, source, &parse);
@@ -2015,12 +2056,19 @@ fn build_environment(
         .iter()
         .map(|m| (m.module_scope, m.parse.syntax()))
         .collect();
+    // An analysis notes a constant that cannot be coerced in the final fold.
+    let mut preliminary_invalid = crate::const_eval::InvalidConsts {
+        collect,
+        ..Default::default()
+    };
     let preliminary_const_values = crate::const_eval::fold_const_values_deferring_enum_diagnostics(
         &symbols,
         &roots,
         active_target,
         &[],
-    )?;
+        &mut preliminary_invalid,
+    )
+    .map_err(|error| invalid_const(&symbols, error, preliminary_invalid.found.last()))?;
     let preliminary_referenced_surfaces: Vec<ProjectExportSurface> = manifest
         .reference_projects
         .iter()
@@ -2054,21 +2102,43 @@ fn build_environment(
                 .collect(),
         })
         .collect();
-    let const_values = crate::const_eval::fold_const_values(
+    let mut invalid = crate::const_eval::InvalidConsts {
+        collect,
+        ..Default::default()
+    };
+    let const_values = crate::const_eval::fold_const_values_noting(
         &symbols,
         &roots,
         active_target,
         &external_const_projects,
-    )?;
+        &mut invalid,
+    )
+    .map_err(|error| invalid_const(&symbols, error, invalid.found.last()))?;
+    for sym in &invalid.found {
+        let error = SymbolModelError::InvalidConstValue {
+            name: crate::const_eval::const_symbol_name(&symbols, *sym),
+        };
+        errors.push(*invalid_const(&symbols, error, Some(sym)));
+    }
     // Optional-parameter defaults fold against the closure's const values plus the
     // referenced-project constants visible through the active project's export surfaces.
-    let optional_defaults = crate::const_eval::fold_optional_defaults(
+    let in_module = |(index, error, span): crate::const_eval::RootError| LocatedSymbolError {
+        error,
+        module: module_csts.get(index).map(|m| m.module_name.clone()),
+        span,
+    };
+    let mut default_errors = Vec::new();
+    let optional_defaults = crate::const_eval::fold_optional_defaults_located(
         &symbols,
         &roots,
         &const_values,
         &external_const_projects,
         active_target,
-    )?;
+        collect,
+        &mut default_errors,
+    )
+    .map_err(|error| Box::new(in_module(error)))?;
+    errors.extend(default_errors.into_iter().map(in_module));
     drop(roots);
     let ambiguous_type_names = type_index.ambiguous_type_names();
     validate_type_refs(&module_csts, &ambiguous_type_names, collect, errors)?;

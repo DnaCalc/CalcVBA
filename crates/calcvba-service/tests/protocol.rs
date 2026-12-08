@@ -638,3 +638,61 @@ fn type_info_and_type_members() {
     );
     assert_eq!(error["code"], json!("symbol_not_found"));
 }
+
+#[test]
+fn run_returns_debug_print_output_and_the_result() {
+    let mut session = Session::started();
+    let ran = session.ok("run", json!({"module": "Module1", "procedure": "Main"}));
+    let output = ran["output"].as_array().unwrap();
+    assert_eq!(output.len(), 1, "{ran}");
+    let line = output[0].as_str().unwrap();
+    assert!(line.starts_with("héllo 𝄞") && line.ends_with('4'), "{line}");
+    assert_eq!(ran["result"], Value::Null);
+    assert_eq!(ran["error"], Value::Null);
+    let ran = session.ok(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "arguments": [21]}),
+    );
+    assert_eq!(ran["output"], json!([]));
+    assert_eq!(ran["result"], json!({"vartype": "Long", "text": "42"}));
+    // Module state lasts from run to run until an edit, as in the VBE.
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Tally", "kind": "standard", "text":
+            "Private n As Long\r\nPublic Function Count() As Long\r\n    n = n + 1\r\n    Count = n\r\nEnd Function\r\n\
+             Public Sub Fails()\r\n    Debug.Print \"before\"\r\n    Debug.Print 1 / 0\r\nEnd Sub\r\n"}),
+    );
+    for expected in ["1", "2"] {
+        let ran = session.ok("run", json!({"module": "Tally", "procedure": "Count"}));
+        assert_eq!(ran["result"]["text"], json!(expected));
+    }
+    let ran = session.ok("run", json!({"module": "Tally", "procedure": "Fails"}));
+    assert_eq!(ran["output"], json!(["before"]));
+    assert_eq!(ran["error"]["number"], json!(11));
+    session.ok(
+        "module.change",
+        json!({"module": "Tally", "changes": [{"range": {"start": {"line": 1, "column": 1},
+            "end": {"line": 1, "column": 1}}, "text": "'\r\n"}]}),
+    );
+    let ran = session.ok("run", json!({"module": "Tally", "procedure": "Count"}));
+    assert_eq!(ran["result"]["text"], json!("1"));
+    // The JIT runs the same procedure.
+    let ran = session.ok(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "arguments": [5], "backend": "jit"}),
+    );
+    assert_eq!(ran["result"], json!({"vartype": "Long", "text": "10"}));
+    let error = session.error("run", json!({"module": "Module1", "procedure": "Nope"}));
+    assert_eq!(error["code"], json!("symbol_not_found"));
+    let error = session.error(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "backend": "fast"}),
+    );
+    assert_eq!(error["code"], json!("invalid_args"));
+    session.ok(
+        "module.set_text",
+        json!({"module": "Tally", "text": "Sub Broken()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let error = session.error("run", json!({"module": "Module1", "procedure": "Main"}));
+    assert_eq!(error["code"], json!("compile_failed"));
+}

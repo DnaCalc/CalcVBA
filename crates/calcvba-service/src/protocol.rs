@@ -22,6 +22,8 @@ pub mod codes {
     pub const DUPLICATE_PROJECT: &str = "duplicate_project";
     pub const DUPLICATE_MODULE: &str = "duplicate_module";
     pub const RENAME_REFUSED: &str = "rename_refused";
+    pub const COMPILE_FAILED: &str = "compile_failed";
+    pub const RUN_FAILED: &str = "run_failed";
     pub const INTERNAL_ERROR: &str = "internal_error";
 }
 
@@ -55,4 +57,5 @@ pub const COMMANDS: &[&str] = &[
     "type.members",
     "edit.rename",
     "compile",
+    "run",
 ];

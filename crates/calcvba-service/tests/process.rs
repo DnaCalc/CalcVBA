@@ -1,5 +1,5 @@
 //! A test client driving the calcvba-service process over stdio, through
-//! open -> diagnostics -> symbol -> references -> rename -> compile on the
+//! open -> diagnostics -> symbol -> references -> rename -> compile -> run on the
 //! sample project examples/native/classes. Run with `--nocapture` to see the
 //! timings.
 
@@ -143,6 +143,24 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
 
     let compile = client.call("compile", json!({"project": "NativeClasses"}));
     assert_eq!(compile["data"]["ok"], json!(true), "{compile}");
+
+    // A run's Debug.Print output comes back in the response; stdout carries
+    // only response lines, so the next response still parses.
+    client.call(
+        "module.add",
+        json!({"project": "NativeClasses", "name": "Probe", "kind": "standard",
+            "text": "Public Sub Hello()\r\n    Debug.Print \"hello\"\r\nEnd Sub\r\n"}),
+    );
+    let ran = client.call("run", json!({"module": "Probe", "procedure": "Hello"}));
+    assert_eq!(ran["data"]["output"], json!(["hello"]), "{ran}");
+    let ran = client.call(
+        "run",
+        json!({"module": "Counts", "procedure": "ClassSuite"}),
+    );
+    assert_eq!(ran["data"]["result"]["vartype"], json!("String"), "{ran}");
+    let suite = ran["data"]["result"]["text"].as_str().unwrap();
+    assert!(!suite.starts_with("fault:"), "{suite}");
+    client.call("ping", json!({}));
 
     client.call("shutdown", json!({}));
     let status = client.child.wait().unwrap();

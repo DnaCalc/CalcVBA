@@ -95,6 +95,8 @@ A malformed line gets a response with `id: null`, `ok: false` and code
 | `load_failed` | the project file could not be read or loaded |
 | `duplicate_project`, `duplicate_module` | the name is already open |
 | `rename_refused` | the rename is not valid; `details.reason` says why |
+| `compile_failed` | `run`: the project does not compile; the message is the compiler's |
+| `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
 | `internal_error` | a fault in the service; the message says where |
 
 ## Handshake
@@ -206,7 +208,8 @@ member of a referenced type library).
 build, 2026-12-08): initialize 0.03 ms, workspace.open 0.7, diagnostics 9.6
 (the snapshot's first analysis and compile), symbol.at 0.2, symbol.references
 0.9, edit.rename with apply 10.8 (the rename is checked by compiling the
-renamed copy), compile 6.1; 36 ms from process start to exit.
+renamed copy), compile 6.1, run 8.0 (compiling the session) then 0.6 for
+the next run on it; 73 ms from process start to exit.
 
 ### Session
 
@@ -327,12 +330,37 @@ what the VBE's Debug > Compile does: every module that does not parse, then
 the compiler's first compile error once the project parses (the compile
 stops at the first). `ok` is `false` when there is an error.
 
+### Run
+
+| command | args | data |
+|---|---|---|
+| `run` | `module`, `procedure`, `arguments?`, `backend?`, `max_steps?` | `{output: [string], result, error, backend}` |
+
+`run` calls a public Sub or Function of a standard module on the thread
+that handles requests, with the current texts of its project and of the
+open projects it references. `arguments` is an array of JSON values passed
+as `Application.Run` passes Variants: a whole number in Long's range is a
+Long, another number a Double, a string a String, `true`/`false` a Boolean,
+`null` Null; give every parameter. `backend` is `vm3` (the default) or
+`jit`; a construct the JIT does not run is `run_failed`, never a silent run
+on VM3. `max_steps` bounds the run (no bound by default).
+
+- `output` is the text of each `Debug.Print`, in order; the service writes
+  nothing of a run to stdout or stderr. `MsgBox` returns its default
+  button (`vbDefaultButton1` to `3`) and `InputBox` its default text.
+- `result` is a Function's value as `{vartype, text}` (`text` as
+  `Debug.Print` shows it), `null` for a Sub.
+- `error` is `{number, description, source}` when the procedure ended with an
+  untrapped VBA error (the output before it is kept), else `null`.
+
+Module-level variables keep their values from one `run` to the next while
+the workspace snapshot and the backend stay the same, as in the VBE until
+an edit; any edit, or the other backend, starts on a fresh session.
+
 ## Not yet implemented
 
 Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
-- `run`: run a procedure of a compiled project and return its
-  `Debug.Print` output and result.
 - Server events (diagnostics pushed after edits).

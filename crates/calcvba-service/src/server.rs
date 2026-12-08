@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
 use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
+use crate::run::{RunRequest, Runner, argument, backend_arg};
 
 /// One response line, and whether the service should now exit.
 pub struct Reply {
@@ -24,13 +25,13 @@ pub struct Reply {
 }
 
 /// A command's failure: a protocol error code, a message and details.
-struct Failure {
+pub(crate) struct Failure {
     code: &'static str,
     message: String,
     details: Option<Value>,
 }
 
-fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+pub(crate) fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure {
         code,
         message: message.into(),
@@ -45,6 +46,7 @@ pub struct Server {
     ws: Workspace,
     initialized: bool,
     encoding: Encoding,
+    runner: Runner,
 }
 
 impl Default for Server {
@@ -64,6 +66,7 @@ impl Server {
             ws,
             initialized: false,
             encoding: Encoding::Utf16,
+            runner: Runner::default(),
         }
     }
 
@@ -202,6 +205,7 @@ impl Server {
             "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
             "compile" => self.compile(args),
+            "run" => self.run(args),
             _ => Err(fail(
                 codes::UNKNOWN_COMMAND,
                 format!("no command `{command}`"),
@@ -546,6 +550,47 @@ impl Server {
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);
         Ok(json!({"ok": ok, "diagnostics": self.diagnostics_json(&diagnostics)}))
+    }
+
+    /// `run`: a public Sub or Function of a standard module, with its
+    /// `Debug.Print` output and result.
+    fn run(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let project = self
+            .ws
+            .current_solution()
+            .module_project(module)
+            .ok_or_else(unknown_module)?;
+        let module_name = self
+            .ws
+            .current_solution()
+            .module_name(module)
+            .ok_or_else(unknown_module)?
+            .to_string();
+        let procedure = str_arg(args, "procedure")?;
+        let arguments = match args.get("arguments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.iter().map(argument).collect::<Result<_, _>>()?,
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`arguments` is an array")),
+        };
+        let backend = backend_arg(args.get("backend").and_then(Value::as_str))?;
+        let max_steps = match args.get("max_steps") {
+            None | Some(Value::Null) => u64::MAX,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| fail(codes::INVALID_ARGS, "`max_steps` is a whole number"))?,
+        };
+        self.runner.run(
+            &self.ws.current_solution(),
+            RunRequest {
+                project,
+                module: &module_name,
+                procedure,
+                arguments,
+                backend,
+                max_steps,
+            },
+        )
     }
 
     fn diagnostics_json(&self, diagnostics: &[WorkspaceDiagnostic]) -> Vec<Value> {

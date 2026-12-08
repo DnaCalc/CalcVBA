@@ -579,3 +579,47 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
     driver.join().unwrap();
     assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
 }
+
+#[test]
+fn a_silent_connection_does_not_hold_up_the_next_adapter() {
+    // cvr1 finding 17: the handshake has a deadline.
+    use calcvba_debug_agent::Listener;
+    use calcvba_debug_wire::{Hello, Message, PROTOCOL, RunState, read_message, write_message};
+    use std::io::BufReader;
+    use std::net::TcpStream;
+    let mut listener = Listener::bind("127.0.0.1:0", Some("t0k".into())).unwrap();
+    listener.set_handshake_timeout(Duration::from_millis(200));
+    let addr = listener.local_addr().unwrap();
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "test".into(),
+        program: "p".into(),
+        token: None,
+        state: RunState::Configuring,
+        modules: Vec::new(),
+    };
+    let (done, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let link = listener.accept(hello, std::sync::Arc::new(|| {}));
+        let _ = done.send(link.is_ok());
+    });
+    // Connects and says nothing.
+    let _silent = TcpStream::connect(addr).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let mut adapter = TcpStream::connect(addr).unwrap();
+    write_message(
+        &mut adapter,
+        &Message::Attach {
+            protocol: PROTOCOL,
+            token: Some("t0k".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(accepted.recv_timeout(Duration::from_secs(5)), Ok(true));
+    let mut input = BufReader::new(adapter);
+    assert!(matches!(
+        read_message(&mut input).unwrap(),
+        Some(Message::Hello(_))
+    ));
+}

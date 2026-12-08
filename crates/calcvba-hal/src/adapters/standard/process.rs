@@ -415,6 +415,20 @@ impl ProcessEnvHal for StandardHostServices {
     fn shell_variant(&self, command: Variant, _window_style: Variant) -> HalResult<Variant> {
         let capability = CapabilityId::ProcessEnv;
         if self.wasi_native() {
+            // Windows-faithful: the emulated machine has no programs but the mapped ones, so any
+            // other command is a missing program (53, as on Linux and in Excel). WASI cannot start
+            // a mapped one.
+            let mapped = command.as_bstr().is_some_and(|text| {
+                self.policy
+                    .windows_shell_commands
+                    .contains_key(&text.as_str())
+            });
+            if self.policy.windows_faithful && self.policy.allow_process_spawn && !mapped {
+                return Err(shell_launch_error(
+                    self.profile,
+                    std::io::ErrorKind::NotFound.into(),
+                ));
+            }
             return Err(self.unsupported(capability, "shell"));
         }
         if !self.supports(capability) {

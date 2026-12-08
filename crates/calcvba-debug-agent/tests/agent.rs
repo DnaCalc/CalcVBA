@@ -567,7 +567,7 @@ const SHAPES: Modules = &[
     (
         "Mod1",
         ModuleKind::Procedural,
-        "Sub Main()\r\n    Dim a(1 To 3) As Long\r\n    Dim m(0 To 1, 1 To 2)\r\n    Dim c As Class1\r\n    a(2) = 7\r\n    m(1, 2) = \"x\"\r\n    m(0, 1) = 5\r\n    Set c = New Class1\r\n    c.n = 4\r\n    Stop\r\nEnd Sub\r\n",
+        "Type Pt\r\n    x As Long\r\n    tag As String\r\nEnd Type\r\n\r\nSub Main()\r\n    Dim a(1 To 3) As Long\r\n    Dim m(0 To 1, 1 To 2)\r\n    Dim c As Class1\r\n    Dim p As Pt\r\n    a(2) = 7\r\n    m(1, 2) = \"x\"\r\n    m(0, 1) = 5\r\n    Set c = New Class1\r\n    c.n = 4\r\n    p.x = 3\r\n    p.tag = \"q\"\r\n    Stop\r\nEnd Sub\r\n",
     ),
     (
         "Class1",
@@ -577,7 +577,7 @@ const SHAPES: Modules = &[
 ];
 
 #[test]
-fn arrays_and_class_instances_expand_into_elements_and_fields() {
+fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     let (log, outcome) = debug_project(SHAPES, |adapter| {
         assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
         let Event::Stopped(stopped) = adapter.event() else {
@@ -628,6 +628,9 @@ fn arrays_and_class_instances_expand_into_elements_and_fields() {
             "c = Class1 As Class1",
             "  n = 4 As Long",
             "  s = \"\" As String",
+            "p = Pt As Pt",
+            "  x = 3 As Long",
+            "  tag = \"q\" As String",
         ]
     );
 }

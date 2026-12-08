@@ -21,7 +21,7 @@ use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    ErrorTrapping, StopReason, object_fields,
+    ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
 };
 
 use crate::transport::{EventSender, Inbound, Link};
@@ -70,7 +70,7 @@ struct Placed {
 /// One step from a stored value to one of its children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// A project class instance's field, in the class's field order.
+    /// A project class instance's or a record's field, in declaration order.
     Field(usize),
     /// An array element by its storage index.
     Element(usize),
@@ -93,12 +93,22 @@ enum Handle {
 /// Most children one value shows (array elements past this are not listed).
 const MAX_CHILDREN: usize = 1000;
 
-fn step(value: &Variant, step: Step) -> Option<Variant> {
+/// The named fields of a project class instance or of a record (`Type`). A record's element
+/// names come from the source map of the unit that declares the type.
+fn fields(value: &Variant, maps: &[Option<&SourceMap>]) -> Option<ObjectFields> {
+    object_fields(value).or_else(|| {
+        maps.iter()
+            .flatten()
+            .find_map(|map| record_fields(value, map))
+    })
+}
+
+fn step(value: &Variant, step: Step, maps: &[Option<&SourceMap>]) -> Option<Variant> {
     if value.vtype() == VarType::ByRef {
-        return self::step(&value.clone(), step);
+        return self::step(&value.clone(), step, maps);
     }
     match step {
-        Step::Field(index) => object_fields(value)?
+        Step::Field(index) => fields(value, maps)?
             .fields
             .into_iter()
             .nth(index)
@@ -119,11 +129,15 @@ fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: 
 }
 
 /// The children of `value`: name, step, stored value and declared type ("" when unknown).
-fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, String)> {
+fn children(
+    value: &Variant,
+    declared: &str,
+    maps: &[Option<&SourceMap>],
+) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared);
+        return children(&value.clone(), declared, maps);
     }
-    if let Some(fields) = object_fields(value) {
+    if let Some(fields) = fields(value, maps) {
         return fields
             .fields
             .into_iter()
@@ -150,11 +164,11 @@ fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, Stri
     Vec::new()
 }
 
-fn has_children(value: &Variant) -> bool {
+fn has_children(value: &Variant, maps: &[Option<&SourceMap>]) -> bool {
     if value.vtype() == VarType::ByRef {
-        return has_children(&value.clone());
+        return has_children(&value.clone(), maps);
     }
-    object_fields(value).is_some_and(|fields| !fields.fields.is_empty())
+    fields(value, maps).is_some_and(|fields| !fields.fields.is_empty())
         || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
 }
 
@@ -846,10 +860,10 @@ impl<'p> Session<'p> {
             };
         };
         let (mut text, type_name) = values::describe(value, &declared);
-        if let Some(fields) = object_fields(value) {
-            text = fields.type_name.clone();
+        if let Some(fields) = fields(value, &self.maps) {
+            text = fields.type_name;
         }
-        let reference = if has_children(value) {
+        let reference = if has_children(value, &self.maps) {
             self.handle(Handle::Children {
                 frame: *frame,
                 slot,
@@ -917,7 +931,7 @@ impl<'p> Session<'p> {
         };
         let mut owned: Option<Variant> = None;
         for &next in &path {
-            match step(owned.as_ref().unwrap_or(root), next) {
+            match step(owned.as_ref().unwrap_or(root), next, &self.maps) {
                 Some(value) => owned = Some(value),
                 None => {
                     return Reply::Variables {
@@ -927,7 +941,7 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared)
+        let variables = children(value, declared, &self.maps)
             .into_iter()
             .map(|(name, next, item, item_declared)| {
                 let mut item_path = path.clone();

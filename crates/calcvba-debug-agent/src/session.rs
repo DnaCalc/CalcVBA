@@ -514,7 +514,11 @@ impl<'p> Session<'p> {
             Vec::new()
         };
         let location = self.map(stop.at.unit).and_then(|map| {
-            let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
+            // A pause in a loop with no statement in its body stops in the loop's statement
+            // at a block that does not start it.
+            let statement = map
+                .statement_entered_at(stop.at.func, stop.at.block)
+                .or_else(|| map.statement_of_block(stop.at.func, stop.at.block))?;
             location_of(
                 &self.sources,
                 stop.at.unit,
@@ -854,6 +858,7 @@ impl<'p> Session<'p> {
             let range = self.map(frame.at.unit).and_then(|map| {
                 let statement = if depth == 0 {
                     map.statement_entered_at(frame.at.func, frame.at.block)
+                        .or_else(|| map.statement_of_block(frame.at.func, frame.at.block))
                 } else {
                     map.statement_of_block(frame.at.func, frame.at.block)
                 }?;

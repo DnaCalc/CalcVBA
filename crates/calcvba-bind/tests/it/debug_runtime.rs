@@ -1481,3 +1481,66 @@ fn a_source_map_from_another_compilation_is_refused() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_pause_interrupts_a_loop_with_no_statements() {
+    // cvr1 finding 6: the loop's back edge never reaches a statement entry.
+    for (source, statement) in [
+        ("Do While True\r\n    Loop", "Do While True"),
+        ("Do\r\n    Loop Until n = 0", "Do"),
+        ("While n > 0\r\n    Wend", "While n > 0"),
+        (
+            "For i = 1 To 2000000000\r\n    Next i",
+            "For i = 1 To 2000000000",
+        ),
+    ] {
+        let source = format!(
+            "Public n As Long\r\nSub Main()\r\n    Dim i As Long\r\n    n = 1\r\n    {source}\r\nEnd Sub\r\n"
+        );
+        let compiled = module(&source);
+        let services = NullHostServices::new(HostPolicy::default());
+        // The budget ends the run if the pause is never taken.
+        let mut vm =
+            Vm3::link_with_budget(&[&compiled.program], &services, Some(100_000_000)).unwrap();
+        let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+        let request_later = || {
+            let pause = pause.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                pause.request();
+            })
+        };
+        let requester = request_later();
+        let outcome = vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue);
+        requester.join().unwrap();
+        let stop = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
+        assert_eq!(stop.reason, StopReason::Pause, "{source}");
+        assert_eq!(compiled.text(stop.at), statement, "{source}");
+        assert_eq!(vm.debug_frames()[0].at, stop.at);
+        // Continuing runs the loop on from there until the next pause.
+        let requester = request_later();
+        let outcome = vm.debug_resume(DebugStep::Continue);
+        requester.join().unwrap();
+        let again = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
+        assert_eq!(again.reason, StopReason::Pause, "{source}");
+        assert_eq!(compiled.text(again.at), statement, "{source}");
+        vm.debug_abandon();
+    }
+    // A loop that runs a statement takes the pause at a statement entry, as before.
+    let compiled = module(
+        "Public n As Long\r\nSub Main()\r\n    Do\r\n        n = (n + 1) Mod 7\r\n    Loop\r\nEnd Sub\r\n",
+    );
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link_with_budget(&[&compiled.program], &services, Some(100_000_000)).unwrap();
+    let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let requester = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pause.request();
+    });
+    let outcome = vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue);
+    requester.join().unwrap();
+    let stop = stopped(outcome.unwrap());
+    assert_eq!(stop.reason, StopReason::Pause);
+    assert_eq!(compiled.stop_text(&stop), "n = (n + 1) Mod 7");
+    vm.debug_abandon();
+}

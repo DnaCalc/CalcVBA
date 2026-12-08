@@ -118,7 +118,8 @@ pub struct CodeLocation {
 pub struct DebugStop {
     pub reason: StopReason,
     /// The statement entry block the top frame stopped at; for an error stop, the block that
-    /// raised the error.
+    /// raised the error; for a pause in a loop whose body runs no statement, the loop's block
+    /// the back edge entered (a block of the loop's statement, not its entry).
     pub at: CodeLocation,
     /// This stop's identity; frames from an earlier stop read nothing.
     pub pause: u64,
@@ -319,6 +320,9 @@ pub(crate) struct Debugger<'h> {
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
+    /// A loop back edge saw the pending pause and no statement entry has run since: the next
+    /// back edge takes it.
+    back_edge_armed: bool,
     trapping: ErrorTrapping,
     error: Option<ErrorStop>,
     /// The next statement entry check of this activation at this block does not stop (the
@@ -546,6 +550,7 @@ impl<'h> Vm3<'h> {
             next_pause: 0,
             terminated: false,
             drain_ended: false,
+            back_edge_armed: false,
             trapping: ErrorTrapping::Off,
             error: None,
             skip: None,
@@ -916,8 +921,10 @@ impl<'h> Vm3<'h> {
         let Some(debugger) = self.debugger.as_mut() else {
             return false;
         };
-        // A statement entry starts afresh: no fault is on its way out of a nested loop.
+        // A statement entry starts afresh: no fault is on its way out of a nested loop, and a
+        // pending pause is taken at statement entries.
         debugger.fault_leaving = false;
+        debugger.back_edge_armed = false;
         let watch_hit = debugger.watch_hit.take();
         if !debugger.may_stop_at_depth(run_depth) {
             return false;
@@ -953,28 +960,77 @@ impl<'h> Vm3<'h> {
                 Mode::Run => None,
             }
         };
-        if reason.is_none() && debugger.pause.swap(false, Ordering::AcqRel) {
-            let pause = match debugger.host.take() {
-                Some(mut host) => {
-                    debugger.in_host = true;
-                    let pause = host.attention(self);
-                    let debugger = self.debugger.as_mut().expect("the host's debugger");
-                    debugger.in_host = false;
-                    if debugger.host.is_none() {
-                        debugger.host = Some(host);
-                    }
-                    pause
-                }
-                None => true,
-            };
-            if pause {
-                reason = Some(StopReason::Pause);
-            }
+        if reason.is_none() && self.debug_take_pause() {
+            reason = Some(StopReason::Pause);
         }
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.reason = reason;
         }
         reason.is_some()
+    }
+
+    /// Take a pause request: with a host, its [`DebugHost::attention`] says whether to stop.
+    fn debug_take_pause(&mut self) -> bool {
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        if !debugger.pause.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        match debugger.host.take() {
+            Some(mut host) => {
+                debugger.in_host = true;
+                let pause = host.attention(self);
+                let debugger = self.debugger.as_mut().expect("the host's debugger");
+                debugger.in_host = false;
+                if debugger.host.is_none() {
+                    debugger.host = Some(host);
+                }
+                pause
+            }
+            None => true,
+        }
+    }
+
+    /// Whether a pause (or a host's attention) has been requested.
+    pub(crate) fn debug_pause_requested(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.pause.load(Ordering::Relaxed))
+    }
+
+    /// Whether to stop at a loop's back edge into `block`, the top frame's state saved there:
+    /// only for a pause, which a loop with no statement in its body would otherwise never reach
+    /// (cvr1 finding 6). The stop is in the loop's statement, at a block that need not start
+    /// one. A pause is left to statement entries while the loop runs any: the first back edge
+    /// that sees it only arms, and a statement entry disarms.
+    pub(crate) fn debug_pause_at_back_edge(
+        &mut self,
+        unit: usize,
+        func: FuncId,
+        block: usize,
+    ) -> bool {
+        let run_depth = self.run_depth;
+        let location = CodeLocation {
+            unit,
+            func,
+            block: BlockId(block),
+        };
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        if !debugger.may_stop_at_depth(run_depth)
+            || debugger.site(location) != Site::None
+            || !std::mem::replace(&mut debugger.back_edge_armed, true)
+        {
+            return false;
+        }
+        debugger.back_edge_armed = false;
+        let pause = self.debug_take_pause();
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.reason = pause.then_some(StopReason::Pause);
+        }
+        pause
     }
 
     /// Whether an active error handler in the top frame or a caller catches a fault raised now:

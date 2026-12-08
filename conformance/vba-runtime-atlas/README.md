@@ -123,8 +123,9 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `fin-shape` | 4,407 | not yet (dc-759hh.7): Pmt PV FV NPer over 93 rates down to 1e-15 (the x87 intermediates and their cancellation) and five period counts; IPmt and PPmt over every period of a 60-period loan; NPV IRR MIRR over flow lists of 2 to 40 values; Rate over 180 solvable cases; DDB and SYD over every period of lives 3-12 |
 | `typelib-edges` | 300 | not yet (dc-759hh.4/.5): every integer parameter VBE7's type library declares I2, I4, INT or UI1 (Left Right Mid and B forms, InStrRev, Replace, Split, StrConv, Round, Space, String, Chr, ChrW, ChrB, QBColor, RGB, DateSerial, TimeSerial, MonthName, WeekdayName, the Format* digit counts) at its type's extremes, one past them and the halves beside them; past the range the coercion should overflow (6). No row asks for a 2^31-unit string |
 | `format-shape` | 4,802 | not yet (dc-759hh.4): Format over 40 custom number masks (ties at k*0.005, sections, exponents, grouping, literals, string masks), 0 to 22 decimals, 33 date masks, and `w`/`ww` over every FirstDayOfWeek and FirstWeekOfYear |
+| `logic-edges` | 2,244 | not yet (dc-759hh.1): Not And Or Xor Eqv Imp over 20 x 20 subtype pairs (Null, Empty, Boolean, Byte, Integer, Long, LongLong, halves and 2^31-0.5 as Double, Single, Currency, Date, numeric and other text, Error) and Not over 38 cells; CLngPtr ties, LongLong edges and other subtypes; IsArray IsEmpty IsError IsNull IsObject IsMissing of every cell kind and of the Error values 0, 448 and 80020004 |
 
-`atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
+`atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges`, `logic-edges` and `probe-cells` are the maths
 canaries; `conv-edges`, `typelib-edges`, `text-edges`, `date-edges` and `fin-edges` the conversion, text, date and financial ones: the test runs them on every host and after every change to CalcVBA's runtime functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
@@ -141,7 +142,16 @@ many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, 
 | financial | dc-759hh.7 | FV PV Pmt IPmt PPmt NPer Rate NPV IRR MIRR SLN SYD DDB |
 
 Interaction, file-system and object functions without a computed value (MsgBox, Shell, Dir,
-Collection, ...) are outside the atlas; the library probes cover them.
+Collection, ...) are outside the atlas; the library probes cover them. Against VBE7's type library
+(`../excel-measurements/vba-library/vbe7-library.tsv`), every member of Math, Conversion, Strings,
+DateTime, Financial and Information is in `inventory.tsv` (the `$` forms on their function's line)
+except these, which answer from the host, the process or the user rather than from their arguments:
+`Erl`, `Err` and `IMEStatus` (Information); `MacID` (Conversion, Macintosh only); `Command` and
+`Environ` (process state); `AppActivate`, `Beep`, `CallByName`, `CreateObject`, `GetObject`,
+`DoEvents`, `InputBox`, `MsgBox`, `MacScript`, `SendKeys`, `Shell` and the registry functions
+`GetSetting`, `GetAllSettings`, `SaveSetting`, `DeleteSetting` (Interaction); the FileSystem module.
+Of the operators, `Is` (object identity) is outside: `../excel-measurements/object-operators`
+holds Excel's answers for it.
 
 ## What pins an answer
 

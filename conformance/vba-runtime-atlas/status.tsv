@@ -1,18 +1,18 @@
 function	family	backend	excel_builds	rows	matched	differing	refused	worst_ulp	class	calcvba_commit	last_run
-Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	b52e895d	2026-12-06
-Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	b52e895d	2026-12-06
-Sqr	maths	vm3	16.0.20527	22	22	0	0	0	exact	b52e895d	2026-12-06
-Sqr	maths	jit	16.0.20527	22	22	0	0	0	exact	b52e895d	2026-12-06
+Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
+Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
+Sqr	maths	vm3	16.0.20527	22	22	0	0	0	exact	6c712dc6	2026-12-08
+Sqr	maths	jit	16.0.20527	22	22	0	0	0	exact	6c712dc6	2026-12-08
 Abs	maths	vm3	-	0	0	0	0	-	-	-	-
 Abs	maths	jit	-	0	0	0	0	-	-	-	-
 Sgn	maths	vm3	-	0	0	0	0	-	-	-	-
@@ -37,6 +37,8 @@ CLng	maths	vm3	-	0	0	0	0	-	-	-	-
 CLng	maths	jit	-	0	0	0	0	-	-	-	-
 CLngLng	maths	vm3	-	0	0	0	0	-	-	-	-
 CLngLng	maths	jit	-	0	0	0	0	-	-	-	-
+CLngPtr	maths	vm3	-	0	0	0	0	-	-	-	-
+CLngPtr	maths	jit	-	0	0	0	0	-	-	-	-
 CByte	maths	vm3	-	0	0	0	0	-	-	-	-
 CByte	maths	jit	-	0	0	0	0	-	-	-	-
 CSng	maths	vm3	-	0	0	0	0	-	-	-	-
@@ -55,6 +57,8 @@ CDec	maths	jit	-	0	0	0	0	-	-	-	-
 \	maths	jit	-	0	0	0	0	-	-	-	-
 Mod	maths	vm3	-	0	0	0	0	-	-	-	-
 Mod	maths	jit	-	0	0	0	0	-	-	-	-
+Not And Or Xor Eqv Imp	maths	vm3	-	0	0	0	0	-	-	-	-
+Not And Or Xor Eqv Imp	maths	jit	-	0	0	0	0	-	-	-	-
 Currency and Decimal arithmetic	maths	vm3	-	0	0	0	0	-	-	-	-
 Currency and Decimal arithmetic	maths	jit	-	0	0	0	0	-	-	-	-
 CDbl	conversion	vm3	-	0	0	0	0	-	-	-	-
@@ -99,6 +103,8 @@ VarType	conversion	vm3	-	0	0	0	0	-	-	-	-
 VarType	conversion	jit	-	0	0	0	0	-	-	-	-
 TypeName	conversion	vm3	-	0	0	0	0	-	-	-	-
 TypeName	conversion	jit	-	0	0	0	0	-	-	-	-
+IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	vm3	-	0	0	0	0	-	-	-	-
+IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	jit	-	0	0	0	0	-	-	-	-
 Partition	conversion	vm3	-	0	0	0	0	-	-	-	-
 Partition	conversion	jit	-	0	0	0	0	-	-	-	-
 IIf	conversion	vm3	-	0	0	0	0	-	-	-	-

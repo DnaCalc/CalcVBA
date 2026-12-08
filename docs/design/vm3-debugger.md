@@ -379,20 +379,57 @@ control.
 
 | DAP | Wire / agent |
 | --- | --- |
-| `initialize` | Adapter capabilities: configuration done, terminate, evaluate for hovers |
+| `initialize` | Adapter capabilities (see Capabilities) |
 | `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
-| `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello |
-| `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it |
-| `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off |
+| `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello; the rendezvous file names the port and token |
+| `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's |
+| `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |
+| `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off; with several, the widest |
+| `exceptionInfo` | The adapter's copy of the stop's error: number, description, the VBE dialog's message |
+| `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches in one procedure. dataId `changes:Module.Procedure:expression` (Break When Value Changes) or `true:...` (Break When Value Is True) |
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
-| `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
-| `evaluate {context}` | A variable name reads its storage. Other text goes to the host's frame compiler (`compile_in_frame`, then `debug_execute`): `watch` and `hover` as an expression; `repl` as an Immediate line (a statement, or `?` and a print list), or as an expression when it is no statement. Object and record results expand |
+| `stackTrace`, `scopes`, `variables {start, count}` | Raw frame reads; ids remapped to small integers per stop. Arrays page by storage index |
+| `setVariable`, `setExpression` | `setVariable`/`setExpression`: `<evaluateName> = <value>` compiled as an Immediate statement in the frame and run there |
+| `evaluate {context}` | `watch`: an expression compiled in the frame (`compile_in_frame`, then `debug_execute`); `repl`: an Immediate line (a statement, or `?` and a print list), or an expression when it is no statement; `hover`: the VBE's Auto Data Tips, a variable or a field/element path read from storage, no VBA run. Object and record results expand |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
-| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures. An edit to a procedure on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
-| `terminate`, `disconnect` | `Terminate` ends the run as `End` does; detach clears breakpoints and lets the host run on |
-| `source {sourceReference}` | The module text the host compiled; the reference is the module id |
-| Events | `stopped` (entry, breakpoint, step, pause, Stop statement, error); `output` (`Debug.Print`); `exited`/`terminated` from the host process or the closed connection |
+| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. An edit to a procedure on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
+| `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state. A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
+| `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
+| `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
+| `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project |
+| Events | `stopped` (entry, breakpoint, data breakpoint, step, pause, Stop statement, Debug.Assert, exception); `output` (`Debug.Print`); `continued`; `breakpoint` (changed, after a restart); `loadedSource`; `exited`/`terminated` from the host process or the closed connection |
+
+The wire tolerates peers of other revisions (DNA Calc pins CalcVBA by revision): a request an
+agent does not know is refused as unsupported, and a reply or event an adapter does not know
+fails that one request or is skipped; the link stays.
+
+### Capabilities
+
+What DNA Kode (and any DAP client) can rely on from `calcvba-cli dap`. Each row has an adapter
+test in `crates/calcvba-cli/tests/it/debug_adapter.rs` or, for hosts that stay loaded,
+`crates/calcvba-debug-agent/tests/agent.rs`.
+
+| Capability | Value | Meaning here |
+| --- | --- | --- |
+| `supportsConfigurationDoneRequest` | true | The run starts at `configurationDone` |
+| `supportsTerminateRequest` | true | `terminate` is the VBE's Reset |
+| `supportsRestartRequest` | true | Launch sessions only |
+| `supportsEvaluateForHovers` | true | Hovers are Auto Data Tips: variables, fields, elements; no VBA runs |
+| `supportsSetVariable`, `supportsSetExpression` | true | The value is a VBA expression; objects, arrays and records are set through their fields and elements |
+| `supportsBreakpointLocationsRequest` | true | Line granularity, from the source map |
+| `supportsLoadedSourcesRequest` | true | Every compiled module; `loadedSource` changed after edits |
+| `supportsExceptionInfoRequest` | true | The stop's run-time error |
+| `supportsDataBreakpoints` | true | Break watches in one procedure's context |
+| `exceptionBreakpointFilters` | `all`, `classModule`, `unhandled` (default) | The three Error Trapping options, with the Options dialog's documented wording |
+| `supportsConditionalBreakpoints`, `supportsHitConditionalBreakpoints` | false | The VBE has neither; its break watches are the data breakpoints |
+| `supportsStepBack` | false | |
+| Variable paging | `indexedVariables` + `start`/`count` | Arrays; at most 1000 elements a request |
+| `evaluateName` | on variables and children | `a(2)`, `p.x`; none for a module variable a local hides |
+
+Not offered: `goto`/Set Next Statement (`dc-jz14k.4` asks the VBE which moves it allows),
+`stepInTargets`, `completions` (the language service, `calcvba-service`, has them),
+`modules`, `readMemory`, `disassemble`, `cancel`, function breakpoints.
 
 ### Measured
 
@@ -412,15 +449,21 @@ pipes and loopback TCP.
 
 ### Open
 
-- Breakpoint conditions and hit counts: the agent reports them as not yet
-  supported (`dc-jz14k.2`).
-- Watches that call a VBA library function the procedure does not already
-  use (`Len(s)`), and VBE-style compile error text in watches
-  (`dc-jz14k.3`).
-- Which edits the VBE continues after beyond idle procedure bodies, and
-  offering a reset when an edit needs one (`dc-jz14k.4`).
-- The DNA Kode DAP client (`dc-jz14k.13`), and the adapter's place beside the
-  LSP server and in `calcvba-service` (`dc-jz14k.6`, `dc-jz14k.9`).
-- The DNA Calc host and the Excel XLL host have no bead yet.
-- What Excel does while the VBE is in break mode during a recalculation
-  (repainting, Esc, events, new VBA). This needs the visible VBE on Windows.
+- Breakpoint conditions and hit counts (`dc-jz14k.2`): the VBE has none and the adapter does not
+  offer them; a client that sends one anyway gets a breakpoint that says it stops every time.
+- The VBE's rules for `Err`, `End`, `Dim` and a nested break in Immediate lines and watches, and
+  the Watch window's display (`dc-jz14k.3`, jzs1 Windows Q7).
+- Which edits the VBE continues after beyond idle procedure bodies, and offering a reset when an
+  edit needs one (`dc-jz14k.4`).
+- `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
+  Reset the host calls `calcvba_host::Session::reset`.
+- The DNA Kode DAP client (`dc-jz14k.13`); DNA Calc's host (`dc-jz14k.16`); the LSP adapter over
+  `calcvba-service` (`dc-jz14k.6`, later). The Excel XLL host has no bead
+  yet.
+- Break watches in the Watch window's Module and All Procedures contexts: a watch compiles in one
+  procedure's frame (`dc-jz14k.3`).
+- VBE behaviour the adapter follows until the visible VBE answers: F9 extents (jzs1 Q3), the
+  initial Error Trapping option (jzs1 Q5e), a module variable a local hides, Locals edits and data
+  tips (dap1 P2, P3, P4).
+- What Excel does while the VBE is in break mode during a recalculation (repainting, Esc, events,
+  new VBA). This needs the visible VBE on Windows.

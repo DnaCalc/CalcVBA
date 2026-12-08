@@ -552,3 +552,28 @@ End Function\r
     let error = session.error("syntax.tree", json!({"module": "Speeds", "view": "raw"}));
     assert_eq!(error["code"], json!("invalid_args"));
 }
+
+#[test]
+fn signature_help_names_the_callee_and_the_current_parameter() {
+    let mut session = Session::started();
+    // Just after `Twice(` in `total = Twice(2)`.
+    let position = at(MODULE1, "2)", 0);
+    let help = session.ok(
+        "signature.help",
+        json!({"module": "Module1", "position": position}),
+    );
+    assert_eq!(
+        help["label"],
+        json!("Public Function Twice(ByVal x As Long) As Long")
+    );
+    assert_eq!(
+        help["parameters"],
+        json!([{"name": "x", "label": "ByVal x As Long", "optional": false, "param_array": false}])
+    );
+    assert_eq!(help["active_parameter"], json!(0));
+    let error = session.error(
+        "signature.help",
+        json!({"module": "Module1", "position": at(MODULE1, "Option", 0)}),
+    );
+    assert_eq!(error["code"], json!("symbol_not_found"));
+}

@@ -118,9 +118,12 @@ pub fn bind_program_located(
         }
         located
     };
-    let env = build_resolution_environment(&effective, typelibs)
-        .map_err(semantic::symbol_model_error)
-        .map_err(in_own_text)?;
+    let (env, mut errors) =
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+    let Some(env) = env else {
+        let error = errors.pop().expect("a build that stops has its error");
+        return Err(in_own_text(semantic::located_symbol_error(error)));
+    };
     let sites = ErrorSites::default();
     bind_one_with(&env, &effective, mode, &sites, false, None).map_err(|error| {
         let site = sites.take(&error);
@@ -233,9 +236,12 @@ pub fn bind_program_with_source_map_keeping_imports(
         }
         located
     };
-    let env = build_resolution_environment(&effective, typelibs)
-        .map_err(semantic::symbol_model_error)
-        .map_err(in_own_text)?;
+    let (env, mut errors) =
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+    let Some(env) = env else {
+        let error = errors.pop().expect("a build that stops has its error");
+        return Err(in_own_text(semantic::located_symbol_error(error)));
+    };
     let sites = ErrorSites::default();
     bind_one_seeded(&env, &effective, Mode::Native, &sites, true, None, imports).map_err(|error| {
         let site = sites.take(&error);

@@ -121,7 +121,7 @@ fn request_at(text: &str, offset: usize) -> Option<Request> {
 
 /// The expression ending at the end of `before`: names, dots and balanced
 /// parentheses back to the first space or operator outside parentheses.
-fn receiver_text(before: &str) -> String {
+pub(crate) fn receiver_text(before: &str) -> String {
     let mut depth = 0usize;
     let mut start = before.len();
     for (i, ch) in before.char_indices().rev() {
@@ -139,7 +139,7 @@ fn receiver_text(before: &str) -> String {
 }
 
 /// The nodes from `root` down to the innermost one holding `offset`.
-fn path_at(root: SyntaxNode<'_>, offset: u32) -> Vec<SyntaxNode<'_>> {
+pub(crate) fn path_at(root: SyntaxNode<'_>, offset: u32) -> Vec<SyntaxNode<'_>> {
     let mut path = vec![root];
     let mut current = root;
     while let Some(child) = current.child_nodes().into_iter().find(|child| {

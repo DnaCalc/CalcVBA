@@ -115,11 +115,29 @@ impl Target {
             }
         }
         if module_files_under(&path).is_empty() {
+            // A folder holding one Office file and no module files: that file.
+            let mut office: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map_err(|e| CommandError::new(code::IO_ERROR, e.to_string()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && extension(p).is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str()))
+                })
+                .collect();
+            if office.len() == 1 {
+                return Ok(Target::OfficeFile(office.remove(0)));
+            }
             return Err(CommandError::new(
                 code::WORKSPACE_NOT_FOUND,
                 format!(
-                    "`{}` has no .basproj, .vbp or VBA module files; pass workspace_path",
-                    path.display()
+                    "`{}` has no .basproj, .vbp or VBA module files{}; pass workspace_path",
+                    path.display(),
+                    if office.is_empty() {
+                        ""
+                    } else {
+                        " and several Office files"
+                    }
                 ),
             ));
         }
@@ -452,18 +470,48 @@ impl Session {
     /// read from the file at `name`.
     pub fn find_module(&self, name: &str) -> Result<ModuleId, CommandError> {
         let candidate = Path::new(name);
-        let inside_office_file = || {
-            let container = candidate.parent()?.canonicalize().ok()?;
-            Some(container.join(candidate.file_name()?))
-        };
-        if (candidate.extension().is_some() || name.contains(['/', '\\']))
-            && let Some(path) = candidate.canonicalize().ok().or_else(|| {
-                self.office.as_ref()?;
-                inside_office_file()
-            })
-        {
-            if let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == path) {
-                return Ok(*module);
+        let module_file_name = extension(candidate)
+            .is_some_and(|e| matches!(e.as_str(), "bas" | "cls" | "frm"))
+            || name.contains(['/', '\\']);
+        if module_file_name {
+            // As given (from the current folder), from the workspace's folder,
+            // or a file name alone that one module file has.
+            let base = match &self.target {
+                Target::ProjectFile(p) | Target::OfficeFile(p) => p.parent(),
+                Target::Folder(dir) => Some(dir.as_path()),
+            };
+            let mut tries = vec![candidate.to_path_buf()];
+            if candidate.is_relative()
+                && let Some(base) = base
+            {
+                tries.push(base.join(candidate));
+            }
+            for path in tries {
+                // A module inside an Office file has no file of its own.
+                let resolved = path.canonicalize().ok().or_else(|| {
+                    let container = path.parent()?.canonicalize().ok()?;
+                    Some(container.join(path.file_name()?))
+                });
+                if let Some(resolved) = resolved
+                    && let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == resolved)
+                {
+                    return Ok(*module);
+                }
+            }
+            if candidate.components().count() == 1 {
+                let named: Vec<ModuleId> = self
+                    .files
+                    .iter()
+                    .filter(|(_, f)| {
+                        f.path
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(candidate.as_os_str()))
+                    })
+                    .map(|(m, _)| *m)
+                    .collect();
+                if let [module] = named[..] {
+                    return Ok(module);
+                }
             }
             return Err(CommandError::new(
                 code::MODULE_NOT_FOUND,

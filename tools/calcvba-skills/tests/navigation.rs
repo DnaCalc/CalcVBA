@@ -244,10 +244,14 @@ fn a_batch_runs_read_only_queries_on_one_workspace() {
             {"command_id": "nav.find_references", "input": {"symbol": "Pricing.WithVat"}},
             {"command_id": "edit.rename_symbol", "input": {"symbol": "WithVat", "new_name": "X"}},
             {"command_id": "diag.get_diagnostics"},
+            {"command_id": "ctx.read_window", "input": {"file_path": "Main.bas", "start_line": 5, "end_line": 5}},
         ]}),
     ));
     let results = data["results"].as_array().unwrap();
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 5);
+    assert_eq!(data["failed"], 1);
+    // A module file named from the workspace's folder, whatever the current folder.
+    assert_eq!(results[4]["data"]["text"], "5: Public Sub Main()");
     assert_eq!(results[0]["ok"], true);
     assert_eq!(results[1]["data"]["total"], 2);
     assert_eq!(results[2]["ok"], false);

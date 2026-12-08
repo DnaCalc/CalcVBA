@@ -49,6 +49,7 @@ pub const COMMANDS: &[&str] = &[
     "symbol.references",
     "completion",
     "hover",
+    "signature.help",
     "edit.rename",
     "compile",
 ];

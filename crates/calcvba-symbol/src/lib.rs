@@ -31,7 +31,7 @@ mod tests;
 pub use binding::{Binding, DispatchRoute};
 pub use model::{SymbolKind, SymbolModelError, SymbolTable};
 pub use provider::{
-    CatalogTypeLibResolver, DictionarySource, Provider, ResolutionContext, ResolutionEnvironment,
-    TypeLibResolver, build_resolution_environment,
-    build_resolution_environment_with_project_surfaces,
+    CatalogTypeLibResolver, DictionarySource, LocatedSymbolError, Provider, ResolutionContext,
+    ResolutionEnvironment, TypeLibResolver, build_resolution_environment,
+    build_resolution_environment_located, build_resolution_environment_with_project_surfaces,
 };

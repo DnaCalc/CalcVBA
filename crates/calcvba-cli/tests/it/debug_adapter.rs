@@ -998,3 +998,80 @@ fn a_hover_shows_a_variable_and_runs_no_code() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+const WATCHES: &str = "Attribute VB_Name = \"Watches\"\r\nSub Main()\r\n    Dim total As Long\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    Debug.Print total\r\nEnd Sub\r\n";
+
+/// The VBE's break watches (Add Watch, Watch Type Break When Value Changes / Is True) as DAP
+/// data breakpoints, in the context of one procedure.
+#[test]
+fn data_breakpoints_are_the_vbe_break_watches() {
+    let path = demo_file("watches");
+    std::fs::write(&path, WATCHES).unwrap();
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsDataBreakpoints"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    let total = |client: &mut Client| {
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let frame = stack["stackFrames"][0]["id"].clone();
+        client.request(
+            "evaluate",
+            json!({"expression": "total", "frameId": frame, "context": "watch"}),
+        )["result"]
+            .clone()
+    };
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let scopes = client.request("scopes", json!({"frameId": stack["stackFrames"][0]["id"]}));
+    let info = client.request(
+        "dataBreakpointInfo",
+        json!({"variablesReference": scopes["scopes"][0]["variablesReference"], "name": "total"}),
+    );
+    assert_eq!(info["dataId"], "changes:Watches.Main:total");
+    assert_eq!(info["accessTypes"], json!(["write"]));
+    let set = client.request(
+        "setDataBreakpoints",
+        json!({"breakpoints": [{"dataId": info["dataId"], "accessType": "write"}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    let id = set["breakpoints"][0]["id"].clone();
+    for expected in ["1", "3"] {
+        client.request("continue", json!({"threadId": 1}));
+        let stopped = client.event("stopped");
+        assert_eq!(stopped["reason"], "data breakpoint");
+        assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+        assert_eq!(total(&mut client), expected);
+    }
+    // Break When Value Is True; a watch that does not compile, or names no procedure, binds
+    // nothing and says why.
+    let set = client.request(
+        "setDataBreakpoints",
+        json!({"breakpoints": [
+            {"dataId": "true:Watches.Main:total > 6"},
+            {"dataId": "true:Watches.Main:total +"},
+            {"dataId": "true:Watches.Nowhere:total"},
+        ]}),
+    );
+    let verified: Vec<bool> = set["breakpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["verified"].as_bool().unwrap())
+        .collect();
+    assert_eq!(verified, [true, false, false]);
+    assert!(set["breakpoints"][1]["message"].as_str().unwrap().starts_with("Compile error"));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "data breakpoint");
+    assert_eq!(total(&mut client), "10");
+    client.request("setDataBreakpoints", json!({"breakpoints": []}));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

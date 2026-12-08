@@ -29,6 +29,7 @@ impl<'a> Lower<'a> {
             next_with_temp: 0,
             labels: HashMap::new(),
             label_order: Vec::new(),
+            label_ref_spans: HashMap::new(),
             defined_labels: HashSet::new(),
             label_lines: Vec::new(),
             source_module: None,
@@ -67,10 +68,13 @@ impl<'a> Lower<'a> {
             for node in module.syntax.child_nodes() {
                 if node.kind() == SyntaxKind::DimStmt {
                     self.sites.clear();
-                    out.extend(
-                        pl.bind_dim(node)
-                            .inspect_err(|error| self.sites.note_node(node, error))?,
-                    );
+                    match pl.bind_dim(node) {
+                        Ok(stmts) => out.extend(stmts),
+                        Err(error) => {
+                            self.sites.note_node(node, &error);
+                            self.tolerate(error)?;
+                        }
+                    }
                 }
             }
             self.sites.enter_module(None);
@@ -107,7 +111,9 @@ impl<'a> Lower<'a> {
             self.sites
                 .enter_module(self.proc_modules.get(index).copied());
             let mut pl = self.proc_lower(info);
-            walk_static_dims(&mut pl, block, &mut out)?;
+            if let Err(error) = walk_static_dims(&mut pl, block, &mut out) {
+                self.tolerate_in_proc(*decl, error)?;
+            }
             self.sites.enter_module(None);
         }
         Ok(out)
@@ -128,18 +134,22 @@ impl<'a> Lower<'a> {
                 // UDT-typed field (`Private m_Results As OcrResults`), resolved in
                 // this member's frame (where `Me` exists), so the scalar UDT field
                 // is a default record rather than `Empty`.
-                let mut stmts = pl.class_field_record_inits()?;
+                let mut stmts = self.tolerated_in_proc(decl, pl.class_field_record_inits())?;
                 // VBA hoists declarations: a fixed-size array `Dim` allocates once at
                 // proc entry, before any statement (so a `Dim` in a loop or after its
                 // first use still works), then the body runs.
-                stmts.extend(pl.function_return_default_init()?);
-                stmts.extend(pl.collect_fixed_array_inits(block)?);
+                stmts.extend(self.tolerated_in_proc(decl, pl.function_return_default_init())?);
+                stmts.extend(self.tolerated_in_proc(decl, pl.collect_fixed_array_inits(block))?);
                 stmts.extend(pl.bind_block(block)?);
                 stmts
             }
             None => Vec::new(),
         };
-        pl.validate_label_refs()?;
+        if self.collector.is_some() {
+            pl.collect_undefined_labels();
+        } else {
+            pl.validate_label_refs()?;
+        }
         let mut implicit_locals: Vec<LocalId> = pl.implicit_local_of.values().copied().collect();
         implicit_locals.sort_by_key(|local| local.0);
         Ok(BoundProcBody {
@@ -148,6 +158,16 @@ impl<'a> Lower<'a> {
             locals: pl.locals,
             implicit_locals,
         })
+    }
+
+    /// A procedure prologue's statements, or none when an analysis recorded
+    /// its error (see [`Lower::tolerate_in_proc`]).
+    fn tolerated_in_proc(
+        &self,
+        decl: SyntaxNode<'_>,
+        result: Result<Vec<CoreStmt>, BindError>,
+    ) -> Result<Vec<CoreStmt>, BindError> {
+        result.or_else(|error| self.tolerate_in_proc(decl, error).map(|()| Vec::new()))
     }
 
     pub(crate) fn attach_synthetic_class_initializers(

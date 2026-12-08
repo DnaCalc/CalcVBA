@@ -8,6 +8,7 @@
 //! See `docs/design/vm3-debugger.md`, "Debugger process architecture".
 
 pub mod session;
+pub mod standalone;
 pub mod transport;
 pub mod values;
 

@@ -17,5 +17,9 @@ calcvba-symbol.workspace = true
 calcvba-lib.workspace = true
 calcvba-project.workspace = true
 calcvba-runtime.workspace = true
+calcvba-ir.workspace = true
+calcvba-debug-agent.workspace = true
+calcvba-debug-wire.workspace = true
+calcvba-dap.workspace = true
 [lints]
 workspace = true

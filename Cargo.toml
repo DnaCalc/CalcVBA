@@ -29,6 +29,7 @@ members = [
     "crates/calcvba-vm3",
     "crates/calcvba-debug-wire",
     "crates/calcvba-debug-agent",
+    "crates/calcvba-dap",
     "crates/calcvba-differential",
     "crates/calcvba-host",
     "crates/calcvba-language-service",
@@ -89,6 +90,7 @@ calcvba-eval = { path = "crates/calcvba-eval" }
 calcvba-vm3 = { path = "crates/calcvba-vm3" }
 calcvba-debug-wire = { path = "crates/calcvba-debug-wire" }
 calcvba-debug-agent = { path = "crates/calcvba-debug-agent" }
+calcvba-dap = { path = "crates/calcvba-dap" }
 calcvba-host = { path = "crates/calcvba-host" }
 calcvba-language-service = { path = "crates/calcvba-language-service" }
 calcvba-differential = { path = "crates/calcvba-differential" }

@@ -393,6 +393,50 @@ pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// Where a listening agent tells local adapters how to attach to it: the host process id, the
+/// loopback port and the token. Readable only by the user who started the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendezvous {
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    pub program: String,
+}
+
+/// The rendezvous file of process `pid`, in the user's temporary folder.
+pub fn rendezvous_path(pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("calcvba-debug")
+        .join(format!("{pid}.json"))
+}
+
+impl Rendezvous {
+    /// Write this process's rendezvous file; the host removes it when it stops listening.
+    pub fn write(&self) -> io::Result<std::path::PathBuf> {
+        let path = rendezvous_path(self.pid);
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
+        file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
+        Ok(path)
+    }
+
+    pub fn read(pid: u32) -> io::Result<Self> {
+        let bytes = std::fs::read(rendezvous_path(pid))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+}
+
 /// A fresh session token: 128 bits from the standard library's per-process random hash keys.
 pub fn new_token() -> String {
     use std::collections::hash_map::RandomState;

@@ -72,6 +72,7 @@ pub struct Session<'p> {
     breakpoints: HashMap<String, Vec<Placed>>,
     next_breakpoint: u64,
     configured: bool,
+    entry_stop: bool,
     pause_requested: bool,
     terminate_requested: bool,
     detached: bool,
@@ -126,6 +127,7 @@ impl<'p> Session<'p> {
             breakpoints: HashMap::new(),
             next_breakpoint: 1,
             configured: false,
+            entry_stop: false,
             pause_requested: false,
             terminate_requested: false,
             detached: false,
@@ -136,6 +138,18 @@ impl<'p> Session<'p> {
 
     pub fn link(&self) -> &Link {
         &self.link
+    }
+
+    /// Stop at the first statement the run enters (reported as an entry stop).
+    pub fn stop_on_entry(&mut self) {
+        self.entry_stop = true;
+        self.pause_requested = true;
+        self.pause.request();
+    }
+
+    /// Give the link back (to [`Link::finish`] it) once the VM no longer holds the session.
+    pub fn into_link(self) -> Link {
+        self.link
     }
 
     /// Whether the adapter has gone or disconnected.
@@ -182,6 +196,11 @@ impl<'p> Session<'p> {
                 StopReason::Pause => WireStopReason::Pause,
                 StopReason::StopStatement => WireStopReason::Stop,
             }
+        };
+        let reason = if std::mem::take(&mut self.entry_stop) && reason == WireStopReason::Pause {
+            WireStopReason::Entry
+        } else {
+            reason
         };
         self.pause_requested = false;
         if self.terminate_requested {

@@ -29,6 +29,7 @@ pub enum Inbound {
 pub struct Link {
     inbox: Receiver<Inbound>,
     outbox: Sender<Message>,
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 /// A sender the owning thread may hand to output taps.
@@ -80,6 +81,16 @@ impl Link {
         EventSender(self.outbox.clone())
     }
 
+    /// Send what is queued and close the connection. Drop every [`EventSender`] first: the
+    /// writer stops when the last sender goes.
+    pub fn finish(self) {
+        let Self { outbox, writer, .. } = self;
+        drop(outbox);
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+    }
+
     /// A link over in-memory channels, for tests and for hosts that carry the wire themselves:
     /// returns the link, the sender of its requests and the receiver of what it sends.
     pub fn in_memory() -> (Self, Sender<Inbound>, Receiver<Message>) {
@@ -89,6 +100,7 @@ impl Link {
             Self {
                 inbox: in_rx,
                 outbox: out_tx,
+                writer: None,
             },
             in_tx,
             out_rx,
@@ -122,7 +134,7 @@ impl Link {
                 }
             })?;
         let mut write_half = stream;
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("calcvba-debug-writer".into())
             .spawn(move || {
                 for message in out_rx {
@@ -135,6 +147,7 @@ impl Link {
         Ok(Self {
             inbox: in_rx,
             outbox: out_tx,
+            writer: Some(writer),
         })
     }
 }

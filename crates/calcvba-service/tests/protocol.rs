@@ -696,3 +696,70 @@ fn run_returns_debug_print_output_and_the_result() {
     let error = session.error("run", json!({"module": "Module1", "procedure": "Main"}));
     assert_eq!(error["code"], json!("compile_failed"));
 }
+
+#[test]
+fn diagnostics_events_follow_the_responses_that_change_them() {
+    let mut session = Session::new();
+    let data = session.ok(
+        "initialize",
+        json!({"protocol": "1.0", "events": ["diagnostics"]}),
+    );
+    assert_eq!(data["events"], json!(["diagnostics"]));
+    assert!(session.server.events().is_empty());
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "VBAProject", "modules": [
+            {"name": "Module1", "kind": "standard", "text": MODULE1},
+        ]}}),
+    );
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["event"], json!("diagnostics"));
+    assert_eq!(events[0]["protocol"], json!("1.0"));
+    assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
+    assert_eq!(events[0]["data"]["diagnostics"], json!([]));
+    let snapshot = events[0]["snapshot"].as_u64().unwrap();
+    // An edit that breaks the code: its diagnostics follow the response.
+    session.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0]["snapshot"].as_u64().unwrap() > snapshot);
+    assert_eq!(
+        events[0]["data"]["diagnostics"][0]["module"],
+        json!("Module1")
+    );
+    // A query, and an edit that leaves the diagnostics as they were: none.
+    session.ok("diagnostics", json!({"project": "VBAProject"}));
+    assert!(session.server.events().is_empty());
+    session.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n'\r\n"}),
+    );
+    assert!(session.server.events().is_empty());
+    // A closed project's diagnostics are cleared.
+    session.ok("workspace.close", json!({"project": "VBAProject"}));
+    let events = take_events(&mut session);
+    assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
+    assert_eq!(events[0]["data"]["diagnostics"], json!([]));
+    // Without the subscription there are none.
+    let mut quiet = Session::started();
+    quiet.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    assert!(quiet.server.events().is_empty());
+    let error = session.error("initialize", json!({"events": ["everything"]}));
+    assert_eq!(error["code"], json!("invalid_args"));
+}
+
+fn take_events(session: &mut Session) -> Vec<Value> {
+    session
+        .server
+        .events()
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}

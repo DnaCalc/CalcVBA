@@ -1,6 +1,7 @@
 //! The service without its transport: one request line in, one response
 //! line out.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -47,6 +48,13 @@ pub struct Server {
     initialized: bool,
     encoding: Encoding,
     runner: Runner,
+    /// Whether the client asked for diagnostics events.
+    diagnostics_events: bool,
+    /// The snapshot the last events were for.
+    published_snapshot: Option<u64>,
+    /// Each project's last published diagnostics, by folded project name:
+    /// the name as written and the diagnostics' JSON text.
+    published: BTreeMap<String, (String, String)>,
 }
 
 impl Default for Server {
@@ -67,6 +75,9 @@ impl Server {
             initialized: false,
             encoding: Encoding::Utf16,
             runner: Runner::default(),
+            diagnostics_events: false,
+            published_snapshot: None,
+            published: BTreeMap::new(),
         }
     }
 
@@ -143,6 +154,49 @@ impl Server {
             line: response.to_string(),
             shutdown,
         }
+    }
+
+    /// The event lines to write after the last response: with diagnostics
+    /// events on and the snapshot moved, a `diagnostics` event for each
+    /// project whose diagnostics changed (empty for a closed project).
+    pub fn events(&mut self) -> Vec<String> {
+        let snapshot = self.ws.snapshot();
+        if !self.diagnostics_events || self.published_snapshot == Some(snapshot) {
+            return Vec::new();
+        }
+        self.published_snapshot = Some(snapshot);
+        let mut current = BTreeMap::new();
+        for project in self.ws.projects() {
+            let name = self.ws.project_name(project).to_string();
+            let diagnostics = self.diagnostics_json(&self.ws.diagnostics(project));
+            current.insert(
+                name.to_ascii_lowercase(),
+                (name, Value::Array(diagnostics).to_string()),
+            );
+        }
+        let mut lines = Vec::new();
+        let event = |name: &str, diagnostics: &str| {
+            let diagnostics: Value = serde_json::from_str(diagnostics).unwrap_or_default();
+            json!({
+                "event": "diagnostics",
+                "protocol": PROTOCOL_VERSION,
+                "snapshot": snapshot,
+                "data": {"project": name, "diagnostics": diagnostics},
+            })
+            .to_string()
+        };
+        for (key, (name, diagnostics)) in &current {
+            if self.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
+                lines.push(event(name, diagnostics));
+            }
+        }
+        for (key, (name, _)) in &self.published {
+            if !current.contains_key(key) {
+                lines.push(event(name, "[]"));
+            }
+        }
+        self.published = current;
+        lines
     }
 
     fn invalid(&self, received: Instant, message: &str) -> Reply {
@@ -236,13 +290,35 @@ impl Server {
                 )
             })?,
         };
+        let mut events = Vec::new();
+        match args.get("events") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(names)) => {
+                for name in names {
+                    match name.as_str() {
+                        Some("diagnostics") => events.push("diagnostics"),
+                        _ => {
+                            return Err(fail(
+                                codes::INVALID_ARGS,
+                                format!("no event `{name}`: the events are `diagnostics`"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`events` is an array")),
+        }
         self.encoding = encoding;
         self.initialized = true;
+        self.diagnostics_events = events.contains(&"diagnostics");
+        self.published_snapshot = None;
+        self.published.clear();
         Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             "position_encoding": encoding.as_str(),
             "commands": COMMANDS,
+            "events": events,
         }))
     }
 

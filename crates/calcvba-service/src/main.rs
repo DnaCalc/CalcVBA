@@ -46,6 +46,15 @@ fn main() -> ExitCode {
         {
             break;
         }
+        // Events follow the response that caused them.
+        for event in server.events() {
+            if writeln!(stdout, "{event}")
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                return ExitCode::SUCCESS;
+            }
+        }
         if reply.shutdown {
             break;
         }

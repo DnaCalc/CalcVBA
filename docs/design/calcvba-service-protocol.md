@@ -78,6 +78,22 @@ snake_case keys):
 A malformed line gets a response with `id: null`, `ok: false` and code
 `invalid_request`.
 
+### Events
+
+A client that asks for them in `initialize` (`"events": ["diagnostics"]`)
+also gets event lines, which have `event` and no `id`. After the response
+to a request that made a new snapshot (an edit, an open or a close), the
+service writes one `diagnostics` event for each open project whose
+diagnostics are not the ones it last sent, and an empty list for a project
+that closed:
+
+```json
+{"event": "diagnostics", "protocol": "1.0", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+```
+
+`diagnostics` is what the `diagnostics` command returns for the project at
+that snapshot. A query makes no event.
+
 ### Error codes
 
 | code | meaning |
@@ -104,7 +120,7 @@ A malformed line gets a response with `id: null`, `ok: false` and code
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16"}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
@@ -114,7 +130,8 @@ The response data:
   "protocol": "1.0",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
-  "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."]
+  "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
+  "events": ["diagnostics"]
 }
 ```
 
@@ -122,6 +139,8 @@ The response data:
   gets `protocol_mismatch`; minor versions only add commands and fields.
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
+- `events` lists the events the client wants (`diagnostics`, see Events);
+  none by default. An unknown event is `invalid_args`.
 
 ## Positions and names
 
@@ -363,4 +382,3 @@ Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
-- Server events (diagnostics pushed after edits).

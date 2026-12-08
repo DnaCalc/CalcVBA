@@ -59,6 +59,15 @@ impl Client {
     }
 }
 
+impl Client {
+    /// The next line the service writes, as JSON.
+    fn next_line(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("a JSON line")
+    }
+}
+
 /// 1-based line and UTF-16 column of the first `needle` in `text`.
 fn at(text: &str, needle: &str) -> Value {
     let offset = text.find(needle).unwrap_or_else(|| panic!("{needle}"));
@@ -172,4 +181,32 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
         eprintln!("{command:<20} {execute:>11.3} {total:>10.3} {roundtrip:>13.3}");
     }
     eprintln!("whole session (process start to exit): {wall:.1} ms");
+}
+
+#[test]
+fn a_diagnostics_event_follows_the_response_to_an_edit() {
+    let mut client = Client::start();
+    client.call(
+        "initialize",
+        json!({"protocol": "1.0", "events": ["diagnostics"]}),
+    );
+    client.call(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "M", "kind": "standard", "text": "Sub Main()\r\nEnd Sub\r\n"}]}}),
+    );
+    let event = client.next_line();
+    assert_eq!(event["event"], json!("diagnostics"), "{event}");
+    assert_eq!(event["data"]["diagnostics"], json!([]));
+    client.call(
+        "module.set_text",
+        json!({"module": "M", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let event = client.next_line();
+    assert_eq!(event["data"]["project"], json!("P"), "{event}");
+    assert_eq!(event["data"]["diagnostics"].as_array().unwrap().len(), 1);
+    // A query moves nothing: its response is the next line.
+    client.call("ping", json!({}));
+    client.call("shutdown", json!({}));
+    assert!(client.child.wait().unwrap().success());
 }

@@ -18,7 +18,7 @@ use calcvba_syntax::SyntaxNode;
 use crate::resolve::{
     ModuleView, NameKind, Receiver, Resolved, Resolver, Target, VBA_LIBRARY_MEMBERS,
 };
-use crate::workspace::{ModuleId, Solution};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// One completion candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,59 @@ impl Solution {
             Request::Scope => scope_items(&resolver, &view, &path, &mut items),
         }
         items.into_values().collect()
+    }
+}
+
+impl Solution {
+    /// The members of the type named `type_name` as `project` sees it: a
+    /// class's public members, a `Type`'s fields, an `Enum`'s members, a
+    /// standard module's public members, or the members of a VBA library
+    /// object or a referenced type library's interface, sorted
+    /// case-insensitively. Empty for a built-in type; `None` for a name that
+    /// is not a type.
+    pub fn type_members(&self, project: ProjectId, type_name: &str) -> Option<Vec<CompletionItem>> {
+        const BUILTIN: &[&str] = &[
+            "Boolean", "Byte", "Currency", "Date", "Decimal", "Double", "Integer", "Long",
+            "LongLong", "LongPtr", "Object", "Single", "String", "Variant",
+        ];
+        if BUILTIN.iter().any(|b| b.eq_ignore_ascii_case(type_name)) {
+            return Some(Vec::new());
+        }
+        let analysis = self.analysis(project);
+        let resolver = Resolver::new(self, &analysis)?;
+        let env = resolver.env;
+        let scope = resolver
+            .views()
+            .into_iter()
+            .find(|v| self.module_project(v.module) == Some(project))?
+            .scope;
+        let folded = fold_identifier(type_name);
+        let enum_symbol = env.symbols.symbols().iter().find(|s| {
+            s.kind == SymbolKind::Enum
+                && env.symbols.name(s.name).is_some_and(|n| n.folded == folded)
+        });
+        let module = resolver
+            .views()
+            .into_iter()
+            .find(|v| v.name.eq_ignore_ascii_case(type_name));
+        let receiver = if let Some(symbol) = enum_symbol {
+            Receiver::Enum(symbol.id)
+        } else if let Some(module) = module.filter(|m| !m.is_class) {
+            Receiver::Module(module.name.to_string())
+        } else if module.is_some()
+            || env.is_udt(type_name)
+            || env
+                .member_names(&VarTypeRef::Object(type_name.to_string()))
+                .is_some()
+            || crate::resolve::vba_library_spelling(type_name).is_some()
+        {
+            Receiver::Value(VarTypeRef::Object(type_name.to_string()))
+        } else {
+            return None;
+        };
+        let mut items = BTreeMap::new();
+        receiver_items(&resolver, None, scope, &receiver, &mut items);
+        Some(items.into_values().collect())
     }
 }
 
@@ -270,9 +323,21 @@ fn member_items(
     let Some(receiver) = receiver else {
         return;
     };
+    receiver_items(resolver, Some(view.scope), scope, &receiver, items);
+}
+
+/// The members `receiver` offers, resolved from `scope`; `own_module` is the
+/// scope of the module the request is in (its private members are offered).
+pub(crate) fn receiver_items(
+    resolver: &Resolver<'_>,
+    own_module: Option<calcvba_symbol::model::ScopeId>,
+    scope: calcvba_symbol::model::ScopeId,
+    receiver: &Receiver,
+    items: &mut BTreeMap<String, CompletionItem>,
+) {
     let env = resolver.env;
     let mut candidates: Vec<String> = Vec::new();
-    match &receiver {
+    match receiver {
         Receiver::Module(module) => {
             if let Some(module_scope) = env.module_scope(module) {
                 for id in env
@@ -285,7 +350,7 @@ fn member_items(
                         .symbols
                         .symbol(id)
                         .is_some_and(|s| s.visibility == Some(Visibility::Private));
-                    if !private || module_scope == view.scope {
+                    if !private || Some(module_scope) == own_module {
                         candidates.extend(symbol_label(resolver, id));
                     }
                 }
@@ -348,8 +413,8 @@ fn member_items(
         Receiver::Value(_) => {}
     }
     for name in candidates {
-        if let Some(resolved) = resolver.resolve_member(scope, &receiver, &name)
-            && member_is_reachable(&resolved, &receiver)
+        if let Some(resolved) = resolver.resolve_member(scope, receiver, &name)
+            && member_is_reachable(&resolved, receiver)
         {
             add(items, &name, resolved.kind);
         }

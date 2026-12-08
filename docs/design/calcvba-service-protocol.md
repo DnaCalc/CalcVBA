@@ -296,6 +296,8 @@ parse left out), so a syntax error does not hide compile errors elsewhere.
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
 | `completion` | `module`, `position` | `{items: [{label, kind}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope |
 | `hover` | `module`, `position` | `{range, kind, text}` |
+| `type.info` | `module`, `position` | `{range, type}`: the innermost expression the compiler typed at the position, or a declared name's type |
+| `type.members` | `type` (+ `project?`) or `module` + `position` | `{type, members: [{label, kind}]}`: a class's public members, a `Type`'s fields, an `Enum`'s members, a module's public members, a library object's or type-library interface's members; `[]` for a built-in type |
 | `signature.help` | `module`, `position` | `{label, parameters: [{name, label, optional, param_array}], active_parameter}`: the call the position is in (`symbol_not_found` outside a call) |
 
 ### Edits
@@ -330,7 +332,6 @@ stops at the first). `ok` is `false` when there is an error.
 Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
-- `type.info`, `type.members`.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
 - `run`: run a procedure of a compiled project and return its
   `Debug.Print` output and result.

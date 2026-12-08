@@ -2,13 +2,19 @@
 calcvba-run-modules (VM3, windows-faithful) and compare each line with Excel's answer.
 
 usage:
-  python3 -I scripts/host-probes.py --host native|wasmtime [--wasmtime <path>] [--jobs N]
+  python3 -I scripts/host-probes.py --host native|wasmtime|chromium [--wasmtime <path>]
+                                    [--chromium <path>] [--jobs N]
                                     [--suite spec|library|all] --out <dir>
 
 Build the runner first:
   native:   cargo build -p calcvba-host --bin calcvba-run-modules
   wasmtime: cargo build -p calcvba-host --no-default-features --bin calcvba-run-modules \\
                 --target wasm32-wasip1
+  chromium: cargo rustc -p calcvba-host --no-default-features --features browser-worker \\
+                --target wasm32-unknown-unknown --lib --crate-type cdylib
+            (the browser worker of examples/browser, driven by a headless Chromium such as
+            Playwright's chrome-headless-shell; each run is one runVba call with a fresh virtual
+            C: drive and its own settings store)
 
 The comparison follows the workspace tests that run the same probes: spec_pass_excel.rs (en-ZA;
 a module Excel refused to compile must be refused) and vba_library_excel.rs (en-ZA with two-digit
@@ -24,6 +30,8 @@ each other give the lines that differ between hosts, which for these pure probes
 """
 import argparse
 import concurrent.futures
+import http.server
+import itertools
 import json
 import os
 import pathlib
@@ -32,6 +40,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import queue
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = ROOT / "conformance/excel-measurements/spec-pass"
@@ -140,6 +150,137 @@ class Runner:
         if ok and text.endswith("\n"):
             text = text[:-1]
         return ok, text
+
+
+BROWSER_PAGE = """<!doctype html><meta charset="utf-8"><title>host-probes</title>
+<script type="module">
+import { runVba } from "./runner.mjs";
+const jobs = Number(new URLSearchParams(location.search).get("jobs"));
+async function loop() {
+    for (;;) {
+        const next = await fetch("/next", { method: "POST" });
+        if (next.status !== 200) return;
+        const job = await next.json();
+        let ok = true, text;
+        try {
+            text = await runVba(job.source, job.options);
+        } catch (error) {
+            ok = false;
+            text = String(error?.message ?? error);
+        }
+        await fetch("/done", { method: "POST", body: JSON.stringify({ id: job.id, ok, text }) });
+    }
+}
+await Promise.all(Array.from({ length: jobs }, loop));
+</script>
+"""
+
+
+class ChromiumRunner:
+    """Runs each project as one runVba call (examples/browser) in a headless Chromium page
+    served from loopback: the page takes jobs from /next and posts each result to /done."""
+
+    def __init__(self, chromium, work, jobs):
+        site = work / "site"
+        site.mkdir()
+        for name in ("runner.mjs", "worker.mjs"):
+            shutil.copy(ROOT / "examples/browser" / name, site / name)
+        shutil.copy(ROOT / "target/wasm32-unknown-unknown/debug/calcvba_host.wasm", site)
+        (site / "probes.html").write_text(BROWSER_PAGE, encoding="utf-8")
+        self.zone = os.environ.get("TZ") or local_zone()
+        self.jobs = queue.Queue()
+        self.results = {}
+        self.serial = itertools.count()
+        self.lock = threading.Lock()
+        runner = self
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            extensions_map = {".mjs": "text/javascript", ".wasm": "application/wasm",
+                              ".html": "text/html", "": "application/octet-stream"}
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(site), **kwargs)
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/next":
+                    job = runner.jobs.get()
+                    if job is None:
+                        runner.jobs.put(None)
+                        self.send_response(204)
+                        self.end_headers()
+                        return
+                    payload = json.dumps(job).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif self.path == "/done":
+                    result = json.loads(body)
+                    with runner.lock:
+                        done = runner.results[result["id"]]
+                    done["result"] = (result["ok"], result["text"])
+                    done["event"].set()
+                    self.send_response(204)
+                    self.end_headers()
+                else:
+                    self.send_error(404)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/probes.html?jobs={jobs}"
+        self.browser = subprocess.Popen(
+            # The page runs only this script's loopback site; Ubuntu's AppArmor refuses
+            # Chromium's user-namespace sandbox (as Playwright, run without the sandbox).
+            [chromium, "--headless", "--no-sandbox", "--no-first-run", "--disable-gpu",
+             f"--user-data-dir={work / 'profile'}", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    def run(self, name, modules, flags):
+        """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
+        (main, _, entry), others = modules[0], modules[1:]
+        assert main == "Main"
+        source = entry + "\nPublic Function Main() As String\n    Main = Run()\nEnd Function\n"
+        id = next(self.serial)
+        options = {
+            "locale": flags[flags.index("--locale") + 1] if "--locale" in flags else "en-US",
+            "timeZone": self.zone,
+            "settingsKey": f"{name}-{id}",
+            # As the other hosts' runs: a C:\\Temp folder that TEMP names.
+            "files": {"C:\\Temp": None},
+            "modules": [{"name": m, "source": src, "class": suffix == ".cls"}
+                        for m, suffix, src in others],
+        }
+        done = {"event": threading.Event()}
+        with self.lock:
+            self.results[id] = done
+        self.jobs.put({"id": id, "source": source, "options": options})
+        for _ in range(600):
+            if done["event"].wait(1):
+                return done["result"]
+            if self.browser.poll() is not None:
+                return False, f"chromium exited with {self.browser.returncode}"
+        return False, "timeout"
+
+    def close(self):
+        self.jobs.put(None)
+        self.browser.terminate()
+        try:
+            self.browser.wait(30)
+        except subprocess.TimeoutExpired:
+            self.browser.kill()
+        self.server.shutdown()
+
+
+def playwright_chromium():
+    found = sorted(pathlib.Path.home().glob(
+        ".cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"))
+    return str(found[-1]) if found else "chrome-headless-shell"
 
 
 def local_zone():
@@ -270,8 +411,9 @@ def library(runner, pool):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--host", choices=["native", "wasmtime"], required=True)
+    parser.add_argument("--host", choices=["native", "wasmtime", "chromium"], required=True)
     parser.add_argument("--wasmtime", default="wasmtime")
+    parser.add_argument("--chromium", default=None)
     parser.add_argument("--suite", choices=["spec", "library", "all"], default="all")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", required=True)
@@ -279,7 +421,10 @@ def main():
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="host-probes-"))
-    runner = Runner(args.host, args.wasmtime, work)
+    if args.host == "chromium":
+        runner = ChromiumRunner(args.chromium or playwright_chromium(), work, args.jobs)
+    else:
+        runner = Runner(args.host, args.wasmtime, work)
     summary = {"host": args.host}
     differences = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
@@ -291,9 +436,9 @@ def main():
     with open(out / "differences.tsv", "w", encoding="utf-8") as tsv:
         for row in differences:
             tsv.write("\t".join(field.replace("\t", " ").replace("\n", "\\n") for field in row) + "\n")
-    for file in work.iterdir():
-        file.unlink()
-    work.rmdir()
+    if args.host == "chromium":
+        runner.close()
+    shutil.rmtree(work, ignore_errors=True)
     print(json.dumps(summary))
 
 

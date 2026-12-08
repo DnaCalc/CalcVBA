@@ -1136,6 +1136,41 @@ fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
 }
 
+#[test]
+fn an_edit_can_call_a_library_function_the_program_did_not_use() {
+    let source = "Public total As Long\r\nSub Main()\r\n    total = Len(Mid(\"xyz\", 2))\r\n    total = total + Twice(10)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "total = total + Twice(10)")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    // The host compiles the edit keeping the running program's imports, so the new library
+    // call appends one.
+    let edited = manifest(&[(
+        "Mod1",
+        ModuleKind::Procedural,
+        &source.replace("v * 2", "v * 2 + Len(UCase(\"abc\"))"),
+    )]);
+    let core = calcvba_bind::bind_program_with_source_map_keeping_imports(
+        &edited,
+        &NullTypeLibs,
+        &compiled.program.imports,
+    )
+    .unwrap();
+    let (program, map) =
+        elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
+    assert!(program.imports.len() > compiled.program.imports.len());
+    let changed = vm.debug_replace_program(0, program, &map.unwrap()).unwrap();
+    assert_eq!(changed, [compiled.func("Twice")]);
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 23));
+}
+
 const WATCH_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    total = total * 2\r\nEnd Sub\r\nSub Main2()\r\n    total = 0\r\n    Bump\r\n    total = total + 1\r\nEnd Sub\r\nSub Bump()\r\n    total = total + 100\r\n    total = total + 100\r\nEnd Sub\r\n";
 
 /// Run `func` with break watch `expression` (in `func`'s context) until it finishes; each

@@ -473,7 +473,8 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
             old.com_class_exports == *com_class_exports
                 && old.com_interfaces == *com_interfaces
                 && old.exports == *exports
-                && old.imports == *imports,
+                // An edit may call what the program did not: its imports come after the old.
+                && imports.starts_with(&old.imports),
             "references or exports",
         ),
         (old.codepage == *codepage, "the code page"),
@@ -1360,6 +1361,10 @@ impl<'h> Vm3<'h> {
     /// their new code from their next call. Breakpoints in them are cleared (set them again
     /// from `map`). Returns the changed functions.
     ///
+    /// The edit may call library or referenced-project members the program did not: compile it
+    /// with `calcvba_bind::bind_program_with_source_map_keeping_imports` and the running
+    /// program's imports, so the old imports keep their numbers and the new ones follow.
+    ///
     /// Which further edits the VBE continues after (an edit to a procedure on the stack, a new
     /// procedure, a new declaration) is not yet observed; they give [`EditError::NeedsReset`].
     pub fn debug_replace_program(
@@ -1384,6 +1389,15 @@ impl<'h> Vm3<'h> {
         }
         if let Some(what) = changed_table(old, &program) {
             return Err(EditError::NeedsReset(format!("the edit changes {what}")));
+        }
+        if let Some(import) = program.imports[old.imports.len()..].iter().find(|import| {
+            !import.unit.eq_ignore_ascii_case("VBA")
+                && self.program_index_by_unit(&import.unit).is_none()
+        }) {
+            return Err(EditError::Malformed(format!(
+                "unresolved reference to unit '{}'",
+                import.unit
+            )));
         }
         let changed: Vec<FuncId> = (0..old.funcs.len())
             .filter(|&index| old.funcs[index] != program.funcs[index])

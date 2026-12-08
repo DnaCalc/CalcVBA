@@ -6158,3 +6158,16 @@ End Sub\n";
     assert_eq!(natives(NativeImplId::EvaluateForeign), 2, "{callees:?}");
     assert_eq!(natives(NativeImplId::CreateObject), 0, "{callees:?}");
 }
+
+#[test]
+fn debug_print_inside_with_takes_a_leading_dot_member() {
+    let main = "Sub Main()\n    Dim r As Long\n    Dim root As New Node\n    root.Name = \"abc\"\n    With root\n        Debug.Print .Name\n        Debug.Print .Name; \"!\", root.Name\n        r = Len(.Name)\n    End With\nEnd Sub\n";
+    let node = "Public Name As String\n";
+    assert_eq!(
+        run_multi_main_local0(&[
+            ("Main", ModuleKind::Procedural, main),
+            ("Node", ModuleKind::Class, node),
+        ]),
+        Some(3.0)
+    );
+}

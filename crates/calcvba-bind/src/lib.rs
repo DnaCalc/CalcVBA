@@ -212,16 +212,28 @@ pub fn bind_program_with_source_map(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,
 ) -> Result<CoreProgram, BindError> {
+    bind_program_with_source_map_keeping_imports(manifest, typelibs, &[])
+}
+
+/// [`bind_program_with_source_map`] for a recompilation of a running program: its import
+/// table starts as `imports` (the running program's), so every import keeps its index and code
+/// that adds one (a new library call) only appends to the table.
+pub fn bind_program_with_source_map_keeping_imports(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    imports: &[BundleImport],
+) -> Result<CoreProgram, BindError> {
     let manifest =
         &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
     let env = build_resolution_environment(manifest, typelibs)?;
-    bind_one_with(
+    bind_one_seeded(
         &env,
         manifest,
         Mode::Native,
         &ErrorSites::default(),
         true,
         None,
+        imports,
     )
 }
 
@@ -388,6 +400,20 @@ fn bind_one_with(
     source_map: bool,
     collector: Option<&semantic::Collector>,
 ) -> Result<CoreProgram, BindError> {
+    bind_one_seeded(env, manifest, mode, sites, source_map, collector, &[])
+}
+
+/// [`bind_one_with`] whose import table starts as `imports`: an import already there keeps
+/// its index, and the ones the project adds come after it.
+fn bind_one_seeded(
+    env: &ResolutionEnvironment,
+    manifest: &SymbolProjectManifest,
+    mode: Mode,
+    sites: &ErrorSites,
+    source_map: bool,
+    collector: Option<&semantic::Collector>,
+    imports: &[BundleImport],
+) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
     let event_routes = build_event_routes(env, &ids, manifest)?;
     let lower = Lower {
@@ -396,7 +422,9 @@ fn bind_one_with(
         ids: &ids,
         mode,
         type_ctx: types::TypeContext::from_target(manifest.conditional_compilation_target),
-        imports: RefCell::new(ImportCollector::default()),
+        imports: RefCell::new(ImportCollector {
+            imports: imports.to_vec(),
+        }),
         retained_object_names: RefCell::default(),
         sites,
         collector,

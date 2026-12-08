@@ -1224,3 +1224,29 @@ fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
         ])
     );
 }
+
+#[test]
+fn a_watch_can_call_a_library_function_the_program_does_not_use() {
+    let source = "Sub Main()\r\n    Dim s As String\r\n    s = \"ab\"\r\n    s = s & \"c\"\r\nEnd Sub\r\nSub Other()\r\n    Debug.Print Mid(\"xyz\", 2)\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "s = s & \"c\"")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    assert_eq!(compiled.watch(&mut vm, &frame, "Len(s)").as_i32(), Some(2));
+    let upper = compiled.watch(&mut vm, &frame, "UCase(s)");
+    assert_eq!(
+        upper.as_bstr().map(|text| text.to_string()).as_deref(),
+        Some("AB")
+    );
+    compiled
+        .immediate(&mut vm, &frame, "? Left(s, 1) & Mid(s, 2)")
+        .unwrap();
+    assert_eq!(printed.take(), ["ab"]);
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+}

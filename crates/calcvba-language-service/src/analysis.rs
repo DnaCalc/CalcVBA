@@ -132,7 +132,7 @@ impl ProjectAnalysis {
     }
 
     /// The workspace module the compiler scanned under `name` (its VB_Name).
-    fn module_named(&self, ws: &Workspace, name: &str) -> Option<ModuleId> {
+    pub(crate) fn module_named(&self, ws: &Workspace, name: &str) -> Option<ModuleId> {
         let by_scan = self.env.as_ref().ok().and_then(|env| {
             env.all_modules()
                 .zip(&self.env_modules)

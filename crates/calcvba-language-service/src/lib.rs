@@ -9,12 +9,15 @@
 
 mod analysis;
 pub mod diagnostics;
+pub mod navigate;
 pub mod outline;
+mod resolve;
 mod syntax;
 pub mod text;
 pub mod workspace;
 
 pub use diagnostics::WorkspaceDiagnostic;
+pub use navigate::{Hover, Location, NameKind};
 pub use outline::{OutlineItem, OutlineKind};
 pub use text::{LineIndex, LineRange, Position, TextRange};
 pub use workspace::{ModuleId, ModuleParse, ProjectId, Workspace, WorkspaceError};

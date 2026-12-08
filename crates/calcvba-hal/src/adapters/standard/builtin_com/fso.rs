@@ -4,13 +4,14 @@ use std::fs;
 use std::io;
 
 use calcvba_com::DynamicCallArg;
-use calcvba_runtime::{Variant, variant_to_vba_string};
+use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
 
 use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
 use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
+use crate::traits::FileSystemHal;
 
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
@@ -84,23 +85,7 @@ pub(super) fn path_text(
         }
         "getparentfoldername" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
-            let path = text(host, path)?;
-            // GetParentFolderName("C:\Data\") is "C:\" (ww33 fso1 GP2).
-            let path = without_trailing_separators(&path);
-            match path.iter().rposition(|&unit| is_separator(unit)) {
-                None => Vec::new(),
-                Some(index) => {
-                    // "C:\" itself has no separator left: it is caught by the `None` arm.
-                    let parent = &path[..index];
-                    if parent.len() == 2 && has_drive(parent) {
-                        let mut root = parent.to_vec();
-                        root.push(BACKSLASH);
-                        root
-                    } else {
-                        parent.to_vec()
-                    }
-                }
-            }
+            parent_folder_name(&text(host, path)?)
         }
         "getdrivename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
@@ -114,6 +99,68 @@ pub(super) fn path_text(
         _ => return Ok(None),
     };
     Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+/// `GetParentFolderName`: `C:\Data\` gives `C:\` (ww33 fso1 GP2).
+fn parent_folder_name(path: &[u16]) -> Vec<u16> {
+    let path = without_trailing_separators(path);
+    match path.iter().rposition(|&unit| is_separator(unit)) {
+        None => Vec::new(),
+        Some(index) => {
+            // "C:\" itself has no separator left: it is caught by the `None` arm.
+            let parent = &path[..index];
+            if parent.len() == 2 && has_drive(parent) {
+                let mut root = parent.to_vec();
+                root.push(BACKSLASH);
+                root
+            } else {
+                parent.to_vec()
+            }
+        }
+    }
+}
+
+/// The File or Folder objects of a folder's `Files` or `SubFolders`, in Dir's name order.
+pub(super) fn entries(
+    host: &StandardHostServices,
+    folders: bool,
+    path: &[u16],
+) -> HalResult<Vec<Variant>> {
+    const OPERATION: &str = "fso_folder_entries";
+    let mapped = com_file_path(
+        host,
+        Some(&Variant::from_utf16_units(path)),
+        OPERATION,
+        false,
+    )?;
+    let listing =
+        fs::read_dir(&mapped).map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+    let mut names: Vec<String> = listing
+        .filter_map(Result::ok)
+        .filter(|entry| fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir() == folders))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    let separator = if host.uses_windows_paths() {
+        BACKSLASH
+    } else {
+        SLASH
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let mut entry = path.to_vec();
+            if !entry.last().copied().is_some_and(is_separator) {
+                entry.push(separator);
+            }
+            entry.extend(name.encode_utf16());
+            BuiltinObject::Entry {
+                folder: folders,
+                path: entry,
+            }
+            .retain(host)
+        })
+        .collect()
 }
 
 pub(super) fn file_operation(
@@ -272,9 +319,37 @@ pub(super) fn entry_property(
     if !args.is_empty() {
         return Ok(None);
     }
+    let path_value = || Variant::from_utf16_units(path);
     Ok(Some(match member {
-        "path" => Variant::from_utf16_units(path),
+        "path" => path_value(),
         "name" => Variant::from_utf16_units(windows_file_name(path)),
+        "files" | "subfolders" if folder => {
+            return BuiltinObject::Entries {
+                folders: member == "subfolders",
+                path: path.to_vec(),
+            }
+            .retain(host)
+            .map(Some);
+        }
+        // Read as FileDateTime and GetAttr read the same path; Attributes is the FileAttribute
+        // enum, a Long.
+        "datelastmodified" => host.file_date_time_variant(path_value())?,
+        "attributes" => {
+            let bits = host.get_attr_variant(path_value())?;
+            coerce_to(&bits, VarType::Long).map_err(|_| fault(host, 13))?
+        }
+        "parentfolder" => {
+            let parent = parent_folder_name(path);
+            if parent.is_empty() {
+                return Ok(Some(Variant::nothing()));
+            }
+            return BuiltinObject::Entry {
+                folder: true,
+                path: parent,
+            }
+            .retain(host)
+            .map(Some);
+        }
         "size" if !folder => {
             let mapped = com_file_path(
                 host,

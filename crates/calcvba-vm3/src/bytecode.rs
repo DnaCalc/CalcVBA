@@ -638,6 +638,7 @@ impl TempUsage {
             CalcInst::ValidateAssignment { src, .. }
             | CalcInst::PredeclaredSet { value: src, .. }
             | CalcInst::PredeclaredExternSet { value: src, .. }
+            | CalcInst::ExternGlobalSet { value: src, .. }
             | CalcInst::ErrFieldSet { src, .. }
             | CalcInst::AddRef { object: src }
             | CalcInst::Release { object: src, .. } => self.read_op(src),
@@ -646,6 +647,7 @@ impl TempUsage {
             | CalcInst::NewExtern { dst, .. }
             | CalcInst::Predeclared { dst, .. }
             | CalcInst::PredeclaredExtern { dst, .. }
+            | CalcInst::ExternGlobalGet { dst, .. }
             | CalcInst::NewRecord { dst, .. }
             | CalcInst::ErrFieldGet { dst, .. }
             | CalcInst::ErlGet { dst }
@@ -844,6 +846,7 @@ impl TempUsage {
                     calcvba_ir::value::CalcAddrBase::ObjectField { object, .. } => {
                         self.read_op(object);
                     }
+                    calcvba_ir::value::CalcAddrBase::ExternGlobal(_) => {}
                 }
                 for step in path {
                     if let calcvba_ir::value::CalcAddrStep::Index(indices) = step {

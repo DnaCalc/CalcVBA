@@ -48,6 +48,15 @@ impl Link<'_> {
             })?;
         Ok(Some((target_unit, target.target)))
     }
+    /// A referenced project's `Public` module variable, as a global of the linked image.
+    fn global(&self, unit: usize, import: ImportId) -> Result<Option<GlobalId>, String> {
+        self.target(unit, import)?
+            .map(|(u, target)| match target {
+                ExportTarget::Global(g) => Ok(GlobalId(self.bases[u].globals + g)),
+                _ => Err("native module variable import names no variable".into()),
+            })
+            .transpose()
+    }
     fn class(&self, unit: usize, import: ImportId) -> Result<Option<ClassId>, String> {
         self.target(unit, import)?
             .map(|(u, target)| match target {
@@ -146,6 +155,28 @@ impl Link<'_> {
                     return Ok(());
                 }
             }
+            CalcInst::ExternGlobalGet { dst, import } => {
+                if let Some(global) = self.global(unit, *import)? {
+                    let mut dst = *dst;
+                    place(&mut dst, base.globals);
+                    *inst = CalcInst::Assign {
+                        dst,
+                        value: CalcOperand::Use(CalcPlace::Global(global)),
+                    };
+                    return Ok(());
+                }
+            }
+            CalcInst::ExternGlobalSet { import, value } => {
+                if let Some(global) = self.global(unit, *import)? {
+                    let mut value = value.clone();
+                    operand(&mut value, base.globals);
+                    *inst = CalcInst::Assign {
+                        dst: CalcPlace::Global(global),
+                        value,
+                    };
+                    return Ok(());
+                }
+            }
             CalcInst::PredeclaredExternSet { import, value } => {
                 if let Some(class) = self.class(unit, *import)? {
                     *inst = CalcInst::PredeclaredSet {
@@ -167,7 +198,23 @@ impl Link<'_> {
             CalcInst::CallExtern { import, .. }
             | CalcInst::NewExtern { import, .. }
             | CalcInst::PredeclaredExtern { import, .. }
-            | CalcInst::PredeclaredExternSet { import, .. } => import.0 += base.imports,
+            | CalcInst::PredeclaredExternSet { import, .. }
+            | CalcInst::ExternGlobalGet { import, .. }
+            | CalcInst::ExternGlobalSet { import, .. } => import.0 += base.imports,
+            CalcInst::AddrOf {
+                base: address_base, ..
+            }
+            | CalcInst::MakeRef {
+                base: address_base, ..
+            } => {
+                if let calcvba_ir::CalcAddrBase::ExternGlobal(import) = address_base {
+                    if let Some(global) = self.global(unit, *import)? {
+                        *address_base = calcvba_ir::CalcAddrBase::Place(CalcPlace::Global(global));
+                    } else {
+                        import.0 += base.imports;
+                    }
+                }
+            }
             CalcInst::NewObject { class, .. }
             | CalcInst::Predeclared { class, .. }
             | CalcInst::PredeclaredSet { class, .. } => class.0 += base.classes,
@@ -254,6 +301,7 @@ fn relocate_places(inst: &mut CalcInst, base: usize) {
             match address_base {
                 calcvba_ir::CalcAddrBase::Place(p) => place(p, base),
                 calcvba_ir::CalcAddrBase::ObjectField { object, .. } => operand(object, base),
+                calcvba_ir::CalcAddrBase::ExternGlobal(_) => {}
             }
             for step in path {
                 if let calcvba_ir::CalcAddrStep::Index(indices) = step {
@@ -285,11 +333,14 @@ fn relocate_places(inst: &mut CalcInst, base: usize) {
         | NewExtern { dst, .. }
         | Predeclared { dst, .. }
         | PredeclaredExtern { dst, .. }
+        | ExternGlobalGet { dst, .. }
         | NewRecord { dst, .. }
         | ErrFieldGet { dst, .. }
         | ErlGet { dst }
         | WithEventsNextOwner { dst } => place(dst, base),
-        PredeclaredSet { value, .. } | PredeclaredExternSet { value, .. } => operand(value, base),
+        PredeclaredSet { value, .. }
+        | PredeclaredExternSet { value, .. }
+        | ExternGlobalSet { value, .. } => operand(value, base),
         TypeOfIs { dst, object, .. }
         | FieldGet { dst, object, .. }
         | WithEventsGet {
@@ -612,6 +663,7 @@ pub(super) fn link(programs: &[CalcProgram]) -> Result<CalcProgram, String> {
                     match &mut e.target {
                         ExportTarget::Proc(p) => *p += base.funcs,
                         ExportTarget::Class(c) => *c += base.classes,
+                        ExportTarget::Global(g) => *g += base.globals,
                     };
                     e
                 })

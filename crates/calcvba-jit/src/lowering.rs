@@ -720,6 +720,12 @@ impl<'a> LowerFunc<'a> {
             CalcInst::PredeclaredExternSet { import, value } => {
                 self.emit_predeclared_extern_set(builder, module, *import, value)
             }
+            CalcInst::ExternGlobalGet { dst, import } => {
+                self.emit_extern_global_get_to_slot(builder, module, *dst, *import)
+            }
+            CalcInst::ExternGlobalSet { import, value } => {
+                self.emit_extern_global_set(builder, module, *import, value)
+            }
             CalcInst::FieldGet { dst, object, field } => {
                 self.emit_field_get_to_slot(builder, module, *dst, object, *field)
             }
@@ -3514,6 +3520,93 @@ impl<'a> LowerFunc<'a> {
         let call = builder
             .ins()
             .call(callee, &[self.state, self.run, program, class, operand_ptr]);
+        let status = builder.inst_results(call)[0];
+        self.return_if_not_ok(builder, status);
+        Ok(())
+    }
+
+    /// A referenced project's `Public` module variable: the owning program's index and the
+    /// variable's global index there, as `i32` helper arguments.
+    fn resolve_cross_project_global(
+        &self,
+        import: calcvba_ir::ImportId,
+    ) -> Result<(i32, i32), JitError> {
+        let imp = self.program.imports.get(import.0).ok_or_else(|| {
+            JitError::Compile(format!("module variable import {} out of range", import.0))
+        })?;
+        let program_index = self
+            .programs
+            .iter()
+            .position(|program| program.unit_name.eq_ignore_ascii_case(&imp.unit))
+            .ok_or_else(|| {
+                JitError::unsupported(format!(
+                    "JIT module variable import names unresolved unit '{}'",
+                    imp.unit
+                ))
+            })?;
+        let program = self.programs[program_index];
+        let global = program
+            .exports
+            .iter()
+            .find(|export| export.token.matches(&imp.token))
+            .and_then(|export| match export.target {
+                ExportTarget::Global(global) if global < program.globals.len() => Some(global),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                JitError::Compile(format!(
+                    "module variable import {} has no matching variable in '{}'",
+                    import.0, imp.unit
+                ))
+            })?;
+        let program_index = i32::try_from(program_index)
+            .map_err(|_| JitError::unsupported("JIT module variable program index is too large"))?;
+        let global = i32::try_from(global)
+            .map_err(|_| JitError::unsupported("JIT module variable index is too large"))?;
+        Ok((program_index, global))
+    }
+
+    fn emit_extern_global_get_to_slot(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        dst: CalcPlace,
+        import: calcvba_ir::ImportId,
+    ) -> Result<(), JitError> {
+        self.ensure_variant_carrier_place(dst)?;
+        let (program_index, global) = self.resolve_cross_project_global(import)?;
+        let (area, index) = place_addr(dst);
+        let program = builder.ins().iconst(types::I32, i64::from(program_index));
+        let global = builder.ins().iconst(types::I32, i64::from(global));
+        let area = builder.ins().iconst(types::I32, i64::from(area));
+        let index = builder.ins().iconst(types::I32, index as i64);
+        let callee = self.import(builder, module, self.imports.extern_global_get_slot);
+        let call = builder.ins().call(
+            callee,
+            &[self.state, self.run, program, global, area, index],
+        );
+        let status = builder.inst_results(call)[0];
+        self.return_if_not_ok(builder, status);
+        Ok(())
+    }
+
+    fn emit_extern_global_set(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        module: &mut impl Module,
+        import: calcvba_ir::ImportId,
+        value: &CalcOperand,
+    ) -> Result<(), JitError> {
+        let (program_index, global) = self.resolve_cross_project_global(import)?;
+        let operand = self.lower_variant_operand(builder, value)?;
+        let operand_ptr = self.emit_variant_operand_descriptors(builder, module, &[operand])?;
+        let program = builder.ins().iconst(types::I32, i64::from(program_index));
+        let global = builder.ins().iconst(types::I32, i64::from(global));
+        let callee = self.import(builder, module, self.imports.extern_global_set);
+        let call = builder.ins().call(
+            callee,
+            &[self.state, self.run, program, global, operand_ptr],
+        );
         let status = builder.inst_results(call)[0];
         self.return_if_not_ok(builder, status);
         Ok(())

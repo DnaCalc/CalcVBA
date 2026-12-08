@@ -114,6 +114,18 @@ fn faithful_file_system_object_creates_and_gets_folders_and_files() {
 }
 
 #[test]
+fn faithful_file_system_object_lists_folder_files_and_subfolders() {
+    // Files and SubFolders list in Dir's name order; DateLastModified and Attributes read as
+    // FileDateTime and GetAttr do (Attributes as a Long, the FileAttribute enum).
+    assert_probe(
+        "fso-collections",
+        include_str!("../fixtures/portable-fso-collections.bas"),
+        "3|2|A.csv:C:\\Data\\A.csv,b.txt:C:\\Data\\b.txt,Note.txt:C:\\Data\\Note.txt,\
+         |Alpha:Folder:0,beta:Folder:0,|Files|Folders|C:\\Data|Folder|True|7|32|3|True",
+    );
+}
+
+#[test]
 fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
     assert_probe(
         "fso-stream",

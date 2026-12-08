@@ -44,6 +44,7 @@ spaces, each `subtype:hex` with lower-case hex, high word first:
 | `i8` | 16 | the words, `LSet` onto a LongLong (64-bit VBA only) |
 | `bstr` | 4 per UTF-16 unit | `ChrW$` of each unit |
 | `bytes` | 2 per byte | results only: a String of an odd byte count (`ChrB`, `LeftB`, `MidB`), each byte by `AscB` |
+| `longbstr` | 8 | results only: a String longer than 65,536 units, by its byte count (`LenB`); the probe does not spell it out |
 
 Each argument reaches the function as a Variant of that subtype; nothing is converted first.
 An answer is `id<TAB>result<TAB>err`: the result cell, read back through `LSet` the same way,
@@ -88,6 +89,10 @@ Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Exce
 `expected_bits` and CalcVBA's as `calc_func` (each backend's when VM3 and the JIT disagree).
 Only differing rows are written.
 
+CalcVBA must answer the same on every host. `atlas.py digests <dir>` prints one answers digest per
+set and backend of such a report directory; `--against <file>` compares it with another host's
+digests and prints only the sets that differ.
+
 In Excel (Windows, with the DnaCalc clone beside this one):
 
     py -3 -I conformance\vba-runtime-atlas\atlas.py spec temp\vba-atlas\<run>
@@ -114,8 +119,8 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `conv-shape` | 1,068 | not yet: CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct, and `CStr(CDec(x))` (the digits CDec keeps from Doubles and Singles, and whether text keeps the Decimal scale) |
 | `cy-shape` | 1,307 | not yet: Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
 | `rnd-shape` | 451 | not yet: the value `Rnd(-x)` gives for Double and Single seeds |
-| `conv-edges` | 3,924 | not yet (dc-759hh.4): CStr, Str and Format of every subtype, 15-digit ties (exact binary ties, 16-digit decimal ties stored above and below, 17-digit double-rounding victims), Single, Currency and Date text; CDbl Val CCur CSng CLng CInt CByte CBool CDate IsNumeric IsDate of 118 number texts and 47 date texts; every named format; FormatNumber, FormatCurrency, FormatPercent (digit counts, tri-state options) and FormatDateTime; `= <> < > <= >=` and `&` over mixed subtypes; IsNumeric IsDate VarType TypeName CVErr CVDate Str$ QBColor of every cell kind; RGB, Partition, IIf, Choose |
-| `text-edges` | 2,531 | not yet (dc-759hh.5): Len and LenB of every cell kind; Left Right Mid and the B and $ forms over counts and starts (0, negative, halves, past the end, past Long, Null, text); InStr InStrB InStrRev Replace StrComp in binary and text compare (ligatures, sharp s, hyphens, apostrophes, full-width, surrogates); LCase UCase StrConv (every conversion flag, LCIDs) and the trim family over 45 texts; Asc AscB AscW Chr ChrB ChrW codes; Space and String; Split Filter Join; the Mid, LSet and RSet statements |
+| `conv-edges` | 6,723 | not yet (dc-759hh.4): CStr, Str and Format of every subtype, 15-digit ties (exact binary ties, 16-digit decimal ties stored above and below, 17-digit double-rounding victims), Single, Currency and Date text; CDbl Val CCur CSng CLng CInt CByte CBool CDate IsNumeric IsDate of 118 number texts and 47 date texts; every named format; FormatNumber, FormatCurrency, FormatPercent (digit counts, tri-state options) and FormatDateTime; `= <> < > <= >=` and `&` over mixed subtypes; IsNumeric IsDate VarType TypeName CVErr CVDate Str$ QBColor of every cell kind; RGB, Partition, IIf, Choose; Error and Error$ over every number 0..1100 and the edges of their argument; Switch over Null, text and Error conditions; String operands of `+ - * / \ Mod ^` (numeric, separator, `&H`, exponent, currency-sign and bracketed texts); Let to Byte, Integer, Long, LongLong, Single, Double, Currency, Date, Boolean and String variables over the number texts, ties and every other subtype |
+| `text-edges` | 2,805 | not yet (dc-759hh.5): Len and LenB of every cell kind; Left Right Mid and the B and $ forms over counts and starts (0, negative, halves, past the end, past Long, Null, text); InStr InStrB InStrRev Replace StrComp in binary and text compare (ligatures, sharp s, hyphens, apostrophes, full-width, surrogates); LCase UCase StrConv (every conversion flag, LCIDs) and the trim family over 45 texts; Asc AscB AscW Chr ChrB ChrW codes; Space and String; Split Filter Join; the Mid, LSet and RSet statements; the `$` forms beside their Variant forms over Null, Empty, numbers, Boolean, Date, Error and text |
 | `like-shape` | 3,293 | not yet (dc-759hh.5): Like over 53 patterns (wildcards, classes, ranges, `!`, unbalanced and empty brackets, surrogates) and 31 texts, in binary and text compare |
 | `date-edges` | 3,345 | not yet (dc-759hh.6): DateSerial over years -1..32768 and month/day carries (0, 13, -11, halves, past Integer), TimeSerial carries; DateAdd over every interval with fractional, negative and huge counts at month ends and the range edges; DateDiff and DatePart over every interval, FirstDayOfWeek 0-7 and FirstWeekOfYear 0-3; Year Month Day Hour Minute Second Weekday of fractional and negative serials and half-second ties; DateValue and TimeValue of 47 texts; MonthName and WeekdayName (0, 13, past Long); Date arithmetic (`+ - * / \ Mod ^`, Neg) and CDate's range edges |
 | `date-shape` | 7,828 | not yet (dc-759hh.6): Hour Minute Second Day Weekday over 400 dense serials (every second tie, negative serials), DateAdd "m" at every month end of 2018-2022, ww over ten years for four week options |
@@ -123,8 +128,10 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `fin-shape` | 4,407 | not yet (dc-759hh.7): Pmt PV FV NPer over 93 rates down to 1e-15 (the x87 intermediates and their cancellation) and five period counts; IPmt and PPmt over every period of a 60-period loan; NPV IRR MIRR over flow lists of 2 to 40 values; Rate over 180 solvable cases; DDB and SYD over every period of lives 3-12 |
 | `typelib-edges` | 300 | not yet (dc-759hh.4/.5): every integer parameter VBE7's type library declares I2, I4, INT or UI1 (Left Right Mid and B forms, InStrRev, Replace, Split, StrConv, Round, Space, String, Chr, ChrW, ChrB, QBColor, RGB, DateSerial, TimeSerial, MonthName, WeekdayName, the Format* digit counts) at its type's extremes, one past them and the halves beside them; past the range the coercion should overflow (6). No row asks for a 2^31-unit string |
 | `format-shape` | 4,802 | not yet (dc-759hh.4): Format over 40 custom number masks (ties at k*0.005, sections, exponents, grouping, literals, string masks), 0 to 22 decimals, 33 date masks, and `w`/`ww` over every FirstDayOfWeek and FirstWeekOfYear |
+| `typed-shape` | 7,070 | not yet (dc-759hh.4): `+ - * / \ Mod ^ & = <` on typed variables (both operands Let into typed variables first, `AtlasProbe.ApplyTyped`): String with Double, Long, Integer, Currency, Byte, Single, Date and Boolean both ways (ten texts: -0, halves, blanks, `&H`, `D` exponent, empty, non-numeric, past Long, True), and each type with itself. The function is `<op>:<types>`, e.g. `-:SD` |
+| `logic-edges` | 2,244 | not yet (dc-759hh.1): Not And Or Xor Eqv Imp over 20 x 20 subtype pairs (Null, Empty, Boolean, Byte, Integer, Long, LongLong, halves and 2^31-0.5 as Double, Single, Currency, Date, numeric and other text, Error) and Not over 38 cells; CLngPtr ties, LongLong edges and other subtypes; IsArray IsEmpty IsError IsNull IsObject IsMissing of every cell kind and of the Error values 0, 448 and 80020004 |
 
-`atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges` and `probe-cells` are the maths
+`atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges`, `logic-edges` and `probe-cells` are the maths
 canaries; `conv-edges`, `typelib-edges`, `text-edges`, `date-edges` and `fin-edges` the conversion, text, date and financial ones: the test runs them on every host and after every change to CalcVBA's runtime functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
 many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
@@ -141,7 +148,16 @@ many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, 
 | financial | dc-759hh.7 | FV PV Pmt IPmt PPmt NPer Rate NPV IRR MIRR SLN SYD DDB |
 
 Interaction, file-system and object functions without a computed value (MsgBox, Shell, Dir,
-Collection, ...) are outside the atlas; the library probes cover them.
+Collection, ...) are outside the atlas; the library probes cover them. Against VBE7's type library
+(`../excel-measurements/vba-library/vbe7-library.tsv`), every member of Math, Conversion, Strings,
+DateTime, Financial and Information is in `inventory.tsv` (the `$` forms on their function's line)
+except these, which answer from the host, the process or the user rather than from their arguments:
+`Erl`, `Err` and `IMEStatus` (Information); `MacID` (Conversion, Macintosh only); `Command` and
+`Environ` (process state); `AppActivate`, `Beep`, `CallByName`, `CreateObject`, `GetObject`,
+`DoEvents`, `InputBox`, `MsgBox`, `MacScript`, `SendKeys`, `Shell` and the registry functions
+`GetSetting`, `GetAllSettings`, `SaveSetting`, `DeleteSetting` (Interaction); the FileSystem module.
+Of the operators, `Is` (object identity) is outside: `../excel-measurements/object-operators`
+holds Excel's answers for it.
 
 ## What pins an answer
 

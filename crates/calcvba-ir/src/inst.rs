@@ -535,6 +535,20 @@ pub enum CalcInst {
     DrainTerminations,
     /// Exit Sub, Function, or Property clears Err while a GoTo handler is active.
     ClearErrOnExit,
+
+    // ── A referenced project's `Public` module variables ─────────────────────
+    /// Read the variable a `ModuleVar` import names (in its owning program's globals)
+    /// into `dst`.
+    ExternGlobalGet {
+        dst: CalcPlace,
+        import: ImportId,
+    },
+    /// Assign the variable a `ModuleVar` import names; `value` already has its declared
+    /// type.
+    ExternGlobalSet {
+        import: ImportId,
+        value: CalcOperand,
+    },
 }
 
 impl CalcInst {

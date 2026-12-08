@@ -637,41 +637,155 @@ fn cross_project_enum_type_qualifier_can_be_project_qualified() {
     assert_eq!(link_run_global0_i32(&[lib, app]), Some(42));
 }
 
-#[test]
-fn referenced_module_variable_is_not_cross_project_bindable() {
-    // A referenced standard-module public VARIABLE has no callable export, so a
-    // cross-project reference must fail cleanly at bind time under Option
-    // Explicit rather than opaquely at link time.
-    let lib_mod = || proc_module("LibMod", "Public gConfig As Long\n");
-    let lib = project("Lib", vec![lib_mod()], vec![]);
-    let app = project(
-        "App",
-        vec![proc_module(
-            "Main",
-            "Option Explicit\nPublic r As Long\nSub Main()\nr = gConfig\nEnd Sub\n",
-        )],
-        vec![referenced("Lib", vec![lib_mod()])],
-    );
-    let err = bind_projects_error(&[lib, app]);
-    assert!(err.contains("VariableNotDefined"));
+/// A referenced project's standard module with Public variables (dc-jz14k.15), and procedures
+/// of that project that read and write them, so a test sees one shared variable from both sides.
+fn shared_lib_mod() -> ModuleUnit {
+    proc_module(
+        "LibMod",
+        "Public libCount As Long\n\
+         Public libSlots(1 To 3) As Long\n\
+         Public libItems As Collection\n\
+         Public Function LibCountNow() As Long\nLibCountNow = libCount\nEnd Function\n\
+         Public Sub BumpLib()\nlibCount = libCount + 100\nEnd Sub\n\
+         Public Function LibSlot(ByVal i As Long) As Long\nLibSlot = libSlots(i)\nEnd Function\n\
+         Public Function LibItemCount() As Long\nLibItemCount = libItems.Count\nEnd Function\n",
+    )
+}
+
+fn shared_lib() -> (SymbolProjectManifest, ReferencedProjectManifest) {
+    (
+        project("Lib", vec![shared_lib_mod()], vec![]),
+        referenced("Lib", vec![shared_lib_mod()]),
+    )
 }
 
 #[test]
-fn referenced_module_variable_name_without_option_explicit_is_local() {
-    // Without Option Explicit, VBA treats an otherwise unresolved name as an
-    // implicit local variable. That still must not tunnel through the referenced
-    // project's public module variable.
-    let lib_mod = || proc_module("LibMod", "Public gConfig As Long\n");
-    let lib = project("Lib", vec![lib_mod()], vec![]);
+fn referenced_module_variable_binds_unqualified_module_and_project_qualified() {
+    // The Public statement: a module's Public variables are available to all procedures in
+    // all modules in all applications unless Option Private Module is in effect. The three
+    // forms name the one variable Lib's own procedures read and write.
+    let (lib, lib_ref) = shared_lib();
     let app = project(
         "App",
         vec![proc_module(
             "Main",
-            "Public r As Long\nSub Main()\nr = gConfig\nEnd Sub\n",
+            "Option Explicit\n\
+             Public r As Long\n\
+             Sub Main()\n\
+             \x20   libCount = 1\n\
+             \x20   LibMod.libCount = LibMod.libCount + 2\n\
+             \x20   Lib.LibMod.libCount = Lib.LibMod.libCount + 4\n\
+             \x20   BumpLib\n\
+             \x20   r = libCount * 1000 + LibCountNow()\n\
+             End Sub\n",
         )],
-        vec![referenced("Lib", vec![lib_mod()])],
+        vec![lib_ref],
     );
-    assert_eq!(link_run_global0_i32(&[lib, app]), Some(0));
+    assert_eq!(link_run_global0_i32(&[lib, app]), Some(107 * 1000 + 107));
+}
+
+#[test]
+fn referenced_module_variable_passes_byref_array_elements_and_objects() {
+    // Passed ByRef the variable itself is passed; an element written through the referencing
+    // project is the element Lib reads; an object Set from the referencing project is Lib's.
+    let (lib, lib_ref) = shared_lib();
+    let app = project(
+        "App",
+        vec![proc_module(
+            "Main",
+            "Option Explicit\n\
+             Public r As Long\n\
+             Private Sub AddTen(ByRef n As Long)\nn = n + 10\nEnd Sub\n\
+             Sub Main()\n\
+             \x20   libCount = 5\n\
+             \x20   AddTen libCount\n\
+             \x20   libSlots(2) = 7\n\
+             \x20   AddTen libSlots(3)\n\
+             \x20   Set libItems = New Collection\n\
+             \x20   libItems.Add 1\n\
+             \x20   libItems.Add 2\n\
+             \x20   r = LibCountNow() * 10000 + LibSlot(2) * 1000 + LibSlot(3) * 10 + LibItemCount()\n\
+             End Sub\n",
+        )],
+        vec![lib_ref],
+    );
+    assert_eq!(
+        link_run_global0_i32(&[lib, app]),
+        Some(15 * 10000 + 7 * 1000 + 10 * 10 + 2)
+    );
+}
+
+#[test]
+fn referenced_module_variable_without_option_explicit_is_the_shared_variable() {
+    // Without Option Explicit the name still resolves to the referenced variable first: an
+    // implicit local is only for a name nothing declares.
+    let (lib, lib_ref) = shared_lib();
+    let app = project(
+        "App",
+        vec![proc_module(
+            "Main",
+            "Public r As Long\nSub Main()\nlibCount = 41\nr = LibCountNow() + 1\nEnd Sub\n",
+        )],
+        vec![lib_ref],
+    );
+    assert_eq!(link_run_global0_i32(&[lib, app]), Some(42));
+}
+
+#[test]
+fn referenced_option_private_module_variable_stays_hidden() {
+    let lib_mod = || proc_module("LibMod", "Option Private Module\nPublic gConfig As Long\n");
+    for use_site in ["gConfig", "LibMod.gConfig", "Lib.LibMod.gConfig"] {
+        let lib = project("Lib", vec![lib_mod()], vec![]);
+        let app = project(
+            "App",
+            vec![proc_module(
+                "Main",
+                &format!(
+                    "Option Explicit\nPublic r As Long\nSub Main()\nr = {use_site}\nEnd Sub\n"
+                ),
+            )],
+            vec![referenced("Lib", vec![lib_mod()])],
+        );
+        let err = bind_projects_error(&[lib, app]);
+        assert!(
+            err.contains("VariableNotDefined") || err.contains("Unresolved"),
+            "{use_site}: {err}"
+        );
+    }
+}
+
+#[test]
+fn referenced_module_variable_keeps_its_declared_type() {
+    // A Long variable read from the referencing project is a Long: Long arithmetic
+    // overflows (error 6) rather than widening as a Variant would.
+    let (lib, lib_ref) = shared_lib();
+    let app = project(
+        "App",
+        vec![proc_module(
+            "Main",
+            "Public r As Variant\nSub Main()\nlibCount = 100000\nr = libCount * 100000\nEnd Sub\n",
+        )],
+        vec![lib_ref],
+    );
+    link_run_fails(&[lib, app]);
+}
+
+#[test]
+fn active_module_variable_shadows_referenced_one() {
+    // The referencing project's own Public variable of the same name wins over the reference.
+    let (lib, lib_ref) = shared_lib();
+    let app = project(
+        "App",
+        vec![
+            proc_module(
+                "Main",
+                "Option Explicit\nPublic r As Long\nSub Main()\nlibCount = 9\nr = libCount * 100 + LibCountNow()\nEnd Sub\n",
+            ),
+            proc_module("Mine", "Public libCount As Long\n"),
+        ],
+        vec![lib_ref],
+    );
+    assert_eq!(link_run_global0_i32(&[lib, app]), Some(900));
 }
 
 #[test]

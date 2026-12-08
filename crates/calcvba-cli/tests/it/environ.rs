@@ -221,6 +221,11 @@ fn ww33_excel_answer(probe: &str) -> &'static str {
 /// Runs a ww33 probe (`Public Function Main() As String`) in windows-faithful mode on both
 /// backends and returns what `Main` gave on each.
 fn run_ww33_probe(name: &str, source: &str) -> Vec<String> {
+    run_ww33_probe_with(name, source, &[])
+}
+
+/// [`run_ww33_probe`] with extra environment variables for the CLI.
+fn run_ww33_probe_with(name: &str, source: &str, envs: &[(&str, &str)]) -> Vec<String> {
     let root = std::env::temp_dir().join(format!("calcvba-ww33-{name}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let path = root.join("Probe.bas");
@@ -247,6 +252,7 @@ fn run_ww33_probe(name: &str, source: &str) -> Vec<String> {
                 "windows-faithful",
             ])
             .arg(&path)
+            .envs(envs.iter().copied())
             .current_dir(&root)
             .output()
             .unwrap()
@@ -272,5 +278,25 @@ fn ucase_lcase_and_text_compare_match_excel_ww33_env2() {
         include_str!("../../../../conformance/excel-measurements/portable-host-ww33/env2.bas"),
     ) {
         assert_eq!(line, expected);
+    }
+}
+
+#[test]
+fn get_time_zone_information_into_a_byte_buffer_matches_excel_ww33_win32() {
+    // Excel 16.0.20625 (ww33, South Africa Standard Time): r=0 and Bias -120 through a 172-byte
+    // Byte array. Its StandardName ("South ...") is a Windows display name CalcVBA leaves empty
+    // (dc-8svfs.7), so the comparison stops at the name.
+    let field = |line: &str| {
+        let start = line.find("|TZ r=").expect("TZ field");
+        line[start..line.find(" std=").expect("std field")].to_owned()
+    };
+    let expected = field(ww33_excel_answer("win32"));
+    assert_eq!(expected, "|TZ r=0 bias=2147483528");
+    for line in run_ww33_probe_with(
+        "win32",
+        include_str!("../../../../conformance/excel-measurements/portable-host-ww33/win32.bas"),
+        &[("TZ", "SAST-2")],
+    ) {
+        assert_eq!(field(&line), expected);
     }
 }

@@ -17,6 +17,7 @@ mod collection_index_subtypes_vm3;
 mod collection_missing_key_vm3;
 mod command_error_vm3;
 mod compound_place_vm3;
+mod cross_project_module_variables;
 mod cross_project_optional_defaults;
 mod currency_arithmetic_vm3;
 mod date_add_vm3;

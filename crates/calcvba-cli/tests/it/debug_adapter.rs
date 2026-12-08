@@ -335,6 +335,12 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     client.request("configurationDone", json!({}));
     assert_eq!(client.event("stopped")["reason"], "entry");
     let edit = json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]});
+    let loaded = client.request("loadedSources", json!({}));
+    let canonical = path.canonicalize().unwrap();
+    assert_eq!(
+        loaded["sources"],
+        json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject"}])
+    );
 
     std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
     let refused = client.response("applyEdits", edit.clone());
@@ -347,6 +353,9 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
     let edited = client.request("applyEdits", edit);
     assert_eq!(edited["changed"], json!(["Demo.Twice"]));
+    let changed = client.event("loadedSource");
+    assert_eq!(changed["reason"], "changed");
+    assert_eq!(changed["source"]["name"], "Demo.bas");
     let breakpoints = client.request(
         "setBreakpoints",
         json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
@@ -441,5 +450,493 @@ fn the_adapter_attaches_to_a_host_already_running_vba_and_pauses_it() {
         "pause of running VBA -> stopped event (median of 10): {} us",
         median_micros(pauses)
     );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+const ERRS: &str = "Attribute VB_Name = \"Errs\"\r\nSub Main()\r\n    Dim c As New Calc\r\n    Dim r As Long\r\n    On Error Resume Next\r\n    r = 1 \\ 0\r\n    r = c.Divide(1, 0)\r\n    On Error GoTo 0\r\n    r = c.Divide(2, 0)\r\nEnd Sub\r\n";
+const CALC: &str = "Public Function Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\n";
+
+/// The stops one run makes with these exception filters, as `Module:line breakMode`, until
+/// the third stop (then terminate) or the end of the run.
+fn error_stops(filters: Value) -> (Vec<String>, Value) {
+    let path = demo_file("errors");
+    std::fs::write(&path, ERRS).unwrap();
+    let class = path.with_file_name("Calc.cls");
+    std::fs::write(&class, CALC).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "modules": [class.to_str().unwrap()]}),
+    );
+    client.event("initialized");
+    client.request("setExceptionBreakpoints", json!({"filters": filters}));
+    client.request("configurationDone", json!({}));
+    let mut stops = Vec::new();
+    let end = loop {
+        let message = client.next();
+        if message["type"] != "event" {
+            continue;
+        }
+        match message["event"].as_str().unwrap() {
+            "stopped" => {
+                assert_eq!(message["body"]["reason"], "exception");
+                let stack = client.request("stackTrace", json!({"threadId": 1}));
+                let top = &stack["stackFrames"][0];
+                let info = client.request("exceptionInfo", json!({"threadId": 1}));
+                assert_eq!(info["exceptionId"], "11");
+                assert_eq!(info["description"], "Division by zero");
+                assert_eq!(
+                    info["details"]["message"],
+                    "Run-time error '11':\n\nDivision by zero"
+                );
+                stops.push(format!(
+                    "{}:{} {}",
+                    top["name"].as_str().unwrap(),
+                    top["line"],
+                    info["breakMode"].as_str().unwrap()
+                ));
+                if stops.len() == 3 {
+                    client.request("terminate", json!({}));
+                } else {
+                    client.request("continue", json!({"threadId": 1}));
+                }
+            }
+            "exited" => break message["body"].clone(),
+            "output" => client.events.push(message),
+            _ => {}
+        }
+    };
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    (stops, end)
+}
+
+/// The VBE's Error Trapping options as exception filters (Tools > Options > General).
+#[test]
+fn exception_filters_are_the_vbe_error_trapping_options() {
+    let (stops, _) = error_stops(json!(["all"]));
+    assert_eq!(
+        stops,
+        [
+            "Errs.Main:6 always",
+            "Calc.Divide:2 always",
+            "Calc.Divide:2 always"
+        ]
+    );
+    let (stops, _) = error_stops(json!(["classModule"]));
+    assert_eq!(stops, ["Calc.Divide:2 unhandled"; 3]);
+    // A class's unhandled error stops at the line that called into the class.
+    let (stops, _) = error_stops(json!(["unhandled"]));
+    assert_eq!(stops, ["Errs.Main:9 unhandled"; 3]);
+    // Several filters: the widest option.
+    let (stops, _) = error_stops(json!(["unhandled", "all"]));
+    assert_eq!(stops[0], "Errs.Main:6 always");
+    // No filter: the error ends the run.
+    let (stops, exited) = error_stops(json!([]));
+    assert!(stops.is_empty());
+    assert_eq!(exited["exitCode"], 1);
+}
+
+#[test]
+fn the_error_trapping_filters_say_what_each_option_does() {
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsExceptionInfoRequest"], true);
+    let filters: Vec<(String, String, bool)> = capabilities["exceptionBreakpointFilters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["filter"].as_str().unwrap().to_string(),
+                f["label"].as_str().unwrap().to_string(),
+                f["default"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filters,
+        [
+            ("all".to_string(), "Break on All Errors".to_string(), false),
+            (
+                "classModule".to_string(),
+                "Break in Class Module".to_string(),
+                false
+            ),
+            (
+                "unhandled".to_string(),
+                "Break on Unhandled Errors".to_string(),
+                true
+            ),
+        ]
+    );
+    for filter in capabilities["exceptionBreakpointFilters"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(
+            filter["description"].as_str().unwrap().len() > 40,
+            "{filter}"
+        );
+    }
+    client.finish();
+}
+
+const SHAPES: &str = "Attribute VB_Name = \"Shapes\"\r\nType Pt\r\n    x As Long\r\n    tag As String\r\nEnd Type\r\nDim n As Long\r\n\r\nSub Main()\r\n    Dim a(1 To 3) As Long\r\n    Dim m(0 To 1, 1 To 2)\r\n    Dim c As Counter\r\n    Dim p As Pt\r\n    Dim big(1 To 2000) As Long\r\n    Dim n As Long\r\n    a(2) = 7\r\n    m(1, 2) = \"x\"\r\n    Set c = New Counter\r\n    c.total = 4\r\n    p.x = 3\r\n    p.tag = \"q\"\r\n    big(1500) = 9\r\n    n = 1\r\n    SetN\r\n    Stop\r\nEnd Sub\r\n\r\nSub SetN()\r\n    n = 2\r\nEnd Sub\r\n";
+const COUNTER: &str = "Public total As Long\r\nPublic label As String\r\n";
+
+fn shown(variables: &Value) -> Vec<String> {
+    variables["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let mut line = format!(
+                "{} = {} As {} [{}]",
+                v["name"].as_str().unwrap(),
+                v["value"].as_str().unwrap(),
+                v["type"].as_str().unwrap(),
+                v["evaluateName"].as_str().unwrap_or("-"),
+            );
+            if let Some(count) = v["indexedVariables"].as_u64() {
+                line.push_str(&format!(" {count} elements"));
+            }
+            if v["variablesReference"] != 0 {
+                line.push_str(" +");
+            }
+            line
+        })
+        .collect()
+}
+
+/// Arrays, class instances and user-defined types open to their elements and fields; each
+/// variable carries the expression that names it, and a large array pages.
+#[test]
+fn variables_open_to_elements_and_fields_and_name_themselves() {
+    let path = demo_file("shapes");
+    std::fs::write(&path, SHAPES).unwrap();
+    let class = path.with_file_name("Counter.cls");
+    std::fs::write(&class, COUNTER).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "modules": [class.to_str().unwrap()]}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "pause");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0]["id"].clone();
+    let scopes = client.request("scopes", json!({"frameId": frame}));
+    let locals = client.request(
+        "variables",
+        json!({"variablesReference": scopes["scopes"][0]["variablesReference"]}),
+    );
+    assert_eq!(
+        shown(&locals),
+        [
+            "a = Long(1 to 3) As Long(1 to 3) [a] 3 elements +",
+            "m = Variant(0 to 1, 1 to 2) As Variant(0 to 1, 1 to 2) [m] 4 elements +",
+            "c = Counter As Counter [c] +",
+            "p = Pt As Pt [p] +",
+            "big = Long(1 to 2000) As Long(1 to 2000) [big] 2000 elements +",
+            "n = 1 As Long [n]",
+        ]
+    );
+    let module = client.request(
+        "variables",
+        json!({"variablesReference": scopes["scopes"][1]["variablesReference"]}),
+    );
+    // A local of the same name hides the module's variable: no expression in the frame names
+    // it (whether `Shapes.n` reaches a private one is RUN-ON-WINDOWS P2).
+    assert_eq!(shown(&module), ["n = 2 As Long [-]"]);
+    let open = |client: &mut Client, index: usize, extra: Value| {
+        let mut arguments =
+            json!({"variablesReference": locals["variables"][index]["variablesReference"]});
+        for (key, value) in extra.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        shown(&client.request("variables", arguments))
+    };
+    assert_eq!(
+        open(&mut client, 0, json!({})),
+        [
+            "(1) = 0 As Long [a(1)]",
+            "(2) = 7 As Long [a(2)]",
+            "(3) = 0 As Long [a(3)]"
+        ]
+    );
+    assert_eq!(
+        open(&mut client, 1, json!({})),
+        [
+            "(0, 1) = Empty As Variant/Empty [m(0, 1)]",
+            "(1, 1) = Empty As Variant/Empty [m(1, 1)]",
+            "(0, 2) = Empty As Variant/Empty [m(0, 2)]",
+            "(1, 2) = \"x\" As Variant/String [m(1, 2)]",
+        ]
+    );
+    assert_eq!(
+        open(&mut client, 2, json!({})),
+        [
+            "total = 4 As Long [c.total]",
+            "label = \"\" As String [c.label]"
+        ]
+    );
+    assert_eq!(
+        open(&mut client, 3, json!({})),
+        ["x = 3 As Long [p.x]", "tag = \"q\" As String [p.tag]"]
+    );
+    // Without paging the first 1000 elements show; a client that pages asks for any range.
+    assert_eq!(open(&mut client, 4, json!({})).len(), 1000);
+    assert_eq!(
+        open(&mut client, 4, json!({"start": 1499, "count": 2})),
+        [
+            "(1500) = 9 As Long [big(1500)]",
+            "(1501) = 0 As Long [big(1501)]"
+        ]
+    );
+    // An evaluated object opens the same way, named from the expression.
+    let watch = client.request(
+        "evaluate",
+        json!({"expression": "c", "frameId": frame, "context": "watch"}),
+    );
+    let fields = client.request(
+        "variables",
+        json!({"variablesReference": watch["variablesReference"]}),
+    );
+    assert_eq!(shown(&fields)[0], "total = 4 As Long [c.total]");
+    client.request("continue", json!({"threadId": 1}));
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+const SETS: &str = "Attribute VB_Name = \"Sets\"\r\nType Pt\r\n    x As Long\r\nEnd Type\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    Dim s As String\r\n    Dim p As Pt\r\n    Dim a(1 To 3) As Long\r\n    Dim c As Counter\r\n    Set c = New Counter\r\n    r = 1\r\n    Stop\r\n    Debug.Print CStr(r) & \",\" & s & \",\" & CStr(p.x) & \",\" & CStr(a(2)) & \",\" & CStr(a(3)) & \",\" & CStr(c.total)\r\nEnd Sub\r\n";
+
+/// The Locals window's edits: setVariable assigns a value (a VBA expression) in the variable's
+/// frame, to a variable or to an element or field under it; setExpression assigns to a watch.
+#[test]
+fn set_variable_assigns_in_the_frame_and_the_run_sees_it() {
+    let path = demo_file("sets");
+    std::fs::write(&path, SETS).unwrap();
+    let class = path.with_file_name("Counter.cls");
+    std::fs::write(&class, COUNTER).unwrap();
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsSetVariable"], true);
+    assert_eq!(capabilities["supportsSetExpression"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "modules": [class.to_str().unwrap()]}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0]["id"].clone();
+    let scopes = client.request("scopes", json!({"frameId": frame}));
+    let locals = scopes["scopes"][0]["variablesReference"].clone();
+    let set = |client: &mut Client, reference: &Value, name: &str, value: &str| {
+        client.response(
+            "setVariable",
+            json!({"variablesReference": reference, "name": name, "value": value}),
+        )
+    };
+    let r = set(&mut client, &locals, "r", "41 + 1");
+    assert_eq!(r["success"], true, "{r}");
+    assert_eq!(
+        (&r["body"]["value"], &r["body"]["type"]),
+        (&json!("42"), &json!("Long"))
+    );
+    assert_eq!(
+        set(&mut client, &locals, "s", "\"hi\"")["body"]["value"],
+        "\"hi\""
+    );
+    // A value the variable's type cannot take is refused, as VBA refuses the assignment.
+    let refused = set(&mut client, &locals, "r", "\"abc\"");
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["message"], "Run-time error '13': Type mismatch");
+    // An object is not set from text; its fields are.
+    let object = set(&mut client, &locals, "c", "Nothing");
+    assert_eq!(object["success"], false);
+    let variables = client.request("variables", json!({"variablesReference": locals}));
+    let child = |name: &str| {
+        variables["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap()["variablesReference"]
+            .clone()
+    };
+    let (p, a, c) = (child("p"), child("a"), child("c"));
+    // Opening a's elements before the edit: the edit is to the element under that reference.
+    client.request("variables", json!({"variablesReference": a}));
+    assert_eq!(set(&mut client, &p, "x", "5")["body"]["value"], "5");
+    assert_eq!(set(&mut client, &a, "(2)", "8")["body"]["value"], "8");
+    assert_eq!(set(&mut client, &c, "total", "9")["body"]["value"], "9");
+    let watch = client.response(
+        "setExpression",
+        json!({"expression": "a(3)", "value": "a(2) \\ 2", "frameId": frame}),
+    );
+    assert_eq!(watch["body"]["value"], "4", "{watch}");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "42,hi,5,8,4,9\n");
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+const LINES: &str = "Attribute VB_Name = \"Lines\"\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3: r = r + 1\r\n    If r > 2 Then\r\n        r = _\r\n            r * 2\r\n    End If\r\n    ' a comment\r\n    Debug.Print r\r\nEnd Sub\r\n";
+
+/// breakpointLocations lists, line by line, the statement a line breakpoint there binds to:
+/// the first statement that starts on the line, with its extent.
+#[test]
+fn breakpoint_locations_are_the_lines_a_breakpoint_binds_on() {
+    let path = demo_file("lines");
+    std::fs::write(&path, LINES).unwrap();
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsBreakpointLocationsRequest"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    let source = json!({"path": path.to_str().unwrap()});
+    let locations = |client: &mut Client, arguments: Value| {
+        let body = client.request("breakpointLocations", arguments);
+        body["breakpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}:{}-{}:{}",
+                    b["line"], b["column"], b["endLine"], b["endColumn"]
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        locations(
+            &mut client,
+            json!({"source": source, "line": 1, "endLine": 11})
+        ),
+        ["4:5-4:10", "5:5-5:18", "6:9-7:18", "10:5-10:18"]
+    );
+    // One line: its statement; a line with none, or a continuation line, has no location.
+    assert_eq!(
+        locations(&mut client, json!({"source": source, "line": 4})),
+        ["4:5-4:10"]
+    );
+    for line in [3, 7, 8, 9] {
+        assert!(
+            locations(&mut client, json!({"source": source, "line": line})).is_empty(),
+            "line {line}"
+        );
+    }
+    // The file changed on disk since the host compiled it: its lines are in no compiled text.
+    std::fs::write(&path, LINES.replace("Sub Main()", "Sub Main()\r\n")).unwrap();
+    assert!(
+        locations(
+            &mut client,
+            json!({"source": source, "line": 1, "endLine": 11})
+        )
+        .is_empty()
+    );
+    std::fs::write(&path, LINES).unwrap();
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    client.request("continue", json!({"threadId": 1}));
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// restart in a launch session: the VBE's Reset, then a fresh run of the files as they are on
+/// disk now, with the client's breakpoints and exception filter, under the breakpoint ids the
+/// client already has. The old host's exit does not end the session.
+#[test]
+fn restart_resets_and_runs_the_saved_files_again_with_the_same_breakpoints() {
+    let path = demo_file("restart");
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsRestartRequest"], true);
+    client.send("launch", json!({"program": path.to_str().unwrap()}));
+    client.event("initialized");
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    let id = set["breakpoints"][0]["id"].clone();
+    client.request("setExceptionBreakpoints", json!({"filters": ["unhandled"]}));
+    client.request("configurationDone", json!({}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    let value = |client: &mut Client| {
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let frame = stack["stackFrames"][0]["id"].clone();
+        client.request(
+            "evaluate",
+            json!({"expression": "v", "frameId": frame, "context": "watch"}),
+        )["result"]
+            .clone()
+    };
+    assert_eq!(value(&mut client), "20");
+
+    // Saved while stopped; restart runs the new text from the start.
+    std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
+    client.request("restart", json!({}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    assert_eq!(value(&mut client), "30");
+    assert!(
+        client
+            .events
+            .iter()
+            .all(|e| e["event"] != "exited" && e["event"] != "terminated"),
+        "{:?}",
+        client.events
+    );
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn restart_is_refused_in_an_attach_session() {
+    let path = demo_file("restart-attach");
+    let mut host = Command::new(CLI)
+        .args(["debug", path.to_str().unwrap(), "--listen"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the host");
+    let mut stderr = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request("attach", json!({"processId": host.id()}));
+    client.event("initialized");
+    let refused = client.response("restart", json!({}));
+    assert_eq!(refused["success"], false);
+    assert_eq!(
+        refused["message"],
+        "restart needs a launch session; in an attach session terminate is the Reset"
+    );
+    client.request("configurationDone", json!({}));
+    client.event("terminated");
+    client.finish();
+    assert!(host.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

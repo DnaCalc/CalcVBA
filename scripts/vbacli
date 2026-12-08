@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# vbacli (CalcVBASkills) from this checkout. Builds the release binary on
+# first use; VBACLI_REBUILD=1 rebuilds it after tools/calcvba-skills changes.
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bin="${CARGO_TARGET_DIR:-$repo/target}/release/vbacli"
+if [[ ! -x "$bin" || "${VBACLI_REBUILD:-}" == "1" ]]; then
+  cargo build -q --release -p calcvba-skills --manifest-path "$repo/Cargo.toml" >&2
+fi
+exec "$bin" "$@"

@@ -1,0 +1,120 @@
+---
+name: calcvba-skills
+description: Compiler-backed VBA navigation, references, rename, edits and compile diagnostics with CalcVBASkills (vbacli). Use when the user asks to understand, refactor, rename or fix VBA code in a .basproj/.vbp project or a folder of exported .bas/.cls/.frm files. Not for Excel workbooks themselves or non-VBA code.
+license: MIT
+compatibility: Claude Code or any agent with a shell; Rust toolchain to build vbacli from the CalcVBA checkout, or the calcvba-skills MCP server.
+metadata:
+  author: DNA Kode
+  mcp-server: calcvba-skills
+allowed-tools: "Bash Read Write Edit Grep Glob"
+---
+
+# CalcVBASkills (vbacli)
+
+vbacli answers from the CalcVBA compiler itself: its parser, its name
+resolution and its binder. References are what the compiler resolves (not
+text matches), renames are checked by re-resolving and compiling, and
+diagnostics are the compile errors the compiler reports.
+
+## Run it
+
+- In the CalcVBA checkout: `scripts/vbacli <command> ...` (builds
+  `target/release/vbacli` once). Elsewhere: `vbacli` on PATH.
+- Workspace: `--workspace <.basproj|.vbp|folder>`; default `CALCVBA_WORKSPACE`
+  or the current folder (one project file there, or its .bas/.cls/.frm files).
+- MCP: `vbacli mcp` serves 11 tools plus `vba_run` over stdio; the server's
+  instructions carry a parameter cheat-sheet, so call tools directly.
+  Claude Code: `claude mcp add calcvba-skills -- /path/to/vbacli mcp`.
+
+## Rules
+
+- Every call prints one JSON envelope: check `ok`, read `data`, branch on
+  `errors[0].code`; `timings` has `load_ms`, `execute_ms`, `total_ms`.
+- Address declarations with `--symbol`: `Module.Member`, `Module.Type.Field`,
+  `Module.Proc.LocalOrParam`, `Project.Module.Member`, or a bare member name
+  when it is unique (else `symbol_ambiguous` lists candidates). Or give
+  `file line column` (1-based, as the file reads: class header lines count).
+- VBA is case-insensitive; so is search, unless `--case-sensitive`.
+- Use `nav.find_references` / `edit.rename_symbol` rather than text search
+  and replace: VBA reuses names (`Total` the property vs `FormatTotal`, a
+  local vs a member) and only resolution tells them apart.
+- Edit through `edit.transaction` with the `sha256` that `ctx.member_source`
+  or `ctx.read_window` returned; a `hash_mismatch` means re-read. Text is
+  matched exactly; LF in your text matches a CRLF file.
+- Read `diagnostics_after` in the edit response instead of a separate
+  diagnostics call. The compiler stops at the first compile error per
+  project (as the VBE's Debug > Compile): fix it and look again.
+- Mutating commands: `edit.rename_symbol` is a dry run unless `--apply`;
+  `edit.transaction` applies unless `"apply": false`.
+
+## Start
+
+```bash
+scripts/vbacli quickstart
+scripts/vbacli workspace.info --workspace examples/skills/Orders
+scripts/vbacli ctx.outline Order --workspace examples/skills/Orders
+```
+
+## Workflows
+
+Find references (1 call):
+
+```bash
+vbacli nav.find_references Pricing.LinePrice
+```
+
+Understand a member (1 call: source, references, callers, callees, module errors):
+
+```bash
+vbacli ctx.symbol_context Order.AddLine
+```
+
+Rename (preview, then apply; 2 calls):
+
+```bash
+vbacli edit.rename_symbol Pricing.LinePrice LineAmount
+vbacli edit.rename_symbol Pricing.LinePrice LineAmount --apply
+```
+
+Success: `applied: true` and `diagnostics_after.error_count` 0.
+`rename_refused` carries `details.reason`: `not_renamable` (library or
+module name), `invalid_name`, `conflict` (the new name would capture or be
+captured by another declaration) or `breaks_compile`.
+
+Fix a compile error (3 calls):
+
+```bash
+vbacli diag.get_diagnostics                    # file, line, column, message, line_text
+vbacli ctx.read_window Order.cls 23 27         # text and sha256
+vbacli edit.transaction --input '{"operations":[{"kind":"replace_text","file_path":"Order","old_text":"WithVatt(mNet)","new_text":"WithVat(mNet)","expected_sha256":"<sha256>"}]}'
+```
+
+Replace or add a whole procedure:
+
+```bash
+vbacli edit.transaction --input @ops.json      # {"operations":[{"kind":"replace_member","symbol":"Pricing.WithVat","new_text":"Public Function WithVat(...)\n...\nEnd Function"}]}
+```
+
+Operation kinds: `replace_text {file_path, old_text, new_text, replace_all?}`,
+`insert_text {file_path, anchor_text, insert_text, position}`,
+`replace_span {file_path, start_line, start_column, end_line, end_column, new_text, expected_text?}`,
+`set_content {file_path, new_content}`, `replace_member {symbol, new_text, member_kind?}`,
+`insert_member {file_path, new_text, after?|before?}`, `delete_member {symbol, member_kind?}`.
+`file_path` takes a module name too. All operations apply or none do.
+
+Search with a syntax filter:
+
+```bash
+vbacli ctx.search_text LinePrice --syntax-filter invocations   # also: code, comments, strings, identifiers, declarations
+vbacli ctx.search_text "m(Net|Lines)" --mode regex --whole-word
+```
+
+## Troubleshooting
+
+- `invalid_args`: run `vbacli describe-command <id>` once, fix the input.
+- `workspace_not_found` / `load_failed`: pass `--workspace` with the
+  project file; a folder with two project files is ambiguous.
+- `not_editable`: the module has no source file (a loader-generated module).
+- `symbol_not_found` at a position: point the column at a name, not at
+  whitespace or a keyword.
+- If you fall back to plain text edits, say so and why.

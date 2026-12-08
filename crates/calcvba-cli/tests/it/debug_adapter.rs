@@ -155,6 +155,16 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
     client.event("initialized");
     let attached = attach_started.elapsed();
 
+    // Lines in an edited buffer the host did not compile bind nothing (cvr1 finding 16).
+    let edited = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}], "sourceModified": true}),
+    );
+    assert_eq!(edited["breakpoints"][0]["verified"], false);
+    assert_eq!(
+        edited["breakpoints"][0]["message"],
+        "the module was compiled from different text; recompile to bind"
+    );
     let breakpoints = client.request(
         "setBreakpoints",
         json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}, {"line": 5}]}),

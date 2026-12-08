@@ -2958,11 +2958,7 @@ impl<'a> ProcLower<'a> {
         // A field of a UDT-valued call result (`GetDescriptor(a).count`).
         if recv.place.is_none()
             && let VarTypeRef::Udt(udt) = self.g.resolve_udt_type(recv.ty.clone())
-            && let Some((index, field_ty)) = self
-                .g
-                .env
-                .udt_field(&udt, crate::unbracket_identifier(member))
-                .map(|(i, t)| (i, t.clone()))
+            && let Some((index, field_ty)) = self.udt_field_of(&udt, member)
         {
             return Ok(value_bound(
                 CoreValue::RecordFieldOf {
@@ -3032,22 +3028,19 @@ impl<'a> ProcLower<'a> {
         let Some(parts) = self.qualified_namespace_member_parts(node, member) else {
             return Ok(None);
         };
-        let part_refs = parts.iter().map(String::as_str).collect::<Vec<_>>();
-        match self.resolve_qualified_scoped(&part_refs) {
+        match self.resolve_qualified_scoped(&parts) {
             // A qualified member can be a proc (call), a `Const`/`Enum` value, or a
             // module variable (place) — lower it the same way a bare name resolves.
             Some(binding) => Ok(Some(self.finish_value_or_call(member, &binding, arglist)?)),
             // `Excel.ThisWorkbook.[A1]`: a member of a qualified value, bound on that value.
             None if parts.len() > 2
                 && self
-                    .resolve_qualified_scoped(&part_refs[..part_refs.len() - 1])
+                    .resolve_qualified_scoped(&parts[..parts.len() - 1])
                     .is_some() =>
             {
                 Ok(None)
             }
-            None if self.is_namespace_qualifier(&parts[0]) => {
-                Err(self.unresolved(member, "member"))
-            }
+            None if self.is_namespace_qualifier(parts[0]) => Err(self.unresolved(member, "member")),
             None => Ok(None),
         }
     }
@@ -3064,22 +3057,19 @@ impl<'a> ProcLower<'a> {
         let Some(parts) = self.qualified_namespace_member_parts(node, member) else {
             return Ok(None);
         };
-        let part_refs = parts.iter().map(String::as_str).collect::<Vec<_>>();
-        match self.resolve_qualified_scoped(&part_refs) {
+        match self.resolve_qualified_scoped(&parts) {
             Some(binding) => Ok(Some(
                 self.finish_value_or_call_statement(member, &binding, arglist)?,
             )),
             // `Excel.ThisWorkbook.[A1]`: a member of a qualified value, bound on that value.
             None if parts.len() > 2
                 && self
-                    .resolve_qualified_scoped(&part_refs[..part_refs.len() - 1])
+                    .resolve_qualified_scoped(&parts[..parts.len() - 1])
                     .is_some() =>
             {
                 Ok(None)
             }
-            None if self.is_namespace_qualifier(&parts[0]) => {
-                Err(self.unresolved(member, "member"))
-            }
+            None if self.is_namespace_qualifier(parts[0]) => Err(self.unresolved(member, "member")),
             None => Ok(None),
         }
     }
@@ -3090,14 +3080,29 @@ impl<'a> ProcLower<'a> {
         member: &str,
     ) -> Option<Binding> {
         let parts = self.qualified_namespace_member_parts(node, member)?;
-        let part_refs = parts.iter().map(String::as_str).collect::<Vec<_>>();
-        self.resolve_qualified_scoped(&part_refs)
+        self.resolve_qualified_scoped(&parts)
     }
 
     /// `env.resolve_qualified` sees only public members. `EnumName.Member` of an Enum the
     /// caller's own module declares Private (VBA-Web's `web_WinHttpRequestOption` in a class)
     /// is visible from that module: resolve the owner and the member through the scope chain.
     fn resolve_qualified_scoped(&self, parts: &[&str]) -> Option<Binding> {
+        let binding = self.resolve_qualified_scoped_in(parts)?;
+        // An analysis links the member and each qualifier to what it names.
+        if self.g.collector.is_some()
+            && let Some((member, qualifiers)) = parts.split_last()
+        {
+            self.note_binding(member, &binding);
+            for end in 1..=qualifiers.len() {
+                if let Some(qualifier) = self.g.env.resolve_qualified(&qualifiers[..end]) {
+                    self.note_binding(qualifiers[end - 1], &qualifier);
+                }
+            }
+        }
+        Some(binding)
+    }
+
+    fn resolve_qualified_scoped_in(&self, parts: &[&str]) -> Option<Binding> {
         if let Some(binding) = self.g.env.resolve_qualified(parts) {
             return Some(binding);
         }
@@ -3134,42 +3139,40 @@ impl<'a> ProcLower<'a> {
         (member_scope == enum_scope).then_some(member_binding)
     }
 
-    fn qualified_namespace_member_parts(
+    fn qualified_namespace_member_parts<'n>(
         &self,
-        node: SyntaxNode<'_>,
-        member: &str,
-    ) -> Option<Vec<String>> {
+        node: SyntaxNode<'n>,
+        member: &'n str,
+    ) -> Option<Vec<&'n str>> {
         if node.member_has_leading_dot() {
             return None;
         }
         let recv = node.member_receiver()?;
         let mut parts = Vec::new();
         collect_qualified_member_parts(recv, &mut parts)?;
-        if parts.is_empty() || self.resolves_to_local_value(&parts[0]) {
+        if parts.is_empty() || self.resolves_to_local_value(parts[0]) {
             return None;
         }
         if parts.len() > 1 && self.qualified_receiver_is_value(&parts) {
             return None;
         }
         let mut candidate = parts.clone();
-        candidate.push(member.to_string());
-        let candidate_refs = candidate.iter().map(String::as_str).collect::<Vec<_>>();
-        if !self.is_namespace_qualifier(&parts[0])
+        candidate.push(member);
+        if !self.is_namespace_qualifier(parts[0])
             && !self
                 .g
                 .env
-                .resolve_qualified(&candidate_refs)
+                .resolve_qualified(&candidate)
                 .is_some_and(|binding| self.is_cross_surface_namespace_binding(&binding))
         {
             return None;
         }
-        parts.push(member.to_string());
+        parts.push(member);
         Some(parts)
     }
 
-    fn qualified_receiver_is_value(&self, parts: &[String]) -> bool {
-        let part_refs = parts.iter().map(String::as_str).collect::<Vec<_>>();
-        let Some(binding) = self.g.env.resolve_qualified(&part_refs) else {
+    fn qualified_receiver_is_value(&self, parts: &[&str]) -> bool {
+        let Some(binding) = self.g.env.resolve_qualified(parts) else {
             return false;
         };
         // `Module.EnumName` qualifies its members (`Module.EnumName.Member`).
@@ -3506,11 +3509,7 @@ impl<'a> ProcLower<'a> {
         // nested UDT arrays (`o.Lines(i).Text`) resolve — the receiver of the
         // outer `.Text` is the typed element of the inner array index.
         if let VarTypeRef::Udt(udt) = &recv.ty
-            && let Some((index, field_ty)) = self
-                .g
-                .env
-                .udt_field(udt, member)
-                .map(|(i, t)| (i, t.clone()))
+            && let Some((index, field_ty)) = self.udt_field_of(udt, member)
         {
             // A leading-dot member inside `With <udt place>` reads through the place the
             // With subject was bound to (`With m(h)` then `.buf(i)`).
@@ -4379,15 +4378,17 @@ pub(crate) fn err_field(member: &str) -> Option<(ErrField, VarTypeRef)> {
     }
 }
 
-fn collect_qualified_member_parts(node: SyntaxNode<'_>, out: &mut Vec<String>) -> Option<()> {
+/// The names of a qualifier chain (`Project.Module`), as the slices of the
+/// syntax tree's text they are (so an analysis can trace each to its token).
+fn collect_qualified_member_parts<'n>(node: SyntaxNode<'n>, out: &mut Vec<&'n str>) -> Option<()> {
     match node.kind() {
         SyntaxKind::IdentExpr => {
-            out.push(node.ident_name_token()?.text.to_string());
+            out.push(node.ident_name_token()?.text);
             Some(())
         }
         SyntaxKind::MemberExpr if !node.member_has_leading_dot() => {
             collect_qualified_member_parts(node.member_receiver()?, out)?;
-            out.push(node.member_name_token()?.text.to_string());
+            out.push(node.member_name_token()?.text);
             Some(())
         }
         _ => None,

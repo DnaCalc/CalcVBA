@@ -171,12 +171,7 @@ impl<'a> ProcLower<'a> {
         let Some((base_place, udt)) = self.udt_receiver_place(node)? else {
             return Ok(None);
         };
-        let Some((index, field_ty)) = self
-            .g
-            .env
-            .udt_field(&udt, member)
-            .map(|(i, t)| (i, t.clone()))
-        else {
+        let Some((index, field_ty)) = self.udt_field_of(&udt, member) else {
             return Ok(None);
         };
         let place = CorePlace::RecordField {

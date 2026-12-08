@@ -393,6 +393,12 @@ impl<W: Write> Adapter<W> {
                             .collect()
                     })
                     .unwrap_or_default();
+                // The client's lines are in an edited buffer, not in any text the host
+                // compiled: give a revision no compiled module has, so nothing binds.
+                let modified = arguments
+                    .get("sourceModified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 match self.module_of(&source) {
                     Some((module, revision)) => self.forward(
                         seq,
@@ -400,7 +406,11 @@ impl<W: Write> Adapter<W> {
                         arguments,
                         Command::SetBreakpoints {
                             module,
-                            revision,
+                            revision: if modified {
+                                "modified".into()
+                            } else {
+                                revision
+                            },
                             breakpoints,
                         },
                     )?,

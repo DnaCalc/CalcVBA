@@ -23,7 +23,7 @@ cfg(windows)-only failure, pull again before each push.
      cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_objects:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: com_matrix_getobject:: com_matrix_adversary::
      cargo test -p calcvba-host --test it --no-fail-fast typed_native_com::
      cargo test -p calcvba-comhost --no-fail-fast
-     cargo test -p calcvba-build --test native_exports --test wrapped_com_server_smoke --no-fail-fast
+     cargo test -p calcvba-build --test it --no-fail-fast -- native_exports:: wrapped_com_server_smoke::
      ./scripts/run-com-datatype-oracle.ps1
    Tests that asserted the old narrowing (an Integer argument arriving as VT_I4 or a VT_I2
    result read back as Long) assert the defect: change them to Excel's subtype.
@@ -38,7 +38,7 @@ cfg(windows)-only failure, pull again before each push.
          SameObject = (a Is b) And Not (a Is New Collection)
      End Function
    (expect True on the native export, VM3 and the JIT). Suites:
-     cargo test -p calcvba-build --test native_exports --test wrapped_com_server_smoke --no-fail-fast
+     cargo test -p calcvba-build --test it --no-fail-fast -- native_exports:: wrapped_com_server_smoke::
      cargo test -p calcvba-com --no-fail-fast
 
 5. dc-yqq0.14 (default flip done in 8b: TypeLibResolver::dictionary_source is
@@ -228,7 +228,7 @@ cfg(windows)-only failure, pull again before each push.
       check whether a `Public Tag As Variant` field gets 2 or 3 vtable slots: Get/Put/PutRef).
     - Run touched suites on Windows:
       cargo test -p calcvba-symbol -p calcvba-bind -p calcvba-ir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit --no-fail-fast
-      cargo test -p calcvba-build --test native_exports --test native_executable --test wrapped_com_server_smoke --no-fail-fast
+      cargo test -p calcvba-build --test it --no-fail-fast -- native_exports:: native_executable:: wrapped_com_server_smoke::
     - Native template metadata stays backward-compatible with prebuilt v1 `assets/native/*.dll`
       (same prefix + `CVBD` v1 trailer); rebuild native templates (`./scripts/build-native-template.ps1`)
       when ready so the shipped templates use the shared builder too.
@@ -248,7 +248,7 @@ cfg(windows)-only failure, pull again before each push.
       cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity:: object_identity_portable:: member_dispatch_by_slot_dispid::
       cargo test -p calcvba-engine --test it -- --ignored --nocapture object_identity::
     - COM server / comhost regression check:
-      cargo test -p calcvba-build --test comhost_inproc --no-fail-fast
+      cargo test -p calcvba-build --test it --no-fail-fast comhost_inproc::
     Note: `foreign_late_bound_call_matches_excel` (`s.CallMember(w, "Twice")`) should now return
     `foreign-call=42` on BOTH VM3 and JIT, matching Excel.
 
@@ -289,7 +289,7 @@ cfg(windows)-only failure, pull again before each push.
     - COM bridge, HAL, and in-process comhost (VM3 + JIT, now asserting `Self()` identity ==
       receiver identity with zero wrappers):
       cargo test -p calcvba-com -p calcvba-hal -p calcvba-runtime -p calcvba-engine --no-fail-fast
-      cargo test -p calcvba-build --test comhost_inproc --test native_exports --no-fail-fast
+      cargo test -p calcvba-build --test it --no-fail-fast -- comhost_inproc:: native_exports::
     - Object-identity suite (bead dc-yqq0.20, Windows-owned):
       cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity:: object_identity_portable::
       cargo test -p calcvba-engine --test it -- --ignored --nocapture object_identity::
@@ -324,7 +324,7 @@ cfg(windows)-only failure, pull again before each push.
       cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity:: member_dispatch_by_slot_dispid::
       cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 object_identity::foreign_get_type_info_describe_dispatch_matches_excel
     - COM server / oleaut typelib checks:
-      cargo test -p calcvba-build --test oleaut_typelib --test comhost_inproc --no-fail-fast
+      cargo test -p calcvba-build --test it --no-fail-fast -- oleaut_typelib:: comhost_inproc::
     - Excel oracle probes to settle the 3 open questions in
       `docs/design/vba-class-dispids-excel-2026-11-21.md` (using `OxVba.TestEventServer.DescribeDispatch`
       on a private desktop):
@@ -367,7 +367,7 @@ cfg(windows)-only failure, pull again before each push.
       cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity::
     - Full COM server smoke (verifies real `comhost` `IConnectionPointContainer`, `IDTExtensibility2`,
       `IRtdServer`, and `ISupportErrorInfo`/`IErrorInfo` on Windows):
-      cargo test -p calcvba-build --test wrapped_com_server_smoke -- --ignored --test-threads=1 --nocapture
+      cargo test -p calcvba-build --test it -- --ignored --test-threads=1 --nocapture wrapped_com_server_smoke::
 
 --- Lane vx7 (Linux), newest last ---
 

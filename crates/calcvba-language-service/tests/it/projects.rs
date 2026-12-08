@@ -1,0 +1,103 @@
+//! Opening an Office file's VBA project, and closing projects.
+
+use crate::common;
+
+use std::path::PathBuf;
+
+use calcvba_language_service::{ModuleKind, Workspace, WorkspaceError};
+use common::*;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../calcvba-office/tests/fixtures")
+        .join(name)
+        .join("workbook.xlsm")
+}
+
+#[test]
+fn an_office_file_opens_as_a_project_of_its_modules() {
+    let mut ws = Workspace::new();
+    let project = ws
+        .load_office_file(&fixture("collection"))
+        .expect("the workbook's VBA project opens");
+    assert_eq!(ws.projects(), vec![project]);
+    let modules = ws.modules(project);
+    assert!(!modules.is_empty());
+    for module in &modules {
+        let text = ws.module_text(*module).unwrap();
+        // The module stream's source, Attribute lines included, as the
+        // compiler compiles it.
+        assert!(text.starts_with("Attribute VB_Name = "), "{text}");
+    }
+    let _ = ws.diagnostics(project);
+    let _ = ws.outline(modules[0]);
+
+    // A second open of the same project is refused and changes nothing.
+    let before = ws.snapshot();
+    let error = ws.load_office_file(&fixture("collection")).unwrap_err();
+    assert!(
+        matches!(error, WorkspaceError::DuplicateProject(_)),
+        "{error:?}"
+    );
+    assert_eq!(ws.snapshot(), before);
+
+    let error = ws
+        .load_office_file(&fixture("no-such-fixture"))
+        .unwrap_err();
+    assert!(matches!(error, WorkspaceError::Load(_)), "{error:?}");
+}
+
+#[test]
+fn a_closed_project_is_gone_and_its_referrers_lose_it() {
+    let mut ws = Workspace::new();
+    let lib = ws
+        .add_project(project(
+            "Lib",
+            vec![module(
+                "Helpers",
+                ModuleKind::Procedural,
+                "Public Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
+            )],
+            &[],
+        ))
+        .unwrap();
+    let app = ws
+        .add_project(project(
+            "App",
+            vec![module(
+                "Main",
+                ModuleKind::Procedural,
+                "Option Explicit\r\nSub Run()\r\n    Debug.Print Twice(2)\r\nEnd Sub\r\n",
+            )],
+            &["Lib"],
+        ))
+        .unwrap();
+    assert_eq!(ws.diagnostics(app), vec![]);
+    let helpers = module_id(&ws, lib, "Helpers");
+    let kept = ws.current_solution();
+
+    ws.close_project(lib).unwrap();
+    assert_eq!(ws.projects(), vec![app]);
+    assert!(ws.project_by_name("Lib").is_none());
+    assert!(ws.module_text(helpers).is_none());
+    assert!(!ws.diagnostics(app).is_empty());
+    assert_eq!(ws.close_project(lib), Err(WorkspaceError::UnknownProject));
+    // An earlier snapshot still has it.
+    assert_eq!(kept.projects().len(), 2);
+    assert!(kept.module_text(helpers).is_some());
+
+    // The name can be opened again, and the referrer binds to it.
+    let reopened = ws
+        .add_project(project(
+            "Lib",
+            vec![module(
+                "Helpers",
+                ModuleKind::Procedural,
+                "Public Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
+            )],
+            &[],
+        ))
+        .unwrap();
+    assert_ne!(reopened, lib);
+    assert_eq!(ws.diagnostics(app), vec![]);
+}

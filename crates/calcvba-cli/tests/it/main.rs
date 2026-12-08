@@ -1,0 +1,17 @@
+//! The crate's integration tests, one module per former file under `tests/`, linked as
+//! one binary. Add a new test file here and list it below:
+//! `cargo test -p calcvba-cli --test it <module>::`.
+
+mod debug_adapter;
+mod environ;
+mod library_file_probes;
+mod missing_parents;
+mod office_files;
+mod packaged_image;
+mod portability;
+mod portability_effects;
+mod portability_modes;
+mod portable_com;
+mod settings;
+mod text_ansi;
+mod windows_paths;

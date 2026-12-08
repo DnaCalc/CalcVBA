@@ -625,6 +625,38 @@ impl Solution {
         manifest
     }
 
+    /// The manifests a host loads to run `project`: each open project it
+    /// references, directly or not, before the projects that reference it,
+    /// then `project`'s own [`Self::compiler_manifest`].
+    pub fn compiler_closure(&self, project: ProjectId) -> Vec<SymbolProjectManifest> {
+        fn visit(
+            ws: &Solution,
+            project: ProjectId,
+            seen: &mut Vec<ProjectId>,
+            out: &mut Vec<SymbolProjectManifest>,
+        ) {
+            if seen.contains(&project) {
+                return;
+            }
+            seen.push(project);
+            let manifest = ws.compiler_manifest(project);
+            for referenced in &manifest.reference_projects {
+                if let Some(source) = ws.project_by_name(&referenced.project_name) {
+                    visit(ws, source, seen, out);
+                }
+            }
+            out.push(manifest);
+        }
+        let mut out = Vec::new();
+        visit(self, project, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// The type libraries this solution's projects bind against.
+    pub fn type_libraries(&self) -> SharedTypeLibResolver {
+        self.typelibs.clone()
+    }
+
     fn reference_surface(&self, project: ProjectId) -> ReferencedProjectManifest {
         let state = &self.projects[project.0 as usize];
         ReferencedProjectManifest {

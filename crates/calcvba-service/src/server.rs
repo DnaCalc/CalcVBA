@@ -1,6 +1,7 @@
 //! The service without its transport: one request line in, one response
 //! line out.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -16,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
 use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
+use crate::run::{RunRequest, Runner, argument, backend_arg};
 
 /// One response line, and whether the service should now exit.
 pub struct Reply {
@@ -24,13 +26,13 @@ pub struct Reply {
 }
 
 /// A command's failure: a protocol error code, a message and details.
-struct Failure {
+pub(crate) struct Failure {
     code: &'static str,
     message: String,
     details: Option<Value>,
 }
 
-fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+pub(crate) fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure {
         code,
         message: message.into(),
@@ -45,6 +47,14 @@ pub struct Server {
     ws: Workspace,
     initialized: bool,
     encoding: Encoding,
+    runner: Runner,
+    /// Whether the client asked for diagnostics events.
+    diagnostics_events: bool,
+    /// The snapshot the last events were for.
+    published_snapshot: Option<u64>,
+    /// Each project's last published diagnostics, by folded project name:
+    /// the name as written and the diagnostics' JSON text.
+    published: BTreeMap<String, (String, String)>,
 }
 
 impl Default for Server {
@@ -64,6 +74,10 @@ impl Server {
             ws,
             initialized: false,
             encoding: Encoding::Utf16,
+            runner: Runner::default(),
+            diagnostics_events: false,
+            published_snapshot: None,
+            published: BTreeMap::new(),
         }
     }
 
@@ -142,6 +156,49 @@ impl Server {
         }
     }
 
+    /// The event lines to write after the last response: with diagnostics
+    /// events on and the snapshot moved, a `diagnostics` event for each
+    /// project whose diagnostics changed (empty for a closed project).
+    pub fn events(&mut self) -> Vec<String> {
+        let snapshot = self.ws.snapshot();
+        if !self.diagnostics_events || self.published_snapshot == Some(snapshot) {
+            return Vec::new();
+        }
+        self.published_snapshot = Some(snapshot);
+        let mut current = BTreeMap::new();
+        for project in self.ws.projects() {
+            let name = self.ws.project_name(project).to_string();
+            let diagnostics = self.diagnostics_json(&self.ws.diagnostics(project));
+            current.insert(
+                name.to_ascii_lowercase(),
+                (name, Value::Array(diagnostics).to_string()),
+            );
+        }
+        let mut lines = Vec::new();
+        let event = |name: &str, diagnostics: &str| {
+            let diagnostics: Value = serde_json::from_str(diagnostics).unwrap_or_default();
+            json!({
+                "event": "diagnostics",
+                "protocol": PROTOCOL_VERSION,
+                "snapshot": snapshot,
+                "data": {"project": name, "diagnostics": diagnostics},
+            })
+            .to_string()
+        };
+        for (key, (name, diagnostics)) in &current {
+            if self.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
+                lines.push(event(name, diagnostics));
+            }
+        }
+        for (key, (name, _)) in &self.published {
+            if !current.contains_key(key) {
+                lines.push(event(name, "[]"));
+            }
+        }
+        self.published = current;
+        lines
+    }
+
     fn invalid(&self, received: Instant, message: &str) -> Reply {
         let response = json!({
             "id": Value::Null,
@@ -202,6 +259,7 @@ impl Server {
             "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
             "compile" => self.compile(args),
+            "run" => self.run(args),
             _ => Err(fail(
                 codes::UNKNOWN_COMMAND,
                 format!("no command `{command}`"),
@@ -232,13 +290,35 @@ impl Server {
                 )
             })?,
         };
+        let mut events = Vec::new();
+        match args.get("events") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(names)) => {
+                for name in names {
+                    match name.as_str() {
+                        Some("diagnostics") => events.push("diagnostics"),
+                        _ => {
+                            return Err(fail(
+                                codes::INVALID_ARGS,
+                                format!("no event `{name}`: the events are `diagnostics`"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`events` is an array")),
+        }
         self.encoding = encoding;
         self.initialized = true;
+        self.diagnostics_events = events.contains(&"diagnostics");
+        self.published_snapshot = None;
+        self.published.clear();
         Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             "position_encoding": encoding.as_str(),
             "commands": COMMANDS,
+            "events": events,
         }))
     }
 
@@ -546,6 +626,47 @@ impl Server {
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);
         Ok(json!({"ok": ok, "diagnostics": self.diagnostics_json(&diagnostics)}))
+    }
+
+    /// `run`: a public Sub or Function of a standard module, with its
+    /// `Debug.Print` output and result.
+    fn run(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let project = self
+            .ws
+            .current_solution()
+            .module_project(module)
+            .ok_or_else(unknown_module)?;
+        let module_name = self
+            .ws
+            .current_solution()
+            .module_name(module)
+            .ok_or_else(unknown_module)?
+            .to_string();
+        let procedure = str_arg(args, "procedure")?;
+        let arguments = match args.get("arguments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.iter().map(argument).collect::<Result<_, _>>()?,
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`arguments` is an array")),
+        };
+        let backend = backend_arg(args.get("backend").and_then(Value::as_str))?;
+        let max_steps = match args.get("max_steps") {
+            None | Some(Value::Null) => u64::MAX,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| fail(codes::INVALID_ARGS, "`max_steps` is a whole number"))?,
+        };
+        self.runner.run(
+            &self.ws.current_solution(),
+            RunRequest {
+                project,
+                module: &module_name,
+                procedure,
+                arguments,
+                backend,
+                max_steps,
+            },
+        )
     }
 
     fn diagnostics_json(&self, diagnostics: &[WorkspaceDiagnostic]) -> Vec<Value> {

@@ -487,3 +487,58 @@ End Sub\r\n";
         "q"
     );
 }
+
+const FAILED_HEADERS: &str = "Option Explicit\r\n\
+Sub S()\r\n\
+    If c1 Then\r\n\
+        b1 = 1\r\n\
+    ElseIf c2 Then\r\n\
+        b2 = 1\r\n\
+    Else\r\n\
+        b3 = 1\r\n\
+    End If\r\n\
+    If c3 Then b4 = 1\r\n\
+    For i1 = 1 To n1 Step s1\r\n\
+        b5 = 1\r\n\
+    Next\r\n\
+    For Each e1 In coll1\r\n\
+        b6 = 1\r\n\
+    Next\r\n\
+    Do While c4\r\n\
+        b7 = 1\r\n\
+    Loop\r\n\
+    While c5\r\n\
+        b8 = 1\r\n\
+    Wend\r\n\
+    Select Case sel1\r\n\
+        Case c6, 1 To c7\r\n\
+            b9 = 1\r\n\
+        Case Else\r\n\
+            b10 = 1\r\n\
+    End Select\r\n\
+    With o1\r\n\
+        b11 = .Name\r\n\
+    End With\r\n\
+End Sub\r\n";
+
+/// A control statement whose header does not bind still has its body bound:
+/// each undeclared name in a header and in the body it controls is reported,
+/// in the order the compile binds them, and the first is the compile's error.
+#[test]
+fn the_body_of_a_control_statement_whose_header_fails_is_still_bound() {
+    let found = errors(&[("Module1", FAILED_HEADERS)]);
+    let found: Vec<&str> = found.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(
+        found,
+        [
+            "c1", "b1", "c2", "b2", "b3", "c3", "b4", "i1", "n1", "s1", "b5", "e1", "coll1", "b6",
+            "b7", "c4", "c5", "b8", "sel1", "b9", "c6", "c7", "b10", "o1", "b11",
+        ]
+    );
+    let manifest = manifest(&[("Module1", FAILED_HEADERS)]);
+    let compile = bind_program_located(&manifest, &NullTypeLibs, Mode::Native)
+        .expect_err("the project should not compile");
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert_eq!(model.errors[0].error.to_string(), compile.error.to_string());
+    assert_eq!(model.errors[0].site, compile.site);
+}

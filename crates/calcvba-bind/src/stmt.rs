@@ -945,14 +945,16 @@ impl<'a> ProcLower<'a> {
 
     fn bind_if(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         let mut arms = Vec::new();
-        let cond = self.bind_required(node.condition_expr(), "If condition")?;
+        let cond = self.bind_required(node.condition_expr(), "If condition");
+        let cond = self.recover_value(node, cond)?;
         let body = self.bind_opt_block(node.if_then_block())?;
         arms.push(CoreIfArm {
             condition: cond,
             body,
         });
         for elif in node.if_elseif_clauses() {
-            let c = self.bind_required(elif.condition_expr(), "ElseIf condition")?;
+            let c = self.bind_required(elif.condition_expr(), "ElseIf condition");
+            let c = self.recover_value(node, c)?;
             let b = self.bind_opt_block(elif.body_block())?;
             arms.push(CoreIfArm {
                 condition: c,
@@ -979,14 +981,23 @@ impl<'a> ProcLower<'a> {
             let var_node = node
                 .foreach_var()
                 .ok_or_else(|| BindError::Malformed("For Each variable".into()))?;
-            let (item, item_ty) = self.bind_place(var_node)?;
+            let item = self.bind_place(var_node);
+            let item = self.recover(node, item)?;
             let source_node = node
                 .foreach_collection()
                 .ok_or_else(|| BindError::Malformed("missing For Each collection".into()))?;
-            let source = self.bind_expr(source_node)?;
-            let resolved_source_ty = self.g.resolve_udt_type(source.ty.clone());
-            validate_for_each_control_variable(&item_ty, &source.value, &resolved_source_ty)?;
+            let source = self.bind_expr(source_node);
+            let source = self.recover(node, source)?;
+            if let (Some((_, item_ty)), Some(source)) = (&item, &source) {
+                let resolved_source_ty = self.g.resolve_udt_type(source.ty.clone());
+                let valid =
+                    validate_for_each_control_variable(item_ty, &source.value, &resolved_source_ty);
+                self.recover(node, valid)?;
+            }
             let body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            let (Some((item, _)), Some(source)) = (item, source) else {
+                return Ok(body);
+            };
             Ok(vec![CoreStmt::ForEach {
                 item,
                 source: source.value,
@@ -996,19 +1007,34 @@ impl<'a> ProcLower<'a> {
             let counter = node
                 .for_counter_token()
                 .ok_or_else(|| BindError::Malformed("For counter".into()))?;
-            let (var, counter_ty) = self.place_ty_by_name(counter.text)?;
-            let start = self.g.coerce_store(
-                self.bind_required(node.for_start(), "For start")?,
-                &counter_ty,
-            );
+            let place = self.place_ty_by_name(counter.text).inspect_err(|error| {
+                let end = counter.offset + counter.text.len() as u32;
+                self.g.sites.note_span(counter.offset, end, error);
+            });
+            let place = self.recover(node, place)?;
+            let counter_ty = place
+                .as_ref()
+                .map_or(VarTypeRef::Variant, |(_, ty)| ty.clone());
+            let start = self.bind_required(node.for_start(), "For start");
+            let start = self
+                .g
+                .coerce_store(self.recover_value(node, start)?, &counter_ty);
+            let end = self.bind_required(node.for_end(), "For end");
             let end = self
                 .g
-                .coerce_store(self.bind_required(node.for_end(), "For end")?, &counter_ty);
+                .coerce_store(self.recover_value(node, end)?, &counter_ty);
             let step = match node.for_step() {
-                Some(s) => Some(self.g.coerce_store(self.bind_expr(s)?.value, &counter_ty)),
+                Some(s) => {
+                    let step = self.bind_expr(s).map(|step| step.value);
+                    let step = self.recover_value(node, step)?;
+                    Some(self.g.coerce_store(step, &counter_ty))
+                }
                 None => None,
             };
             let body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            let Some((var, _)) = place else {
+                return Ok(body);
+            };
             Ok(vec![CoreStmt::ForRange {
                 var,
                 start,
@@ -1022,7 +1048,8 @@ impl<'a> ProcLower<'a> {
     fn bind_do(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         let body = self.bind_loop_body(node.body_block(), LoopContext::Do)?;
         if let Some(pre) = node.do_pre_cond() {
-            let condition = self.bind_expr(pre)?.value;
+            let condition = self.bind_expr(pre).map(|bound| bound.value);
+            let condition = self.recover_value(node, condition)?;
             Ok(vec![CoreStmt::DoLoop {
                 condition,
                 until: node.do_pre_is_until(),
@@ -1030,7 +1057,8 @@ impl<'a> ProcLower<'a> {
                 body,
             }])
         } else if let Some(post) = node.do_post_cond() {
-            let condition = self.bind_expr(post)?.value;
+            let condition = self.bind_expr(post).map(|bound| bound.value);
+            let condition = self.recover_value(node, condition)?;
             Ok(vec![CoreStmt::DoLoop {
                 condition,
                 until: node.do_post_is_until(),
@@ -1049,7 +1077,8 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_while(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
-        let condition = self.bind_required(node.condition_expr(), "While condition")?;
+        let condition = self.bind_required(node.condition_expr(), "While condition");
+        let condition = self.recover_value(node, condition)?;
         let body = self.bind_loop_body(node.body_block(), LoopContext::While)?;
         Ok(vec![CoreStmt::DoLoop {
             condition,
@@ -1071,7 +1100,8 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_select(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
-        let selector = self.bind_required(node.select_scrutinee(), "Select selector")?;
+        let selector = self.bind_required(node.select_scrutinee(), "Select selector");
+        let selector = self.recover_value(node, selector)?;
         let mut cases = Vec::new();
         let mut case_else = Vec::new();
         for clause in node.select_case_clauses() {
@@ -1083,22 +1113,8 @@ impl<'a> ProcLower<'a> {
             }
             let mut clauses = Vec::new();
             for spec in specs {
-                match spec {
-                    CaseSpec::Value(e) => clauses.push(CaseClause::Value(self.bind_expr(e)?.value)),
-                    CaseSpec::Range { lo, hi } => clauses.push(CaseClause::Range {
-                        lo: self.bind_expr(lo)?.value,
-                        hi: self.bind_expr(hi)?.value,
-                    }),
-                    CaseSpec::Is { op, value } => {
-                        let cop = comparison_binop(op)
-                            .ok_or_else(|| BindError::Unsupported("Case Is operator".into()))?;
-                        clauses.push(CaseClause::Is {
-                            op: cop,
-                            value: self.bind_expr(value)?.value,
-                        });
-                    }
-                    CaseSpec::Else => {}
-                }
+                let clause = self.bind_case_clause(spec);
+                clauses.extend(self.recover(node, clause)?.flatten());
             }
             cases.push(CoreCaseBlock { clauses, body });
         }
@@ -1110,8 +1126,34 @@ impl<'a> ProcLower<'a> {
         }])
     }
 
+    fn bind_case_clause(&mut self, spec: CaseSpec<'_>) -> Result<Option<CaseClause>, BindError> {
+        Ok(Some(match spec {
+            CaseSpec::Value(e) => CaseClause::Value(self.bind_expr(e)?.value),
+            CaseSpec::Range { lo, hi } => CaseClause::Range {
+                lo: self.bind_expr(lo)?.value,
+                hi: self.bind_expr(hi)?.value,
+            },
+            CaseSpec::Is { op, value } => {
+                let cop = comparison_binop(op)
+                    .ok_or_else(|| BindError::Unsupported("Case Is operator".into()))?;
+                CaseClause::Is {
+                    op: cop,
+                    value: self.bind_expr(value)?.value,
+                }
+            }
+            CaseSpec::Else => return Ok(None),
+        }))
+    }
+
     fn bind_with(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
-        let mut obj = self.bind_required_bound(node.condition_expr(), "With object")?;
+        let obj = self.bind_required_bound(node.condition_expr(), "With object");
+        // An analysis binds the body of a `With` whose object fails against an
+        // object of unknown type, so its `.member`s bind late.
+        let mut obj = self.recover(node, obj)?.unwrap_or(crate::Bound {
+            value: CoreValue::Const(CoreConst::Empty),
+            ty: VarTypeRef::Variant,
+            place: None,
+        });
         // A UDT subject is reached through its place on each `.member`; its subscripts are
         // evaluated once, on entry (`With pts(i)`).
         let mut stmts = Vec::new();
@@ -2485,6 +2527,36 @@ impl<'a> ProcLower<'a> {
     ) -> Result<crate::Bound, BindError> {
         let node = node.ok_or_else(|| BindError::Malformed(format!("missing {what}")))?;
         self.bind_expr(node)
+    }
+
+    /// A part of the statement `stmt` that failed to bind: a compile returns
+    /// the error; an analysis records it where the compile would report it and
+    /// gives `None`, so the rest of the statement and its body still bind.
+    fn recover<T>(
+        &mut self,
+        stmt: SyntaxNode<'_>,
+        bound: Result<T, BindError>,
+    ) -> Result<Option<T>, BindError> {
+        match bound {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if self.g.collector.is_some() => {
+                self.g.sites.note_node(stmt, &error);
+                self.g.tolerate(error)?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::recover`] for a value, with `Empty` in place of one that failed.
+    fn recover_value(
+        &mut self,
+        stmt: SyntaxNode<'_>,
+        bound: Result<CoreValue, BindError>,
+    ) -> Result<CoreValue, BindError> {
+        Ok(self
+            .recover(stmt, bound)?
+            .unwrap_or(CoreValue::Const(CoreConst::Empty)))
     }
 
     fn bind_opt_block(

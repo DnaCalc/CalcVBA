@@ -225,3 +225,46 @@ pub(crate) fn key_of_id(id: &str) -> String {
     };
     fold_identifier(qualified)
 }
+
+/// The type of the expression (or declared name) at a position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    /// The expression, or the name.
+    pub range: TextRange,
+    /// The type as VBA writes it (`Long`, `Counter`, `String()`).
+    pub type_name: String,
+}
+
+impl Solution {
+    /// The type the compiler gave the innermost expression at `offset`, or
+    /// for a declared name its declared type.
+    pub fn type_at(&self, module: ModuleId, offset: u32) -> Option<TypeInfo> {
+        let project = self.module_project(module)?;
+        let analysis = self.analysis(project);
+        let scanned = analysis.scanned_name(module)?.to_string();
+        let project_name = self.project_name(project);
+        let model = analysis.semantic(self);
+        let innermost = model
+            .expression_types
+            .iter()
+            .filter(|t| {
+                t.location.project.eq_ignore_ascii_case(project_name)
+                    && t.location.module.eq_ignore_ascii_case(&scanned)
+                    && t.location.span.start <= offset
+                    && offset < t.location.span.end
+            })
+            .min_by_key(|t| t.location.span.end - t.location.span.start);
+        if let Some(typed) = innermost {
+            return Some(TypeInfo {
+                range: TextRange::new(typed.location.span.start, typed.location.span.end),
+                type_name: self.type_text(Some(module), &typed.ty),
+            });
+        }
+        let bound = self.bound_at(module, offset)?;
+        let ty = bound.symbol.ty.as_ref()?;
+        Some(TypeInfo {
+            range: bound.range,
+            type_name: self.type_text(Some(module), ty),
+        })
+    }
+}

@@ -328,7 +328,7 @@ impl Solution {
 
     /// `ty` as VBA writes it, with class and Type names spelled as declared
     /// in the project of `module`.
-    fn type_text(&self, module: Option<ModuleId>, ty: &VarTypeRef) -> String {
+    pub(crate) fn type_text(&self, module: Option<ModuleId>, ty: &VarTypeRef) -> String {
         let analysis = module
             .and_then(|m| self.module_project(m))
             .map(|project| self.analysis(project));

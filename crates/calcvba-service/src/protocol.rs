@@ -51,6 +51,8 @@ pub const COMMANDS: &[&str] = &[
     "completion",
     "hover",
     "signature.help",
+    "type.info",
+    "type.members",
     "edit.rename",
     "compile",
 ];

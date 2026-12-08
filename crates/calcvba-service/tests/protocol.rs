@@ -608,3 +608,33 @@ fn an_office_file_opens_and_a_project_closes() {
     let error = session.error("workspace.close", json!({"project": name}));
     assert_eq!(error["code"], json!("project_not_found"));
 }
+
+#[test]
+fn type_info_and_type_members() {
+    let mut session = Session::started();
+    let info = session.ok(
+        "type.info",
+        json!({"module": "Module1", "position": at(MODULE1, "total\r\nEnd Sub", 0)}),
+    );
+    assert_eq!(info["type"], json!("Long"));
+    let members = session.ok("type.members", json!({"type": "Counter"}));
+    assert_eq!(members["type"], json!("Counter"));
+    assert_eq!(
+        members["members"],
+        json!([{"label": "Bump", "kind": "sub"}])
+    );
+    // The type of the expression at a position.
+    let members = session.ok(
+        "type.members",
+        json!({"module": "Module1", "position": at(MODULE1, "s, total", 0)}),
+    );
+    assert_eq!(members["type"], json!("String"));
+    assert_eq!(members["members"], json!([]));
+    let error = session.error("type.members", json!({"type": "Nope"}));
+    assert_eq!(error["code"], json!("symbol_not_found"));
+    let error = session.error(
+        "type.info",
+        json!({"module": "Module1", "position": at(MODULE1, "Option", 0)}),
+    );
+    assert_eq!(error["code"], json!("symbol_not_found"));
+}

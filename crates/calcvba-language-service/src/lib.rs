@@ -11,7 +11,7 @@
 //! columns.
 
 mod analysis;
-mod bound;
+pub mod bound;
 pub mod classify;
 pub mod completion;
 pub mod diagnostics;
@@ -26,6 +26,7 @@ mod syntax;
 pub mod text;
 pub mod workspace;
 
+pub use bound::TypeInfo;
 pub use classify::{Classification, ClassifiedSpan};
 pub use completion::CompletionItem;
 pub use diagnostics::WorkspaceDiagnostic;

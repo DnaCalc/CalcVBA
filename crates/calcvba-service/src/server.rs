@@ -198,6 +198,8 @@ impl Server {
             "completion" => self.completion(args),
             "hover" => self.hover(args),
             "signature.help" => self.signature_help(args),
+            "type.info" => self.type_info(args),
+            "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
             "compile" => self.compile(args),
             _ => Err(fail(
@@ -699,6 +701,48 @@ impl Server {
             "parameters": parameters,
             "active_parameter": help.active_parameter,
         }))
+    }
+
+    fn type_info(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let info = self.ws.type_at(module, offset).ok_or_else(|| {
+            fail(
+                codes::SYMBOL_NOT_FOUND,
+                "no typed expression at the position",
+            )
+        })?;
+        Ok(json!({
+            "range": self.range_json(module, info.range),
+            "type": info.type_name,
+        }))
+    }
+
+    fn type_members(&self, args: &Value) -> Outcome {
+        let (project, type_name) = match args.get("type").and_then(Value::as_str) {
+            Some(name) => (self.project_arg(args)?, name.to_string()),
+            None => {
+                let (module, offset) = self.position_arg(args)?;
+                let info = self.ws.type_at(module, offset).ok_or_else(|| {
+                    fail(
+                        codes::SYMBOL_NOT_FOUND,
+                        "no typed expression at the position",
+                    )
+                })?;
+                let project = self.ws.module_project(module).ok_or_else(unknown_module)?;
+                (project, info.type_name)
+            }
+        };
+        let members = self.ws.type_members(project, &type_name).ok_or_else(|| {
+            fail(
+                codes::SYMBOL_NOT_FOUND,
+                format!("`{type_name}` is not a type of the project"),
+            )
+        })?;
+        let members: Vec<Value> = members
+            .iter()
+            .map(|m| json!({"label": m.label, "kind": m.kind.as_str()}))
+            .collect();
+        Ok(json!({"type": type_name, "members": members}))
     }
 
     // ---- Edits -------------------------------------------------------------

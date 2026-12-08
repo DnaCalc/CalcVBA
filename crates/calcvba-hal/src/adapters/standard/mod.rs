@@ -3671,16 +3671,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_close_does_not_mutate_handle_state() {
+    fn closing_a_number_that_is_not_open_keeps_handle_state() {
         let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::default());
         let first = host
             .open_variant(rv(10), rv(0))
             .expect("open should succeed");
         assert_eq!(first, rv(1));
-        let err = host
+        // Excel closes a file number that is not open without an error (ww33 unc1).
+        let closed = host
             .close_variant(rv(99))
-            .expect_err("invalid close should fail");
-        assert_eq!(err.kind, HalErrorKind::AdapterFault);
+            .expect("closing a number that is not open is no error");
+        assert_eq!(closed, rv(0));
         assert_eq!(
             host.free_file_variant(rv(0))
                 .expect("free file should still skip handle 1"),

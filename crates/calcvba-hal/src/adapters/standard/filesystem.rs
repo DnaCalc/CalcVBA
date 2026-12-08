@@ -311,6 +311,25 @@ fn write_open_error_code(err: &std::io::Error, path: &Path, files: &LocalFileSys
 }
 
 /// The path-reading functions distinguish a missing file from a missing parent.
+/// Whether `text` names a drive's root (`C:\`) or a share's (`\\server\share`, with or without
+/// a trailing separator).
+fn names_windows_root(text: &str) -> bool {
+    let separator = |c: char| c == '\\' || c == '/';
+    let bytes = text.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return !text[2..].is_empty() && text[2..].chars().all(separator);
+    }
+    let Some(rest) = text
+        .strip_prefix("\\\\")
+        .or_else(|| text.strip_prefix("//"))
+    else {
+        return false;
+    };
+    let mut parts = rest.split(separator);
+    let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    !server.is_empty() && !share.is_empty() && parts.all(str::is_empty)
+}
+
 fn metadata_error_code(
     err: &std::io::Error,
     path: &Path,
@@ -1297,6 +1316,10 @@ impl FileSystemHal for StandardHostServices {
             self.flush_host_file(&entry)?;
             self.assert_fs_invariants(&state, "close-post");
             Ok(Variant::from_i32(1))
+        } else if (1..=511).contains(&handle) {
+            // Excel closes a file number that is not open without an error (ww33 unc1: Close #f
+            // after Open failed with 75 leaves Err at 0).
+            Ok(Variant::from_i32(0))
         } else {
             Err(HalError::adapter_fault(
                 self.profile,
@@ -2312,6 +2335,17 @@ impl FileSystemHal for StandardHostServices {
                 )
                 .with_host_error_code(code)
             })?;
+            // An NTFS volume's root directory is hidden and system: Excel gives 22 for C:\ (ww28)
+            // and for the share \\localhost\C$ (ww33 unc1).
+            let bits = if self.uses_windows_paths()
+                && path
+                    .as_bstr()
+                    .is_some_and(|text| names_windows_root(&text.as_str()))
+            {
+                bits | VB_HIDDEN | VB_SYSTEM
+            } else {
+                bits
+            };
             // Excel returns a Long, including filesystem-specific high bits.
             Ok(Variant::from_i32(bits))
         } else {
@@ -3213,7 +3247,8 @@ mod vba_file_tests {
         assert_eq!(code(open(&host, dir.path("b.txt"), 1, 0, 0)), Some(52));
         assert_eq!(code(open(&host, dir.path("b.txt"), 1, 600, 0)), Some(52));
         assert_eq!(code(host.eof_variant(int(9))), Some(52));
-        assert_eq!(code(host.close_variant(int(9))), Some(52));
+        // A file number that is not open closes without an error, as in Excel (ww33 unc1).
+        assert_eq!(host.close_variant(int(9)).unwrap(), int(0));
         host.close_variant(int(0)).unwrap();
 
         open(&host, dir.path("a.txt"), 3, 1, 0).unwrap();

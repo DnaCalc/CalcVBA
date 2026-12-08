@@ -48,9 +48,10 @@ impl WindowsPaths {
             let server = parts.next().unwrap_or_default();
             let share = parts.next().unwrap_or_default();
             let key = (server.to_lowercase(), share.to_lowercase());
+            // An unmapped share is a server this host cannot reach.
             let root = policy.windows_unc_roots.get(&key).ok_or_else(|| {
                 io::Error::new(
-                    io::ErrorKind::NotFound,
+                    io::ErrorKind::HostUnreachable,
                     format!("UNC share {server}/{share} is unmapped"),
                 )
             })?;
@@ -469,13 +470,23 @@ impl StandardHostServices {
     ) -> HalError {
         let code = match (operation, error.kind()) {
             ("chdrive", io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => 68,
+            // Excel: GetAttr on a server that does not answer raises 53 (ww33 unc1 BadHost).
+            ("getattr", io::ErrorKind::HostUnreachable) => 53,
             (_, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => 76,
+            (_, io::ErrorKind::HostUnreachable) => 76,
             ("chdir" | "mkdir" | "rmdir", io::ErrorKind::InvalidInput) => 76,
             (_, io::ErrorKind::InvalidInput) => 52,
             (_, io::ErrorKind::PermissionDenied) => 70,
             _ => 75,
         };
-        HalError::adapter_fault(self.profile, capability, operation, error.to_string())
+        // An unreachable server reads as Excel's own description ("File not found" for GetAttr,
+        // ww33 unc1); other faults keep the host's text, which names what collided or was missing.
+        let message = if error.kind() == io::ErrorKind::HostUnreachable {
+            calcvba_runtime::default_error_message(code).to_owned()
+        } else {
+            error.to_string()
+        };
+        HalError::adapter_fault(self.profile, capability, operation, message)
             .with_host_error_code(code)
     }
 

@@ -608,4 +608,9 @@ fn keys_from_an_environment_match_the_analysis() {
     let left = env.resolve_qualified(&["VBA", "Left$"]).expect("VBA.Left$");
     let key = SymbolKey::of_binding(&env, &left, "Left$").expect("a key");
     assert_eq!(key.as_str(), key_at(&model, "Module1", "Left$", 0));
+    // A field of a user-defined type, by the type's name and the field's as
+    // written.
+    let key = SymbolKey::of_udt_field(&env, "point", "X");
+    assert_eq!(key.as_str(), "vbaproject.module3.point.x");
+    assert!(model.symbol(&key).is_some());
 }

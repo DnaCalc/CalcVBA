@@ -477,7 +477,7 @@ impl<'a> Resolver<'a> {
                             },
                             kind: NameKind::Field,
                             ty,
-                            key: None,
+                            key: Some(SymbolKey::of_udt_field(self.env, type_name, field)),
                         });
                     }
                 }

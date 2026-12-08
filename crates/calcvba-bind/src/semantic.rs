@@ -65,6 +65,14 @@ impl SymbolKey {
     ) -> Option<SymbolKey> {
         LinkTarget::of_binding(binding, name).map(|target| KeyMaker { env }.target(&target))
     }
+
+    /// The key of field `field` (as written) of the user-defined type `udt`.
+    pub fn of_udt_field(env: &ResolutionEnvironment, udt: &str, field: &str) -> SymbolKey {
+        KeyMaker { env }.target(&LinkTarget::UdtField {
+            udt: udt.to_string(),
+            field: fold_identifier(crate::unbracket_identifier(field)),
+        })
+    }
 }
 
 impl std::fmt::Display for SymbolKey {

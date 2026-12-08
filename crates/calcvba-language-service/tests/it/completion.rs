@@ -322,3 +322,31 @@ fn items_carry_the_id_navigation_uses() {
         .unwrap();
     assert_eq!(twice.id, id(&in_scope, "Twice"));
 }
+
+#[test]
+fn a_field_item_carries_the_field_s_id() {
+    let mut ws = Workspace::new();
+    let text = MODULE1.replace("'@", "p.a = 1\r\n    p.");
+    let project = ws
+        .add_project(project(
+            "VBAProject",
+            vec![
+                module("Module1", ModuleKind::Procedural, &text),
+                module("Counter", ModuleKind::Class, COUNTER),
+            ],
+            &[],
+        ))
+        .unwrap();
+    let m1 = module_id(&ws, project, "Module1");
+    let caret = text.find("p.\r\n").unwrap() as u32 + 2;
+    let items = ws.completions(m1, caret);
+    let field = items.iter().find(|i| i.label == "a").unwrap();
+    let (_, used) = ws
+        .symbol_at(m1, text.find("a = 1").unwrap() as u32)
+        .unwrap();
+    assert_eq!(
+        field.symbol_id.as_deref(),
+        Some(used.id.as_str()),
+        "{items:?}"
+    );
+}

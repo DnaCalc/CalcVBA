@@ -167,3 +167,65 @@ fn an_edit_in_a_referenced_project_reaches_its_referrer() {
     assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, app));
     assert_eq!(ws.diagnostics(library), vec![]);
 }
+
+// cvr1 finding 13: the editor saw only the compiler's first error.
+#[test]
+fn every_compile_error_is_reported_the_first_as_the_compiler_gives_it() {
+    let (ws, project) = workspace(&[
+        (
+            "Module1",
+            "Option Explicit\r\nSub A()\r\n    alpha = 1\r\nEnd Sub\r\nSub B()\r\n    beta = 2\r\nEnd Sub\r\n",
+        ),
+        (
+            "Module2",
+            "Option Explicit\r\nSub C()\r\n    gamma = 3\r\nEnd Sub\r\n",
+        ),
+    ]);
+    let diagnostics = ws.diagnostics(project);
+    let marked: Vec<_> = diagnostics
+        .iter()
+        .map(|d| {
+            let module = d.module.unwrap();
+            (
+                ws.module_name(module).unwrap().to_string(),
+                text_of(&ws, module, d.range.unwrap()),
+                d.diagnostic.message.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            ("Module1", "alpha", "Variable not defined: alpha"),
+            ("Module1", "beta", "Variable not defined: beta"),
+            ("Module2", "gamma", "Variable not defined: gamma"),
+        ]
+        .map(|(m, t, e)| (m.to_string(), t.to_string(), e.to_string()))
+    );
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
+}
+
+#[test]
+fn a_syntax_error_does_not_hide_compile_errors_elsewhere() {
+    let (ws, project) = workspace(&[
+        ("Module1", "Sub A()\r\n    x = (1 + 2\r\nEnd Sub\r\n"),
+        (
+            "Module2",
+            "Option Explicit\r\nSub B()\r\n    total = 1\r\nEnd Sub\r\n",
+        ),
+    ]);
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+    // The compiler's own error first: Module1 does not parse.
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
+    let module2 = module_id(&ws, project, "Module2");
+    assert_eq!(diagnostics[1].module, Some(module2));
+    assert_eq!(
+        diagnostics[1].diagnostic.message,
+        "Variable not defined: total"
+    );
+    assert_eq!(
+        text_of(&ws, module2, diagnostics[1].range.unwrap()),
+        "total"
+    );
+}

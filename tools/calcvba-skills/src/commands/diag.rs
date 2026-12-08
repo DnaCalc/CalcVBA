@@ -59,7 +59,7 @@ fn found(
 pub(crate) fn collect(session: &Session) -> Vec<Found> {
     let mut out = Vec::new();
     for project in &session.projects {
-        for d in session.ws.diagnostics(*project) {
+        for d in session.ws.compile_diagnostics(*project) {
             out.push(found(session, *project, d.module, d.range, &d.diagnostic));
         }
     }
@@ -72,7 +72,7 @@ pub(crate) fn collect(session: &Session) -> Vec<Found> {
 pub(crate) fn collect_all(session: &Session) -> Vec<Found> {
     let mut out = Vec::new();
     for project in &session.projects {
-        let first = session.ws.diagnostics(*project);
+        let first = session.ws.compile_diagnostics(*project);
         if first
             .iter()
             .any(|d| d.diagnostic.phase == DiagnosticPhase::Syntax)

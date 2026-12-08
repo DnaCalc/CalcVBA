@@ -461,7 +461,7 @@ impl Server {
 
     fn compile(&self, args: &Value) -> Outcome {
         let project = self.project_arg(args)?;
-        let diagnostics = self.ws.diagnostics(project);
+        let diagnostics = self.ws.compile_diagnostics(project);
         let ok = !diagnostics
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);

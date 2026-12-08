@@ -208,10 +208,10 @@ pub(crate) fn program_source_map(
             });
         }
         let active = module.syntax.text();
+        // The manifest unit by position: a source `Attribute VB_Name` can rename the module.
         let original = manifest
             .modules
-            .iter()
-            .find(|unit| unit.module_name == module.module_name)
+            .get(module.source_index)
             .map_or(active.as_str(), |unit| unit.source.as_str());
         let mut source_module = SourceModule::new(module.module_name, original, &active);
         source_module.class_module = matches!(

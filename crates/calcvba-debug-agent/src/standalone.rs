@@ -15,7 +15,7 @@ use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_vm3::{Vm3, Vm3Error};
 
 use crate::AgentHost;
-use crate::session::{FrameCompiler, ModuleSource, Session, module_infos};
+use crate::session::{DebugCompiler, ModuleSource, Session, module_infos};
 use crate::transport::{Listener, Waker, connect};
 
 /// How the agent reaches its adapter.
@@ -46,9 +46,9 @@ pub struct DebugProgram<'p> {
     pub stop_on_entry: bool,
     /// What the handshake names as the debuggee.
     pub name: String,
-    /// Compiles watches and Immediate lines (unit 0 is `program`); without it only variable
-    /// names evaluate.
-    pub compiler: Option<FrameCompiler<'p>>,
+    /// Compiles watches, Immediate lines and edits (unit 0 is `program`); without it only
+    /// variable names evaluate and edits are refused.
+    pub compiler: Option<Box<dyn DebugCompiler + 'p>>,
 }
 
 fn outcome_of(result: Result<(), Vm3Error>, terminated: bool) -> RunOutcome {
@@ -124,7 +124,7 @@ pub fn run(
         session.borrow_mut().adopt_from(incoming);
     }
     if let Some(compiler) = debug.compiler {
-        session.borrow_mut().set_frame_compiler(compiler);
+        session.borrow_mut().set_compiler(compiler);
     }
     if debug.stop_on_entry {
         session.borrow_mut().stop_on_entry();

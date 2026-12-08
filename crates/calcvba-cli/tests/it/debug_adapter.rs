@@ -1,0 +1,445 @@
+//! The debugger prototype across processes: an IDE-side DAP client talks to `calcvba-cli dap`
+//! (the adapter process), which attaches to or launches a standalone `calcvba-cli debug` host
+//! whose in-process agent stops the VBA running in that host.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use calcvba_dap::framing::{read_dap, write_dap};
+use serde_json::{Value, json};
+
+const CLI: &str = env!("CARGO_BIN_EXE_calcvba-cli");
+
+const DEMO: &str = "Attribute VB_Name = \"Demo\"\r\nFunction Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 20\r\n    r = Twice(r) + 2\r\n    Debug.Print \"r is\"; r\r\nEnd Sub\r\n";
+
+fn demo_file(tag: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!(
+        "calcvba-dap-{tag}-{}-{:?}",
+        std::process::id(),
+        Instant::now()
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Demo.bas");
+    std::fs::write(&path, DEMO).unwrap();
+    path
+}
+
+/// The IDE's side of the adapter's stdio.
+struct Client {
+    adapter: Child,
+    stdin: ChildStdin,
+    messages: Receiver<Value>,
+    seq: i64,
+    events: Vec<Value>,
+}
+
+impl Client {
+    fn start() -> Self {
+        let mut adapter = Command::new(CLI)
+            .arg("dap")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start the adapter");
+        let stdin = adapter.stdin.take().unwrap();
+        let stdout = adapter.stdout.take().unwrap();
+        let (tx, messages) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut input = BufReader::new(stdout);
+            while let Ok(Some(message)) = read_dap(&mut input) {
+                if tx.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            adapter,
+            stdin,
+            messages,
+            seq: 0,
+            events: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, command: &str, arguments: Value) -> i64 {
+        self.seq += 1;
+        let message =
+            json!({"seq": self.seq, "type": "request", "command": command, "arguments": arguments});
+        write_dap(&mut self.stdin, &message).unwrap();
+        self.seq
+    }
+
+    fn next(&mut self) -> Value {
+        self.messages
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a message from the adapter")
+    }
+
+    fn request(&mut self, command: &str, arguments: Value) -> Value {
+        let message = self.response(command, arguments);
+        assert_eq!(message["success"], true, "{command}: {message}");
+        message["body"].clone()
+    }
+
+    /// The whole response, failed or not.
+    fn response(&mut self, command: &str, arguments: Value) -> Value {
+        let seq = self.send(command, arguments);
+        loop {
+            let message = self.next();
+            if message["type"] == "response" && message["request_seq"] == seq {
+                return message;
+            }
+            self.events.push(message);
+        }
+    }
+
+    fn event(&mut self, name: &str) -> Value {
+        if let Some(index) = self.events.iter().position(|e| e["event"] == name) {
+            return self.events.remove(index)["body"].clone();
+        }
+        loop {
+            let message = self.next();
+            if message["type"] == "event" && message["event"] == name {
+                return message["body"].clone();
+            }
+            self.events.push(message);
+        }
+    }
+
+    fn finish(mut self) {
+        let _ = self.request("disconnect", json!({}));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if self.adapter.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.adapter.kill();
+        panic!("the adapter did not exit after disconnect");
+    }
+}
+
+fn median_micros(mut samples: Vec<Duration>) -> u128 {
+    samples.sort();
+    samples[samples.len() / 2].as_micros()
+}
+
+#[test]
+fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
+    let path = demo_file("attach");
+    let started = Instant::now();
+    let mut host = Command::new(CLI)
+        .args(["debug", path.to_str().unwrap(), "--listen"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the host");
+    // The host compiles, listens and says so before it waits.
+    let mut stderr = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("waits for a debugger on 127.0.0.1:"),
+        "{line}"
+    );
+    let listening = started.elapsed();
+
+    let mut client = Client::start();
+    let capabilities = client.request(
+        "initialize",
+        json!({"adapterID": "calcvba", "linesStartAt1": true}),
+    );
+    assert_eq!(capabilities["supportsConfigurationDoneRequest"], true);
+    let attach_started = Instant::now();
+    client.request("attach", json!({"processId": host.id()}));
+    client.event("initialized");
+    let attached = attach_started.elapsed();
+
+    // Lines in an edited buffer the host did not compile bind nothing (cvr1 finding 16).
+    let edited = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}], "sourceModified": true}),
+    );
+    assert_eq!(edited["breakpoints"][0]["verified"], false);
+    assert_eq!(
+        edited["breakpoints"][0]["message"],
+        "the module was compiled from different text; recompile to bind"
+    );
+    let breakpoints = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}, {"line": 5}]}),
+    );
+    assert_eq!(breakpoints["breakpoints"][0]["verified"], true);
+    assert_eq!(breakpoints["breakpoints"][0]["line"], 3);
+    assert_eq!(breakpoints["breakpoints"][0]["column"], 5);
+    assert_eq!(breakpoints["breakpoints"][1]["verified"], false);
+
+    let run_started = Instant::now();
+    client.request("configurationDone", json!({}));
+    let stopped = client.event("stopped");
+    let to_breakpoint = run_started.elapsed();
+    assert_eq!(stopped["reason"], "breakpoint");
+    assert_eq!(stopped["threadId"], 1);
+
+    let threads = client.request("threads", json!({}));
+    assert_eq!(threads["threads"][0]["id"], 1);
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let frames = stack["stackFrames"].as_array().unwrap().clone();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["name"], "Demo.Twice");
+    assert_eq!(frames[0]["line"], 3);
+    assert_eq!(
+        PathBuf::from(frames[0]["source"]["path"].as_str().unwrap()),
+        path.canonicalize().unwrap()
+    );
+    assert_eq!(frames[1]["name"], "Demo.Main");
+    assert_eq!(frames[1]["line"], 9);
+
+    let scopes = client.request("scopes", json!({"frameId": frames[0]["id"]}));
+    let locals = scopes["scopes"][0]["variablesReference"].clone();
+    let variables = client.request("variables", json!({"variablesReference": locals}));
+    let shown: Vec<String> = variables["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            format!(
+                "{} = {} As {}",
+                v["name"].as_str().unwrap(),
+                v["value"].as_str().unwrap(),
+                v["type"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(shown, ["v = 20 As Long", "Twice = 0 As Long"]);
+    let hover = client.request(
+        "evaluate",
+        json!({"expression": "r", "frameId": frames[1]["id"], "context": "hover"}),
+    );
+    assert_eq!(hover["result"], "20");
+    // Watches and Immediate lines compile in the stopped frame.
+    let watch = client.request(
+        "evaluate",
+        json!({"expression": "r * 2 + 3", "frameId": frames[1]["id"], "context": "watch"}),
+    );
+    assert_eq!(watch["result"], "43");
+    let printed = client.request(
+        "evaluate",
+        json!({"expression": "? v * 3", "frameId": frames[0]["id"], "context": "repl"}),
+    );
+    assert_eq!(printed["result"], "");
+    assert_eq!(client.event("output")["output"], "60\n");
+
+    // Round trips through IDE -> adapter -> agent -> adapter -> IDE while stopped.
+    let mut threads_rt = Vec::new();
+    let mut stack_rt = Vec::new();
+    let mut variables_rt = Vec::new();
+    for _ in 0..50 {
+        let t = Instant::now();
+        client.request("threads", json!({}));
+        threads_rt.push(t.elapsed());
+        let t = Instant::now();
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        stack_rt.push(t.elapsed());
+        let frame = stack["stackFrames"][0]["id"].clone();
+        let scopes = client.request("scopes", json!({"frameId": frame}));
+        let t = Instant::now();
+        client.request(
+            "variables",
+            json!({"variablesReference": scopes["scopes"][0]["variablesReference"]}),
+        );
+        variables_rt.push(t.elapsed());
+    }
+    // Step and breakpoint latency: a step out stops at the caller's next statement.
+    let t = Instant::now();
+    client.request("stepOut", json!({"threadId": 1}));
+    let stepped = client.event("stopped");
+    let step_rt = t.elapsed();
+    assert_eq!(stepped["reason"], "step");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    assert_eq!(stack["stackFrames"][0]["line"], 10);
+
+    client.request("continue", json!({"threadId": 1}));
+    let output = client.event("output");
+    assert_eq!(output["output"], "r is\t42\n");
+    client.event("terminated");
+    client.finish();
+    assert!(host.wait().unwrap().success());
+    eprintln!(
+        "debug round trips (median of 50, microseconds): threads {} (adapter only), stackTrace {}, variables {}; stepOut->stopped {} us; host listening after {} ms, attach {} ms, configurationDone->breakpoint stop {} ms",
+        median_micros(threads_rt),
+        median_micros(stack_rt),
+        median_micros(variables_rt),
+        step_rt.as_micros(),
+        listening.as_millis(),
+        attached.as_millis(),
+        to_breakpoint.as_millis()
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
+    let path = demo_file("launch");
+    let mut client = Client::start();
+    // As DNA Kode's client does today: requests back to back, without waiting.
+    client.send("initialize", json!({"adapterID": 42}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true, "cwd": path.parent().unwrap()}),
+    );
+    client.event("initialized");
+    client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": []}),
+    );
+    client.request("setExceptionBreakpoints", json!({"filters": ["unhandled"]}));
+    client.request("configurationDone", json!({}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "entry");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    assert_eq!(stack["stackFrames"][0]["name"], "Demo.Main");
+    assert_eq!(stack["stackFrames"][0]["line"], 8);
+    client.request("next", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "step");
+    client.request("stepIn", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "step");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    assert_eq!(stack["stackFrames"][0]["name"], "Demo.Twice");
+    client.request("continue", json!({"threadId": 1}));
+    let exited = client.event("exited");
+    assert_eq!(exited["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
+/// stopped, and `applyEdits` puts the new code into the run.
+#[test]
+fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
+    let path = demo_file("edit");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "entry");
+    let edit = json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]});
+
+    std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
+    let refused = client.response("applyEdits", edit.clone());
+    assert_eq!(refused["success"], false);
+    assert_eq!(
+        refused["message"],
+        "the edit needs a reset: Main has an activation on the call stack"
+    );
+
+    std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
+    let edited = client.request("applyEdits", edit);
+    assert_eq!(edited["changed"], json!(["Demo.Twice"]));
+    let breakpoints = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(breakpoints["breakpoints"][0]["verified"], true);
+    client.request("continue", json!({"threadId": 1}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn a_compile_error_fails_the_launch_with_the_hosts_message() {
+    let path = demo_file("broken");
+    std::fs::write(&path, "Sub Main()\r\n    x = = 1\r\nEnd Sub\r\n").unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    let seq = client.send("launch", json!({"program": path.to_str().unwrap()}));
+    let response = loop {
+        let message = client.next();
+        if message["type"] == "response" && message["request_seq"] == seq {
+            break message;
+        }
+    };
+    assert_eq!(response["success"], false);
+    assert!(
+        response["message"]
+            .as_str()
+            .unwrap()
+            .contains("before its debug agent connected"),
+        "{response}"
+    );
+    client.stdin.flush().unwrap();
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+const SPIN: &str = "Attribute VB_Name = \"Spin\"\r\nSub Main()\r\n    Dim i As Long\r\n    Do\r\n        i = (i + 1) Mod 1000000\r\n    Loop\r\nEnd Sub\r\n";
+
+#[test]
+fn the_adapter_attaches_to_a_host_already_running_vba_and_pauses_it() {
+    let path = demo_file("spin");
+    std::fs::write(&path, SPIN).unwrap();
+    let mut host = Command::new(CLI)
+        .args(["debug", path.to_str().unwrap(), "--listen", "--no-wait"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the host");
+    let mut stderr = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("runs, open to a debugger on 127.0.0.1:"),
+        "{line}"
+    );
+    // The VBA is running before anyone attaches.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(host.try_wait().unwrap().is_none());
+
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request("attach", json!({"processId": host.id()}));
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    let mut pauses = Vec::new();
+    for round in 0..10 {
+        let t = Instant::now();
+        client.request("pause", json!({"threadId": 1}));
+        let stopped = client.event("stopped");
+        pauses.push(t.elapsed());
+        assert_eq!(stopped["reason"], "pause", "round {round}");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        assert_eq!(stack["stackFrames"][0]["name"], "Spin.Main");
+        let line = stack["stackFrames"][0]["line"].as_u64().unwrap();
+        assert!((4..=6).contains(&line), "line {line}");
+        client.request("continue", json!({"threadId": 1}));
+    }
+    client.request("pause", json!({"threadId": 1}));
+    client.event("stopped");
+    client.request("terminate", json!({}));
+    client.event("terminated");
+    client.finish();
+    assert!(host.wait().unwrap().success());
+    eprintln!(
+        "pause of running VBA -> stopped event (median of 10): {} us",
+        median_micros(pauses)
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

@@ -841,7 +841,7 @@ errors; the standard-module `Type`-to-Variant compile error.
   32-bit and wasm32, size 16 and `BRECORD` at 8 and 12.
 
 The existing COM, Declare, native-export and comhost suites stay green at every step:
-`calcvba-engine/tests/it/com_matrix_*.rs`, `native_declare_*`, `calcvba-build/tests/native_exports.rs`,
+`calcvba-engine/tests/it/com_matrix_*.rs`, `native_declare_*`, `calcvba-build/tests/it/native_exports.rs`,
 `wrapped_com_server_smoke.rs`, `calcvba-host/tests/typed_*`, `scripts/run-com-*.ps1`.
 
 ## 10. Risks

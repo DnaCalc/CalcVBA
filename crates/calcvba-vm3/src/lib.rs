@@ -1074,6 +1074,7 @@ impl<'h> Vm3<'h> {
         self.truncate_frames_with_withevents_cleanup(base);
         self.prune_param_array_aliases_from_depth(base);
         self.maybe_drain();
+        self.debug_end_after_drain()?;
         outcome.map(|()| value)
     }
 
@@ -2739,6 +2740,7 @@ impl<'h> Vm3<'h> {
                             fr.block = BlockId(cur_block as usize);
                             fr.pc = pc;
                             fr.at_block_start = false;
+                            self.debug_end_after_drain()?;
                             // Break watches run VBA code: reload the frame state after them.
                             let watched = self.debug_watches();
                             if self.debug_should_stop(top, cur_prog, cur_func, cur_block as usize) {
@@ -4476,6 +4478,7 @@ impl<'h> Vm3<'h> {
         self.prune_param_array_aliases_from_depth(self.frames.len());
         if drain_on_fault {
             self.maybe_drain();
+            self.debug_end_after_drain()?;
         }
         // The caller's `CallProc` faulted: route to *its* block's fault pad.
         self.route_fault_from(fault, true)
@@ -4524,6 +4527,7 @@ impl<'h> Vm3<'h> {
         }
         if self.exec.object_owner.has_pending() {
             self.maybe_drain();
+            self.debug_end_after_drain()?;
         }
         write_res
     }
@@ -4889,6 +4893,7 @@ impl<'h> Vm3<'h> {
                 // inbound host (COM) events (mirrors vm2's statement-boundary drain + pump).
                 self.clear_statement_temps(*clear_temps_from);
                 self.maybe_drain();
+                self.debug_end_after_drain()?;
             }
             CalcInst::SetLineNumber { line } => {
                 if let Some(frame) = self.frames.last_mut() {
@@ -6970,6 +6975,7 @@ impl<'h> Vm3<'h> {
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
+        self.debug_end_after_drain()?;
         result.map(|()| ret)
     }
 
@@ -7102,6 +7108,7 @@ impl<'h> Vm3<'h> {
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
+        self.debug_end_after_drain()?;
         if let Some(saved) = suppressed_err_engine {
             self.exec.err_engine = saved;
         }
@@ -7116,8 +7123,26 @@ impl<'h> Vm3<'h> {
         calcvba_rt_abi::drain_terminations(
             self,
             |vm| &mut vm.exec,
-            |vm, bundle, proc, me| vm.run_proc_with_me(bundle, proc, me, &[]).is_err(),
+            |vm, bundle, proc, me| {
+                // After `End` no further `Class_Terminate` runs.
+                if vm.debug_drain_ended() {
+                    return false;
+                }
+                match vm.run_proc_with_me(bundle, proc, me, &[]) {
+                    Ok(_) => false,
+                    // A debugger ended the run at a stop inside this `Class_Terminate`.
+                    Err(Vm3Error::Halted) => {
+                        vm.debug_note_drain_end();
+                        true
+                    }
+                    Err(_) => true,
+                }
+            },
         );
+        // With no VBA running there is nothing left for that end to stop.
+        if self.run_depth == 0 {
+            let _ = self.debug_end_after_drain();
+        }
     }
 
     /// Advises one sink for a WithEvents variable on a COM source (design doc, step 8c). An
@@ -8550,6 +8575,7 @@ impl<'h> Vm3<'h> {
         self.prune_param_array_aliases_from_depth(self.frames.len());
         self.cur = saved_cur;
         self.maybe_drain();
+        self.debug_end_after_drain()?;
         if let Some(saved) = suppressed_err_engine {
             self.exec.err_engine = saved;
         }

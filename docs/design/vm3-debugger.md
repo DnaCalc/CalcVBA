@@ -227,7 +227,7 @@ DAP client  <-- stdio -->  DAP server; launch/attach;  <-- loopback TCP -->  age
 [wire protocol](../../crates/calcvba-debug-wire/src/lib.rs),
 [adapter](../../crates/calcvba-dap/src/lib.rs),
 [standalone host](../../crates/calcvba-cli/src/debug.rs),
-[end-to-end tests](../../crates/calcvba-cli/tests/debug_adapter.rs)
+[end-to-end tests](../../crates/calcvba-cli/tests/it/debug_adapter.rs)
 
 ### The agent and the stopped thread
 
@@ -245,8 +245,9 @@ the stop. Stack, scopes and variables come from raw frame reads, which never
 run VBA: they run no default members and create no `As New` objects. Arrays
 open to their elements (first dimension fastest, at most 1000 shown), and
 class instances and records open to their fields. Evaluate does run VBA. A
-watch or Immediate line goes to a compiler the host provides (it holds the
-project manifests), and `debug_execute` runs the result in the stopped frame.
+watch or Immediate line goes to a compiler the host provides
+(`DebugCompiler`; the host holds the project manifests), and `debug_execute`
+runs the result in the stopped frame. The same compiler compiles edits.
 Frame ids and variable references carry the pause id, and an id from an
 earlier pause is refused as stale.
 
@@ -383,6 +384,7 @@ control.
 | `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
 | `evaluate {context}` | A variable name reads its storage. Other text goes to the host's frame compiler (`compile_in_frame`, then `debug_execute`): `watch` and `hover` as an expression; `repl` as an Immediate line (a statement, or `?` and a print list), or as an expression when it is no statement. Object and record results expand |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
+| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures. An edit to a procedure on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
 | `terminate`, `disconnect` | `Terminate` ends the run as `End` does; detach clears breakpoints and lets the host run on |
 | `source {sourceReference}` | The module text the host compiled; the reference is the module id |
 | Events | `stopped` (entry, breakpoint, step, pause, Stop statement, error); `output` (`Debug.Print`); `exited`/`terminated` from the host process or the closed connection |
@@ -410,8 +412,8 @@ pipes and loopback TCP.
 - Watches that call a VBA library function the procedure does not already
   use (`Len(s)`), and VBE-style compile error text in watches
   (`dc-jz14k.3`).
-- Edit and continue through the adapter: a wire request that takes a
-  recompiled program and sets breakpoints again (`dc-jz14k.4`).
+- Which edits the VBE continues after beyond idle procedure bodies, and
+  offering a reset when an edit needs one (`dc-jz14k.4`).
 - The DNA Kode DAP client (`dc-jz14k.13`), and the adapter's place beside the
   LSP server and in `calcvba-service` (`dc-jz14k.6`, `dc-jz14k.9`).
 - The DNA Calc host and the Excel XLL host have no bead yet.

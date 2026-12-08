@@ -1718,6 +1718,41 @@ impl Engine {
         Ok((program, map))
     }
 
+    /// [`Self::compile_with_source_map`] for an edited project while `linked`, the program
+    /// compiled before the edit, runs: the import table keeps `linked`'s numbering, so
+    /// `Vm3::debug_replace_program` can take the result (edit and continue).
+    pub fn compile_edit_with_source_map(
+        &self,
+        manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
+        linked: &calcvba_ir::CalcProgram,
+    ) -> Result<(calcvba_ir::CalcProgram, calcvba_ir::source_map::SourceMap), PhaseDiagnostic> {
+        self.check_portability(std::slice::from_ref(manifest))?;
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
+        let manifest = self.manifest_with_runtime_conditional_target(manifest);
+        let _policy = self.host_services.enter_com_policy();
+        let failed = |message: String| {
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
+                "BIND-E-DEBUG",
+                SharedDiagnosticPhase::Bind,
+                message,
+            ))
+        };
+        let core = calcvba_bind::bind_program_with_source_map_keeping_imports(
+            &manifest,
+            &self.bind_types(),
+            &linked.imports,
+        )
+        .map_err(|error| failed(error.to_string()))?;
+        let (program, map) = calcvba_ir::elaborate::elaborate_with_source_map(
+            &core,
+            &calcvba_ir::elaborate::ElaborateOptions::default(),
+        )
+        .map_err(|error| failed(format!("elaborate: {error}")))?;
+        let map = map.ok_or_else(|| failed("no source map".into()))?;
+        Ok((program, map))
+    }
+
     /// Compile an Immediate line or a watch expression in procedure `func` of a program that
     /// [`Self::compile_with_source_map`] built from `manifest`, for `Vm3::debug_execute` while
     /// VBA is stopped in that procedure.

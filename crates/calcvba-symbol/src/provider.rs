@@ -270,7 +270,11 @@ const NAMESPACE_PRIORITY: &[SymbolNamespace] = &[
 /// one image), so it needs every CST, tagged with its origin.
 pub struct ModuleCst {
     pub project_name: String,
+    /// The name the module was scanned under (a source `Attribute VB_Name` overrides the
+    /// manifest's).
     pub module_name: String,
+    /// The module's index in its project's manifest `modules`: its own name and text.
+    pub source_index: usize,
     pub module_scope: ScopeId,
     pub parse: Parse,
     /// `true` for the active project; `false` for a referenced project.
@@ -284,6 +288,8 @@ pub struct ModuleCstRef<'a> {
     /// The project the module belongs to: the active project or a referenced one.
     pub project_name: &'a str,
     pub module_name: &'a str,
+    /// The module's index in its project's manifest `modules`.
+    pub source_index: usize,
     pub module_scope: ScopeId,
     pub syntax: SyntaxNode<'a>,
     pub is_active: bool,
@@ -630,6 +636,7 @@ impl ResolutionEnvironment {
         self.module_csts.iter().map(|m| ModuleCstRef {
             project_name: &m.project_name,
             module_name: &m.module_name,
+            source_index: m.source_index,
             module_scope: m.module_scope,
             syntax: m.parse.syntax(),
             is_active: m.is_active,
@@ -1192,89 +1199,149 @@ fn has_competing_type_owners(candidates: &[TypeNameCandidate]) -> bool {
         .any(|candidate| candidate.owner != first.owner)
 }
 
+/// Run `check` over each module in turn: with `collect`, its rejections go
+/// to `errors` with the module's name; without, the first stops the build.
+fn each_module<'m>(
+    modules: impl IntoIterator<Item = &'m ModuleCst>,
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+    mut check: impl FnMut(&'m ModuleCst, &mut scanner::ScanErrors) -> Result<(), SymbolModelError>,
+) -> Result<(), Box<LocatedSymbolError>> {
+    for module in modules {
+        let mut found = scanner::ScanErrors {
+            collect,
+            ..scanner::ScanErrors::default()
+        };
+        check(module, &mut found).map_err(|error| {
+            Box::new(LocatedSymbolError {
+                error,
+                module: Some(module.module_name.clone()),
+                span: found.failed_at,
+            })
+        })?;
+        errors.extend(
+            found
+                .errors
+                .into_iter()
+                .map(|(error, span)| LocatedSymbolError {
+                    error,
+                    module: Some(module.module_name.clone()),
+                    span,
+                }),
+        );
+    }
+    Ok(())
+}
+
+/// The range of a procedure's (or other signature's) name, else the whole
+/// declaration.
+fn declared_name_range(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
+    node.proc_name_token()
+        .map(|token| token.range())
+        .or_else(|| node.significant_range())
+}
+
 fn validate_type_refs(
     modules: &[ModuleCst],
     ambiguous_type_names: &HashMap<String, HashSet<String>>,
-) -> Result<(), SymbolModelError> {
-    for module in modules {
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<(), Box<LocatedSymbolError>> {
+    each_module(modules, collect, errors, |module, found| {
         let project_name = crate::model::fold_identifier(&module.project_name);
         if let Some(names) = ambiguous_type_names.get(&project_name) {
             // A module's own Type/Enum shadows public types of other modules.
             let local = scanner::module_type_space_names(module.parse.syntax());
             let names: HashSet<String> = names.difference(&local).cloned().collect();
             if !names.is_empty() {
-                validate_type_refs_in(module.parse.syntax(), &names)?;
+                validate_type_refs_in(module.parse.syntax(), &names, found)?;
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn validate_property_set_reference_types(
     modules: &[ModuleCst],
     udt_fields: &HashMap<String, Vec<(String, VarTypeRef)>>,
-) -> Result<(), SymbolModelError> {
-    for module in modules {
-        validate_property_set_reference_types_in(module, module.parse.syntax(), udt_fields)?;
-    }
-    Ok(())
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<(), Box<LocatedSymbolError>> {
+    each_module(modules, collect, errors, |module, found| {
+        validate_property_set_reference_types_in(module, module.parse.syntax(), udt_fields, found)
+    })
 }
 
 fn validate_optional_udt_parameter_types(
     modules: &[ModuleCst],
     udt_fields: &HashMap<String, Vec<(String, VarTypeRef)>>,
-) -> Result<(), SymbolModelError> {
-    for module in modules {
-        validate_optional_udt_parameter_types_in(module, module.parse.syntax(), udt_fields)?;
-    }
-    Ok(())
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<(), Box<LocatedSymbolError>> {
+    each_module(modules, collect, errors, |module, found| {
+        validate_optional_udt_parameter_types_in(module, module.parse.syntax(), udt_fields, found)
+    })
 }
 
 fn validate_public_object_module_data_member_types(
     modules: &[ModuleCst],
-) -> Result<(), SymbolModelError> {
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<(), Box<LocatedSymbolError>> {
     let object_modules = object_module_type_visibility(modules);
-    for module in modules {
-        if module.module_kind == ModuleKind::Procedural || !module.is_exposed {
-            continue;
-        }
+    let exposed = modules
+        .iter()
+        .filter(|module| module.module_kind != ModuleKind::Procedural && module.is_exposed);
+    each_module(exposed, collect, errors, |module, found| {
         validate_public_object_module_data_member_types_in(
             module,
             module.parse.syntax(),
             &object_modules,
-        )?;
-    }
-    Ok(())
+            found,
+        )
+    })
 }
 
 fn validate_public_object_module_signature_member_types(
     modules: &[ModuleCst],
-) -> Result<(), SymbolModelError> {
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<(), Box<LocatedSymbolError>> {
     let object_modules = object_module_type_visibility(modules);
-    for module in modules {
-        if module.module_kind == ModuleKind::Procedural || !module.is_exposed {
-            continue;
-        }
+    let exposed = modules
+        .iter()
+        .filter(|module| module.module_kind != ModuleKind::Procedural && module.is_exposed);
+    each_module(exposed, collect, errors, |module, found| {
         validate_public_object_module_signature_member_types_in(
             module,
             module.parse.syntax(),
             &object_modules,
-        )?;
-    }
-    Ok(())
+            found,
+        )
+    })
 }
 
 fn validate_public_object_module_signature_member_types_in(
     module: &ModuleCst,
     node: SyntaxNode<'_>,
     object_modules: &HashMap<String, ObjectModuleTypeInfo>,
+    found: &mut scanner::ScanErrors,
 ) -> Result<(), SymbolModelError> {
     if is_signature_declaration(node.kind()) {
-        validate_public_object_module_signature_member_type(module, node, object_modules)?;
+        if let Err(error) =
+            validate_public_object_module_signature_member_type(module, node, object_modules)
+        {
+            found.reject(error, declared_name_range(node))?;
+        }
         return Ok(());
     }
     for child in node.child_nodes() {
-        validate_public_object_module_signature_member_types_in(module, child, object_modules)?;
+        validate_public_object_module_signature_member_types_in(
+            module,
+            child,
+            object_modules,
+            found,
+        )?;
     }
     Ok(())
 }
@@ -1339,6 +1406,7 @@ fn validate_public_object_module_data_member_types_in(
     module: &ModuleCst,
     node: SyntaxNode<'_>,
     object_modules: &HashMap<String, ObjectModuleTypeInfo>,
+    found: &mut scanner::ScanErrors,
 ) -> Result<(), SymbolModelError> {
     match node.kind() {
         SyntaxKind::SubDecl
@@ -1352,13 +1420,19 @@ fn validate_public_object_module_data_member_types_in(
             if scanner::decl_visibility(node, Visibility::Private) == Visibility::Public =>
         {
             for declarator in node.declarators() {
-                validate_public_object_module_data_member_type(module, declarator, object_modules)?;
+                if let Err(error) = validate_public_object_module_data_member_type(
+                    module,
+                    declarator,
+                    object_modules,
+                ) {
+                    found.reject(error, declarator.significant_range())?;
+                }
             }
         }
         _ => {}
     }
     for child in node.child_nodes() {
-        validate_public_object_module_data_member_types_in(module, child, object_modules)?;
+        validate_public_object_module_data_member_types_in(module, child, object_modules, found)?;
     }
     Ok(())
 }
@@ -1449,12 +1523,15 @@ fn validate_optional_udt_parameter_types_in(
     module: &ModuleCst,
     node: SyntaxNode<'_>,
     udt_fields: &HashMap<String, Vec<(String, VarTypeRef)>>,
+    found: &mut scanner::ScanErrors,
 ) -> Result<(), SymbolModelError> {
-    if is_signature_declaration(node.kind()) {
-        validate_optional_udt_parameters(module, node, udt_fields)?;
+    if is_signature_declaration(node.kind())
+        && let Err(error) = validate_optional_udt_parameters(module, node, udt_fields)
+    {
+        found.reject(error, declared_name_range(node))?;
     }
     for child in node.child_nodes() {
-        validate_optional_udt_parameter_types_in(module, child, udt_fields)?;
+        validate_optional_udt_parameter_types_in(module, child, udt_fields, found)?;
     }
     Ok(())
 }
@@ -1514,12 +1591,16 @@ fn validate_property_set_reference_types_in(
     module: &ModuleCst,
     node: SyntaxNode<'_>,
     udt_fields: &HashMap<String, Vec<(String, VarTypeRef)>>,
+    found: &mut scanner::ScanErrors,
 ) -> Result<(), SymbolModelError> {
-    if node.kind() == SyntaxKind::PropertyDecl && property_decl_is_set(node) {
-        validate_property_set_reference_type(module, node, udt_fields)?;
+    if node.kind() == SyntaxKind::PropertyDecl
+        && property_decl_is_set(node)
+        && let Err(error) = validate_property_set_reference_type(module, node, udt_fields)
+    {
+        found.reject(error, declared_name_range(node))?;
     }
     for child in node.child_nodes() {
-        validate_property_set_reference_types_in(module, child, udt_fields)?;
+        validate_property_set_reference_types_in(module, child, udt_fields, found)?;
     }
     Ok(())
 }
@@ -1608,17 +1689,21 @@ fn collect_type_ref_names_in(node: SyntaxNode<'_>, names: &mut HashSet<String>) 
 fn validate_type_refs_in(
     node: SyntaxNode<'_>,
     ambiguous_type_names: &HashSet<String>,
+    found: &mut scanner::ScanErrors,
 ) -> Result<(), SymbolModelError> {
     if node.kind() == SyntaxKind::TypeRef {
         let name = type_ref_name(node);
         if !name.contains('.')
             && ambiguous_type_names.contains(&crate::model::fold_identifier(&name))
         {
-            return Err(SymbolModelError::AmbiguousName { name });
+            found.reject(
+                SymbolModelError::AmbiguousName { name },
+                node.significant_range(),
+            )?;
         }
     }
     for child in node.child_nodes() {
-        validate_type_refs_in(child, ambiguous_type_names)?;
+        validate_type_refs_in(child, ambiguous_type_names, found)?;
     }
     Ok(())
 }
@@ -1807,7 +1892,7 @@ fn build_environment(
     // the `Parse` so the binder lowers the same tree (no second parse).
     let mut module_csts: Vec<ModuleCst> = Vec::new();
     let mut type_index = TypeNameIndex::default();
-    for module in &manifest.modules {
+    for (source_index, module) in manifest.modules.iter().enumerate() {
         let source =
             cond_comp::preprocess(&module.source, &active_cc).map_err(SymbolModelError::Syntax)?;
         let parse = calcvba_syntax::parse(&source);
@@ -1843,6 +1928,7 @@ fn build_environment(
         module_csts.push(ModuleCst {
             project_name: manifest.project_name.clone(),
             module_name: scan.module_name.clone(),
+            source_index,
             module_scope: scan.module_scope,
             parse,
             is_active: true,
@@ -1872,7 +1958,7 @@ fn build_environment(
             referenced_target,
         );
         let mut scans: Vec<ModuleScan> = Vec::new();
-        for module in &referenced.modules {
+        for (source_index, module) in referenced.modules.iter().enumerate() {
             let source = cond_comp::preprocess(&module.source, &referenced_cc)
                 .map_err(SymbolModelError::Syntax)?;
             let parse = calcvba_syntax::parse(&source);
@@ -1908,6 +1994,7 @@ fn build_environment(
             module_csts.push(ModuleCst {
                 project_name: referenced.project_name.clone(),
                 module_name: scan.module_name.clone(),
+                source_index,
                 module_scope: scan.module_scope,
                 parse,
                 is_active: false,
@@ -1984,11 +2071,11 @@ fn build_environment(
     )?;
     drop(roots);
     let ambiguous_type_names = type_index.ambiguous_type_names();
-    validate_type_refs(&module_csts, &ambiguous_type_names)?;
-    validate_property_set_reference_types(&module_csts, &type_index.udt_fields)?;
-    validate_optional_udt_parameter_types(&module_csts, &type_index.udt_fields)?;
-    validate_public_object_module_data_member_types(&module_csts)?;
-    validate_public_object_module_signature_member_types(&module_csts)?;
+    validate_type_refs(&module_csts, &ambiguous_type_names, collect, errors)?;
+    validate_property_set_reference_types(&module_csts, &type_index.udt_fields, collect, errors)?;
+    validate_optional_udt_parameter_types(&module_csts, &type_index.udt_fields, collect, errors)?;
+    validate_public_object_module_data_member_types(&module_csts, collect, errors)?;
+    validate_public_object_module_signature_member_types(&module_csts, collect, errors)?;
     let mut used_type_names = collect_type_ref_names(&module_csts);
     for module in &manifest.modules {
         if let Some(host) = &module.attributes.host_document_type {

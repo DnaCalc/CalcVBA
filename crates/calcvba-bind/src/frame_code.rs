@@ -144,10 +144,10 @@ fn input_statements(input: FrameInput<'_>) -> Result<Statements, FrameCompileErr
 }
 
 /// `located`, from binding the copy whose input statements start at byte `start` of the
-/// paused procedure's module, as an error in the input.
+/// paused procedure's module (named either of `unit_names`), as an error in the input.
 fn input_compile_error(
     located: LocatedBindError,
-    unit_module: &str,
+    unit_names: [&str; 2],
     start: usize,
     statements: &Statements,
 ) -> FrameCompileError {
@@ -162,7 +162,11 @@ fn input_compile_error(
     let offset = located
         .site
         .as_ref()
-        .filter(|site| site.module.eq_ignore_ascii_case(unit_module))
+        .filter(|site| {
+            unit_names
+                .iter()
+                .any(|name| site.module.eq_ignore_ascii_case(name))
+        })
         .and_then(|site| (site.span.start as usize).checked_sub(start))
         .map(|offset| statements.input_offset(offset));
     FrameCompileError::Compile(InputCompileError {
@@ -205,12 +209,14 @@ pub fn compile_in_frame(
         .modules
         .get(source.module() as usize)
         .ok_or_else(|| unsupported("the procedure's module is not in the source map"))?;
-    let unit = manifest
+    // The source map lists the project's modules in manifest order; a source
+    // `Attribute VB_Name` can give one another name. The revision check below confirms the pair.
+    let unit = source.module() as usize;
+    let text = &manifest
         .modules
-        .iter()
-        .position(|unit| unit.module_name.eq_ignore_ascii_case(&module.name))
-        .ok_or_else(|| unsupported(format!("module {} is not in the project", module.name)))?;
-    let text = &manifest.modules[unit].source;
+        .get(unit)
+        .ok_or_else(|| unsupported(format!("module {} is not in the project", module.name)))?
+        .source;
     if SourceRevision::of(text) != module.revision {
         return Err(unsupported(format!(
             "module {} changed since it was compiled",
@@ -236,12 +242,13 @@ pub fn compile_in_frame(
     // call only the input makes appends one instead of shifting every later procedure's.
     let core = bind_program_with_source_map_keeping_imports(&copy, typelibs, &linked.imports)
         .map_err(|error| {
-            input_compile_error(
-                error,
-                &manifest.modules[unit].module_name,
-                at + 2,
-                &statements,
-            )
+            // A parse error names the module as the manifest does; a binding error as it was
+            // scanned (a source `Attribute VB_Name` wins), as the source map does.
+            let names = [
+                module.name.as_str(),
+                copy.modules[unit].module_name.as_str(),
+            ];
+            input_compile_error(error, names, at + 2, &statements)
         })?;
     let (mut program, copy_map) = elaborate_with_source_map(&core, options)
         .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;

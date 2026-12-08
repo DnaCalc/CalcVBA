@@ -7072,3 +7072,1680 @@ typed-shape.7067	<:BB	bool:0000 bool:0000
 typed-shape.7068	<:BB	bool:0000 bool:ffff
 typed-shape.7069	<:BB	bool:ffff bool:0000
 typed-shape.7070	<:BB	bool:ffff bool:ffff
+typed-shape.7071	CStr:D	r8:0000000000000000
+typed-shape.7072	CStr:D	r8:8000000000000000
+typed-shape.7073	CStr:D	r8:7ff0000000000000
+typed-shape.7074	CStr:D	r8:fff0000000000000
+typed-shape.7075	CStr:D	r8:7ff8000000000000
+typed-shape.7076	CStr:D	r8:fff8000000000000
+typed-shape.7077	CStr:D	r8:7ff0000000000001
+typed-shape.7078	CStr:D	r8:0000000000000001
+typed-shape.7079	CStr:D	r8:000fffffffffffff
+typed-shape.7080	CStr:D	r8:0010000000000000
+typed-shape.7081	CStr:D	r8:7fefffffffffffff
+typed-shape.7082	CStr:D	r8:ffefffffffffffff
+typed-shape.7083	CStr:D	r8:3ff0000000000000
+typed-shape.7084	CStr:D	r8:bff0000000000000
+typed-shape.7085	CStr:D	r8:3fe0000000000000
+typed-shape.7086	CStr:D	r8:4000000000000000
+typed-shape.7087	CStr:D	r8:3fe0000000000000
+typed-shape.7088	CStr:D	r8:3ff8000000000000
+typed-shape.7089	CStr:D	r8:4004000000000000
+typed-shape.7090	CStr:D	r8:bfe0000000000000
+typed-shape.7091	CStr:D	r8:c004000000000000
+typed-shape.7092	CStr:D	r8:3fb999999999999a
+typed-shape.7093	CStr:D	r8:430c6bf526340002
+typed-shape.7094	CStr:D	r8:42dc12218377de66
+typed-shape.7095	CStr:D	r8:3ee4f8b588e368f1
+typed-shape.7096	CStr:D	r8:40dfffe000000000
+typed-shape.7097	CStr:D	r8:41dfffffffe00000
+typed-shape.7098	CStr:D	r8:7e37e43c8800759c
+typed-shape.7099	Str:D	r8:0000000000000000
+typed-shape.7100	Str:D	r8:8000000000000000
+typed-shape.7101	Str:D	r8:7ff0000000000000
+typed-shape.7102	Str:D	r8:fff0000000000000
+typed-shape.7103	Str:D	r8:7ff8000000000000
+typed-shape.7104	Str:D	r8:fff8000000000000
+typed-shape.7105	Str:D	r8:7ff0000000000001
+typed-shape.7106	Str:D	r8:0000000000000001
+typed-shape.7107	Str:D	r8:000fffffffffffff
+typed-shape.7108	Str:D	r8:0010000000000000
+typed-shape.7109	Str:D	r8:7fefffffffffffff
+typed-shape.7110	Str:D	r8:ffefffffffffffff
+typed-shape.7111	Str:D	r8:3ff0000000000000
+typed-shape.7112	Str:D	r8:bff0000000000000
+typed-shape.7113	Str:D	r8:3fe0000000000000
+typed-shape.7114	Str:D	r8:4000000000000000
+typed-shape.7115	Str:D	r8:3fe0000000000000
+typed-shape.7116	Str:D	r8:3ff8000000000000
+typed-shape.7117	Str:D	r8:4004000000000000
+typed-shape.7118	Str:D	r8:bfe0000000000000
+typed-shape.7119	Str:D	r8:c004000000000000
+typed-shape.7120	Str:D	r8:3fb999999999999a
+typed-shape.7121	Str:D	r8:430c6bf526340002
+typed-shape.7122	Str:D	r8:42dc12218377de66
+typed-shape.7123	Str:D	r8:3ee4f8b588e368f1
+typed-shape.7124	Str:D	r8:40dfffe000000000
+typed-shape.7125	Str:D	r8:41dfffffffe00000
+typed-shape.7126	Str:D	r8:7e37e43c8800759c
+typed-shape.7127	Format:D	r8:0000000000000000
+typed-shape.7128	Format:D	r8:8000000000000000
+typed-shape.7129	Format:D	r8:7ff0000000000000
+typed-shape.7130	Format:D	r8:fff0000000000000
+typed-shape.7131	Format:D	r8:7ff8000000000000
+typed-shape.7132	Format:D	r8:fff8000000000000
+typed-shape.7133	Format:D	r8:7ff0000000000001
+typed-shape.7134	Format:D	r8:0000000000000001
+typed-shape.7135	Format:D	r8:000fffffffffffff
+typed-shape.7136	Format:D	r8:0010000000000000
+typed-shape.7137	Format:D	r8:7fefffffffffffff
+typed-shape.7138	Format:D	r8:ffefffffffffffff
+typed-shape.7139	Format:D	r8:3ff0000000000000
+typed-shape.7140	Format:D	r8:bff0000000000000
+typed-shape.7141	Format:D	r8:3fe0000000000000
+typed-shape.7142	Format:D	r8:4000000000000000
+typed-shape.7143	Format:D	r8:3fe0000000000000
+typed-shape.7144	Format:D	r8:3ff8000000000000
+typed-shape.7145	Format:D	r8:4004000000000000
+typed-shape.7146	Format:D	r8:bfe0000000000000
+typed-shape.7147	Format:D	r8:c004000000000000
+typed-shape.7148	Format:D	r8:3fb999999999999a
+typed-shape.7149	Format:D	r8:430c6bf526340002
+typed-shape.7150	Format:D	r8:42dc12218377de66
+typed-shape.7151	Format:D	r8:3ee4f8b588e368f1
+typed-shape.7152	Format:D	r8:40dfffe000000000
+typed-shape.7153	Format:D	r8:41dfffffffe00000
+typed-shape.7154	Format:D	r8:7e37e43c8800759c
+typed-shape.7155	Len:D	r8:0000000000000000
+typed-shape.7156	Len:D	r8:8000000000000000
+typed-shape.7157	Len:D	r8:7ff0000000000000
+typed-shape.7158	Len:D	r8:fff0000000000000
+typed-shape.7159	Len:D	r8:7ff8000000000000
+typed-shape.7160	Len:D	r8:fff8000000000000
+typed-shape.7161	Len:D	r8:7ff0000000000001
+typed-shape.7162	Len:D	r8:0000000000000001
+typed-shape.7163	Len:D	r8:000fffffffffffff
+typed-shape.7164	Len:D	r8:0010000000000000
+typed-shape.7165	Len:D	r8:7fefffffffffffff
+typed-shape.7166	Len:D	r8:ffefffffffffffff
+typed-shape.7167	Len:D	r8:3ff0000000000000
+typed-shape.7168	Len:D	r8:bff0000000000000
+typed-shape.7169	Len:D	r8:3fe0000000000000
+typed-shape.7170	Len:D	r8:4000000000000000
+typed-shape.7171	Len:D	r8:3fe0000000000000
+typed-shape.7172	Len:D	r8:3ff8000000000000
+typed-shape.7173	Len:D	r8:4004000000000000
+typed-shape.7174	Len:D	r8:bfe0000000000000
+typed-shape.7175	Len:D	r8:c004000000000000
+typed-shape.7176	Len:D	r8:3fb999999999999a
+typed-shape.7177	Len:D	r8:430c6bf526340002
+typed-shape.7178	Len:D	r8:42dc12218377de66
+typed-shape.7179	Len:D	r8:3ee4f8b588e368f1
+typed-shape.7180	Len:D	r8:40dfffe000000000
+typed-shape.7181	Len:D	r8:41dfffffffe00000
+typed-shape.7182	Len:D	r8:7e37e43c8800759c
+typed-shape.7183	LenB:D	r8:0000000000000000
+typed-shape.7184	LenB:D	r8:8000000000000000
+typed-shape.7185	LenB:D	r8:7ff0000000000000
+typed-shape.7186	LenB:D	r8:fff0000000000000
+typed-shape.7187	LenB:D	r8:7ff8000000000000
+typed-shape.7188	LenB:D	r8:fff8000000000000
+typed-shape.7189	LenB:D	r8:7ff0000000000001
+typed-shape.7190	LenB:D	r8:0000000000000001
+typed-shape.7191	LenB:D	r8:000fffffffffffff
+typed-shape.7192	LenB:D	r8:0010000000000000
+typed-shape.7193	LenB:D	r8:7fefffffffffffff
+typed-shape.7194	LenB:D	r8:ffefffffffffffff
+typed-shape.7195	LenB:D	r8:3ff0000000000000
+typed-shape.7196	LenB:D	r8:bff0000000000000
+typed-shape.7197	LenB:D	r8:3fe0000000000000
+typed-shape.7198	LenB:D	r8:4000000000000000
+typed-shape.7199	LenB:D	r8:3fe0000000000000
+typed-shape.7200	LenB:D	r8:3ff8000000000000
+typed-shape.7201	LenB:D	r8:4004000000000000
+typed-shape.7202	LenB:D	r8:bfe0000000000000
+typed-shape.7203	LenB:D	r8:c004000000000000
+typed-shape.7204	LenB:D	r8:3fb999999999999a
+typed-shape.7205	LenB:D	r8:430c6bf526340002
+typed-shape.7206	LenB:D	r8:42dc12218377de66
+typed-shape.7207	LenB:D	r8:3ee4f8b588e368f1
+typed-shape.7208	LenB:D	r8:40dfffe000000000
+typed-shape.7209	LenB:D	r8:41dfffffffe00000
+typed-shape.7210	LenB:D	r8:7e37e43c8800759c
+typed-shape.7211	Hex:D	r8:0000000000000000
+typed-shape.7212	Hex:D	r8:8000000000000000
+typed-shape.7213	Hex:D	r8:7ff0000000000000
+typed-shape.7214	Hex:D	r8:fff0000000000000
+typed-shape.7215	Hex:D	r8:7ff8000000000000
+typed-shape.7216	Hex:D	r8:fff8000000000000
+typed-shape.7217	Hex:D	r8:7ff0000000000001
+typed-shape.7218	Hex:D	r8:0000000000000001
+typed-shape.7219	Hex:D	r8:000fffffffffffff
+typed-shape.7220	Hex:D	r8:0010000000000000
+typed-shape.7221	Hex:D	r8:7fefffffffffffff
+typed-shape.7222	Hex:D	r8:ffefffffffffffff
+typed-shape.7223	Hex:D	r8:3ff0000000000000
+typed-shape.7224	Hex:D	r8:bff0000000000000
+typed-shape.7225	Hex:D	r8:3fe0000000000000
+typed-shape.7226	Hex:D	r8:4000000000000000
+typed-shape.7227	Hex:D	r8:3fe0000000000000
+typed-shape.7228	Hex:D	r8:3ff8000000000000
+typed-shape.7229	Hex:D	r8:4004000000000000
+typed-shape.7230	Hex:D	r8:bfe0000000000000
+typed-shape.7231	Hex:D	r8:c004000000000000
+typed-shape.7232	Hex:D	r8:3fb999999999999a
+typed-shape.7233	Hex:D	r8:430c6bf526340002
+typed-shape.7234	Hex:D	r8:42dc12218377de66
+typed-shape.7235	Hex:D	r8:3ee4f8b588e368f1
+typed-shape.7236	Hex:D	r8:40dfffe000000000
+typed-shape.7237	Hex:D	r8:41dfffffffe00000
+typed-shape.7238	Hex:D	r8:7e37e43c8800759c
+typed-shape.7239	Oct:D	r8:0000000000000000
+typed-shape.7240	Oct:D	r8:8000000000000000
+typed-shape.7241	Oct:D	r8:7ff0000000000000
+typed-shape.7242	Oct:D	r8:fff0000000000000
+typed-shape.7243	Oct:D	r8:7ff8000000000000
+typed-shape.7244	Oct:D	r8:fff8000000000000
+typed-shape.7245	Oct:D	r8:7ff0000000000001
+typed-shape.7246	Oct:D	r8:0000000000000001
+typed-shape.7247	Oct:D	r8:000fffffffffffff
+typed-shape.7248	Oct:D	r8:0010000000000000
+typed-shape.7249	Oct:D	r8:7fefffffffffffff
+typed-shape.7250	Oct:D	r8:ffefffffffffffff
+typed-shape.7251	Oct:D	r8:3ff0000000000000
+typed-shape.7252	Oct:D	r8:bff0000000000000
+typed-shape.7253	Oct:D	r8:3fe0000000000000
+typed-shape.7254	Oct:D	r8:4000000000000000
+typed-shape.7255	Oct:D	r8:3fe0000000000000
+typed-shape.7256	Oct:D	r8:3ff8000000000000
+typed-shape.7257	Oct:D	r8:4004000000000000
+typed-shape.7258	Oct:D	r8:bfe0000000000000
+typed-shape.7259	Oct:D	r8:c004000000000000
+typed-shape.7260	Oct:D	r8:3fb999999999999a
+typed-shape.7261	Oct:D	r8:430c6bf526340002
+typed-shape.7262	Oct:D	r8:42dc12218377de66
+typed-shape.7263	Oct:D	r8:3ee4f8b588e368f1
+typed-shape.7264	Oct:D	r8:40dfffe000000000
+typed-shape.7265	Oct:D	r8:41dfffffffe00000
+typed-shape.7266	Oct:D	r8:7e37e43c8800759c
+typed-shape.7267	Abs:D	r8:0000000000000000
+typed-shape.7268	Abs:D	r8:8000000000000000
+typed-shape.7269	Abs:D	r8:7ff0000000000000
+typed-shape.7270	Abs:D	r8:fff0000000000000
+typed-shape.7271	Abs:D	r8:7ff8000000000000
+typed-shape.7272	Abs:D	r8:fff8000000000000
+typed-shape.7273	Abs:D	r8:7ff0000000000001
+typed-shape.7274	Abs:D	r8:0000000000000001
+typed-shape.7275	Abs:D	r8:000fffffffffffff
+typed-shape.7276	Abs:D	r8:0010000000000000
+typed-shape.7277	Abs:D	r8:7fefffffffffffff
+typed-shape.7278	Abs:D	r8:ffefffffffffffff
+typed-shape.7279	Abs:D	r8:3ff0000000000000
+typed-shape.7280	Abs:D	r8:bff0000000000000
+typed-shape.7281	Abs:D	r8:3fe0000000000000
+typed-shape.7282	Abs:D	r8:4000000000000000
+typed-shape.7283	Abs:D	r8:3fe0000000000000
+typed-shape.7284	Abs:D	r8:3ff8000000000000
+typed-shape.7285	Abs:D	r8:4004000000000000
+typed-shape.7286	Abs:D	r8:bfe0000000000000
+typed-shape.7287	Abs:D	r8:c004000000000000
+typed-shape.7288	Abs:D	r8:3fb999999999999a
+typed-shape.7289	Abs:D	r8:430c6bf526340002
+typed-shape.7290	Abs:D	r8:42dc12218377de66
+typed-shape.7291	Abs:D	r8:3ee4f8b588e368f1
+typed-shape.7292	Abs:D	r8:40dfffe000000000
+typed-shape.7293	Abs:D	r8:41dfffffffe00000
+typed-shape.7294	Abs:D	r8:7e37e43c8800759c
+typed-shape.7295	Int:D	r8:0000000000000000
+typed-shape.7296	Int:D	r8:8000000000000000
+typed-shape.7297	Int:D	r8:7ff0000000000000
+typed-shape.7298	Int:D	r8:fff0000000000000
+typed-shape.7299	Int:D	r8:7ff8000000000000
+typed-shape.7300	Int:D	r8:fff8000000000000
+typed-shape.7301	Int:D	r8:7ff0000000000001
+typed-shape.7302	Int:D	r8:0000000000000001
+typed-shape.7303	Int:D	r8:000fffffffffffff
+typed-shape.7304	Int:D	r8:0010000000000000
+typed-shape.7305	Int:D	r8:7fefffffffffffff
+typed-shape.7306	Int:D	r8:ffefffffffffffff
+typed-shape.7307	Int:D	r8:3ff0000000000000
+typed-shape.7308	Int:D	r8:bff0000000000000
+typed-shape.7309	Int:D	r8:3fe0000000000000
+typed-shape.7310	Int:D	r8:4000000000000000
+typed-shape.7311	Int:D	r8:3fe0000000000000
+typed-shape.7312	Int:D	r8:3ff8000000000000
+typed-shape.7313	Int:D	r8:4004000000000000
+typed-shape.7314	Int:D	r8:bfe0000000000000
+typed-shape.7315	Int:D	r8:c004000000000000
+typed-shape.7316	Int:D	r8:3fb999999999999a
+typed-shape.7317	Int:D	r8:430c6bf526340002
+typed-shape.7318	Int:D	r8:42dc12218377de66
+typed-shape.7319	Int:D	r8:3ee4f8b588e368f1
+typed-shape.7320	Int:D	r8:40dfffe000000000
+typed-shape.7321	Int:D	r8:41dfffffffe00000
+typed-shape.7322	Int:D	r8:7e37e43c8800759c
+typed-shape.7323	Fix:D	r8:0000000000000000
+typed-shape.7324	Fix:D	r8:8000000000000000
+typed-shape.7325	Fix:D	r8:7ff0000000000000
+typed-shape.7326	Fix:D	r8:fff0000000000000
+typed-shape.7327	Fix:D	r8:7ff8000000000000
+typed-shape.7328	Fix:D	r8:fff8000000000000
+typed-shape.7329	Fix:D	r8:7ff0000000000001
+typed-shape.7330	Fix:D	r8:0000000000000001
+typed-shape.7331	Fix:D	r8:000fffffffffffff
+typed-shape.7332	Fix:D	r8:0010000000000000
+typed-shape.7333	Fix:D	r8:7fefffffffffffff
+typed-shape.7334	Fix:D	r8:ffefffffffffffff
+typed-shape.7335	Fix:D	r8:3ff0000000000000
+typed-shape.7336	Fix:D	r8:bff0000000000000
+typed-shape.7337	Fix:D	r8:3fe0000000000000
+typed-shape.7338	Fix:D	r8:4000000000000000
+typed-shape.7339	Fix:D	r8:3fe0000000000000
+typed-shape.7340	Fix:D	r8:3ff8000000000000
+typed-shape.7341	Fix:D	r8:4004000000000000
+typed-shape.7342	Fix:D	r8:bfe0000000000000
+typed-shape.7343	Fix:D	r8:c004000000000000
+typed-shape.7344	Fix:D	r8:3fb999999999999a
+typed-shape.7345	Fix:D	r8:430c6bf526340002
+typed-shape.7346	Fix:D	r8:42dc12218377de66
+typed-shape.7347	Fix:D	r8:3ee4f8b588e368f1
+typed-shape.7348	Fix:D	r8:40dfffe000000000
+typed-shape.7349	Fix:D	r8:41dfffffffe00000
+typed-shape.7350	Fix:D	r8:7e37e43c8800759c
+typed-shape.7351	Sgn:D	r8:0000000000000000
+typed-shape.7352	Sgn:D	r8:8000000000000000
+typed-shape.7353	Sgn:D	r8:7ff0000000000000
+typed-shape.7354	Sgn:D	r8:fff0000000000000
+typed-shape.7355	Sgn:D	r8:7ff8000000000000
+typed-shape.7356	Sgn:D	r8:fff8000000000000
+typed-shape.7357	Sgn:D	r8:7ff0000000000001
+typed-shape.7358	Sgn:D	r8:0000000000000001
+typed-shape.7359	Sgn:D	r8:000fffffffffffff
+typed-shape.7360	Sgn:D	r8:0010000000000000
+typed-shape.7361	Sgn:D	r8:7fefffffffffffff
+typed-shape.7362	Sgn:D	r8:ffefffffffffffff
+typed-shape.7363	Sgn:D	r8:3ff0000000000000
+typed-shape.7364	Sgn:D	r8:bff0000000000000
+typed-shape.7365	Sgn:D	r8:3fe0000000000000
+typed-shape.7366	Sgn:D	r8:4000000000000000
+typed-shape.7367	Sgn:D	r8:3fe0000000000000
+typed-shape.7368	Sgn:D	r8:3ff8000000000000
+typed-shape.7369	Sgn:D	r8:4004000000000000
+typed-shape.7370	Sgn:D	r8:bfe0000000000000
+typed-shape.7371	Sgn:D	r8:c004000000000000
+typed-shape.7372	Sgn:D	r8:3fb999999999999a
+typed-shape.7373	Sgn:D	r8:430c6bf526340002
+typed-shape.7374	Sgn:D	r8:42dc12218377de66
+typed-shape.7375	Sgn:D	r8:3ee4f8b588e368f1
+typed-shape.7376	Sgn:D	r8:40dfffe000000000
+typed-shape.7377	Sgn:D	r8:41dfffffffe00000
+typed-shape.7378	Sgn:D	r8:7e37e43c8800759c
+typed-shape.7379	Round:D	r8:0000000000000000
+typed-shape.7380	Round:D	r8:8000000000000000
+typed-shape.7381	Round:D	r8:7ff0000000000000
+typed-shape.7382	Round:D	r8:fff0000000000000
+typed-shape.7383	Round:D	r8:7ff8000000000000
+typed-shape.7384	Round:D	r8:fff8000000000000
+typed-shape.7385	Round:D	r8:7ff0000000000001
+typed-shape.7386	Round:D	r8:0000000000000001
+typed-shape.7387	Round:D	r8:000fffffffffffff
+typed-shape.7388	Round:D	r8:0010000000000000
+typed-shape.7389	Round:D	r8:7fefffffffffffff
+typed-shape.7390	Round:D	r8:ffefffffffffffff
+typed-shape.7391	Round:D	r8:3ff0000000000000
+typed-shape.7392	Round:D	r8:bff0000000000000
+typed-shape.7393	Round:D	r8:3fe0000000000000
+typed-shape.7394	Round:D	r8:4000000000000000
+typed-shape.7395	Round:D	r8:3fe0000000000000
+typed-shape.7396	Round:D	r8:3ff8000000000000
+typed-shape.7397	Round:D	r8:4004000000000000
+typed-shape.7398	Round:D	r8:bfe0000000000000
+typed-shape.7399	Round:D	r8:c004000000000000
+typed-shape.7400	Round:D	r8:3fb999999999999a
+typed-shape.7401	Round:D	r8:430c6bf526340002
+typed-shape.7402	Round:D	r8:42dc12218377de66
+typed-shape.7403	Round:D	r8:3ee4f8b588e368f1
+typed-shape.7404	Round:D	r8:40dfffe000000000
+typed-shape.7405	Round:D	r8:41dfffffffe00000
+typed-shape.7406	Round:D	r8:7e37e43c8800759c
+typed-shape.7407	CInt:D	r8:0000000000000000
+typed-shape.7408	CInt:D	r8:8000000000000000
+typed-shape.7409	CInt:D	r8:7ff0000000000000
+typed-shape.7410	CInt:D	r8:fff0000000000000
+typed-shape.7411	CInt:D	r8:7ff8000000000000
+typed-shape.7412	CInt:D	r8:fff8000000000000
+typed-shape.7413	CInt:D	r8:7ff0000000000001
+typed-shape.7414	CInt:D	r8:0000000000000001
+typed-shape.7415	CInt:D	r8:000fffffffffffff
+typed-shape.7416	CInt:D	r8:0010000000000000
+typed-shape.7417	CInt:D	r8:7fefffffffffffff
+typed-shape.7418	CInt:D	r8:ffefffffffffffff
+typed-shape.7419	CInt:D	r8:3ff0000000000000
+typed-shape.7420	CInt:D	r8:bff0000000000000
+typed-shape.7421	CInt:D	r8:3fe0000000000000
+typed-shape.7422	CInt:D	r8:4000000000000000
+typed-shape.7423	CInt:D	r8:3fe0000000000000
+typed-shape.7424	CInt:D	r8:3ff8000000000000
+typed-shape.7425	CInt:D	r8:4004000000000000
+typed-shape.7426	CInt:D	r8:bfe0000000000000
+typed-shape.7427	CInt:D	r8:c004000000000000
+typed-shape.7428	CInt:D	r8:3fb999999999999a
+typed-shape.7429	CInt:D	r8:430c6bf526340002
+typed-shape.7430	CInt:D	r8:42dc12218377de66
+typed-shape.7431	CInt:D	r8:3ee4f8b588e368f1
+typed-shape.7432	CInt:D	r8:40dfffe000000000
+typed-shape.7433	CInt:D	r8:41dfffffffe00000
+typed-shape.7434	CInt:D	r8:7e37e43c8800759c
+typed-shape.7435	CLng:D	r8:0000000000000000
+typed-shape.7436	CLng:D	r8:8000000000000000
+typed-shape.7437	CLng:D	r8:7ff0000000000000
+typed-shape.7438	CLng:D	r8:fff0000000000000
+typed-shape.7439	CLng:D	r8:7ff8000000000000
+typed-shape.7440	CLng:D	r8:fff8000000000000
+typed-shape.7441	CLng:D	r8:7ff0000000000001
+typed-shape.7442	CLng:D	r8:0000000000000001
+typed-shape.7443	CLng:D	r8:000fffffffffffff
+typed-shape.7444	CLng:D	r8:0010000000000000
+typed-shape.7445	CLng:D	r8:7fefffffffffffff
+typed-shape.7446	CLng:D	r8:ffefffffffffffff
+typed-shape.7447	CLng:D	r8:3ff0000000000000
+typed-shape.7448	CLng:D	r8:bff0000000000000
+typed-shape.7449	CLng:D	r8:3fe0000000000000
+typed-shape.7450	CLng:D	r8:4000000000000000
+typed-shape.7451	CLng:D	r8:3fe0000000000000
+typed-shape.7452	CLng:D	r8:3ff8000000000000
+typed-shape.7453	CLng:D	r8:4004000000000000
+typed-shape.7454	CLng:D	r8:bfe0000000000000
+typed-shape.7455	CLng:D	r8:c004000000000000
+typed-shape.7456	CLng:D	r8:3fb999999999999a
+typed-shape.7457	CLng:D	r8:430c6bf526340002
+typed-shape.7458	CLng:D	r8:42dc12218377de66
+typed-shape.7459	CLng:D	r8:3ee4f8b588e368f1
+typed-shape.7460	CLng:D	r8:40dfffe000000000
+typed-shape.7461	CLng:D	r8:41dfffffffe00000
+typed-shape.7462	CLng:D	r8:7e37e43c8800759c
+typed-shape.7463	CByte:D	r8:0000000000000000
+typed-shape.7464	CByte:D	r8:8000000000000000
+typed-shape.7465	CByte:D	r8:7ff0000000000000
+typed-shape.7466	CByte:D	r8:fff0000000000000
+typed-shape.7467	CByte:D	r8:7ff8000000000000
+typed-shape.7468	CByte:D	r8:fff8000000000000
+typed-shape.7469	CByte:D	r8:7ff0000000000001
+typed-shape.7470	CByte:D	r8:0000000000000001
+typed-shape.7471	CByte:D	r8:000fffffffffffff
+typed-shape.7472	CByte:D	r8:0010000000000000
+typed-shape.7473	CByte:D	r8:7fefffffffffffff
+typed-shape.7474	CByte:D	r8:ffefffffffffffff
+typed-shape.7475	CByte:D	r8:3ff0000000000000
+typed-shape.7476	CByte:D	r8:bff0000000000000
+typed-shape.7477	CByte:D	r8:3fe0000000000000
+typed-shape.7478	CByte:D	r8:4000000000000000
+typed-shape.7479	CByte:D	r8:3fe0000000000000
+typed-shape.7480	CByte:D	r8:3ff8000000000000
+typed-shape.7481	CByte:D	r8:4004000000000000
+typed-shape.7482	CByte:D	r8:bfe0000000000000
+typed-shape.7483	CByte:D	r8:c004000000000000
+typed-shape.7484	CByte:D	r8:3fb999999999999a
+typed-shape.7485	CByte:D	r8:430c6bf526340002
+typed-shape.7486	CByte:D	r8:42dc12218377de66
+typed-shape.7487	CByte:D	r8:3ee4f8b588e368f1
+typed-shape.7488	CByte:D	r8:40dfffe000000000
+typed-shape.7489	CByte:D	r8:41dfffffffe00000
+typed-shape.7490	CByte:D	r8:7e37e43c8800759c
+typed-shape.7491	CCur:D	r8:0000000000000000
+typed-shape.7492	CCur:D	r8:8000000000000000
+typed-shape.7493	CCur:D	r8:7ff0000000000000
+typed-shape.7494	CCur:D	r8:fff0000000000000
+typed-shape.7495	CCur:D	r8:7ff8000000000000
+typed-shape.7496	CCur:D	r8:fff8000000000000
+typed-shape.7497	CCur:D	r8:7ff0000000000001
+typed-shape.7498	CCur:D	r8:0000000000000001
+typed-shape.7499	CCur:D	r8:000fffffffffffff
+typed-shape.7500	CCur:D	r8:0010000000000000
+typed-shape.7501	CCur:D	r8:7fefffffffffffff
+typed-shape.7502	CCur:D	r8:ffefffffffffffff
+typed-shape.7503	CCur:D	r8:3ff0000000000000
+typed-shape.7504	CCur:D	r8:bff0000000000000
+typed-shape.7505	CCur:D	r8:3fe0000000000000
+typed-shape.7506	CCur:D	r8:4000000000000000
+typed-shape.7507	CCur:D	r8:3fe0000000000000
+typed-shape.7508	CCur:D	r8:3ff8000000000000
+typed-shape.7509	CCur:D	r8:4004000000000000
+typed-shape.7510	CCur:D	r8:bfe0000000000000
+typed-shape.7511	CCur:D	r8:c004000000000000
+typed-shape.7512	CCur:D	r8:3fb999999999999a
+typed-shape.7513	CCur:D	r8:430c6bf526340002
+typed-shape.7514	CCur:D	r8:42dc12218377de66
+typed-shape.7515	CCur:D	r8:3ee4f8b588e368f1
+typed-shape.7516	CCur:D	r8:40dfffe000000000
+typed-shape.7517	CCur:D	r8:41dfffffffe00000
+typed-shape.7518	CCur:D	r8:7e37e43c8800759c
+typed-shape.7519	CSng:D	r8:0000000000000000
+typed-shape.7520	CSng:D	r8:8000000000000000
+typed-shape.7521	CSng:D	r8:7ff0000000000000
+typed-shape.7522	CSng:D	r8:fff0000000000000
+typed-shape.7523	CSng:D	r8:7ff8000000000000
+typed-shape.7524	CSng:D	r8:fff8000000000000
+typed-shape.7525	CSng:D	r8:7ff0000000000001
+typed-shape.7526	CSng:D	r8:0000000000000001
+typed-shape.7527	CSng:D	r8:000fffffffffffff
+typed-shape.7528	CSng:D	r8:0010000000000000
+typed-shape.7529	CSng:D	r8:7fefffffffffffff
+typed-shape.7530	CSng:D	r8:ffefffffffffffff
+typed-shape.7531	CSng:D	r8:3ff0000000000000
+typed-shape.7532	CSng:D	r8:bff0000000000000
+typed-shape.7533	CSng:D	r8:3fe0000000000000
+typed-shape.7534	CSng:D	r8:4000000000000000
+typed-shape.7535	CSng:D	r8:3fe0000000000000
+typed-shape.7536	CSng:D	r8:3ff8000000000000
+typed-shape.7537	CSng:D	r8:4004000000000000
+typed-shape.7538	CSng:D	r8:bfe0000000000000
+typed-shape.7539	CSng:D	r8:c004000000000000
+typed-shape.7540	CSng:D	r8:3fb999999999999a
+typed-shape.7541	CSng:D	r8:430c6bf526340002
+typed-shape.7542	CSng:D	r8:42dc12218377de66
+typed-shape.7543	CSng:D	r8:3ee4f8b588e368f1
+typed-shape.7544	CSng:D	r8:40dfffe000000000
+typed-shape.7545	CSng:D	r8:41dfffffffe00000
+typed-shape.7546	CSng:D	r8:7e37e43c8800759c
+typed-shape.7547	CBool:D	r8:0000000000000000
+typed-shape.7548	CBool:D	r8:8000000000000000
+typed-shape.7549	CBool:D	r8:7ff0000000000000
+typed-shape.7550	CBool:D	r8:fff0000000000000
+typed-shape.7551	CBool:D	r8:7ff8000000000000
+typed-shape.7552	CBool:D	r8:fff8000000000000
+typed-shape.7553	CBool:D	r8:7ff0000000000001
+typed-shape.7554	CBool:D	r8:0000000000000001
+typed-shape.7555	CBool:D	r8:000fffffffffffff
+typed-shape.7556	CBool:D	r8:0010000000000000
+typed-shape.7557	CBool:D	r8:7fefffffffffffff
+typed-shape.7558	CBool:D	r8:ffefffffffffffff
+typed-shape.7559	CBool:D	r8:3ff0000000000000
+typed-shape.7560	CBool:D	r8:bff0000000000000
+typed-shape.7561	CBool:D	r8:3fe0000000000000
+typed-shape.7562	CBool:D	r8:4000000000000000
+typed-shape.7563	CBool:D	r8:3fe0000000000000
+typed-shape.7564	CBool:D	r8:3ff8000000000000
+typed-shape.7565	CBool:D	r8:4004000000000000
+typed-shape.7566	CBool:D	r8:bfe0000000000000
+typed-shape.7567	CBool:D	r8:c004000000000000
+typed-shape.7568	CBool:D	r8:3fb999999999999a
+typed-shape.7569	CBool:D	r8:430c6bf526340002
+typed-shape.7570	CBool:D	r8:42dc12218377de66
+typed-shape.7571	CBool:D	r8:3ee4f8b588e368f1
+typed-shape.7572	CBool:D	r8:40dfffe000000000
+typed-shape.7573	CBool:D	r8:41dfffffffe00000
+typed-shape.7574	CBool:D	r8:7e37e43c8800759c
+typed-shape.7575	CDate:D	r8:0000000000000000
+typed-shape.7576	CDate:D	r8:8000000000000000
+typed-shape.7577	CDate:D	r8:7ff0000000000000
+typed-shape.7578	CDate:D	r8:fff0000000000000
+typed-shape.7579	CDate:D	r8:7ff8000000000000
+typed-shape.7580	CDate:D	r8:fff8000000000000
+typed-shape.7581	CDate:D	r8:7ff0000000000001
+typed-shape.7582	CDate:D	r8:0000000000000001
+typed-shape.7583	CDate:D	r8:000fffffffffffff
+typed-shape.7584	CDate:D	r8:0010000000000000
+typed-shape.7585	CDate:D	r8:7fefffffffffffff
+typed-shape.7586	CDate:D	r8:ffefffffffffffff
+typed-shape.7587	CDate:D	r8:3ff0000000000000
+typed-shape.7588	CDate:D	r8:bff0000000000000
+typed-shape.7589	CDate:D	r8:3fe0000000000000
+typed-shape.7590	CDate:D	r8:4000000000000000
+typed-shape.7591	CDate:D	r8:3fe0000000000000
+typed-shape.7592	CDate:D	r8:3ff8000000000000
+typed-shape.7593	CDate:D	r8:4004000000000000
+typed-shape.7594	CDate:D	r8:bfe0000000000000
+typed-shape.7595	CDate:D	r8:c004000000000000
+typed-shape.7596	CDate:D	r8:3fb999999999999a
+typed-shape.7597	CDate:D	r8:430c6bf526340002
+typed-shape.7598	CDate:D	r8:42dc12218377de66
+typed-shape.7599	CDate:D	r8:3ee4f8b588e368f1
+typed-shape.7600	CDate:D	r8:40dfffe000000000
+typed-shape.7601	CDate:D	r8:41dfffffffe00000
+typed-shape.7602	CDate:D	r8:7e37e43c8800759c
+typed-shape.7603	Sqr:D	r8:0000000000000000
+typed-shape.7604	Sqr:D	r8:8000000000000000
+typed-shape.7605	Sqr:D	r8:7ff0000000000000
+typed-shape.7606	Sqr:D	r8:fff0000000000000
+typed-shape.7607	Sqr:D	r8:7ff8000000000000
+typed-shape.7608	Sqr:D	r8:fff8000000000000
+typed-shape.7609	Sqr:D	r8:7ff0000000000001
+typed-shape.7610	Sqr:D	r8:0000000000000001
+typed-shape.7611	Sqr:D	r8:000fffffffffffff
+typed-shape.7612	Sqr:D	r8:0010000000000000
+typed-shape.7613	Sqr:D	r8:7fefffffffffffff
+typed-shape.7614	Sqr:D	r8:ffefffffffffffff
+typed-shape.7615	Sqr:D	r8:3ff0000000000000
+typed-shape.7616	Sqr:D	r8:bff0000000000000
+typed-shape.7617	Sqr:D	r8:3fe0000000000000
+typed-shape.7618	Sqr:D	r8:4000000000000000
+typed-shape.7619	Sqr:D	r8:3fe0000000000000
+typed-shape.7620	Sqr:D	r8:3ff8000000000000
+typed-shape.7621	Sqr:D	r8:4004000000000000
+typed-shape.7622	Sqr:D	r8:bfe0000000000000
+typed-shape.7623	Sqr:D	r8:c004000000000000
+typed-shape.7624	Sqr:D	r8:3fb999999999999a
+typed-shape.7625	Sqr:D	r8:430c6bf526340002
+typed-shape.7626	Sqr:D	r8:42dc12218377de66
+typed-shape.7627	Sqr:D	r8:3ee4f8b588e368f1
+typed-shape.7628	Sqr:D	r8:40dfffe000000000
+typed-shape.7629	Sqr:D	r8:41dfffffffe00000
+typed-shape.7630	Sqr:D	r8:7e37e43c8800759c
+typed-shape.7631	Exp:D	r8:0000000000000000
+typed-shape.7632	Exp:D	r8:8000000000000000
+typed-shape.7633	Exp:D	r8:7ff0000000000000
+typed-shape.7634	Exp:D	r8:fff0000000000000
+typed-shape.7635	Exp:D	r8:7ff8000000000000
+typed-shape.7636	Exp:D	r8:fff8000000000000
+typed-shape.7637	Exp:D	r8:7ff0000000000001
+typed-shape.7638	Exp:D	r8:0000000000000001
+typed-shape.7639	Exp:D	r8:000fffffffffffff
+typed-shape.7640	Exp:D	r8:0010000000000000
+typed-shape.7641	Exp:D	r8:7fefffffffffffff
+typed-shape.7642	Exp:D	r8:ffefffffffffffff
+typed-shape.7643	Exp:D	r8:3ff0000000000000
+typed-shape.7644	Exp:D	r8:bff0000000000000
+typed-shape.7645	Exp:D	r8:3fe0000000000000
+typed-shape.7646	Exp:D	r8:4000000000000000
+typed-shape.7647	Exp:D	r8:3fe0000000000000
+typed-shape.7648	Exp:D	r8:3ff8000000000000
+typed-shape.7649	Exp:D	r8:4004000000000000
+typed-shape.7650	Exp:D	r8:bfe0000000000000
+typed-shape.7651	Exp:D	r8:c004000000000000
+typed-shape.7652	Exp:D	r8:3fb999999999999a
+typed-shape.7653	Exp:D	r8:430c6bf526340002
+typed-shape.7654	Exp:D	r8:42dc12218377de66
+typed-shape.7655	Exp:D	r8:3ee4f8b588e368f1
+typed-shape.7656	Exp:D	r8:40dfffe000000000
+typed-shape.7657	Exp:D	r8:41dfffffffe00000
+typed-shape.7658	Exp:D	r8:7e37e43c8800759c
+typed-shape.7659	Log:D	r8:0000000000000000
+typed-shape.7660	Log:D	r8:8000000000000000
+typed-shape.7661	Log:D	r8:7ff0000000000000
+typed-shape.7662	Log:D	r8:fff0000000000000
+typed-shape.7663	Log:D	r8:7ff8000000000000
+typed-shape.7664	Log:D	r8:fff8000000000000
+typed-shape.7665	Log:D	r8:7ff0000000000001
+typed-shape.7666	Log:D	r8:0000000000000001
+typed-shape.7667	Log:D	r8:000fffffffffffff
+typed-shape.7668	Log:D	r8:0010000000000000
+typed-shape.7669	Log:D	r8:7fefffffffffffff
+typed-shape.7670	Log:D	r8:ffefffffffffffff
+typed-shape.7671	Log:D	r8:3ff0000000000000
+typed-shape.7672	Log:D	r8:bff0000000000000
+typed-shape.7673	Log:D	r8:3fe0000000000000
+typed-shape.7674	Log:D	r8:4000000000000000
+typed-shape.7675	Log:D	r8:3fe0000000000000
+typed-shape.7676	Log:D	r8:3ff8000000000000
+typed-shape.7677	Log:D	r8:4004000000000000
+typed-shape.7678	Log:D	r8:bfe0000000000000
+typed-shape.7679	Log:D	r8:c004000000000000
+typed-shape.7680	Log:D	r8:3fb999999999999a
+typed-shape.7681	Log:D	r8:430c6bf526340002
+typed-shape.7682	Log:D	r8:42dc12218377de66
+typed-shape.7683	Log:D	r8:3ee4f8b588e368f1
+typed-shape.7684	Log:D	r8:40dfffe000000000
+typed-shape.7685	Log:D	r8:41dfffffffe00000
+typed-shape.7686	Log:D	r8:7e37e43c8800759c
+typed-shape.7687	Atn:D	r8:0000000000000000
+typed-shape.7688	Atn:D	r8:8000000000000000
+typed-shape.7689	Atn:D	r8:7ff0000000000000
+typed-shape.7690	Atn:D	r8:fff0000000000000
+typed-shape.7691	Atn:D	r8:7ff8000000000000
+typed-shape.7692	Atn:D	r8:fff8000000000000
+typed-shape.7693	Atn:D	r8:7ff0000000000001
+typed-shape.7694	Atn:D	r8:0000000000000001
+typed-shape.7695	Atn:D	r8:000fffffffffffff
+typed-shape.7696	Atn:D	r8:0010000000000000
+typed-shape.7697	Atn:D	r8:7fefffffffffffff
+typed-shape.7698	Atn:D	r8:ffefffffffffffff
+typed-shape.7699	Atn:D	r8:3ff0000000000000
+typed-shape.7700	Atn:D	r8:bff0000000000000
+typed-shape.7701	Atn:D	r8:3fe0000000000000
+typed-shape.7702	Atn:D	r8:4000000000000000
+typed-shape.7703	Atn:D	r8:3fe0000000000000
+typed-shape.7704	Atn:D	r8:3ff8000000000000
+typed-shape.7705	Atn:D	r8:4004000000000000
+typed-shape.7706	Atn:D	r8:bfe0000000000000
+typed-shape.7707	Atn:D	r8:c004000000000000
+typed-shape.7708	Atn:D	r8:3fb999999999999a
+typed-shape.7709	Atn:D	r8:430c6bf526340002
+typed-shape.7710	Atn:D	r8:42dc12218377de66
+typed-shape.7711	Atn:D	r8:3ee4f8b588e368f1
+typed-shape.7712	Atn:D	r8:40dfffe000000000
+typed-shape.7713	Atn:D	r8:41dfffffffe00000
+typed-shape.7714	Atn:D	r8:7e37e43c8800759c
+typed-shape.7715	Sin:D	r8:0000000000000000
+typed-shape.7716	Sin:D	r8:8000000000000000
+typed-shape.7717	Sin:D	r8:7ff0000000000000
+typed-shape.7718	Sin:D	r8:fff0000000000000
+typed-shape.7719	Sin:D	r8:7ff8000000000000
+typed-shape.7720	Sin:D	r8:fff8000000000000
+typed-shape.7721	Sin:D	r8:7ff0000000000001
+typed-shape.7722	Sin:D	r8:0000000000000001
+typed-shape.7723	Sin:D	r8:000fffffffffffff
+typed-shape.7724	Sin:D	r8:0010000000000000
+typed-shape.7725	Sin:D	r8:7fefffffffffffff
+typed-shape.7726	Sin:D	r8:ffefffffffffffff
+typed-shape.7727	Sin:D	r8:3ff0000000000000
+typed-shape.7728	Sin:D	r8:bff0000000000000
+typed-shape.7729	Sin:D	r8:3fe0000000000000
+typed-shape.7730	Sin:D	r8:4000000000000000
+typed-shape.7731	Sin:D	r8:3fe0000000000000
+typed-shape.7732	Sin:D	r8:3ff8000000000000
+typed-shape.7733	Sin:D	r8:4004000000000000
+typed-shape.7734	Sin:D	r8:bfe0000000000000
+typed-shape.7735	Sin:D	r8:c004000000000000
+typed-shape.7736	Sin:D	r8:3fb999999999999a
+typed-shape.7737	Sin:D	r8:430c6bf526340002
+typed-shape.7738	Sin:D	r8:42dc12218377de66
+typed-shape.7739	Sin:D	r8:3ee4f8b588e368f1
+typed-shape.7740	Sin:D	r8:40dfffe000000000
+typed-shape.7741	Sin:D	r8:41dfffffffe00000
+typed-shape.7742	Sin:D	r8:7e37e43c8800759c
+typed-shape.7743	Neg:D	r8:0000000000000000
+typed-shape.7744	Neg:D	r8:8000000000000000
+typed-shape.7745	Neg:D	r8:7ff0000000000000
+typed-shape.7746	Neg:D	r8:fff0000000000000
+typed-shape.7747	Neg:D	r8:7ff8000000000000
+typed-shape.7748	Neg:D	r8:fff8000000000000
+typed-shape.7749	Neg:D	r8:7ff0000000000001
+typed-shape.7750	Neg:D	r8:0000000000000001
+typed-shape.7751	Neg:D	r8:000fffffffffffff
+typed-shape.7752	Neg:D	r8:0010000000000000
+typed-shape.7753	Neg:D	r8:7fefffffffffffff
+typed-shape.7754	Neg:D	r8:ffefffffffffffff
+typed-shape.7755	Neg:D	r8:3ff0000000000000
+typed-shape.7756	Neg:D	r8:bff0000000000000
+typed-shape.7757	Neg:D	r8:3fe0000000000000
+typed-shape.7758	Neg:D	r8:4000000000000000
+typed-shape.7759	Neg:D	r8:3fe0000000000000
+typed-shape.7760	Neg:D	r8:3ff8000000000000
+typed-shape.7761	Neg:D	r8:4004000000000000
+typed-shape.7762	Neg:D	r8:bfe0000000000000
+typed-shape.7763	Neg:D	r8:c004000000000000
+typed-shape.7764	Neg:D	r8:3fb999999999999a
+typed-shape.7765	Neg:D	r8:430c6bf526340002
+typed-shape.7766	Neg:D	r8:42dc12218377de66
+typed-shape.7767	Neg:D	r8:3ee4f8b588e368f1
+typed-shape.7768	Neg:D	r8:40dfffe000000000
+typed-shape.7769	Neg:D	r8:41dfffffffe00000
+typed-shape.7770	Neg:D	r8:7e37e43c8800759c
+typed-shape.7771	Not:D	r8:0000000000000000
+typed-shape.7772	Not:D	r8:8000000000000000
+typed-shape.7773	Not:D	r8:7ff0000000000000
+typed-shape.7774	Not:D	r8:fff0000000000000
+typed-shape.7775	Not:D	r8:7ff8000000000000
+typed-shape.7776	Not:D	r8:fff8000000000000
+typed-shape.7777	Not:D	r8:7ff0000000000001
+typed-shape.7778	Not:D	r8:0000000000000001
+typed-shape.7779	Not:D	r8:000fffffffffffff
+typed-shape.7780	Not:D	r8:0010000000000000
+typed-shape.7781	Not:D	r8:7fefffffffffffff
+typed-shape.7782	Not:D	r8:ffefffffffffffff
+typed-shape.7783	Not:D	r8:3ff0000000000000
+typed-shape.7784	Not:D	r8:bff0000000000000
+typed-shape.7785	Not:D	r8:3fe0000000000000
+typed-shape.7786	Not:D	r8:4000000000000000
+typed-shape.7787	Not:D	r8:3fe0000000000000
+typed-shape.7788	Not:D	r8:3ff8000000000000
+typed-shape.7789	Not:D	r8:4004000000000000
+typed-shape.7790	Not:D	r8:bfe0000000000000
+typed-shape.7791	Not:D	r8:c004000000000000
+typed-shape.7792	Not:D	r8:3fb999999999999a
+typed-shape.7793	Not:D	r8:430c6bf526340002
+typed-shape.7794	Not:D	r8:42dc12218377de66
+typed-shape.7795	Not:D	r8:3ee4f8b588e368f1
+typed-shape.7796	Not:D	r8:40dfffe000000000
+typed-shape.7797	Not:D	r8:41dfffffffe00000
+typed-shape.7798	Not:D	r8:7e37e43c8800759c
+typed-shape.7799	CStr:F	r4:00000000
+typed-shape.7800	CStr:F	r4:80000000
+typed-shape.7801	CStr:F	r4:3f000000
+typed-shape.7802	CStr:F	r4:40200000
+typed-shape.7803	CStr:F	r4:c0200000
+typed-shape.7804	CStr:F	r4:3dcccccd
+typed-shape.7805	CStr:F	r4:4b189680
+typed-shape.7806	CStr:F	r4:4b800000
+typed-shape.7807	CStr:F	r4:7f7fc99e
+typed-shape.7808	CStr:F	r4:00000001
+typed-shape.7809	Str:F	r4:00000000
+typed-shape.7810	Str:F	r4:80000000
+typed-shape.7811	Str:F	r4:3f000000
+typed-shape.7812	Str:F	r4:40200000
+typed-shape.7813	Str:F	r4:c0200000
+typed-shape.7814	Str:F	r4:3dcccccd
+typed-shape.7815	Str:F	r4:4b189680
+typed-shape.7816	Str:F	r4:4b800000
+typed-shape.7817	Str:F	r4:7f7fc99e
+typed-shape.7818	Str:F	r4:00000001
+typed-shape.7819	Format:F	r4:00000000
+typed-shape.7820	Format:F	r4:80000000
+typed-shape.7821	Format:F	r4:3f000000
+typed-shape.7822	Format:F	r4:40200000
+typed-shape.7823	Format:F	r4:c0200000
+typed-shape.7824	Format:F	r4:3dcccccd
+typed-shape.7825	Format:F	r4:4b189680
+typed-shape.7826	Format:F	r4:4b800000
+typed-shape.7827	Format:F	r4:7f7fc99e
+typed-shape.7828	Format:F	r4:00000001
+typed-shape.7829	Len:F	r4:00000000
+typed-shape.7830	Len:F	r4:80000000
+typed-shape.7831	Len:F	r4:3f000000
+typed-shape.7832	Len:F	r4:40200000
+typed-shape.7833	Len:F	r4:c0200000
+typed-shape.7834	Len:F	r4:3dcccccd
+typed-shape.7835	Len:F	r4:4b189680
+typed-shape.7836	Len:F	r4:4b800000
+typed-shape.7837	Len:F	r4:7f7fc99e
+typed-shape.7838	Len:F	r4:00000001
+typed-shape.7839	Abs:F	r4:00000000
+typed-shape.7840	Abs:F	r4:80000000
+typed-shape.7841	Abs:F	r4:3f000000
+typed-shape.7842	Abs:F	r4:40200000
+typed-shape.7843	Abs:F	r4:c0200000
+typed-shape.7844	Abs:F	r4:3dcccccd
+typed-shape.7845	Abs:F	r4:4b189680
+typed-shape.7846	Abs:F	r4:4b800000
+typed-shape.7847	Abs:F	r4:7f7fc99e
+typed-shape.7848	Abs:F	r4:00000001
+typed-shape.7849	Int:F	r4:00000000
+typed-shape.7850	Int:F	r4:80000000
+typed-shape.7851	Int:F	r4:3f000000
+typed-shape.7852	Int:F	r4:40200000
+typed-shape.7853	Int:F	r4:c0200000
+typed-shape.7854	Int:F	r4:3dcccccd
+typed-shape.7855	Int:F	r4:4b189680
+typed-shape.7856	Int:F	r4:4b800000
+typed-shape.7857	Int:F	r4:7f7fc99e
+typed-shape.7858	Int:F	r4:00000001
+typed-shape.7859	Fix:F	r4:00000000
+typed-shape.7860	Fix:F	r4:80000000
+typed-shape.7861	Fix:F	r4:3f000000
+typed-shape.7862	Fix:F	r4:40200000
+typed-shape.7863	Fix:F	r4:c0200000
+typed-shape.7864	Fix:F	r4:3dcccccd
+typed-shape.7865	Fix:F	r4:4b189680
+typed-shape.7866	Fix:F	r4:4b800000
+typed-shape.7867	Fix:F	r4:7f7fc99e
+typed-shape.7868	Fix:F	r4:00000001
+typed-shape.7869	Round:F	r4:00000000
+typed-shape.7870	Round:F	r4:80000000
+typed-shape.7871	Round:F	r4:3f000000
+typed-shape.7872	Round:F	r4:40200000
+typed-shape.7873	Round:F	r4:c0200000
+typed-shape.7874	Round:F	r4:3dcccccd
+typed-shape.7875	Round:F	r4:4b189680
+typed-shape.7876	Round:F	r4:4b800000
+typed-shape.7877	Round:F	r4:7f7fc99e
+typed-shape.7878	Round:F	r4:00000001
+typed-shape.7879	CDbl:F	r4:00000000
+typed-shape.7880	CDbl:F	r4:80000000
+typed-shape.7881	CDbl:F	r4:3f000000
+typed-shape.7882	CDbl:F	r4:40200000
+typed-shape.7883	CDbl:F	r4:c0200000
+typed-shape.7884	CDbl:F	r4:3dcccccd
+typed-shape.7885	CDbl:F	r4:4b189680
+typed-shape.7886	CDbl:F	r4:4b800000
+typed-shape.7887	CDbl:F	r4:7f7fc99e
+typed-shape.7888	CDbl:F	r4:00000001
+typed-shape.7889	CInt:F	r4:00000000
+typed-shape.7890	CInt:F	r4:80000000
+typed-shape.7891	CInt:F	r4:3f000000
+typed-shape.7892	CInt:F	r4:40200000
+typed-shape.7893	CInt:F	r4:c0200000
+typed-shape.7894	CInt:F	r4:3dcccccd
+typed-shape.7895	CInt:F	r4:4b189680
+typed-shape.7896	CInt:F	r4:4b800000
+typed-shape.7897	CInt:F	r4:7f7fc99e
+typed-shape.7898	CInt:F	r4:00000001
+typed-shape.7899	Neg:F	r4:00000000
+typed-shape.7900	Neg:F	r4:80000000
+typed-shape.7901	Neg:F	r4:3f000000
+typed-shape.7902	Neg:F	r4:40200000
+typed-shape.7903	Neg:F	r4:c0200000
+typed-shape.7904	Neg:F	r4:3dcccccd
+typed-shape.7905	Neg:F	r4:4b189680
+typed-shape.7906	Neg:F	r4:4b800000
+typed-shape.7907	Neg:F	r4:7f7fc99e
+typed-shape.7908	Neg:F	r4:00000001
+typed-shape.7909	CStr:C	cy:0000000000000000
+typed-shape.7910	CStr:C	cy:0000000000001388
+typed-shape.7911	CStr:C	cy:0000000000003a98
+typed-shape.7912	CStr:C	cy:00000000000061a8
+typed-shape.7913	CStr:C	cy:ffffffffffff9e58
+typed-shape.7914	CStr:C	cy:0000000000000001
+typed-shape.7915	CStr:C	cy:7fffffffffffffff
+typed-shape.7916	CStr:C	cy:8000000000000000
+typed-shape.7917	Str:C	cy:0000000000000000
+typed-shape.7918	Str:C	cy:0000000000001388
+typed-shape.7919	Str:C	cy:0000000000003a98
+typed-shape.7920	Str:C	cy:00000000000061a8
+typed-shape.7921	Str:C	cy:ffffffffffff9e58
+typed-shape.7922	Str:C	cy:0000000000000001
+typed-shape.7923	Str:C	cy:7fffffffffffffff
+typed-shape.7924	Str:C	cy:8000000000000000
+typed-shape.7925	Format:C	cy:0000000000000000
+typed-shape.7926	Format:C	cy:0000000000001388
+typed-shape.7927	Format:C	cy:0000000000003a98
+typed-shape.7928	Format:C	cy:00000000000061a8
+typed-shape.7929	Format:C	cy:ffffffffffff9e58
+typed-shape.7930	Format:C	cy:0000000000000001
+typed-shape.7931	Format:C	cy:7fffffffffffffff
+typed-shape.7932	Format:C	cy:8000000000000000
+typed-shape.7933	Len:C	cy:0000000000000000
+typed-shape.7934	Len:C	cy:0000000000001388
+typed-shape.7935	Len:C	cy:0000000000003a98
+typed-shape.7936	Len:C	cy:00000000000061a8
+typed-shape.7937	Len:C	cy:ffffffffffff9e58
+typed-shape.7938	Len:C	cy:0000000000000001
+typed-shape.7939	Len:C	cy:7fffffffffffffff
+typed-shape.7940	Len:C	cy:8000000000000000
+typed-shape.7941	Abs:C	cy:0000000000000000
+typed-shape.7942	Abs:C	cy:0000000000001388
+typed-shape.7943	Abs:C	cy:0000000000003a98
+typed-shape.7944	Abs:C	cy:00000000000061a8
+typed-shape.7945	Abs:C	cy:ffffffffffff9e58
+typed-shape.7946	Abs:C	cy:0000000000000001
+typed-shape.7947	Abs:C	cy:7fffffffffffffff
+typed-shape.7948	Abs:C	cy:8000000000000000
+typed-shape.7949	Int:C	cy:0000000000000000
+typed-shape.7950	Int:C	cy:0000000000001388
+typed-shape.7951	Int:C	cy:0000000000003a98
+typed-shape.7952	Int:C	cy:00000000000061a8
+typed-shape.7953	Int:C	cy:ffffffffffff9e58
+typed-shape.7954	Int:C	cy:0000000000000001
+typed-shape.7955	Int:C	cy:7fffffffffffffff
+typed-shape.7956	Int:C	cy:8000000000000000
+typed-shape.7957	Fix:C	cy:0000000000000000
+typed-shape.7958	Fix:C	cy:0000000000001388
+typed-shape.7959	Fix:C	cy:0000000000003a98
+typed-shape.7960	Fix:C	cy:00000000000061a8
+typed-shape.7961	Fix:C	cy:ffffffffffff9e58
+typed-shape.7962	Fix:C	cy:0000000000000001
+typed-shape.7963	Fix:C	cy:7fffffffffffffff
+typed-shape.7964	Fix:C	cy:8000000000000000
+typed-shape.7965	Round:C	cy:0000000000000000
+typed-shape.7966	Round:C	cy:0000000000001388
+typed-shape.7967	Round:C	cy:0000000000003a98
+typed-shape.7968	Round:C	cy:00000000000061a8
+typed-shape.7969	Round:C	cy:ffffffffffff9e58
+typed-shape.7970	Round:C	cy:0000000000000001
+typed-shape.7971	Round:C	cy:7fffffffffffffff
+typed-shape.7972	Round:C	cy:8000000000000000
+typed-shape.7973	CDbl:C	cy:0000000000000000
+typed-shape.7974	CDbl:C	cy:0000000000001388
+typed-shape.7975	CDbl:C	cy:0000000000003a98
+typed-shape.7976	CDbl:C	cy:00000000000061a8
+typed-shape.7977	CDbl:C	cy:ffffffffffff9e58
+typed-shape.7978	CDbl:C	cy:0000000000000001
+typed-shape.7979	CDbl:C	cy:7fffffffffffffff
+typed-shape.7980	CDbl:C	cy:8000000000000000
+typed-shape.7981	CLng:C	cy:0000000000000000
+typed-shape.7982	CLng:C	cy:0000000000001388
+typed-shape.7983	CLng:C	cy:0000000000003a98
+typed-shape.7984	CLng:C	cy:00000000000061a8
+typed-shape.7985	CLng:C	cy:ffffffffffff9e58
+typed-shape.7986	CLng:C	cy:0000000000000001
+typed-shape.7987	CLng:C	cy:7fffffffffffffff
+typed-shape.7988	CLng:C	cy:8000000000000000
+typed-shape.7989	Neg:C	cy:0000000000000000
+typed-shape.7990	Neg:C	cy:0000000000001388
+typed-shape.7991	Neg:C	cy:0000000000003a98
+typed-shape.7992	Neg:C	cy:00000000000061a8
+typed-shape.7993	Neg:C	cy:ffffffffffff9e58
+typed-shape.7994	Neg:C	cy:0000000000000001
+typed-shape.7995	Neg:C	cy:7fffffffffffffff
+typed-shape.7996	Neg:C	cy:8000000000000000
+typed-shape.7997	CStr:T	date:0000000000000000
+typed-shape.7998	CStr:T	date:bfe0000000000000
+typed-shape.7999	CStr:T	date:bff8000000000000
+typed-shape.8000	CStr:T	date:3fe0000000000000
+typed-shape.8001	CStr:T	date:40e1d5d800000000
+typed-shape.8002	CStr:T	date:41469240ffffac1d
+typed-shape.8003	CStr:T	date:3ee845c8a0ce5129
+typed-shape.8004	CStr:T	date:c124103400000000
+typed-shape.8005	Format:T	date:0000000000000000
+typed-shape.8006	Format:T	date:bfe0000000000000
+typed-shape.8007	Format:T	date:bff8000000000000
+typed-shape.8008	Format:T	date:3fe0000000000000
+typed-shape.8009	Format:T	date:40e1d5d800000000
+typed-shape.8010	Format:T	date:41469240ffffac1d
+typed-shape.8011	Format:T	date:3ee845c8a0ce5129
+typed-shape.8012	Format:T	date:c124103400000000
+typed-shape.8013	Len:T	date:0000000000000000
+typed-shape.8014	Len:T	date:bfe0000000000000
+typed-shape.8015	Len:T	date:bff8000000000000
+typed-shape.8016	Len:T	date:3fe0000000000000
+typed-shape.8017	Len:T	date:40e1d5d800000000
+typed-shape.8018	Len:T	date:41469240ffffac1d
+typed-shape.8019	Len:T	date:3ee845c8a0ce5129
+typed-shape.8020	Len:T	date:c124103400000000
+typed-shape.8021	Int:T	date:0000000000000000
+typed-shape.8022	Int:T	date:bfe0000000000000
+typed-shape.8023	Int:T	date:bff8000000000000
+typed-shape.8024	Int:T	date:3fe0000000000000
+typed-shape.8025	Int:T	date:40e1d5d800000000
+typed-shape.8026	Int:T	date:41469240ffffac1d
+typed-shape.8027	Int:T	date:3ee845c8a0ce5129
+typed-shape.8028	Int:T	date:c124103400000000
+typed-shape.8029	Fix:T	date:0000000000000000
+typed-shape.8030	Fix:T	date:bfe0000000000000
+typed-shape.8031	Fix:T	date:bff8000000000000
+typed-shape.8032	Fix:T	date:3fe0000000000000
+typed-shape.8033	Fix:T	date:40e1d5d800000000
+typed-shape.8034	Fix:T	date:41469240ffffac1d
+typed-shape.8035	Fix:T	date:3ee845c8a0ce5129
+typed-shape.8036	Fix:T	date:c124103400000000
+typed-shape.8037	CDbl:T	date:0000000000000000
+typed-shape.8038	CDbl:T	date:bfe0000000000000
+typed-shape.8039	CDbl:T	date:bff8000000000000
+typed-shape.8040	CDbl:T	date:3fe0000000000000
+typed-shape.8041	CDbl:T	date:40e1d5d800000000
+typed-shape.8042	CDbl:T	date:41469240ffffac1d
+typed-shape.8043	CDbl:T	date:3ee845c8a0ce5129
+typed-shape.8044	CDbl:T	date:c124103400000000
+typed-shape.8045	Abs:T	date:0000000000000000
+typed-shape.8046	Abs:T	date:bfe0000000000000
+typed-shape.8047	Abs:T	date:bff8000000000000
+typed-shape.8048	Abs:T	date:3fe0000000000000
+typed-shape.8049	Abs:T	date:40e1d5d800000000
+typed-shape.8050	Abs:T	date:41469240ffffac1d
+typed-shape.8051	Abs:T	date:3ee845c8a0ce5129
+typed-shape.8052	Abs:T	date:c124103400000000
+typed-shape.8053	Neg:T	date:0000000000000000
+typed-shape.8054	Neg:T	date:bfe0000000000000
+typed-shape.8055	Neg:T	date:bff8000000000000
+typed-shape.8056	Neg:T	date:3fe0000000000000
+typed-shape.8057	Neg:T	date:40e1d5d800000000
+typed-shape.8058	Neg:T	date:41469240ffffac1d
+typed-shape.8059	Neg:T	date:3ee845c8a0ce5129
+typed-shape.8060	Neg:T	date:c124103400000000
+typed-shape.8061	CStr:L	i4:00000000
+typed-shape.8062	CStr:L	i4:ffffffff
+typed-shape.8063	CStr:L	i4:7fffffff
+typed-shape.8064	CStr:L	i4:80000000
+typed-shape.8065	CStr:L	i4:000000ff
+typed-shape.8066	Len:L	i4:00000000
+typed-shape.8067	Len:L	i4:ffffffff
+typed-shape.8068	Len:L	i4:7fffffff
+typed-shape.8069	Len:L	i4:80000000
+typed-shape.8070	Len:L	i4:000000ff
+typed-shape.8071	Abs:L	i4:00000000
+typed-shape.8072	Abs:L	i4:ffffffff
+typed-shape.8073	Abs:L	i4:7fffffff
+typed-shape.8074	Abs:L	i4:80000000
+typed-shape.8075	Abs:L	i4:000000ff
+typed-shape.8076	Hex:L	i4:00000000
+typed-shape.8077	Hex:L	i4:ffffffff
+typed-shape.8078	Hex:L	i4:7fffffff
+typed-shape.8079	Hex:L	i4:80000000
+typed-shape.8080	Hex:L	i4:000000ff
+typed-shape.8081	Neg:L	i4:00000000
+typed-shape.8082	Neg:L	i4:ffffffff
+typed-shape.8083	Neg:L	i4:7fffffff
+typed-shape.8084	Neg:L	i4:80000000
+typed-shape.8085	Neg:L	i4:000000ff
+typed-shape.8086	Not:L	i4:00000000
+typed-shape.8087	Not:L	i4:ffffffff
+typed-shape.8088	Not:L	i4:7fffffff
+typed-shape.8089	Not:L	i4:80000000
+typed-shape.8090	Not:L	i4:000000ff
+typed-shape.8091	CDbl:L	i4:00000000
+typed-shape.8092	CDbl:L	i4:ffffffff
+typed-shape.8093	CDbl:L	i4:7fffffff
+typed-shape.8094	CDbl:L	i4:80000000
+typed-shape.8095	CDbl:L	i4:000000ff
+typed-shape.8096	CStr:I	i2:0000
+typed-shape.8097	CStr:I	i2:ffff
+typed-shape.8098	CStr:I	i2:7fff
+typed-shape.8099	CStr:I	i2:8000
+typed-shape.8100	CStr:I	i2:00ff
+typed-shape.8101	Len:I	i2:0000
+typed-shape.8102	Len:I	i2:ffff
+typed-shape.8103	Len:I	i2:7fff
+typed-shape.8104	Len:I	i2:8000
+typed-shape.8105	Len:I	i2:00ff
+typed-shape.8106	Abs:I	i2:0000
+typed-shape.8107	Abs:I	i2:ffff
+typed-shape.8108	Abs:I	i2:7fff
+typed-shape.8109	Abs:I	i2:8000
+typed-shape.8110	Abs:I	i2:00ff
+typed-shape.8111	Hex:I	i2:0000
+typed-shape.8112	Hex:I	i2:ffff
+typed-shape.8113	Hex:I	i2:7fff
+typed-shape.8114	Hex:I	i2:8000
+typed-shape.8115	Hex:I	i2:00ff
+typed-shape.8116	Neg:I	i2:0000
+typed-shape.8117	Neg:I	i2:ffff
+typed-shape.8118	Neg:I	i2:7fff
+typed-shape.8119	Neg:I	i2:8000
+typed-shape.8120	Neg:I	i2:00ff
+typed-shape.8121	Not:I	i2:0000
+typed-shape.8122	Not:I	i2:ffff
+typed-shape.8123	Not:I	i2:7fff
+typed-shape.8124	Not:I	i2:8000
+typed-shape.8125	Not:I	i2:00ff
+typed-shape.8126	CDbl:I	i2:0000
+typed-shape.8127	CDbl:I	i2:ffff
+typed-shape.8128	CDbl:I	i2:7fff
+typed-shape.8129	CDbl:I	i2:8000
+typed-shape.8130	CDbl:I	i2:00ff
+typed-shape.8131	CStr:Y	ui1:00
+typed-shape.8132	CStr:Y	ui1:ff
+typed-shape.8133	CStr:Y	ui1:7f
+typed-shape.8134	Len:Y	ui1:00
+typed-shape.8135	Len:Y	ui1:ff
+typed-shape.8136	Len:Y	ui1:7f
+typed-shape.8137	Hex:Y	ui1:00
+typed-shape.8138	Hex:Y	ui1:ff
+typed-shape.8139	Hex:Y	ui1:7f
+typed-shape.8140	Neg:Y	ui1:00
+typed-shape.8141	Neg:Y	ui1:ff
+typed-shape.8142	Neg:Y	ui1:7f
+typed-shape.8143	Not:Y	ui1:00
+typed-shape.8144	Not:Y	ui1:ff
+typed-shape.8145	Not:Y	ui1:7f
+typed-shape.8146	CStr:B	bool:0000
+typed-shape.8147	CStr:B	bool:ffff
+typed-shape.8148	Len:B	bool:0000
+typed-shape.8149	Len:B	bool:ffff
+typed-shape.8150	Neg:B	bool:0000
+typed-shape.8151	Neg:B	bool:ffff
+typed-shape.8152	Not:B	bool:0000
+typed-shape.8153	Not:B	bool:ffff
+typed-shape.8154	CDbl:B	bool:0000
+typed-shape.8155	CDbl:B	bool:ffff
+typed-shape.8156	Len:S	bstr:
+typed-shape.8157	Len:S	bstr:002d0030
+typed-shape.8158	Len:S	bstr:0032002e0035
+typed-shape.8159	Len:S	bstr:002600480046004600460046
+typed-shape.8160	Len:S	bstr:003100640032
+typed-shape.8161	Len:S	bstr:0078
+typed-shape.8162	Len:S	bstr:002000330020
+typed-shape.8163	Len:S	bstr:00310065003300300039
+typed-shape.8164	Len:S	bstr:00e9d83dde00
+typed-shape.8165	Len:S	bstr:0054007200750065
+typed-shape.8166	LenB:S	bstr:
+typed-shape.8167	LenB:S	bstr:002d0030
+typed-shape.8168	LenB:S	bstr:0032002e0035
+typed-shape.8169	LenB:S	bstr:002600480046004600460046
+typed-shape.8170	LenB:S	bstr:003100640032
+typed-shape.8171	LenB:S	bstr:0078
+typed-shape.8172	LenB:S	bstr:002000330020
+typed-shape.8173	LenB:S	bstr:00310065003300300039
+typed-shape.8174	LenB:S	bstr:00e9d83dde00
+typed-shape.8175	LenB:S	bstr:0054007200750065
+typed-shape.8176	CDbl:S	bstr:
+typed-shape.8177	CDbl:S	bstr:002d0030
+typed-shape.8178	CDbl:S	bstr:0032002e0035
+typed-shape.8179	CDbl:S	bstr:002600480046004600460046
+typed-shape.8180	CDbl:S	bstr:003100640032
+typed-shape.8181	CDbl:S	bstr:0078
+typed-shape.8182	CDbl:S	bstr:002000330020
+typed-shape.8183	CDbl:S	bstr:00310065003300300039
+typed-shape.8184	CDbl:S	bstr:00e9d83dde00
+typed-shape.8185	CDbl:S	bstr:0054007200750065
+typed-shape.8186	Val:S	bstr:
+typed-shape.8187	Val:S	bstr:002d0030
+typed-shape.8188	Val:S	bstr:0032002e0035
+typed-shape.8189	Val:S	bstr:002600480046004600460046
+typed-shape.8190	Val:S	bstr:003100640032
+typed-shape.8191	Val:S	bstr:0078
+typed-shape.8192	Val:S	bstr:002000330020
+typed-shape.8193	Val:S	bstr:00310065003300300039
+typed-shape.8194	Val:S	bstr:00e9d83dde00
+typed-shape.8195	Val:S	bstr:0054007200750065
+typed-shape.8196	Abs:S	bstr:
+typed-shape.8197	Abs:S	bstr:002d0030
+typed-shape.8198	Abs:S	bstr:0032002e0035
+typed-shape.8199	Abs:S	bstr:002600480046004600460046
+typed-shape.8200	Abs:S	bstr:003100640032
+typed-shape.8201	Abs:S	bstr:0078
+typed-shape.8202	Abs:S	bstr:002000330020
+typed-shape.8203	Abs:S	bstr:00310065003300300039
+typed-shape.8204	Abs:S	bstr:00e9d83dde00
+typed-shape.8205	Abs:S	bstr:0054007200750065
+typed-shape.8206	Int:S	bstr:
+typed-shape.8207	Int:S	bstr:002d0030
+typed-shape.8208	Int:S	bstr:0032002e0035
+typed-shape.8209	Int:S	bstr:002600480046004600460046
+typed-shape.8210	Int:S	bstr:003100640032
+typed-shape.8211	Int:S	bstr:0078
+typed-shape.8212	Int:S	bstr:002000330020
+typed-shape.8213	Int:S	bstr:00310065003300300039
+typed-shape.8214	Int:S	bstr:00e9d83dde00
+typed-shape.8215	Int:S	bstr:0054007200750065
+typed-shape.8216	Neg:S	bstr:
+typed-shape.8217	Neg:S	bstr:002d0030
+typed-shape.8218	Neg:S	bstr:0032002e0035
+typed-shape.8219	Neg:S	bstr:002600480046004600460046
+typed-shape.8220	Neg:S	bstr:003100640032
+typed-shape.8221	Neg:S	bstr:0078
+typed-shape.8222	Neg:S	bstr:002000330020
+typed-shape.8223	Neg:S	bstr:00310065003300300039
+typed-shape.8224	Neg:S	bstr:00e9d83dde00
+typed-shape.8225	Neg:S	bstr:0054007200750065
+typed-shape.8226	Not:S	bstr:
+typed-shape.8227	Not:S	bstr:002d0030
+typed-shape.8228	Not:S	bstr:0032002e0035
+typed-shape.8229	Not:S	bstr:002600480046004600460046
+typed-shape.8230	Not:S	bstr:003100640032
+typed-shape.8231	Not:S	bstr:0078
+typed-shape.8232	Not:S	bstr:002000330020
+typed-shape.8233	Not:S	bstr:00310065003300300039
+typed-shape.8234	Not:S	bstr:00e9d83dde00
+typed-shape.8235	Not:S	bstr:0054007200750065
+typed-shape.8236	Like:SS	bstr: bstr:
+typed-shape.8237	Like:SS	bstr: bstr:0061002a
+typed-shape.8238	Like:SS	bstr: bstr:002a0058002a
+typed-shape.8239	Like:SS	bstr: bstr:005b0061002d0063005d002a
+typed-shape.8240	Like:SS	bstr: bstr:003f0062003f
+typed-shape.8241	Like:SS	bstr: bstr:002a
+typed-shape.8242	Like:SS	bstr: bstr:005b
+typed-shape.8243	Like:SS	bstr: bstr:d83dde00003f
+typed-shape.8244	Like:SS	bstr: bstr:0058
+typed-shape.8245	Like:SS	bstr: bstr:0062
+typed-shape.8246	Like:SS	bstr:006100620063 bstr:
+typed-shape.8247	Like:SS	bstr:006100620063 bstr:0061002a
+typed-shape.8248	Like:SS	bstr:006100620063 bstr:002a0058002a
+typed-shape.8249	Like:SS	bstr:006100620063 bstr:005b0061002d0063005d002a
+typed-shape.8250	Like:SS	bstr:006100620063 bstr:003f0062003f
+typed-shape.8251	Like:SS	bstr:006100620063 bstr:002a
+typed-shape.8252	Like:SS	bstr:006100620063 bstr:005b
+typed-shape.8253	Like:SS	bstr:006100620063 bstr:d83dde00003f
+typed-shape.8254	Like:SS	bstr:006100620063 bstr:0058
+typed-shape.8255	Like:SS	bstr:006100620063 bstr:0062
+typed-shape.8256	Like:SS	bstr:00610058006200580063 bstr:
+typed-shape.8257	Like:SS	bstr:00610058006200580063 bstr:0061002a
+typed-shape.8258	Like:SS	bstr:00610058006200580063 bstr:002a0058002a
+typed-shape.8259	Like:SS	bstr:00610058006200580063 bstr:005b0061002d0063005d002a
+typed-shape.8260	Like:SS	bstr:00610058006200580063 bstr:003f0062003f
+typed-shape.8261	Like:SS	bstr:00610058006200580063 bstr:002a
+typed-shape.8262	Like:SS	bstr:00610058006200580063 bstr:005b
+typed-shape.8263	Like:SS	bstr:00610058006200580063 bstr:d83dde00003f
+typed-shape.8264	Like:SS	bstr:00610058006200580063 bstr:0058
+typed-shape.8265	Like:SS	bstr:00610058006200580063 bstr:0062
+typed-shape.8266	Like:SS	bstr:004100420043 bstr:
+typed-shape.8267	Like:SS	bstr:004100420043 bstr:0061002a
+typed-shape.8268	Like:SS	bstr:004100420043 bstr:002a0058002a
+typed-shape.8269	Like:SS	bstr:004100420043 bstr:005b0061002d0063005d002a
+typed-shape.8270	Like:SS	bstr:004100420043 bstr:003f0062003f
+typed-shape.8271	Like:SS	bstr:004100420043 bstr:002a
+typed-shape.8272	Like:SS	bstr:004100420043 bstr:005b
+typed-shape.8273	Like:SS	bstr:004100420043 bstr:d83dde00003f
+typed-shape.8274	Like:SS	bstr:004100420043 bstr:0058
+typed-shape.8275	Like:SS	bstr:004100420043 bstr:0062
+typed-shape.8276	Like:SS	bstr:00e900df bstr:
+typed-shape.8277	Like:SS	bstr:00e900df bstr:0061002a
+typed-shape.8278	Like:SS	bstr:00e900df bstr:002a0058002a
+typed-shape.8279	Like:SS	bstr:00e900df bstr:005b0061002d0063005d002a
+typed-shape.8280	Like:SS	bstr:00e900df bstr:003f0062003f
+typed-shape.8281	Like:SS	bstr:00e900df bstr:002a
+typed-shape.8282	Like:SS	bstr:00e900df bstr:005b
+typed-shape.8283	Like:SS	bstr:00e900df bstr:d83dde00003f
+typed-shape.8284	Like:SS	bstr:00e900df bstr:0058
+typed-shape.8285	Like:SS	bstr:00e900df bstr:0062
+typed-shape.8286	Like:SS	bstr:0061002a0063 bstr:
+typed-shape.8287	Like:SS	bstr:0061002a0063 bstr:0061002a
+typed-shape.8288	Like:SS	bstr:0061002a0063 bstr:002a0058002a
+typed-shape.8289	Like:SS	bstr:0061002a0063 bstr:005b0061002d0063005d002a
+typed-shape.8290	Like:SS	bstr:0061002a0063 bstr:003f0062003f
+typed-shape.8291	Like:SS	bstr:0061002a0063 bstr:002a
+typed-shape.8292	Like:SS	bstr:0061002a0063 bstr:005b
+typed-shape.8293	Like:SS	bstr:0061002a0063 bstr:d83dde00003f
+typed-shape.8294	Like:SS	bstr:0061002a0063 bstr:0058
+typed-shape.8295	Like:SS	bstr:0061002a0063 bstr:0062
+typed-shape.8296	Like:SS	bstr:005b bstr:
+typed-shape.8297	Like:SS	bstr:005b bstr:0061002a
+typed-shape.8298	Like:SS	bstr:005b bstr:002a0058002a
+typed-shape.8299	Like:SS	bstr:005b bstr:005b0061002d0063005d002a
+typed-shape.8300	Like:SS	bstr:005b bstr:003f0062003f
+typed-shape.8301	Like:SS	bstr:005b bstr:002a
+typed-shape.8302	Like:SS	bstr:005b bstr:005b
+typed-shape.8303	Like:SS	bstr:005b bstr:d83dde00003f
+typed-shape.8304	Like:SS	bstr:005b bstr:0058
+typed-shape.8305	Like:SS	bstr:005b bstr:0062
+typed-shape.8306	Like:SS	bstr:d83dde000078 bstr:
+typed-shape.8307	Like:SS	bstr:d83dde000078 bstr:0061002a
+typed-shape.8308	Like:SS	bstr:d83dde000078 bstr:002a0058002a
+typed-shape.8309	Like:SS	bstr:d83dde000078 bstr:005b0061002d0063005d002a
+typed-shape.8310	Like:SS	bstr:d83dde000078 bstr:003f0062003f
+typed-shape.8311	Like:SS	bstr:d83dde000078 bstr:002a
+typed-shape.8312	Like:SS	bstr:d83dde000078 bstr:005b
+typed-shape.8313	Like:SS	bstr:d83dde000078 bstr:d83dde00003f
+typed-shape.8314	Like:SS	bstr:d83dde000078 bstr:0058
+typed-shape.8315	Like:SS	bstr:d83dde000078 bstr:0062
+typed-shape.8316	InStr:SS	bstr: bstr:
+typed-shape.8317	InStr:SS	bstr: bstr:0061002a
+typed-shape.8318	InStr:SS	bstr: bstr:002a0058002a
+typed-shape.8319	InStr:SS	bstr: bstr:005b0061002d0063005d002a
+typed-shape.8320	InStr:SS	bstr: bstr:003f0062003f
+typed-shape.8321	InStr:SS	bstr: bstr:002a
+typed-shape.8322	InStr:SS	bstr: bstr:005b
+typed-shape.8323	InStr:SS	bstr: bstr:d83dde00003f
+typed-shape.8324	InStr:SS	bstr: bstr:0058
+typed-shape.8325	InStr:SS	bstr: bstr:0062
+typed-shape.8326	InStr:SS	bstr:006100620063 bstr:
+typed-shape.8327	InStr:SS	bstr:006100620063 bstr:0061002a
+typed-shape.8328	InStr:SS	bstr:006100620063 bstr:002a0058002a
+typed-shape.8329	InStr:SS	bstr:006100620063 bstr:005b0061002d0063005d002a
+typed-shape.8330	InStr:SS	bstr:006100620063 bstr:003f0062003f
+typed-shape.8331	InStr:SS	bstr:006100620063 bstr:002a
+typed-shape.8332	InStr:SS	bstr:006100620063 bstr:005b
+typed-shape.8333	InStr:SS	bstr:006100620063 bstr:d83dde00003f
+typed-shape.8334	InStr:SS	bstr:006100620063 bstr:0058
+typed-shape.8335	InStr:SS	bstr:006100620063 bstr:0062
+typed-shape.8336	InStr:SS	bstr:00610058006200580063 bstr:
+typed-shape.8337	InStr:SS	bstr:00610058006200580063 bstr:0061002a
+typed-shape.8338	InStr:SS	bstr:00610058006200580063 bstr:002a0058002a
+typed-shape.8339	InStr:SS	bstr:00610058006200580063 bstr:005b0061002d0063005d002a
+typed-shape.8340	InStr:SS	bstr:00610058006200580063 bstr:003f0062003f
+typed-shape.8341	InStr:SS	bstr:00610058006200580063 bstr:002a
+typed-shape.8342	InStr:SS	bstr:00610058006200580063 bstr:005b
+typed-shape.8343	InStr:SS	bstr:00610058006200580063 bstr:d83dde00003f
+typed-shape.8344	InStr:SS	bstr:00610058006200580063 bstr:0058
+typed-shape.8345	InStr:SS	bstr:00610058006200580063 bstr:0062
+typed-shape.8346	InStr:SS	bstr:004100420043 bstr:
+typed-shape.8347	InStr:SS	bstr:004100420043 bstr:0061002a
+typed-shape.8348	InStr:SS	bstr:004100420043 bstr:002a0058002a
+typed-shape.8349	InStr:SS	bstr:004100420043 bstr:005b0061002d0063005d002a
+typed-shape.8350	InStr:SS	bstr:004100420043 bstr:003f0062003f
+typed-shape.8351	InStr:SS	bstr:004100420043 bstr:002a
+typed-shape.8352	InStr:SS	bstr:004100420043 bstr:005b
+typed-shape.8353	InStr:SS	bstr:004100420043 bstr:d83dde00003f
+typed-shape.8354	InStr:SS	bstr:004100420043 bstr:0058
+typed-shape.8355	InStr:SS	bstr:004100420043 bstr:0062
+typed-shape.8356	InStr:SS	bstr:00e900df bstr:
+typed-shape.8357	InStr:SS	bstr:00e900df bstr:0061002a
+typed-shape.8358	InStr:SS	bstr:00e900df bstr:002a0058002a
+typed-shape.8359	InStr:SS	bstr:00e900df bstr:005b0061002d0063005d002a
+typed-shape.8360	InStr:SS	bstr:00e900df bstr:003f0062003f
+typed-shape.8361	InStr:SS	bstr:00e900df bstr:002a
+typed-shape.8362	InStr:SS	bstr:00e900df bstr:005b
+typed-shape.8363	InStr:SS	bstr:00e900df bstr:d83dde00003f
+typed-shape.8364	InStr:SS	bstr:00e900df bstr:0058
+typed-shape.8365	InStr:SS	bstr:00e900df bstr:0062
+typed-shape.8366	InStr:SS	bstr:0061002a0063 bstr:
+typed-shape.8367	InStr:SS	bstr:0061002a0063 bstr:0061002a
+typed-shape.8368	InStr:SS	bstr:0061002a0063 bstr:002a0058002a
+typed-shape.8369	InStr:SS	bstr:0061002a0063 bstr:005b0061002d0063005d002a
+typed-shape.8370	InStr:SS	bstr:0061002a0063 bstr:003f0062003f
+typed-shape.8371	InStr:SS	bstr:0061002a0063 bstr:002a
+typed-shape.8372	InStr:SS	bstr:0061002a0063 bstr:005b
+typed-shape.8373	InStr:SS	bstr:0061002a0063 bstr:d83dde00003f
+typed-shape.8374	InStr:SS	bstr:0061002a0063 bstr:0058
+typed-shape.8375	InStr:SS	bstr:0061002a0063 bstr:0062
+typed-shape.8376	InStr:SS	bstr:005b bstr:
+typed-shape.8377	InStr:SS	bstr:005b bstr:0061002a
+typed-shape.8378	InStr:SS	bstr:005b bstr:002a0058002a
+typed-shape.8379	InStr:SS	bstr:005b bstr:005b0061002d0063005d002a
+typed-shape.8380	InStr:SS	bstr:005b bstr:003f0062003f
+typed-shape.8381	InStr:SS	bstr:005b bstr:002a
+typed-shape.8382	InStr:SS	bstr:005b bstr:005b
+typed-shape.8383	InStr:SS	bstr:005b bstr:d83dde00003f
+typed-shape.8384	InStr:SS	bstr:005b bstr:0058
+typed-shape.8385	InStr:SS	bstr:005b bstr:0062
+typed-shape.8386	InStr:SS	bstr:d83dde000078 bstr:
+typed-shape.8387	InStr:SS	bstr:d83dde000078 bstr:0061002a
+typed-shape.8388	InStr:SS	bstr:d83dde000078 bstr:002a0058002a
+typed-shape.8389	InStr:SS	bstr:d83dde000078 bstr:005b0061002d0063005d002a
+typed-shape.8390	InStr:SS	bstr:d83dde000078 bstr:003f0062003f
+typed-shape.8391	InStr:SS	bstr:d83dde000078 bstr:002a
+typed-shape.8392	InStr:SS	bstr:d83dde000078 bstr:005b
+typed-shape.8393	InStr:SS	bstr:d83dde000078 bstr:d83dde00003f
+typed-shape.8394	InStr:SS	bstr:d83dde000078 bstr:0058
+typed-shape.8395	InStr:SS	bstr:d83dde000078 bstr:0062
+typed-shape.8396	InStrRev:SS	bstr: bstr:
+typed-shape.8397	InStrRev:SS	bstr: bstr:0061002a
+typed-shape.8398	InStrRev:SS	bstr: bstr:002a0058002a
+typed-shape.8399	InStrRev:SS	bstr: bstr:005b0061002d0063005d002a
+typed-shape.8400	InStrRev:SS	bstr: bstr:003f0062003f
+typed-shape.8401	InStrRev:SS	bstr: bstr:002a
+typed-shape.8402	InStrRev:SS	bstr: bstr:005b
+typed-shape.8403	InStrRev:SS	bstr: bstr:d83dde00003f
+typed-shape.8404	InStrRev:SS	bstr: bstr:0058
+typed-shape.8405	InStrRev:SS	bstr: bstr:0062
+typed-shape.8406	InStrRev:SS	bstr:006100620063 bstr:
+typed-shape.8407	InStrRev:SS	bstr:006100620063 bstr:0061002a
+typed-shape.8408	InStrRev:SS	bstr:006100620063 bstr:002a0058002a
+typed-shape.8409	InStrRev:SS	bstr:006100620063 bstr:005b0061002d0063005d002a
+typed-shape.8410	InStrRev:SS	bstr:006100620063 bstr:003f0062003f
+typed-shape.8411	InStrRev:SS	bstr:006100620063 bstr:002a
+typed-shape.8412	InStrRev:SS	bstr:006100620063 bstr:005b
+typed-shape.8413	InStrRev:SS	bstr:006100620063 bstr:d83dde00003f
+typed-shape.8414	InStrRev:SS	bstr:006100620063 bstr:0058
+typed-shape.8415	InStrRev:SS	bstr:006100620063 bstr:0062
+typed-shape.8416	InStrRev:SS	bstr:00610058006200580063 bstr:
+typed-shape.8417	InStrRev:SS	bstr:00610058006200580063 bstr:0061002a
+typed-shape.8418	InStrRev:SS	bstr:00610058006200580063 bstr:002a0058002a
+typed-shape.8419	InStrRev:SS	bstr:00610058006200580063 bstr:005b0061002d0063005d002a
+typed-shape.8420	InStrRev:SS	bstr:00610058006200580063 bstr:003f0062003f
+typed-shape.8421	InStrRev:SS	bstr:00610058006200580063 bstr:002a
+typed-shape.8422	InStrRev:SS	bstr:00610058006200580063 bstr:005b
+typed-shape.8423	InStrRev:SS	bstr:00610058006200580063 bstr:d83dde00003f
+typed-shape.8424	InStrRev:SS	bstr:00610058006200580063 bstr:0058
+typed-shape.8425	InStrRev:SS	bstr:00610058006200580063 bstr:0062
+typed-shape.8426	InStrRev:SS	bstr:004100420043 bstr:
+typed-shape.8427	InStrRev:SS	bstr:004100420043 bstr:0061002a
+typed-shape.8428	InStrRev:SS	bstr:004100420043 bstr:002a0058002a
+typed-shape.8429	InStrRev:SS	bstr:004100420043 bstr:005b0061002d0063005d002a
+typed-shape.8430	InStrRev:SS	bstr:004100420043 bstr:003f0062003f
+typed-shape.8431	InStrRev:SS	bstr:004100420043 bstr:002a
+typed-shape.8432	InStrRev:SS	bstr:004100420043 bstr:005b
+typed-shape.8433	InStrRev:SS	bstr:004100420043 bstr:d83dde00003f
+typed-shape.8434	InStrRev:SS	bstr:004100420043 bstr:0058
+typed-shape.8435	InStrRev:SS	bstr:004100420043 bstr:0062
+typed-shape.8436	InStrRev:SS	bstr:00e900df bstr:
+typed-shape.8437	InStrRev:SS	bstr:00e900df bstr:0061002a
+typed-shape.8438	InStrRev:SS	bstr:00e900df bstr:002a0058002a
+typed-shape.8439	InStrRev:SS	bstr:00e900df bstr:005b0061002d0063005d002a
+typed-shape.8440	InStrRev:SS	bstr:00e900df bstr:003f0062003f
+typed-shape.8441	InStrRev:SS	bstr:00e900df bstr:002a
+typed-shape.8442	InStrRev:SS	bstr:00e900df bstr:005b
+typed-shape.8443	InStrRev:SS	bstr:00e900df bstr:d83dde00003f
+typed-shape.8444	InStrRev:SS	bstr:00e900df bstr:0058
+typed-shape.8445	InStrRev:SS	bstr:00e900df bstr:0062
+typed-shape.8446	InStrRev:SS	bstr:0061002a0063 bstr:
+typed-shape.8447	InStrRev:SS	bstr:0061002a0063 bstr:0061002a
+typed-shape.8448	InStrRev:SS	bstr:0061002a0063 bstr:002a0058002a
+typed-shape.8449	InStrRev:SS	bstr:0061002a0063 bstr:005b0061002d0063005d002a
+typed-shape.8450	InStrRev:SS	bstr:0061002a0063 bstr:003f0062003f
+typed-shape.8451	InStrRev:SS	bstr:0061002a0063 bstr:002a
+typed-shape.8452	InStrRev:SS	bstr:0061002a0063 bstr:005b
+typed-shape.8453	InStrRev:SS	bstr:0061002a0063 bstr:d83dde00003f
+typed-shape.8454	InStrRev:SS	bstr:0061002a0063 bstr:0058
+typed-shape.8455	InStrRev:SS	bstr:0061002a0063 bstr:0062
+typed-shape.8456	InStrRev:SS	bstr:005b bstr:
+typed-shape.8457	InStrRev:SS	bstr:005b bstr:0061002a
+typed-shape.8458	InStrRev:SS	bstr:005b bstr:002a0058002a
+typed-shape.8459	InStrRev:SS	bstr:005b bstr:005b0061002d0063005d002a
+typed-shape.8460	InStrRev:SS	bstr:005b bstr:003f0062003f
+typed-shape.8461	InStrRev:SS	bstr:005b bstr:002a
+typed-shape.8462	InStrRev:SS	bstr:005b bstr:005b
+typed-shape.8463	InStrRev:SS	bstr:005b bstr:d83dde00003f
+typed-shape.8464	InStrRev:SS	bstr:005b bstr:0058
+typed-shape.8465	InStrRev:SS	bstr:005b bstr:0062
+typed-shape.8466	InStrRev:SS	bstr:d83dde000078 bstr:
+typed-shape.8467	InStrRev:SS	bstr:d83dde000078 bstr:0061002a
+typed-shape.8468	InStrRev:SS	bstr:d83dde000078 bstr:002a0058002a
+typed-shape.8469	InStrRev:SS	bstr:d83dde000078 bstr:005b0061002d0063005d002a
+typed-shape.8470	InStrRev:SS	bstr:d83dde000078 bstr:003f0062003f
+typed-shape.8471	InStrRev:SS	bstr:d83dde000078 bstr:002a
+typed-shape.8472	InStrRev:SS	bstr:d83dde000078 bstr:005b
+typed-shape.8473	InStrRev:SS	bstr:d83dde000078 bstr:d83dde00003f
+typed-shape.8474	InStrRev:SS	bstr:d83dde000078 bstr:0058
+typed-shape.8475	InStrRev:SS	bstr:d83dde000078 bstr:0062
+typed-shape.8476	StrComp:SS	bstr: bstr:
+typed-shape.8477	StrComp:SS	bstr: bstr:0061002a
+typed-shape.8478	StrComp:SS	bstr: bstr:002a0058002a
+typed-shape.8479	StrComp:SS	bstr: bstr:005b0061002d0063005d002a
+typed-shape.8480	StrComp:SS	bstr: bstr:003f0062003f
+typed-shape.8481	StrComp:SS	bstr: bstr:002a
+typed-shape.8482	StrComp:SS	bstr: bstr:005b
+typed-shape.8483	StrComp:SS	bstr: bstr:d83dde00003f
+typed-shape.8484	StrComp:SS	bstr: bstr:0058
+typed-shape.8485	StrComp:SS	bstr: bstr:0062
+typed-shape.8486	StrComp:SS	bstr:006100620063 bstr:
+typed-shape.8487	StrComp:SS	bstr:006100620063 bstr:0061002a
+typed-shape.8488	StrComp:SS	bstr:006100620063 bstr:002a0058002a
+typed-shape.8489	StrComp:SS	bstr:006100620063 bstr:005b0061002d0063005d002a
+typed-shape.8490	StrComp:SS	bstr:006100620063 bstr:003f0062003f
+typed-shape.8491	StrComp:SS	bstr:006100620063 bstr:002a
+typed-shape.8492	StrComp:SS	bstr:006100620063 bstr:005b
+typed-shape.8493	StrComp:SS	bstr:006100620063 bstr:d83dde00003f
+typed-shape.8494	StrComp:SS	bstr:006100620063 bstr:0058
+typed-shape.8495	StrComp:SS	bstr:006100620063 bstr:0062
+typed-shape.8496	StrComp:SS	bstr:00610058006200580063 bstr:
+typed-shape.8497	StrComp:SS	bstr:00610058006200580063 bstr:0061002a
+typed-shape.8498	StrComp:SS	bstr:00610058006200580063 bstr:002a0058002a
+typed-shape.8499	StrComp:SS	bstr:00610058006200580063 bstr:005b0061002d0063005d002a
+typed-shape.8500	StrComp:SS	bstr:00610058006200580063 bstr:003f0062003f
+typed-shape.8501	StrComp:SS	bstr:00610058006200580063 bstr:002a
+typed-shape.8502	StrComp:SS	bstr:00610058006200580063 bstr:005b
+typed-shape.8503	StrComp:SS	bstr:00610058006200580063 bstr:d83dde00003f
+typed-shape.8504	StrComp:SS	bstr:00610058006200580063 bstr:0058
+typed-shape.8505	StrComp:SS	bstr:00610058006200580063 bstr:0062
+typed-shape.8506	StrComp:SS	bstr:004100420043 bstr:
+typed-shape.8507	StrComp:SS	bstr:004100420043 bstr:0061002a
+typed-shape.8508	StrComp:SS	bstr:004100420043 bstr:002a0058002a
+typed-shape.8509	StrComp:SS	bstr:004100420043 bstr:005b0061002d0063005d002a
+typed-shape.8510	StrComp:SS	bstr:004100420043 bstr:003f0062003f
+typed-shape.8511	StrComp:SS	bstr:004100420043 bstr:002a
+typed-shape.8512	StrComp:SS	bstr:004100420043 bstr:005b
+typed-shape.8513	StrComp:SS	bstr:004100420043 bstr:d83dde00003f
+typed-shape.8514	StrComp:SS	bstr:004100420043 bstr:0058
+typed-shape.8515	StrComp:SS	bstr:004100420043 bstr:0062
+typed-shape.8516	StrComp:SS	bstr:00e900df bstr:
+typed-shape.8517	StrComp:SS	bstr:00e900df bstr:0061002a
+typed-shape.8518	StrComp:SS	bstr:00e900df bstr:002a0058002a
+typed-shape.8519	StrComp:SS	bstr:00e900df bstr:005b0061002d0063005d002a
+typed-shape.8520	StrComp:SS	bstr:00e900df bstr:003f0062003f
+typed-shape.8521	StrComp:SS	bstr:00e900df bstr:002a
+typed-shape.8522	StrComp:SS	bstr:00e900df bstr:005b
+typed-shape.8523	StrComp:SS	bstr:00e900df bstr:d83dde00003f
+typed-shape.8524	StrComp:SS	bstr:00e900df bstr:0058
+typed-shape.8525	StrComp:SS	bstr:00e900df bstr:0062
+typed-shape.8526	StrComp:SS	bstr:0061002a0063 bstr:
+typed-shape.8527	StrComp:SS	bstr:0061002a0063 bstr:0061002a
+typed-shape.8528	StrComp:SS	bstr:0061002a0063 bstr:002a0058002a
+typed-shape.8529	StrComp:SS	bstr:0061002a0063 bstr:005b0061002d0063005d002a
+typed-shape.8530	StrComp:SS	bstr:0061002a0063 bstr:003f0062003f
+typed-shape.8531	StrComp:SS	bstr:0061002a0063 bstr:002a
+typed-shape.8532	StrComp:SS	bstr:0061002a0063 bstr:005b
+typed-shape.8533	StrComp:SS	bstr:0061002a0063 bstr:d83dde00003f
+typed-shape.8534	StrComp:SS	bstr:0061002a0063 bstr:0058
+typed-shape.8535	StrComp:SS	bstr:0061002a0063 bstr:0062
+typed-shape.8536	StrComp:SS	bstr:005b bstr:
+typed-shape.8537	StrComp:SS	bstr:005b bstr:0061002a
+typed-shape.8538	StrComp:SS	bstr:005b bstr:002a0058002a
+typed-shape.8539	StrComp:SS	bstr:005b bstr:005b0061002d0063005d002a
+typed-shape.8540	StrComp:SS	bstr:005b bstr:003f0062003f
+typed-shape.8541	StrComp:SS	bstr:005b bstr:002a
+typed-shape.8542	StrComp:SS	bstr:005b bstr:005b
+typed-shape.8543	StrComp:SS	bstr:005b bstr:d83dde00003f
+typed-shape.8544	StrComp:SS	bstr:005b bstr:0058
+typed-shape.8545	StrComp:SS	bstr:005b bstr:0062
+typed-shape.8546	StrComp:SS	bstr:d83dde000078 bstr:
+typed-shape.8547	StrComp:SS	bstr:d83dde000078 bstr:0061002a
+typed-shape.8548	StrComp:SS	bstr:d83dde000078 bstr:002a0058002a
+typed-shape.8549	StrComp:SS	bstr:d83dde000078 bstr:005b0061002d0063005d002a
+typed-shape.8550	StrComp:SS	bstr:d83dde000078 bstr:003f0062003f
+typed-shape.8551	StrComp:SS	bstr:d83dde000078 bstr:002a
+typed-shape.8552	StrComp:SS	bstr:d83dde000078 bstr:005b
+typed-shape.8553	StrComp:SS	bstr:d83dde000078 bstr:d83dde00003f
+typed-shape.8554	StrComp:SS	bstr:d83dde000078 bstr:0058
+typed-shape.8555	StrComp:SS	bstr:d83dde000078 bstr:0062
+typed-shape.8556	Left:SL	bstr: i4:00000000
+typed-shape.8557	Left:SL	bstr: i4:00000001
+typed-shape.8558	Left:SL	bstr: i4:00000003
+typed-shape.8559	Left:SL	bstr: i4:ffffffff
+typed-shape.8560	Left:SL	bstr: i4:7fffffff
+typed-shape.8561	Left:SL	bstr:006100620063 i4:00000000
+typed-shape.8562	Left:SL	bstr:006100620063 i4:00000001
+typed-shape.8563	Left:SL	bstr:006100620063 i4:00000003
+typed-shape.8564	Left:SL	bstr:006100620063 i4:ffffffff
+typed-shape.8565	Left:SL	bstr:006100620063 i4:7fffffff
+typed-shape.8566	Left:SL	bstr:00610058006200580063 i4:00000000
+typed-shape.8567	Left:SL	bstr:00610058006200580063 i4:00000001
+typed-shape.8568	Left:SL	bstr:00610058006200580063 i4:00000003
+typed-shape.8569	Left:SL	bstr:00610058006200580063 i4:ffffffff
+typed-shape.8570	Left:SL	bstr:00610058006200580063 i4:7fffffff
+typed-shape.8571	Left:SL	bstr:004100420043 i4:00000000
+typed-shape.8572	Left:SL	bstr:004100420043 i4:00000001
+typed-shape.8573	Left:SL	bstr:004100420043 i4:00000003
+typed-shape.8574	Left:SL	bstr:004100420043 i4:ffffffff
+typed-shape.8575	Left:SL	bstr:004100420043 i4:7fffffff
+typed-shape.8576	Left:SL	bstr:00e900df i4:00000000
+typed-shape.8577	Left:SL	bstr:00e900df i4:00000001
+typed-shape.8578	Left:SL	bstr:00e900df i4:00000003
+typed-shape.8579	Left:SL	bstr:00e900df i4:ffffffff
+typed-shape.8580	Left:SL	bstr:00e900df i4:7fffffff
+typed-shape.8581	Left:SL	bstr:0061002a0063 i4:00000000
+typed-shape.8582	Left:SL	bstr:0061002a0063 i4:00000001
+typed-shape.8583	Left:SL	bstr:0061002a0063 i4:00000003
+typed-shape.8584	Left:SL	bstr:0061002a0063 i4:ffffffff
+typed-shape.8585	Left:SL	bstr:0061002a0063 i4:7fffffff
+typed-shape.8586	Left:SL	bstr:005b i4:00000000
+typed-shape.8587	Left:SL	bstr:005b i4:00000001
+typed-shape.8588	Left:SL	bstr:005b i4:00000003
+typed-shape.8589	Left:SL	bstr:005b i4:ffffffff
+typed-shape.8590	Left:SL	bstr:005b i4:7fffffff
+typed-shape.8591	Left:SL	bstr:d83dde000078 i4:00000000
+typed-shape.8592	Left:SL	bstr:d83dde000078 i4:00000001
+typed-shape.8593	Left:SL	bstr:d83dde000078 i4:00000003
+typed-shape.8594	Left:SL	bstr:d83dde000078 i4:ffffffff
+typed-shape.8595	Left:SL	bstr:d83dde000078 i4:7fffffff
+typed-shape.8596	Right:SL	bstr: i4:00000000
+typed-shape.8597	Right:SL	bstr: i4:00000001
+typed-shape.8598	Right:SL	bstr: i4:00000003
+typed-shape.8599	Right:SL	bstr: i4:ffffffff
+typed-shape.8600	Right:SL	bstr: i4:7fffffff
+typed-shape.8601	Right:SL	bstr:006100620063 i4:00000000
+typed-shape.8602	Right:SL	bstr:006100620063 i4:00000001
+typed-shape.8603	Right:SL	bstr:006100620063 i4:00000003
+typed-shape.8604	Right:SL	bstr:006100620063 i4:ffffffff
+typed-shape.8605	Right:SL	bstr:006100620063 i4:7fffffff
+typed-shape.8606	Right:SL	bstr:00610058006200580063 i4:00000000
+typed-shape.8607	Right:SL	bstr:00610058006200580063 i4:00000001
+typed-shape.8608	Right:SL	bstr:00610058006200580063 i4:00000003
+typed-shape.8609	Right:SL	bstr:00610058006200580063 i4:ffffffff
+typed-shape.8610	Right:SL	bstr:00610058006200580063 i4:7fffffff
+typed-shape.8611	Right:SL	bstr:004100420043 i4:00000000
+typed-shape.8612	Right:SL	bstr:004100420043 i4:00000001
+typed-shape.8613	Right:SL	bstr:004100420043 i4:00000003
+typed-shape.8614	Right:SL	bstr:004100420043 i4:ffffffff
+typed-shape.8615	Right:SL	bstr:004100420043 i4:7fffffff
+typed-shape.8616	Right:SL	bstr:00e900df i4:00000000
+typed-shape.8617	Right:SL	bstr:00e900df i4:00000001
+typed-shape.8618	Right:SL	bstr:00e900df i4:00000003
+typed-shape.8619	Right:SL	bstr:00e900df i4:ffffffff
+typed-shape.8620	Right:SL	bstr:00e900df i4:7fffffff
+typed-shape.8621	Right:SL	bstr:0061002a0063 i4:00000000
+typed-shape.8622	Right:SL	bstr:0061002a0063 i4:00000001
+typed-shape.8623	Right:SL	bstr:0061002a0063 i4:00000003
+typed-shape.8624	Right:SL	bstr:0061002a0063 i4:ffffffff
+typed-shape.8625	Right:SL	bstr:0061002a0063 i4:7fffffff
+typed-shape.8626	Right:SL	bstr:005b i4:00000000
+typed-shape.8627	Right:SL	bstr:005b i4:00000001
+typed-shape.8628	Right:SL	bstr:005b i4:00000003
+typed-shape.8629	Right:SL	bstr:005b i4:ffffffff
+typed-shape.8630	Right:SL	bstr:005b i4:7fffffff
+typed-shape.8631	Right:SL	bstr:d83dde000078 i4:00000000
+typed-shape.8632	Right:SL	bstr:d83dde000078 i4:00000001
+typed-shape.8633	Right:SL	bstr:d83dde000078 i4:00000003
+typed-shape.8634	Right:SL	bstr:d83dde000078 i4:ffffffff
+typed-shape.8635	Right:SL	bstr:d83dde000078 i4:7fffffff
+typed-shape.8636	Mid:SL	bstr: i4:00000000
+typed-shape.8637	Mid:SL	bstr: i4:00000001
+typed-shape.8638	Mid:SL	bstr: i4:00000003
+typed-shape.8639	Mid:SL	bstr: i4:ffffffff
+typed-shape.8640	Mid:SL	bstr: i4:7fffffff
+typed-shape.8641	Mid:SL	bstr:006100620063 i4:00000000
+typed-shape.8642	Mid:SL	bstr:006100620063 i4:00000001
+typed-shape.8643	Mid:SL	bstr:006100620063 i4:00000003
+typed-shape.8644	Mid:SL	bstr:006100620063 i4:ffffffff
+typed-shape.8645	Mid:SL	bstr:006100620063 i4:7fffffff
+typed-shape.8646	Mid:SL	bstr:00610058006200580063 i4:00000000
+typed-shape.8647	Mid:SL	bstr:00610058006200580063 i4:00000001
+typed-shape.8648	Mid:SL	bstr:00610058006200580063 i4:00000003
+typed-shape.8649	Mid:SL	bstr:00610058006200580063 i4:ffffffff
+typed-shape.8650	Mid:SL	bstr:00610058006200580063 i4:7fffffff
+typed-shape.8651	Mid:SL	bstr:004100420043 i4:00000000
+typed-shape.8652	Mid:SL	bstr:004100420043 i4:00000001
+typed-shape.8653	Mid:SL	bstr:004100420043 i4:00000003
+typed-shape.8654	Mid:SL	bstr:004100420043 i4:ffffffff
+typed-shape.8655	Mid:SL	bstr:004100420043 i4:7fffffff
+typed-shape.8656	Mid:SL	bstr:00e900df i4:00000000
+typed-shape.8657	Mid:SL	bstr:00e900df i4:00000001
+typed-shape.8658	Mid:SL	bstr:00e900df i4:00000003
+typed-shape.8659	Mid:SL	bstr:00e900df i4:ffffffff
+typed-shape.8660	Mid:SL	bstr:00e900df i4:7fffffff
+typed-shape.8661	Mid:SL	bstr:0061002a0063 i4:00000000
+typed-shape.8662	Mid:SL	bstr:0061002a0063 i4:00000001
+typed-shape.8663	Mid:SL	bstr:0061002a0063 i4:00000003
+typed-shape.8664	Mid:SL	bstr:0061002a0063 i4:ffffffff
+typed-shape.8665	Mid:SL	bstr:0061002a0063 i4:7fffffff
+typed-shape.8666	Mid:SL	bstr:005b i4:00000000
+typed-shape.8667	Mid:SL	bstr:005b i4:00000001
+typed-shape.8668	Mid:SL	bstr:005b i4:00000003
+typed-shape.8669	Mid:SL	bstr:005b i4:ffffffff
+typed-shape.8670	Mid:SL	bstr:005b i4:7fffffff
+typed-shape.8671	Mid:SL	bstr:d83dde000078 i4:00000000
+typed-shape.8672	Mid:SL	bstr:d83dde000078 i4:00000001
+typed-shape.8673	Mid:SL	bstr:d83dde000078 i4:00000003
+typed-shape.8674	Mid:SL	bstr:d83dde000078 i4:ffffffff
+typed-shape.8675	Mid:SL	bstr:d83dde000078 i4:7fffffff
+typed-shape.8676	LeftB:SL	bstr: i4:00000000
+typed-shape.8677	LeftB:SL	bstr: i4:00000001
+typed-shape.8678	LeftB:SL	bstr: i4:00000003
+typed-shape.8679	LeftB:SL	bstr: i4:ffffffff
+typed-shape.8680	LeftB:SL	bstr: i4:7fffffff
+typed-shape.8681	LeftB:SL	bstr:006100620063 i4:00000000
+typed-shape.8682	LeftB:SL	bstr:006100620063 i4:00000001
+typed-shape.8683	LeftB:SL	bstr:006100620063 i4:00000003
+typed-shape.8684	LeftB:SL	bstr:006100620063 i4:ffffffff
+typed-shape.8685	LeftB:SL	bstr:006100620063 i4:7fffffff
+typed-shape.8686	LeftB:SL	bstr:00610058006200580063 i4:00000000
+typed-shape.8687	LeftB:SL	bstr:00610058006200580063 i4:00000001
+typed-shape.8688	LeftB:SL	bstr:00610058006200580063 i4:00000003
+typed-shape.8689	LeftB:SL	bstr:00610058006200580063 i4:ffffffff
+typed-shape.8690	LeftB:SL	bstr:00610058006200580063 i4:7fffffff
+typed-shape.8691	LeftB:SL	bstr:004100420043 i4:00000000
+typed-shape.8692	LeftB:SL	bstr:004100420043 i4:00000001
+typed-shape.8693	LeftB:SL	bstr:004100420043 i4:00000003
+typed-shape.8694	LeftB:SL	bstr:004100420043 i4:ffffffff
+typed-shape.8695	LeftB:SL	bstr:004100420043 i4:7fffffff
+typed-shape.8696	LeftB:SL	bstr:00e900df i4:00000000
+typed-shape.8697	LeftB:SL	bstr:00e900df i4:00000001
+typed-shape.8698	LeftB:SL	bstr:00e900df i4:00000003
+typed-shape.8699	LeftB:SL	bstr:00e900df i4:ffffffff
+typed-shape.8700	LeftB:SL	bstr:00e900df i4:7fffffff
+typed-shape.8701	LeftB:SL	bstr:0061002a0063 i4:00000000
+typed-shape.8702	LeftB:SL	bstr:0061002a0063 i4:00000001
+typed-shape.8703	LeftB:SL	bstr:0061002a0063 i4:00000003
+typed-shape.8704	LeftB:SL	bstr:0061002a0063 i4:ffffffff
+typed-shape.8705	LeftB:SL	bstr:0061002a0063 i4:7fffffff
+typed-shape.8706	LeftB:SL	bstr:005b i4:00000000
+typed-shape.8707	LeftB:SL	bstr:005b i4:00000001
+typed-shape.8708	LeftB:SL	bstr:005b i4:00000003
+typed-shape.8709	LeftB:SL	bstr:005b i4:ffffffff
+typed-shape.8710	LeftB:SL	bstr:005b i4:7fffffff
+typed-shape.8711	LeftB:SL	bstr:d83dde000078 i4:00000000
+typed-shape.8712	LeftB:SL	bstr:d83dde000078 i4:00000001
+typed-shape.8713	LeftB:SL	bstr:d83dde000078 i4:00000003
+typed-shape.8714	LeftB:SL	bstr:d83dde000078 i4:ffffffff
+typed-shape.8715	LeftB:SL	bstr:d83dde000078 i4:7fffffff
+typed-shape.8716	String:LS	i4:00000000 bstr:
+typed-shape.8717	String:LS	i4:00000000 bstr:006100620063
+typed-shape.8718	String:LS	i4:00000000 bstr:00610058006200580063
+typed-shape.8719	String:LS	i4:00000000 bstr:004100420043
+typed-shape.8720	String:LS	i4:00000000 bstr:00e900df
+typed-shape.8721	String:LS	i4:00000000 bstr:0061002a0063
+typed-shape.8722	String:LS	i4:00000000 bstr:005b
+typed-shape.8723	String:LS	i4:00000000 bstr:d83dde000078
+typed-shape.8724	String:LS	i4:00000001 bstr:
+typed-shape.8725	String:LS	i4:00000001 bstr:006100620063
+typed-shape.8726	String:LS	i4:00000001 bstr:00610058006200580063
+typed-shape.8727	String:LS	i4:00000001 bstr:004100420043
+typed-shape.8728	String:LS	i4:00000001 bstr:00e900df
+typed-shape.8729	String:LS	i4:00000001 bstr:0061002a0063
+typed-shape.8730	String:LS	i4:00000001 bstr:005b
+typed-shape.8731	String:LS	i4:00000001 bstr:d83dde000078
+typed-shape.8732	String:LS	i4:00000003 bstr:
+typed-shape.8733	String:LS	i4:00000003 bstr:006100620063
+typed-shape.8734	String:LS	i4:00000003 bstr:00610058006200580063
+typed-shape.8735	String:LS	i4:00000003 bstr:004100420043
+typed-shape.8736	String:LS	i4:00000003 bstr:00e900df
+typed-shape.8737	String:LS	i4:00000003 bstr:0061002a0063
+typed-shape.8738	String:LS	i4:00000003 bstr:005b
+typed-shape.8739	String:LS	i4:00000003 bstr:d83dde000078
+typed-shape.8740	String:LS	i4:ffffffff bstr:
+typed-shape.8741	String:LS	i4:ffffffff bstr:006100620063
+typed-shape.8742	String:LS	i4:ffffffff bstr:00610058006200580063
+typed-shape.8743	String:LS	i4:ffffffff bstr:004100420043
+typed-shape.8744	String:LS	i4:ffffffff bstr:00e900df
+typed-shape.8745	String:LS	i4:ffffffff bstr:0061002a0063
+typed-shape.8746	String:LS	i4:ffffffff bstr:005b
+typed-shape.8747	String:LS	i4:ffffffff bstr:d83dde000078

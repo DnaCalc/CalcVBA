@@ -1,4 +1,5 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
+use crate::owned_excel;
 use calcvba_hal::{
     adapters::builder::HostBuilder,
     model::{HalProfileId, HostPolicy},
@@ -9,8 +10,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-#[path = "support/owned_excel.rs"]
-mod owned_excel;
 const SETUP: &str = r#"
 Public Function WindowApplication(ByVal win As Excel.Window) As Excel.Application
     Set WindowApplication = win.Application
@@ -26,7 +25,7 @@ Public Function BookPath(ByVal book As Excel.Workbook) As String
 End Function
 "#;
 fn project() -> api::Project {
-    let mut p = api::Project::module("Api", include_str!("support/automatic/Api.bas"));
+    let mut p = api::Project::module("Api", include_str!("../support/automatic/Api.bas"));
     p.modules.extend([
         api::SourceModule {
             name: "HostSetup".into(),
@@ -34,15 +33,15 @@ fn project() -> api::Project {
         },
         api::SourceModule {
             name: "Watcher".into(),
-            source: include_str!("support/automatic/Watcher.cls").into(),
+            source: include_str!("../support/automatic/Watcher.cls").into(),
         },
         api::SourceModule {
             name: "Sheet1".into(),
-            source: include_str!("support/automatic/Sheet1.cls").into(),
+            source: include_str!("../support/automatic/Sheet1.cls").into(),
         },
         api::SourceModule {
             name: "ThisWorkbook".into(),
-            source: include_str!("support/automatic/ThisWorkbook.cls").into(),
+            source: include_str!("../support/automatic/ThisWorkbook.cls").into(),
         },
     ]);
     p.references.push(api::TypeLibraryReference {

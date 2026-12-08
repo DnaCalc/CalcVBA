@@ -98,8 +98,7 @@ fn declared_variant_host_result_uses_inline_storage_without_per_callback_heap_bo
         );
     }
 }
-#[path = "support/typed_host.rs"]
-mod typed_host;
+use crate::typed_host;
 
 #[test]
 fn successful_typed_calls_allocate_no_heap_frames_or_other_storage() {

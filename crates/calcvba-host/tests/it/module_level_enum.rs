@@ -1,10 +1,8 @@
 //! dc-tey4.5 (Wasabi): a module-level variable declared with a module Enum is a Long, so the
 //! typed source-project route verifies (`m_LastError As WasabiError` was an untyped Object).
+use crate::typed_host as support;
 use calcvba_host::provider::Provider;
 use calcvba_host_api::{self as api, RuntimeProvider};
-#[path = "support/typed_host.rs"]
-#[allow(dead_code)]
-mod support;
 
 const SOURCE: &str = "Option Explicit
 Public Enum Fail

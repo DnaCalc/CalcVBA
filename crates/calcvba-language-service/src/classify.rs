@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use calcvba_syntax::SyntaxKind;
 
 use crate::navigate::NameKind;
-use crate::resolve::{Resolver, is_name, walk_with_path};
 use crate::syntax::{token_range, visit_tokens};
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
@@ -128,28 +127,37 @@ impl Solution {
         out
     }
 
-    /// Name token offset → what it resolves to, for the module's names.
+    /// Name token offset → the kind of symbol it binds to or declares, for
+    /// the module's names.
     fn name_kinds(&self, module: ModuleId) -> HashMap<u32, NameKind> {
         let mut out = HashMap::new();
         let Some(project) = self.module_project(module) else {
             return out;
         };
         let analysis = self.analysis(project);
-        let Some(resolver) = Resolver::new(self, &analysis) else {
+        let Some(scanned) = analysis.scanned_name(module) else {
             return out;
         };
-        let Some(view) = resolver.view(module) else {
-            return out;
+        let project_name = self.project_name(project);
+        let model = analysis.semantic(self);
+        let here = |location: &calcvba_bind::SourceLocation| {
+            location.project.eq_ignore_ascii_case(project_name)
+                && location.module.eq_ignore_ascii_case(scanned)
         };
-        let mut names = Vec::new();
-        walk_with_path(view.root, &mut Vec::new(), &mut |token, path| {
-            if is_name(token) && token.kind != SyntaxKind::KwMe {
-                names.push((token, path.to_vec()));
+        let mut kinds: HashMap<String, NameKind> = HashMap::new();
+        let mut kind_of = |symbol: &calcvba_bind::SemanticSymbol| {
+            *kinds
+                .entry(symbol.key.as_str().to_string())
+                .or_insert_with(|| self.bound_kind(symbol))
+        };
+        for symbol in &model.symbols {
+            if let Some(declaration) = symbol.declaration.as_ref().filter(|d| here(d)) {
+                out.insert(declaration.span.start, kind_of(symbol));
             }
-        });
-        for (token, path) in names {
-            if let Some(resolved) = resolver.resolve_name(&view, token, &path) {
-                out.insert(token.offset, resolved.kind);
+        }
+        for reference in model.references.iter().filter(|r| here(&r.location)) {
+            if let Some(symbol) = model.symbol(&reference.symbol) {
+                out.insert(reference.location.span.start, kind_of(symbol));
             }
         }
         out

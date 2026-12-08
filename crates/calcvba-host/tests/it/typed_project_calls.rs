@@ -13,7 +13,7 @@ fn backends() -> Vec<api::Backend> {
 #[test]
 fn typed_numeric_operators_keep_long_width_boolean_results_and_vba_fault_numbers() {
     let source = concat!(
-        include_str!("../../../examples/native/scalars/Operators.bas"),
+        include_str!("../../../../examples/native/scalars/Operators.bas"),
         "\nPublic Function MixedBits(ByVal a As Long, ByVal b As Boolean) As Long\nMixedBits = a And b\nEnd Function\n"
     );
     let project = api::Project::module("Operators", source);

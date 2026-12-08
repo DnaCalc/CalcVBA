@@ -470,3 +470,68 @@ fn members_of_nested_with_blocks_link_to_the_class_members() {
     assert_eq!(key(".Child").as_deref(), Some("app.node.child"));
     assert_eq!(key(".Name").as_deref(), Some("app.node.name"));
 }
+
+const CALC: &str = "Private Declare PtrSafe Function Beeper Lib \"kernel32\" Alias \"Beep\" (ByVal freq As Long, ByVal dur As Long) As Long\r\n\
+Public Function Twice(ByVal x As Long) As Long\r\n\
+    Twice = x * 2\r\n\
+End Function\r\n\
+Sub Main()\r\n\
+    Dim total As Long\r\n\
+    total = Twice(x:=3)\r\n\
+    Call Twice(x:=4)\r\n\
+    total = Beeper(freq:=1, dur:=2)\r\n\
+    MsgBox Prompt:=\"hi\"\r\n\
+End Sub\r\n";
+
+#[test]
+fn the_name_of_a_named_argument_links_to_the_parameter() {
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Calc", ModuleKind::Procedural, CALC)],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let key = |module: &str, source: &str, needle: &str, n: usize| {
+        let offset = source.match_indices(needle).nth(n).expect(needle).0 as u32;
+        model
+            .symbol_at("VBAProject", module, offset)
+            .map(|s| s.key.to_string())
+    };
+    let x = Some("vbaproject.calc.twice.x".to_string());
+    assert_eq!(key("Calc", CALC, "x:=", 0), x);
+    assert_eq!(key("Calc", CALC, "x:=", 1), x);
+    assert_eq!(key("Calc", CALC, "x As", 0), x);
+    let uses: Vec<u32> = model
+        .references_to(&key_of(&model, "vbaproject.calc.twice.x"))
+        .map(|r| r.location.span.start)
+        .collect();
+    assert_eq!(
+        uses,
+        [
+            CALC.find("x * 2").unwrap() as u32,
+            CALC.find("x:=3").unwrap() as u32,
+            CALC.find("x:=4").unwrap() as u32,
+        ]
+    );
+    assert_eq!(
+        key("Calc", CALC, "freq:=", 0).as_deref(),
+        Some("vbaproject.calc.beeper.freq")
+    );
+    assert_eq!(
+        key("Calc", CALC, "dur:=", 0).as_deref(),
+        Some("vbaproject.calc.beeper.dur")
+    );
+    let msgbox = key("Calc", CALC, "MsgBox", 0).expect("MsgBox");
+    let prompt = model
+        .symbol_at("VBAProject", "Calc", CALC.find("Prompt").unwrap() as u32)
+        .expect("Prompt");
+    assert_eq!(prompt.key.to_string(), format!("{msgbox}.prompt"));
+    assert_eq!(prompt.kind, SemanticSymbolKind::External);
+    assert_eq!(prompt.name, "Prompt");
+}

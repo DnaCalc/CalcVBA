@@ -1,12 +1,11 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
+use crate::owned_excel;
 use calcvba_hal::{
     adapters::builder::HostBuilder,
     model::{HalProfileId, HostPolicy},
 };
 use calcvba_host::{Backend, ProcedureKind, provider::Provider};
 use calcvba_host_api as api;
-#[path = "support/owned_excel.rs"]
-mod owned_excel;
 const SETUP: &str = r#"
 Public Function WindowApplication(ByVal win As Excel.Window) As Excel.Application
  Set WindowApplication = win.Application
@@ -31,7 +30,7 @@ End Function
 fn saved_macro_fixtures_admit_unchanged_bodies_on_both_backends() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/xlsm");
     let cases: serde_json::Value =
-        serde_json::from_str(include_str!("support/xlsm/cases.json")).unwrap();
+        serde_json::from_str(include_str!("../support/xlsm/cases.json")).unwrap();
     let mut failures = Vec::new();
     for case in cases.as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
@@ -280,7 +279,7 @@ End Function
     );
     project.modules.push(api::SourceModule {
         name: "Payload".into(),
-        source: include_str!("support/xlsm/Payload.cls").into(),
+        source: include_str!("../support/xlsm/Payload.cls").into(),
     });
     let module = Provider::default()
         .with_class_modules(vec!["Payload".into()])

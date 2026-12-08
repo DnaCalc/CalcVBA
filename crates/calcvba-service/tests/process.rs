@@ -107,7 +107,7 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(id, "function:NativeClasses.Counter.Bump");
+    assert_eq!(id, "function:nativeclasses.counter.bump");
     assert_eq!(
         symbol["data"]["symbol"]["declaration"]["module"],
         json!("Counter")
@@ -138,7 +138,7 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
     );
     assert_eq!(
         renamed["data"]["symbol"]["symbol_id"],
-        json!("function:NativeClasses.Counter.Advance")
+        json!("function:nativeclasses.counter.advance")
     );
 
     let compile = client.call("compile", json!({"project": "NativeClasses"}));

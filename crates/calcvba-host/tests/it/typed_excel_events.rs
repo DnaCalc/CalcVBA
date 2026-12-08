@@ -1,4 +1,5 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
+use crate::owned_excel;
 use calcvba_com::windows_connection_point::SynchronousEventArgument as Incoming;
 use calcvba_hal::{
     adapters::builder::HostBuilder,
@@ -10,8 +11,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
-#[path = "support/owned_excel.rs"]
-mod owned_excel;
 struct Target {
     session: Weak<OwnedSession>,
     sheet: api::HostObject,
@@ -85,8 +84,8 @@ fn project() -> api::Project {
         "Api",
         format!(
             "{}\n{}",
-            include_str!("support/excel_events.bas"),
-            include_str!("support/excel_surface.bas")
+            include_str!("../support/excel_events.bas"),
+            include_str!("../support/excel_surface.bas")
         ),
     );
     p.references.push(api::TypeLibraryReference {

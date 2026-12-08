@@ -21,7 +21,7 @@ cfg(windows)-only failure, pull again before each push.
      cargo test -p calcvba-com --no-fail-fast
      cargo test -p calcvba-hal --no-fail-fast
      cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_objects:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: com_matrix_getobject:: com_matrix_adversary::
-     cargo test -p calcvba-host --test typed_native_com --no-fail-fast
+     cargo test -p calcvba-host --test it --no-fail-fast typed_native_com::
      cargo test -p calcvba-comhost --no-fail-fast
      cargo test -p calcvba-build --test native_exports --test wrapped_com_server_smoke --no-fail-fast
      ./scripts/run-com-datatype-oracle.ps1
@@ -77,7 +77,7 @@ cfg(windows)-only failure, pull again before each push.
        (new t6b_late_bound_edge_vt_returns_match_excel: verdict 127)
      cargo test -p calcvba-com --no-fail-fast
      cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_objects:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: com_matrix_getobject:: com_matrix_adversary::
-     cargo test -p calcvba-host --test typed_native_com --no-fail-fast
+     cargo test -p calcvba-host --test it --no-fail-fast typed_native_com::
    Look at: any test that asserted a SAFEARRAY element of VT_I2/VT_UI1 read back as Long
    (from_i32), or VT_I8 narrowed to Long: that asserts the old widening; Excel's subtype
    is the element's own. Excel question: VT_INT (22) and VT_UINT (23) scalar results are
@@ -156,7 +156,7 @@ cfg(windows)-only failure, pull again before each push.
     on Windows. Run:
       cargo test -p calcvba-automation --lib -- safe_array_get_iid
       cargo test -p calcvba-engine --test it --no-fail-fast array_descriptor_features::
-      cargo test -p calcvba-host --test typed_aggregates --no-fail-fast
+      cargo test -p calcvba-host --test it --no-fail-fast typed_aggregates::
     Excel comparison note (cannot compare Excel bytes for project classes on Linux):
     - `Dim c() As Collection : ReDim c(0 To 1)` writes `VBA._Collection` IID
       `{A4C46780-499F-101B-BB78-00AA00383CBB}` at `psa-16` (confirm against Excel `SafeArrayGetIID`).
@@ -185,7 +185,7 @@ cfg(windows)-only failure, pull again before each push.
     32-bit Windows (`i686-pc-windows-msvc`) `Declare` fixes (`param_vt("LongPtr")` -> `VT_I4` on
     32-bit, `FfiParamType::Variant` passing `ByVal Variant` as a libffi struct aggregate matching
     Win32 stdcall / Win64 / SysV), plus x64-only `cfg` on `calcvba-pe/tests/patch.rs` and
-    `calcvba-host/tests/native_host.rs` so the entire workspace `--all-targets` except
+    `calcvba-host/tests/it/native_host.rs` so the entire workspace `--all-targets` except
     `calcvba-native-template` type-checks cleanly on `i686-pc-windows-msvc`. Run on Windows (x64
     and, where available, 32-bit `i686-pc-windows-msvc`):
       cargo test -p calcvba-automation --lib --no-fail-fast

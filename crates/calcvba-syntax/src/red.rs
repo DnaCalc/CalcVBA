@@ -113,6 +113,70 @@ impl<'a> SyntaxNode<'a> {
         first_token_impl(self.green, self.offset)
     }
 
+    // ── Navigation ─────────────────────────────────────────
+
+    /// Whether `other` is this very node of the same tree (not merely an equal
+    /// one elsewhere).
+    pub fn is_same(&self, other: &SyntaxNode<'_>) -> bool {
+        std::ptr::eq(self.green, other.green) && self.offset == other.offset
+    }
+
+    /// The token or tokens at `offset`: the token containing it, or the two
+    /// tokens it lies between, or none when `offset` is outside this node.
+    /// Zero-width tokens are skipped. The end of the node is its last token.
+    pub fn token_at_offset(&self, offset: u32) -> TokenAtOffset<SyntaxToken<'a>> {
+        let (start, end) = self.text_range();
+        if offset < start || offset > end {
+            return TokenAtOffset::None;
+        }
+        let mut found = Vec::with_capacity(2);
+        collect_tokens_touching(*self, offset, &mut found);
+        match found.as_slice() {
+            [] => TokenAtOffset::None,
+            [token] => TokenAtOffset::Single(*token),
+            [left, right, ..] => TokenAtOffset::Between(*left, *right),
+        }
+    }
+
+    /// The innermost node under (or equal to) this one whose range contains
+    /// `start..end`; `None` when the range is not inside this node.
+    pub fn covering_node(&self, start: u32, end: u32) -> Option<SyntaxNode<'a>> {
+        let (from, to) = self.text_range();
+        if start < from || end > to || start > end {
+            return None;
+        }
+        let mut node = *self;
+        'descend: loop {
+            for child in node.child_nodes() {
+                let (child_start, child_end) = child.text_range();
+                if child_start <= start && end <= child_end && child.width() > 0 {
+                    node = child;
+                    continue 'descend;
+                }
+            }
+            return Some(node);
+        }
+    }
+
+    /// This node's parent within `root`, or `None` for `root` itself or a node
+    /// that is not under `root`.
+    pub fn parent_in(&self, root: SyntaxNode<'a>) -> Option<SyntaxNode<'a>> {
+        let mut path = Vec::new();
+        node_path(root, self, &mut path).then(|| path.iter().rev().nth(1).copied())?
+    }
+
+    /// The nodes enclosing this one within `root`, innermost first, ending at
+    /// `root`. Empty for `root` itself or a node that is not under `root`.
+    pub fn ancestors_in(&self, root: SyntaxNode<'a>) -> Vec<SyntaxNode<'a>> {
+        let mut path = Vec::new();
+        if !node_path(root, self, &mut path) {
+            return Vec::new();
+        }
+        path.pop();
+        path.reverse();
+        path
+    }
+
     // ── Typed accessor methods ─────────────────────────────
 
     /// Get the name token (Ident) of a SubDecl, FunctionDecl, or PropertyDecl.
@@ -846,6 +910,149 @@ fn first_token_impl(node: &GreenNode, offset: u32) -> Option<SyntaxToken<'_>> {
         }
     }
     None
+}
+
+/// The tokens at an offset ([`SyntaxNode::token_at_offset`]).
+#[derive(Debug, Clone, Copy)]
+pub enum TokenAtOffset<T> {
+    /// The offset is outside the node, or the node has no text.
+    None,
+    /// The offset is inside this token, or at the start or end of the text.
+    Single(T),
+    /// The offset is the end of the first token and the start of the second.
+    Between(T, T),
+}
+
+impl<T: Copy> TokenAtOffset<T> {
+    /// The single token, or of two the right one unless only the left one
+    /// satisfies `prefer`: so a caret just after a name means that name, and
+    /// a caret just before one means it too.
+    pub fn prefer(self, prefer: impl Fn(&T) -> bool) -> Option<T> {
+        match self {
+            TokenAtOffset::None => None,
+            TokenAtOffset::Single(token) => Some(token),
+            TokenAtOffset::Between(left, right) => {
+                if !prefer(&right) && prefer(&left) {
+                    Some(left)
+                } else {
+                    Some(right)
+                }
+            }
+        }
+    }
+
+    /// The left token at a boundary, or the single token.
+    pub fn left_biased(self) -> Option<T> {
+        match self {
+            TokenAtOffset::None => None,
+            TokenAtOffset::Single(token) | TokenAtOffset::Between(token, _) => Some(token),
+        }
+    }
+
+    /// The right token at a boundary, or the single token.
+    pub fn right_biased(self) -> Option<T> {
+        match self {
+            TokenAtOffset::None => None,
+            TokenAtOffset::Single(token) | TokenAtOffset::Between(_, token) => Some(token),
+        }
+    }
+}
+
+impl<'a> SyntaxToken<'a> {
+    /// The token's byte range: its offset and its end.
+    pub fn range(&self) -> (u32, u32) {
+        (self.offset, self.offset + self.text.len() as u32)
+    }
+
+    /// Whether `other` is this very token of the same tree.
+    pub fn is_same(&self, other: &SyntaxToken<'_>) -> bool {
+        std::ptr::eq(self.text, other.text) && self.offset == other.offset
+    }
+
+    /// The node holding this token within `root`.
+    pub fn parent_in(&self, root: SyntaxNode<'a>) -> Option<SyntaxNode<'a>> {
+        self.ancestors_in(root).into_iter().next()
+    }
+
+    /// The nodes enclosing this token within `root`, innermost first, ending
+    /// at `root`. Empty when the token is not under `root`.
+    pub fn ancestors_in(&self, root: SyntaxNode<'a>) -> Vec<SyntaxNode<'a>> {
+        let mut path = Vec::new();
+        if !token_path(root, self, &mut path) {
+            return Vec::new();
+        }
+        path.reverse();
+        path
+    }
+}
+
+/// Push the nodes from `node` down to `target` (both included) onto `path`;
+/// false, with `path` unchanged, when `target` is not under `node`.
+fn node_path<'a>(
+    node: SyntaxNode<'a>,
+    target: &SyntaxNode<'_>,
+    path: &mut Vec<SyntaxNode<'a>>,
+) -> bool {
+    path.push(node);
+    if node.is_same(target) {
+        return true;
+    }
+    let (start, end) = target.text_range();
+    for child in node.child_nodes() {
+        let (child_start, child_end) = child.text_range();
+        if child_start <= start && end <= child_end && node_path(child, target, path) {
+            return true;
+        }
+    }
+    path.pop();
+    false
+}
+
+/// Push the nodes from `node` down to the node holding `target` onto `path`.
+fn token_path<'a>(
+    node: SyntaxNode<'a>,
+    target: &SyntaxToken<'_>,
+    path: &mut Vec<SyntaxNode<'a>>,
+) -> bool {
+    path.push(node);
+    let (start, end) = target.range();
+    for child in node.children() {
+        match child {
+            SyntaxElement::Token(token) if token.is_same(target) => return true,
+            SyntaxElement::Node(child) => {
+                let (child_start, child_end) = child.text_range();
+                if child_start <= start && end <= child_end && token_path(child, target, path) {
+                    return true;
+                }
+            }
+            SyntaxElement::Token(_) => {}
+        }
+    }
+    path.pop();
+    false
+}
+
+/// The non-empty tokens under `node` whose range touches `offset`, in text order.
+fn collect_tokens_touching<'a>(node: SyntaxNode<'a>, offset: u32, out: &mut Vec<SyntaxToken<'a>>) {
+    for child in node.children() {
+        match child {
+            SyntaxElement::Token(token) => {
+                let (start, end) = token.range();
+                if start < end && start <= offset && offset <= end {
+                    out.push(token);
+                }
+            }
+            SyntaxElement::Node(child) => {
+                let (start, end) = child.text_range();
+                if start < end && start <= offset && offset <= end {
+                    collect_tokens_touching(child, offset, out);
+                }
+            }
+        }
+        if out.len() >= 2 {
+            return;
+        }
+    }
 }
 
 impl<'a> SyntaxElement<'a> {

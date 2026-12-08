@@ -20,6 +20,9 @@ impl<'a> PreparedCode<'a> {
     ) -> Result<Self, Error> {
         match backend {
             Backend::Interpreter => Ok(Self::Interpreter(module)),
+            Backend::Jit if module.debuggable() => Err(Error::UnsupportedBackend(
+                "a project compiled for the debugger runs on VM3".into(),
+            )),
             #[cfg(feature = "jit")]
             Backend::Jit => {
                 let image = match configuration {

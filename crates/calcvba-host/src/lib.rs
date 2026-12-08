@@ -21,6 +21,7 @@ mod automatic_session;
 ))]
 mod browser_worker;
 mod cache;
+mod debug;
 mod events;
 mod invocation;
 mod typed_stack;
@@ -31,6 +32,7 @@ pub use calcvba_host_api::ScalarType;
 pub use calcvba_rt_abi::host_entry::{Arguments, Scalar, TYPED_ENTRY_ABI, TypedContext};
 pub use calcvba_symbol::model::Visibility;
 pub use calcvba_symbol::portability;
+pub use debug::{DebugInstall, DebugInstaller, DebugTarget};
 mod project_graph;
 pub mod provider;
 
@@ -102,6 +104,9 @@ pub struct Module {
     host: Arc<dyn HostServices>,
     documents: Vec<DocumentModule>,
     codepage: Option<u16>,
+    /// The project's source map when it was compiled for the debugger
+    /// ([`Module::load_project_for_debugging`]).
+    source_map: Option<calcvba_ir::source_map::SourceMap>,
 }
 #[derive(Clone, Debug)]
 struct DocumentModule {
@@ -162,21 +167,44 @@ impl Module {
     ) -> Result<Self, Error> {
         mode.check(std::slice::from_ref(manifest), portability::Host::current())
             .map_err(|diagnostic| Error::Compile(diagnostic.render_human()))?;
-        Self::load_project_unchecked(manifest, resolver, mode)
+        Self::load_project_unchecked(manifest, resolver, mode, false)
+    }
+
+    /// [`Self::load_project_with_portability`] compiled for the debugger: the program carries
+    /// its source statements and the module its source map. A session prepared from it runs on
+    /// VM3 only, every call in frames, and takes a debug agent
+    /// ([`OwnedSession::attach_debugger`]).
+    pub fn load_project_for_debugging(
+        manifest: &sym::SymbolProjectManifest,
+        resolver: &dyn TypeLibResolver,
+        mode: portability::Mode,
+    ) -> Result<Self, Error> {
+        mode.check(std::slice::from_ref(manifest), portability::Host::current())
+            .map_err(|diagnostic| Error::Compile(diagnostic.render_human()))?;
+        Self::load_project_unchecked(manifest, resolver, mode, true)
+    }
+
+    /// Whether this module was compiled for the debugger.
+    pub fn debuggable(&self) -> bool {
+        self.source_map.is_some()
     }
 
     fn load_project_unchecked(
         manifest: &sym::SymbolProjectManifest,
         resolver: &dyn TypeLibResolver,
         mode: portability::Mode,
+        debug: bool,
     ) -> Result<Self, Error> {
-        let (core, catalogue) =
+        let (core, catalogue) = if debug {
+            calcvba_bind::bind_program_with_procedures_and_source_map(manifest, resolver, mode)
+        } else {
             calcvba_bind::bind_program_with_procedures_and_portability(manifest, resolver, mode)
-                .map_err(|e| Error::Compile(e.to_string()))?;
+        }
+        .map_err(|e| Error::Compile(e.to_string()))?;
         // The host's typed-stack interpreter has no `VT_BYREF` cells yet (step 10 of the
         // VARIANT-layout programme moves it onto the shared session): elements and fields passed
         // ByRef keep copy-in and copy-out here, as in native builds.
-        let mut program = calcvba_ir::elaborate::elaborate_with(
+        let (mut program, mut source_map) = calcvba_ir::elaborate::elaborate_with_source_map(
             &core,
             &calcvba_ir::elaborate::ElaborateOptions {
                 byref_references: false,
@@ -187,6 +215,16 @@ impl Module {
         // program run entry or diagnostic entry-local snapshot. Initialization
         // remains the separate compiler-owned global initializer.
         program.entry = None;
+        if debug {
+            let map = source_map
+                .as_mut()
+                .ok_or_else(|| Error::Compile("a debug compilation has no source map".into()))?;
+            // Clearing the entry renumbers nothing the map points at; the map describes the
+            // program as linked.
+            map.program = Some(calcvba_ir::source_map::ProgramFingerprint::of(&program));
+        } else {
+            source_map = None;
+        }
         calcvba_ir::verify_program(&program).map_err(|e| {
             // Name the procedures the verifier points at by index.
             let text = format!("{e:?}");
@@ -281,6 +319,7 @@ impl Module {
             host: HostBuilder::new().build(),
             documents,
             codepage: manifest.codepage,
+            source_map,
         })
     }
     /// Compile leaf-first units, retaining independent canonical stores.
@@ -313,7 +352,7 @@ impl Module {
     ) -> Result<Self, Error> {
         let mut modules = manifests
             .iter()
-            .map(|m| Self::load_project_unchecked(m, resolver, mode))
+            .map(|m| Self::load_project_unchecked(m, resolver, mode, false))
             .collect::<Result<Vec<_>, _>>()?;
         let mut root = modules
             .pop()
@@ -411,6 +450,9 @@ pub struct Session<'a> {
     suspended: Cell<u32>,
     object_owner: RefCell<calcvba_runtime::object_owner::RuntimeObjectOwner>,
     automatic: Rc<events::AutomaticEvents>,
+    /// The debug agent's idle handler while one is installed ([`OwnedSession::attach_debugger`]).
+    #[allow(clippy::type_complexity)]
+    debug_idle: RefCell<Option<Box<dyn FnMut(&mut calcvba_vm3::Vm3<'a>) + 'a>>>,
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
@@ -472,12 +514,15 @@ impl<'a> Session<'a> {
                 Executable::Jit(image, RefCell::new(state))
             }
         };
+        let debug = module.debuggable();
         let typed = module
             .program
             .funcs
             .iter()
             .map(|func| {
-                if module.programs().iter().any(|p| !p.classes.is_empty()) {
+                if debug {
+                    Err(debug::DEBUG_TYPED.into())
+                } else if module.programs().iter().any(|p| !p.classes.is_empty()) {
                     Err("source class sessions require owning activations".into())
                 } else {
                     calcvba_vm3::typed::TypedInterpreter::bind_with_interfaces(
@@ -495,6 +540,9 @@ impl<'a> Session<'a> {
                     .funcs
                     .iter()
                     .map(|func| {
+                        if debug {
+                            return Err(debug::DEBUG_TYPED.into());
+                        }
                         calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
                             func, program, &programs,
                         )
@@ -522,12 +570,20 @@ impl<'a> Session<'a> {
             typed_depth: Cell::new(0),
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
+            debug_idle: RefCell::new(None),
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid.
     pub fn reset(&self) -> Result<(), Error> {
         if self.suspended.get() != 0 {
             return Err(Error::Reentry);
+        }
+        if self.debugger_attached() {
+            // The agent lives in the VM a reset replaces: the host detaches, resets and
+            // attaches again.
+            return Err(Error::Backend(
+                "reset with a debugger attached: detach it first".into(),
+            ));
         }
         let _executing = self
             .executing

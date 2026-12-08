@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 const CLI: &str = env!("CARGO_BIN_EXE_calcvba-cli");
 
-const DEMO: &str = "Attribute VB_Name = \"Demo\"\r\nFunction Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 20\r\n    r = Twice(r) + 2\r\n    Debug.Print \"r is\"; r\r\nEnd Sub\r\n";
+const DEMO: &str = "Attribute VB_Name = \"Demo\"\r\nFunction Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 20\r\n    r = Twice(r) + 2\r\n    Debug.Print \"r is \" & r\r\nEnd Sub\r\n";
 
 fn demo_file(tag: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!(
@@ -267,7 +267,7 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
 
     client.request("continue", json!({"threadId": 1}));
     let output = client.event("output");
-    assert_eq!(output["output"], "r is\t42\n");
+    assert_eq!(output["output"], "r is 42\n");
     client.event("terminated");
     client.finish();
     assert!(host.wait().unwrap().success());
@@ -365,7 +365,7 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     let stopped = client.event("stopped");
     assert_eq!(stopped["reason"], "breakpoint");
     client.request("continue", json!({"threadId": 1}));
-    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("output")["output"], "r is 62\n");
     assert_eq!(client.event("exited")["exitCode"], 0);
     client.event("terminated");
     client.finish();
@@ -904,7 +904,7 @@ fn restart_resets_and_runs_the_saved_files_again_with_the_same_breakpoints() {
         client.events
     );
     client.request("continue", json!({"threadId": 1}));
-    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("output")["output"], "r is 62\n");
     assert_eq!(client.event("exited")["exitCode"], 0);
     client.event("terminated");
     client.finish();

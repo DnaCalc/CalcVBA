@@ -704,3 +704,79 @@ fn variables_open_to_elements_and_fields_and_name_themselves() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+const SETS: &str = "Attribute VB_Name = \"Sets\"\r\nType Pt\r\n    x As Long\r\nEnd Type\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    Dim s As String\r\n    Dim p As Pt\r\n    Dim a(1 To 3) As Long\r\n    Dim c As Counter\r\n    Set c = New Counter\r\n    r = 1\r\n    Stop\r\n    Debug.Print CStr(r) & \",\" & s & \",\" & CStr(p.x) & \",\" & CStr(a(2)) & \",\" & CStr(a(3)) & \",\" & CStr(c.total)\r\nEnd Sub\r\n";
+
+/// The Locals window's edits: setVariable assigns a value (a VBA expression) in the variable's
+/// frame, to a variable or to an element or field under it; setExpression assigns to a watch.
+#[test]
+fn set_variable_assigns_in_the_frame_and_the_run_sees_it() {
+    let path = demo_file("sets");
+    std::fs::write(&path, SETS).unwrap();
+    let class = path.with_file_name("Counter.cls");
+    std::fs::write(&class, COUNTER).unwrap();
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsSetVariable"], true);
+    assert_eq!(capabilities["supportsSetExpression"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "modules": [class.to_str().unwrap()]}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0]["id"].clone();
+    let scopes = client.request("scopes", json!({"frameId": frame}));
+    let locals = scopes["scopes"][0]["variablesReference"].clone();
+    let set = |client: &mut Client, reference: &Value, name: &str, value: &str| {
+        client.response(
+            "setVariable",
+            json!({"variablesReference": reference, "name": name, "value": value}),
+        )
+    };
+    let r = set(&mut client, &locals, "r", "41 + 1");
+    assert_eq!(r["success"], true, "{r}");
+    assert_eq!(
+        (&r["body"]["value"], &r["body"]["type"]),
+        (&json!("42"), &json!("Long"))
+    );
+    assert_eq!(
+        set(&mut client, &locals, "s", "\"hi\"")["body"]["value"],
+        "\"hi\""
+    );
+    // A value the variable's type cannot take is refused, as VBA refuses the assignment.
+    let refused = set(&mut client, &locals, "r", "\"abc\"");
+    assert_eq!(refused["success"], false);
+    assert_eq!(refused["message"], "Run-time error '13': Type mismatch");
+    // An object is not set from text; its fields are.
+    let object = set(&mut client, &locals, "c", "Nothing");
+    assert_eq!(object["success"], false);
+    let variables = client.request("variables", json!({"variablesReference": locals}));
+    let child = |name: &str| {
+        variables["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap()["variablesReference"]
+            .clone()
+    };
+    let (p, a, c) = (child("p"), child("a"), child("c"));
+    // Opening a's elements before the edit: the edit is to the element under that reference.
+    client.request("variables", json!({"variablesReference": a}));
+    assert_eq!(set(&mut client, &p, "x", "5")["body"]["value"], "5");
+    assert_eq!(set(&mut client, &a, "(2)", "8")["body"]["value"], "8");
+    assert_eq!(set(&mut client, &c, "total", "9")["body"]["value"], "9");
+    let watch = client.response(
+        "setExpression",
+        json!({"expression": "a(3)", "value": "a(2) \\ 2", "frameId": frame}),
+    );
+    assert_eq!(watch["body"]["value"], "4", "{watch}");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "42,hi,5,8,4,9\n");
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

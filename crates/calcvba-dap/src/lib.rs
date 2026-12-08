@@ -390,7 +390,8 @@ impl<W: Write> Adapter<W> {
                         "supportsEvaluateForHovers": true,
                         "supportsConditionalBreakpoints": false,
                         "supportsHitConditionalBreakpoints": false,
-                        "supportsSetVariable": false,
+                        "supportsSetVariable": true,
+                        "supportsSetExpression": true,
                         "supportsRestartRequest": false,
                         "supportsStepBack": false,
                         "supportsExceptionInfoRequest": true,
@@ -593,6 +594,36 @@ impl<W: Write> Adapter<W> {
                         context,
                     },
                 )?;
+            }
+            "setVariable" => {
+                let reference = arguments
+                    .get("variablesReference")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| Self::lookup(&self.references, id));
+                let name = str_arg(&arguments, "name").unwrap_or("").to_string();
+                let value = str_arg(&arguments, "value").unwrap_or("").to_string();
+                match reference {
+                    Some(reference) => {
+                        let wire = Command::SetVariable {
+                            reference,
+                            variable: name,
+                            value,
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
+                    }
+                    None => self.fail(seq, &command, "unknown variables reference")?,
+                }
+            }
+            "setExpression" => {
+                let wire = Command::SetExpression {
+                    expression: str_arg(&arguments, "expression").unwrap_or("").to_string(),
+                    value: str_arg(&arguments, "value").unwrap_or("").to_string(),
+                    frame: arguments
+                        .get("frameId")
+                        .and_then(Value::as_u64)
+                        .and_then(|id| Self::lookup(&self.frames, id)),
+                };
+                self.forward(seq, &command, arguments, wire)?;
             }
             "source" => {
                 let module = arguments
@@ -970,8 +1001,14 @@ impl<W: Write> Adapter<W> {
                     .collect();
                 json!({"variables": list})
             }
+            // setVariable and setExpression answer with the new value.
             Reply::Evaluate { value: variable } => {
-                let mut value = json!({"result": variable.value, "type": variable.type_name});
+                let key = if command == "evaluate" {
+                    "result"
+                } else {
+                    "value"
+                };
+                let mut value = json!({key: variable.value, "type": variable.type_name});
                 self.children_fields(&mut value, &variable);
                 value
             }

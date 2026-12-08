@@ -1,0 +1,507 @@
+//! The CalcVBA debug wire protocol: one JSON object per line between the in-process debug agent
+//! (inside the host that executes the VBA) and the debug adapter process (which speaks the Debug
+//! Adapter Protocol to the IDE). See `docs/design/vm3-debugger.md`, "Debugger process
+//! architecture".
+//!
+//! The connecting side speaks first. On attach the adapter connects to a listening agent and
+//! sends [`Message::Attach`] with the agent's token; on launch the adapter listens, starts the
+//! host, and the host's agent connects back and sends [`Message::Hello`] with the adapter's
+//! token. After the handshake the adapter sends [`Message::Request`]s, the agent answers each
+//! with one [`Message::Response`] carrying the same id, and sends [`Message::Event`]s at any
+//! time. Frame ids and variable references are opaque and valid only for the pause that
+//! produced them.
+
+use std::io::{self, BufRead, Write};
+
+use serde::{Deserialize, Serialize};
+
+/// The wire protocol version both sides must agree on.
+pub const PROTOCOL: u32 = 1;
+
+/// One line of the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Message {
+    /// The adapter's first line to a listening agent.
+    Attach {
+        protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// The agent's first line (after a valid `Attach`, or on connecting back).
+    Hello(Hello),
+    Request(Request),
+    Response(Response),
+    Event(EventMessage),
+}
+
+/// Who the agent is and what it has compiled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hello {
+    pub protocol: u32,
+    pub pid: u32,
+    /// The host kind, e.g. `calcvba-cli` or `dna-calc`.
+    pub host: String,
+    /// What is being debugged: a source file, project folder or workbook.
+    pub program: String,
+    /// On connecting back, the token the adapter gave the host it launched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub state: RunState,
+    pub modules: Vec<ModuleInfo>,
+}
+
+/// What the agent's owner thread is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunState {
+    /// Waiting for `configurationDone` before running the entry.
+    Configuring,
+    Running,
+    /// Loaded, with no VBA executing (a host between calls).
+    Idle,
+    Paused,
+}
+
+/// One compiled module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleInfo {
+    pub name: String,
+    /// The file the module was read from, when it has one (a `.bas` file or a `.basproj` member).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The compiled source revision (`hash:len`, hash in hex).
+    pub revision: String,
+    pub lines: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub id: u64,
+    pub command: Command,
+}
+
+/// What the adapter asks of the agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "camelCase")]
+pub enum Command {
+    Modules,
+    Source {
+        module: String,
+    },
+    /// Replace the module's line breakpoints. With `revision`, lines are in that source text
+    /// (the adapter's copy of the file): a module compiled from other text binds nothing.
+    SetBreakpoints {
+        module: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        breakpoints: Vec<SourceBreakpoint>,
+    },
+    /// The adapter has sent its breakpoints: a waiting entry may run.
+    ConfigurationDone,
+    Pause,
+    Continue,
+    StepIn,
+    StepOver,
+    StepOut,
+    StackTrace,
+    Scopes {
+        frame: u64,
+    },
+    Variables {
+        reference: u64,
+    },
+    Evaluate {
+        expression: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u64>,
+    },
+    /// End the VBA run (the VBE's Reset).
+    Terminate,
+    /// Clear breakpoints and let the host run on without a debugger.
+    Disconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceBreakpoint {
+    /// 1-based line.
+    pub line: u32,
+    /// 1-based byte column, for a line with several statements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_condition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Reply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<WireError>,
+}
+
+impl Response {
+    pub fn ok(id: u64, body: Reply) -> Self {
+        Self {
+            id,
+            body: Some(body),
+            error: None,
+        }
+    }
+
+    pub fn error(id: u64, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            body: None,
+            error: Some(WireError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+
+    pub fn into_result(self) -> Result<Reply, WireError> {
+        match (self.body, self.error) {
+            (_, Some(error)) => Err(error),
+            (Some(body), None) => Ok(body),
+            (None, None) => Ok(Reply::Done),
+        }
+    }
+}
+
+/// The agent's answer to one command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Reply {
+    Done,
+    Modules { modules: Vec<ModuleInfo> },
+    Source { text: String },
+    Breakpoints { breakpoints: Vec<BreakpointState> },
+    StackTrace { frames: Vec<Frame> },
+    Scopes { scopes: Vec<Scope> },
+    Variables { variables: Vec<Variable> },
+    Evaluate { value: Variable },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    /// Malformed or out-of-order request.
+    BadRequest,
+    /// The request needs a paused VBA thread.
+    NotPaused,
+    /// A frame id or variable reference from an earlier pause, or unknown.
+    StaleHandle,
+    UnknownModule,
+    /// Valid, but this agent or runtime does not do it yet.
+    Unsupported,
+    /// The token in the handshake did not match.
+    Unauthorized,
+}
+
+/// Where a breakpoint landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakpointState {
+    pub id: u64,
+    pub verified: bool,
+    /// The statement the breakpoint stops at, when bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+    /// Why it is not bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// A source range: 1-based lines and 1-based byte columns, end exclusive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Range {
+    pub module: String,
+    pub line: u32,
+    pub column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+/// One activation, top of stack first in a stack trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    pub id: u64,
+    /// `Module.Procedure`.
+    pub name: String,
+    /// The paused statement (top frame) or the call site (callers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scope {
+    pub name: String,
+    pub reference: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+    pub type_name: String,
+    /// Non-zero when the value has children (array elements, UDT fields, object members).
+    #[serde(default)]
+    pub reference: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventMessage {
+    pub event: Event,
+}
+
+/// What the agent reports unasked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Event {
+    Stopped(Stopped),
+    Continued,
+    Output {
+        category: OutputCategory,
+        text: String,
+    },
+    Breakpoint {
+        breakpoint: BreakpointState,
+    },
+    /// The VBA run ended; the host may stay loaded (`Idle`) or exit.
+    Exited {
+        outcome: RunOutcome,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stopped {
+    pub reason: StopReason,
+    /// Identifies this pause; handles from it expire on resume.
+    pub pause: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breakpoints: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Range>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopReason {
+    Entry,
+    Breakpoint,
+    Step,
+    Pause,
+    /// A VBA `Stop` statement.
+    Stop,
+    /// A false `Debug.Assert`.
+    Assert,
+    /// An untrapped VBA run-time error.
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorInfo {
+    pub number: i32,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputCategory {
+    /// `Debug.Print`, the Immediate window.
+    Immediate,
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RunOutcome {
+    Completed,
+    /// An untrapped VBA run-time error ended the run.
+    Error {
+        number: i32,
+        description: String,
+    },
+    /// The debugger ended the run (`terminate`).
+    Terminated,
+    /// The host could not compile or run the program.
+    Failed {
+        message: String,
+    },
+}
+
+/// The revision text of a module source: FNV-1a (64-bit) over its bytes and its length, as
+/// `hash:len` with the hash in hex. Equal to the compiler's `SourceRevision` of the same text.
+pub fn revision_text(source: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in source.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}:{}", source.len())
+}
+
+/// Write one message as a line.
+pub fn write_message(out: &mut impl Write, message: &Message) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+    line.push(b'\n');
+    out.write_all(&line)?;
+    out.flush()
+}
+
+/// Read one message; `Ok(None)` at end of stream.
+pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        if !line.trim().is_empty() {
+            break;
+        }
+    }
+    serde_json::from_str(&line)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// A fresh session token: 128 bits from the standard library's per-process random hash keys.
+pub fn new_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut words = [0u64; 2];
+    for (index, word) in words.iter_mut().enumerate() {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_usize(index);
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos()),
+        );
+        *word = hasher.finish();
+    }
+    format!("{:016x}{:016x}", words[0], words[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(message: Message) -> String {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &message).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.ends_with('\n') && text.matches('\n').count() == 1);
+        let read = read_message(&mut bytes.as_slice()).unwrap().unwrap();
+        assert_eq!(read, message);
+        text
+    }
+
+    #[test]
+    fn every_message_shape_is_one_line_that_reads_back() {
+        let text = round_trip(Message::Request(Request {
+            id: 7,
+            command: Command::SetBreakpoints {
+                module: "Main".into(),
+                revision: Some(revision_text("Sub Main()\nEnd Sub\n")),
+                breakpoints: vec![SourceBreakpoint {
+                    line: 3,
+                    column: None,
+                    condition: Some("i = 2\nx".into()),
+                    hit_condition: None,
+                }],
+            },
+        }));
+        assert!(text.starts_with(r#"{"type":"request","id":7,"command":{"name":"setBreakpoints""#));
+        round_trip(Message::Attach {
+            protocol: PROTOCOL,
+            token: Some(new_token()),
+        });
+        round_trip(Message::Response(Response::ok(
+            7,
+            Reply::StackTrace {
+                frames: vec![Frame {
+                    id: 1 << 40,
+                    name: "Main.Main".into(),
+                    range: Some(Range {
+                        module: "Main".into(),
+                        line: 3,
+                        column: 5,
+                        end_line: 3,
+                        end_column: 12,
+                    }),
+                }],
+            },
+        )));
+        round_trip(Message::Response(Response::error(
+            8,
+            ErrorCode::StaleHandle,
+            "frame from an earlier pause",
+        )));
+        round_trip(Message::Event(EventMessage {
+            event: Event::Stopped(Stopped {
+                reason: StopReason::Breakpoint,
+                pause: 1,
+                breakpoints: vec![1],
+                location: None,
+                error: None,
+            }),
+        }));
+        round_trip(Message::Event(EventMessage {
+            event: Event::Exited {
+                outcome: RunOutcome::Error {
+                    number: 11,
+                    description: "Division by zero".into(),
+                },
+            },
+        }));
+        let text = round_trip(Message::Request(Request {
+            id: 9,
+            command: Command::Pause,
+        }));
+        assert_eq!(
+            text,
+            "{\"type\":\"request\",\"id\":9,\"command\":{\"name\":\"pause\"}}\n"
+        );
+    }
+
+    #[test]
+    fn a_response_without_body_or_error_is_done() {
+        let response: Response = serde_json::from_str(r#"{"id":3}"#).unwrap();
+        assert_eq!(response.into_result(), Ok(Reply::Done));
+    }
+
+    #[test]
+    fn tokens_differ() {
+        assert_ne!(new_token(), new_token());
+        assert_eq!(new_token().len(), 32);
+    }
+}

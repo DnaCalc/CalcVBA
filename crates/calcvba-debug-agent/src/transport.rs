@@ -1,0 +1,202 @@
+//! The agent's link to its adapter: a loopback TCP connection with a reader thread and a writer
+//! thread. Neither thread touches VBA state: the reader queues requests for the owning VBA
+//! thread and calls the waker (which sets the VM's attention flag and, in a host with a message
+//! loop, posts a wake-up to the owning thread); the writer sends what the owning thread queued.
+
+use std::io::{self, BufReader};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::time::Duration;
+
+use calcvba_debug_wire::{
+    ErrorCode, Event, EventMessage, Hello, Message, PROTOCOL, Reply, Request, Response,
+    read_message, write_message,
+};
+
+/// Called by the reader thread after it queues a request (or sees the link close).
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// What the reader thread hands the owning thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inbound {
+    Request(Request),
+    /// The adapter went away.
+    Closed,
+}
+
+/// The owning thread's end of the link.
+pub struct Link {
+    inbox: Receiver<Inbound>,
+    outbox: Sender<Message>,
+}
+
+/// A sender the owning thread may hand to output taps.
+#[derive(Clone)]
+pub struct EventSender(Sender<Message>);
+
+impl EventSender {
+    pub fn event(&self, event: Event) {
+        let _ = self.0.send(Message::Event(EventMessage { event }));
+    }
+}
+
+impl Link {
+    /// Wait for the next request.
+    pub fn recv(&self) -> Inbound {
+        self.inbox.recv().unwrap_or(Inbound::Closed)
+    }
+
+    /// Wait at most `timeout` (for a host that pumps its own messages between waits).
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Inbound> {
+        match self.inbox.recv_timeout(timeout) {
+            Ok(inbound) => Some(inbound),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Inbound::Closed),
+        }
+    }
+
+    pub fn try_recv(&self) -> Option<Inbound> {
+        match self.inbox.try_recv() {
+            Ok(inbound) => Some(inbound),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Inbound::Closed),
+        }
+    }
+
+    pub fn respond(&self, id: u64, result: Result<Reply, (ErrorCode, String)>) {
+        let response = match result {
+            Ok(reply) => Response::ok(id, reply),
+            Err((code, message)) => Response::error(id, code, message),
+        };
+        let _ = self.outbox.send(Message::Response(response));
+    }
+
+    pub fn event(&self, event: Event) {
+        let _ = self.outbox.send(Message::Event(EventMessage { event }));
+    }
+
+    pub fn events(&self) -> EventSender {
+        EventSender(self.outbox.clone())
+    }
+
+    /// A link over in-memory channels, for tests and for hosts that carry the wire themselves:
+    /// returns the link, the sender of its requests and the receiver of what it sends.
+    pub fn in_memory() -> (Self, Sender<Inbound>, Receiver<Message>) {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        (
+            Self {
+                inbox: in_rx,
+                outbox: out_tx,
+            },
+            in_tx,
+            out_rx,
+        )
+    }
+
+    fn start(stream: TcpStream, waker: Waker) -> io::Result<Self> {
+        stream.set_nodelay(true)?;
+        let read_half = stream.try_clone()?;
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel::<Message>();
+        std::thread::Builder::new()
+            .name("calcvba-debug-reader".into())
+            .spawn(move || {
+                let mut input = BufReader::new(read_half);
+                loop {
+                    match read_message(&mut input) {
+                        Ok(Some(Message::Request(request))) => {
+                            if in_tx.send(Inbound::Request(request)).is_err() {
+                                return;
+                            }
+                            waker();
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(_) => {
+                            let _ = in_tx.send(Inbound::Closed);
+                            waker();
+                            return;
+                        }
+                    }
+                }
+            })?;
+        let mut write_half = stream;
+        std::thread::Builder::new()
+            .name("calcvba-debug-writer".into())
+            .spawn(move || {
+                for message in out_rx {
+                    if write_message(&mut write_half, &message).is_err() {
+                        return;
+                    }
+                }
+                let _ = write_half.shutdown(std::net::Shutdown::Both);
+            })?;
+        Ok(Self {
+            inbox: in_rx,
+            outbox: out_tx,
+        })
+    }
+}
+
+/// A listening agent, for attach.
+pub struct Listener {
+    listener: TcpListener,
+    token: Option<String>,
+}
+
+impl Listener {
+    /// Listen on a loopback address (`127.0.0.1:0` picks a free port).
+    pub fn bind(addr: impl ToSocketAddrs, token: Option<String>) -> io::Result<Self> {
+        let listener = TcpListener::bind(addr)?;
+        if !listener.local_addr()?.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the debug agent listens on loopback addresses only",
+            ));
+        }
+        Ok(Self { listener, token })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Accept adapters until one presents the token, then greet it.
+    pub fn accept(&self, hello: Hello, waker: Waker) -> io::Result<Link> {
+        loop {
+            let (stream, _) = self.listener.accept()?;
+            stream.set_nodelay(true)?;
+            let mut input = BufReader::new(stream.try_clone()?);
+            let mut output = stream.try_clone()?;
+            let attach = read_message(&mut input);
+            let refusal = match attach {
+                Ok(Some(Message::Attach { protocol, .. })) if protocol != PROTOCOL => Some(
+                    format!("wire protocol {protocol}; this agent speaks {PROTOCOL}"),
+                ),
+                Ok(Some(Message::Attach { token, .. })) => (self.token.is_some()
+                    && token != self.token)
+                    .then(|| "the token does not match".to_string()),
+                _ => Some("expected an attach message".to_string()),
+            };
+            if let Some(message) = refusal {
+                let _ = write_message(
+                    &mut output,
+                    &Message::Response(Response::error(0, ErrorCode::Unauthorized, message)),
+                );
+                continue;
+            }
+            write_message(&mut output, &Message::Hello(hello))?;
+            drop(input);
+            return Link::start(stream, waker);
+        }
+    }
+}
+
+/// Connect back to a launching adapter and greet it (`hello.token` is the adapter's token).
+pub fn connect(addr: impl ToSocketAddrs, hello: Hello, waker: Waker) -> io::Result<Link> {
+    let mut stream = TcpStream::connect(addr)?;
+    stream.set_nodelay(true)?;
+    write_message(&mut stream, &Message::Hello(hello))?;
+    Link::start(stream, waker)
+}

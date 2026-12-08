@@ -1,0 +1,599 @@
+//! The VM3 debug runtime over debug compilations: stops at statement entries, stepping by
+//! activation, breakpoints, `Stop`, pause requests and raw frame reads.
+
+use std::collections::BTreeMap;
+
+use calcvba_bind::{bind_program, bind_program_with_source_map};
+use calcvba_hal::HostPolicy;
+use calcvba_hal::adapters::null::NullHostServices;
+use calcvba_ir::elaborate::{ElaborateOptions, elaborate, elaborate_with_source_map};
+use calcvba_ir::source_map::{SourceMap, SourceSlot};
+use calcvba_ir::{CalcProgram, FuncId};
+use calcvba_runtime::Variant;
+use calcvba_symbol::manifest::{
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+};
+use calcvba_symbol::provider::TypeLibResolver;
+use calcvba_vm3::Vm3;
+use calcvba_vm3::debug::{
+    CodeLocation, DebugFrame, DebugOutcome, DebugStep, DebugStop, StopReason,
+};
+
+struct NullTypeLibs;
+
+impl TypeLibResolver for NullTypeLibs {
+    fn resolve(
+        &self,
+        _request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+        None
+    }
+}
+
+fn manifest(modules: &[(&str, ModuleKind, &str)]) -> SymbolProjectManifest {
+    SymbolProjectManifest {
+        project_name: "Proj".into(),
+        project_kind: ProjectKind::Source,
+        modules: modules
+            .iter()
+            .map(|(name, kind, source)| ModuleUnit {
+                module_name: (*name).into(),
+                module_kind: *kind,
+                attributes: ModuleAttributes::named(*name),
+                source: (*source).into(),
+            })
+            .collect(),
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: BTreeMap::new(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    }
+}
+
+struct Compiled {
+    program: CalcProgram,
+    map: SourceMap,
+    sources: Vec<String>,
+}
+
+fn compile(modules: &[(&str, ModuleKind, &str)]) -> Compiled {
+    let core = bind_program_with_source_map(&manifest(modules), &NullTypeLibs).expect("bind");
+    let (program, map) =
+        elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
+    Compiled {
+        program,
+        map: map.expect("source map"),
+        sources: modules.iter().map(|(_, _, s)| s.to_string()).collect(),
+    }
+}
+
+fn module(source: &str) -> Compiled {
+    compile(&[("Mod1", ModuleKind::Procedural, source)])
+}
+
+impl Compiled {
+    fn func(&self, name: &str) -> FuncId {
+        FuncId(
+            self.program
+                .funcs
+                .iter()
+                .position(|f| f.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("function {name}")),
+        )
+    }
+
+    /// The text of the statement whose code `at` holds.
+    fn text(&self, at: CodeLocation) -> String {
+        let statement = self
+            .map
+            .statement_of_block(at.func, at.block)
+            .and_then(|at| self.map.statement(at))
+            .unwrap_or_else(|| panic!("no statement at {at:?}"));
+        let source = &self.sources[statement.span.module as usize];
+        source[statement.span.start as usize..statement.span.end as usize].to_string()
+    }
+
+    /// The statement text a stop parked at; it must be a statement entry.
+    fn stop_text(&self, stop: &DebugStop) -> String {
+        assert!(
+            self.map
+                .statement_entered_at(stop.at.func, stop.at.block)
+                .is_some(),
+            "{stop:?} is not a statement entry"
+        );
+        self.text(stop.at)
+    }
+
+    fn slot(&self, func: FuncId, name: &str) -> SourceSlot {
+        self.map
+            .func(func)
+            .unwrap()
+            .proc
+            .variables
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("variable {name}"))
+            .slot
+    }
+
+    fn breakpoint(&self, func: &str, text: &str) -> CodeLocation {
+        let func = self.func(func);
+        let statement = self
+            .map
+            .func(func)
+            .unwrap()
+            .statements
+            .iter()
+            .find(|s| {
+                &self.sources[s.span.module as usize][s.span.start as usize..s.span.end as usize]
+                    == text
+            })
+            .unwrap_or_else(|| panic!("statement {text}"));
+        CodeLocation {
+            unit: 0,
+            func,
+            block: statement.entry,
+        }
+    }
+}
+
+fn stopped(outcome: DebugOutcome) -> DebugStop {
+    match outcome {
+        DebugOutcome::Stopped(stop) => stop,
+        DebugOutcome::Finished(value) => panic!("finished with {value:?}"),
+    }
+}
+
+fn finished(outcome: DebugOutcome) -> Variant {
+    match outcome {
+        DebugOutcome::Finished(value) => value,
+        DebugOutcome::Stopped(stop) => panic!("stopped at {stop:?}"),
+    }
+}
+
+fn read(vm: &Vm3<'_>, compiled: &Compiled, frame: &DebugFrame, name: &str) -> Option<Variant> {
+    match compiled.slot(frame.at.func, name) {
+        SourceSlot::Local(local) => vm.debug_local(frame, local).cloned(),
+        SourceSlot::Global(global) => vm.debug_global(frame.at.unit, global).cloned(),
+    }
+}
+
+fn long(value: Option<Variant>) -> i32 {
+    value.and_then(|v| v.as_i32()).expect("a Long")
+}
+
+const CALLS: &str = "Sub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    r = Twice(r) + Twice(1)\r\n    r = r + 1\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+
+#[test]
+fn step_into_visits_every_statement_including_each_call() {
+    let compiled = module(CALLS);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let main = compiled.func("Main");
+    let mut stop = stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
+    let mut seen = Vec::new();
+    let mut activations = Vec::new();
+    loop {
+        assert_eq!(stop.reason, StopReason::Step);
+        seen.push(compiled.stop_text(&stop));
+        let frames = vm.debug_frames();
+        activations.push(frames[0].activation);
+        if frames.len() == 2 {
+            assert_eq!(compiled.text(frames[1].at), "r = Twice(r) + Twice(1)");
+        }
+        match vm.debug_resume(DebugStep::Into).unwrap() {
+            DebugOutcome::Stopped(next) => stop = next,
+            DebugOutcome::Finished(_) => break,
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            "r = 3",
+            "r = Twice(r) + Twice(1)",
+            "Twice = v * 2",
+            "Twice = v * 2",
+            "r = r + 1"
+        ]
+    );
+    // The two calls are separate activations; Main keeps its own.
+    assert_ne!(activations[2], activations[3]);
+    assert_eq!(activations[0], activations[4]);
+    assert!(vm.debug_stopped().is_none());
+}
+
+#[test]
+fn step_over_and_out_wait_for_the_selected_activation_or_a_live_caller() {
+    let compiled = module(CALLS);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let main = compiled.func("Main");
+    stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
+    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "r = Twice(r) + Twice(1)");
+    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "r = r + 1");
+    finished(vm.debug_resume(DebugStep::Over).unwrap());
+
+    // Out of the first Twice: the sibling call Twice(1) is not a live caller.
+    stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
+    stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    let inside = stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    assert_eq!(compiled.stop_text(&inside), "Twice = v * 2");
+    let stop = stopped(vm.debug_resume(DebugStep::Out).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "r = r + 1");
+    assert_eq!(vm.debug_frames().len(), 1);
+    // Out of the outermost activation runs to the end.
+    finished(vm.debug_resume(DebugStep::Out).unwrap());
+}
+
+#[test]
+fn stepping_over_a_recursive_call_stays_in_the_same_activation() {
+    let source = "Function Fact(ByVal n As Long) As Long\r\n    If n <= 1 Then\r\n        Fact = 1\r\n    Else\r\n        Fact = n * Fact(n - 1)\r\n    End If\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let fact = compiled.func("Fact");
+    let args = || vec![Variant::from_i32(3)];
+    let stop = stopped(vm.debug_call(0, fact, args(), DebugStep::Into).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "If n <= 1 Then");
+    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "Fact = n * Fact(n - 1)");
+    let value = finished(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(value.as_i32(), Some(6));
+
+    // Into the recursion: each level is its own frame with its own n.
+    stopped(vm.debug_call(0, fact, args(), DebugStep::Into).unwrap());
+    stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    let stop = stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "If n <= 1 Then");
+    let frames = vm.debug_frames();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(long(read(&vm, &compiled, &frames[0], "n")), 2);
+    assert_eq!(long(read(&vm, &compiled, &frames[1], "n")), 3);
+    assert_eq!(compiled.text(frames[1].at), "Fact = n * Fact(n - 1)");
+    // Out of the n = 2 level lands back in the n = 3 level after its call returns.
+    let value = finished(vm.debug_resume(DebugStep::Out).unwrap());
+    assert_eq!(value.as_i32(), Some(6));
+}
+
+#[test]
+fn breakpoints_stop_each_time_their_statement_is_entered() {
+    let compiled = module(CALLS);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let inside = compiled.breakpoint("Twice", "Twice = v * 2");
+    assert!(vm.set_breakpoint(inside));
+    let main = compiled.func("Main");
+    // The entry block holds no statement, so it takes no breakpoint.
+    assert!(!vm.set_breakpoint(CodeLocation {
+        unit: 0,
+        func: main,
+        block: calcvba_ir::BlockId(0)
+    }));
+    let mut values = Vec::new();
+    let mut outcome = vm
+        .debug_call(0, main, Vec::new(), DebugStep::Continue)
+        .unwrap();
+    while let DebugOutcome::Stopped(stop) = outcome {
+        assert_eq!(stop.reason, StopReason::Breakpoint);
+        assert_eq!(stop.at, inside);
+        let frames = vm.debug_frames();
+        values.push(long(read(&vm, &compiled, &frames[0], "v")));
+        outcome = vm.debug_resume(DebugStep::Continue).unwrap();
+    }
+    assert_eq!(values, [3, 1]);
+    assert!(vm.clear_breakpoint(inside));
+    finished(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+}
+
+#[test]
+fn stop_statements_break_under_the_debugger_and_do_nothing_otherwise() {
+    let source = "Function WithStop() As Long\r\n    Dim a As Long\r\n    a = 1\r\n    Stop\r\n    a = a + 1\r\n    WithStop = a\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let func = compiled.func("WithStop");
+    let stop = stopped(
+        vm.debug_call(0, func, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::StopStatement);
+    assert_eq!(compiled.stop_text(&stop), "Stop");
+    let frame = vm.debug_frames()[0];
+    assert_eq!(long(read(&vm, &compiled, &frame, "a")), 1);
+    let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(value.as_i32(), Some(2));
+
+    // An ordinary compilation drops Stop and runs through.
+    let ordinary = elaborate(
+        &bind_program(
+            &manifest(&[("Mod1", ModuleKind::Procedural, source)]),
+            &NullTypeLibs,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut vm = Vm3::link(&[&ordinary], &host).unwrap();
+    let value = vm.invoke_function_values(func, Vec::new()).unwrap();
+    assert_eq!(value.as_i32(), Some(2));
+}
+
+#[test]
+fn a_pause_request_from_another_thread_stops_a_running_loop() {
+    let source = "Function Spin() As Long\r\n    Dim i As Long\r\n    Do While i >= 0\r\n        i = i + 1\r\n        If i > 2000000000 Then i = 0\r\n    Loop\r\n    Spin = i\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let requester = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pause.request();
+    });
+    let func = compiled.func("Spin");
+    let stop = stopped(
+        vm.debug_call(0, func, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    requester.join().unwrap();
+    assert_eq!(stop.reason, StopReason::Pause);
+    let text = compiled.stop_text(&stop);
+    assert!(
+        [
+            "Do While i >= 0",
+            "i = i + 1",
+            "If i > 2000000000 Then",
+            "i = 0"
+        ]
+        .contains(&text.as_str()),
+        "{text}"
+    );
+    let frame = vm.debug_frames()[0];
+    assert!(long(read(&vm, &compiled, &frame, "i")) > 0);
+    vm.debug_abandon();
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_frames().is_empty());
+}
+
+#[test]
+fn frame_reads_follow_byref_aliases_and_expire_on_resume() {
+    let source = "Private total As Long\r\nSub Outer()\r\n    Dim s As String\r\n    s = \"abc\"\r\n    Inner s\r\n    Inner s\r\nEnd Sub\r\nSub Inner(ByRef t As String)\r\n    Static hits As Long\r\n    hits = hits + 1\r\n    total = total + 10\r\n    t = t & \"!\"\r\n    t = t & \"?\"\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Inner", "t = t & \"?\"")));
+    let outer = compiled.func("Outer");
+    stopped(
+        vm.debug_call(0, outer, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frames = vm.debug_frames();
+    let string = |value: Option<Variant>| {
+        String::from_utf16(&value.and_then(|v| v.string_units()).expect("a String")).unwrap()
+    };
+    assert_eq!(string(read(&vm, &compiled, &frames[0], "t")), "abc!");
+    assert_eq!(string(read(&vm, &compiled, &frames[1], "s")), "abc!");
+    assert_eq!(long(read(&vm, &compiled, &frames[0], "hits")), 1);
+    let (_, total) = &compiled.map.module_variables[0];
+    let SourceSlot::Global(total) = total.slot else {
+        panic!()
+    };
+    assert_eq!(vm.debug_global(0, total).and_then(|v| v.as_i32()), Some(10));
+
+    let old = frames[0];
+    stopped(vm.debug_resume(DebugStep::Continue).unwrap());
+    // A frame from the previous stop reads nothing, even at the same depth.
+    assert!(vm.debug_local(&old, 0).is_none());
+    let frames = vm.debug_frames();
+    assert_eq!(string(read(&vm, &compiled, &frames[0], "t")), "abc!?!");
+    assert_eq!(long(read(&vm, &compiled, &frames[0], "hits")), 2);
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert!(vm.debug_global(0, total).is_none());
+}
+
+#[test]
+fn an_uncaught_error_ends_the_invocation_and_the_next_one_starts_clean() {
+    let source =
+        "Function Divide(ByVal d As Long) As Long\r\n    Divide = 10 \\ d\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let func = compiled.func("Divide");
+    let err = vm
+        .debug_call(0, func, vec![Variant::from_i32(0)], DebugStep::Continue)
+        .unwrap_err();
+    assert!(
+        matches!(err, calcvba_vm3::Vm3Error::Fault(ref f) if f.code == 11),
+        "{err:?}"
+    );
+    assert!(vm.debug_stopped().is_none());
+    let value = finished(
+        vm.debug_call(0, func, vec![Variant::from_i32(5)], DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(value.as_i32(), Some(2));
+}
+
+#[test]
+fn a_breakpoint_in_a_class_method_stops_inside_the_method() {
+    let class =
+        "Public n As Long\r\nPublic Sub Add(ByVal by As Long)\r\n    n = n + by\r\nEnd Sub\r\n";
+    let module_source = "Function UseClass() As Long\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    c.Add 2\r\n    UseClass = c.n\r\nEnd Function\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, module_source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let host = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Add", "n = n + by")));
+    let func = compiled.func("UseClass");
+    let stop = stopped(
+        vm.debug_call(0, func, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(compiled.stop_text(&stop), "n = n + by");
+    let frames = vm.debug_frames();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(long(read(&vm, &compiled, &frames[0], "by")), 2);
+    assert_eq!(compiled.text(frames[1].at), "c.Add 2");
+    let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(value.as_i32(), Some(2));
+}
+
+type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// An in-place front end: logs each stop's statement and its frame count, then answers with
+/// the next scripted resume (`Continue` once the script runs out).
+struct ScriptedHost<'c> {
+    compiled: &'c Compiled,
+    log: Log,
+    script: Vec<calcvba_vm3::debug::DebugResume>,
+    attention_breakpoint: Option<CodeLocation>,
+}
+
+impl<'c> calcvba_vm3::debug::DebugHost<'c> for ScriptedHost<'c> {
+    fn attention(&mut self, vm: &mut Vm3<'c>) -> bool {
+        self.log.borrow_mut().push("attention".into());
+        match self.attention_breakpoint.take() {
+            Some(at) => {
+                assert!(vm.set_breakpoint(at));
+                false
+            }
+            None => true,
+        }
+    }
+
+    fn stopped(&mut self, vm: &mut Vm3<'c>, stop: DebugStop) -> calcvba_vm3::debug::DebugResume {
+        let frames = vm.debug_frames();
+        assert_eq!(vm.debug_stopped(), Some(stop));
+        assert_eq!(frames[0].at, stop.at);
+        self.log.borrow_mut().push(format!(
+            "{:?} {} [{}]",
+            stop.reason,
+            self.compiled.stop_text(&stop),
+            frames.len()
+        ));
+        if self.script.is_empty() {
+            calcvba_vm3::debug::DebugResume::Step(DebugStep::Continue)
+        } else {
+            self.script.remove(0)
+        }
+    }
+}
+
+fn host<'c>(
+    compiled: &'c Compiled,
+    script: Vec<calcvba_vm3::debug::DebugResume>,
+) -> (Box<ScriptedHost<'c>>, Log) {
+    let log = Log::default();
+    (
+        Box::new(ScriptedHost {
+            compiled,
+            log: log.clone(),
+            script,
+            attention_breakpoint: None,
+        }),
+        log,
+    )
+}
+
+#[test]
+fn an_in_place_host_steps_through_an_ordinary_invocation() {
+    use calcvba_vm3::debug::DebugResume::Step;
+    let compiled = module(CALLS);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(
+        &compiled,
+        vec![
+            Step(DebugStep::Into),
+            Step(DebugStep::Into),
+            Step(DebugStep::Out),
+        ],
+    );
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "r = 3")));
+    let main = compiled.func("Main");
+    let value = vm.invoke_function_values(main, Vec::new()).unwrap();
+    assert!(value.vtype() == calcvba_runtime::variant::VarType::Empty);
+    assert_eq!(
+        *log.borrow(),
+        [
+            "Breakpoint r = 3 [1]",
+            "Step r = Twice(r) + Twice(1) [1]",
+            "Step Twice = v * 2 [2]",
+            "Step r = r + 1 [1]",
+        ]
+    );
+    // Outside a stop nothing reads.
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_frames().is_empty());
+}
+
+#[test]
+fn an_in_place_host_stops_inside_a_nested_dispatch_loop() {
+    let class = "Public n As Long\r\nPrivate Sub Class_Initialize()\r\n    n = 40\r\nEnd Sub\r\n";
+    let module_source = "Function Make() As Long\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    Make = c.n + 2\r\nEnd Function\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, module_source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(&compiled, Vec::new());
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Class_Initialize", "n = 40")));
+    let value = vm
+        .invoke_function_values(compiled.func("Make"), Vec::new())
+        .unwrap();
+    assert_eq!(value.as_i32(), Some(42));
+    assert_eq!(*log.borrow(), ["Breakpoint n = 40 [2]"]);
+}
+
+#[test]
+fn terminating_from_an_in_place_stop_ends_the_run_as_end_does() {
+    let source = "Public mark As Long\r\nSub Main()\r\n    mark = 1\r\n    mark = 2\r\n    mark = 3\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(&compiled, vec![calcvba_vm3::debug::DebugResume::Terminate]);
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "mark = 2")));
+    vm.run_entry().unwrap();
+    assert_eq!(*log.borrow(), ["Breakpoint mark = 2 [1]"]);
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
+    assert!(vm.debug_take_terminated());
+    assert!(!vm.debug_take_terminated());
+}
+
+#[test]
+fn an_attention_request_lets_the_host_set_breakpoints_without_stopping() {
+    let source = "Public mark As Long\r\nSub Main()\r\n    mark = 1\r\n    mark = 2\r\n    mark = 3\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    let attention = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (mut front, log) = host(&compiled, Vec::new());
+    front.attention_breakpoint = Some(compiled.breakpoint("Main", "mark = 3"));
+    vm.set_debug_host(Some(front)).unwrap();
+    attention.request();
+    vm.run_entry().unwrap();
+    assert_eq!(*log.borrow(), ["attention", "Breakpoint mark = 3 [1]"]);
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(3));
+    assert!(!vm.debug_take_terminated());
+}

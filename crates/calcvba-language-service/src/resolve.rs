@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use calcvba_bundle::ProjectMemberKind;
 use calcvba_symbol::ResolutionContext;
 use calcvba_symbol::ResolutionEnvironment;
 use calcvba_symbol::model::{
@@ -437,6 +438,15 @@ impl<'a> Resolver<'a> {
                         .then(|| Receiver::Value(VarTypeRef::Object(view.name.to_string())));
                 }
                 if let Some(binding) = self.env.resolve(&ResolutionContext::at(scope), name)
+                    && binding.symbol.is_none()
+                    && matches!(
+                        binding.route,
+                        calcvba_symbol::DispatchRoute::PredeclaredObject(_)
+                    )
+                {
+                    return Some(Receiver::Value(VarTypeRef::Object(name.to_string())));
+                }
+                if let Some(binding) = self.env.resolve(&ResolutionContext::at(scope), name)
                     && let Some(symbol) = binding.symbol
                 {
                     let sym = self.env.symbols.symbol(symbol)?;
@@ -498,7 +508,11 @@ impl<'a> Resolver<'a> {
     }
 
     /// The object of the innermost `With` block around `path`.
-    fn with_receiver(&self, view: &ModuleView<'a>, path: &[SyntaxNode<'a>]) -> Option<Receiver> {
+    pub(crate) fn with_receiver(
+        &self,
+        view: &ModuleView<'a>,
+        path: &[SyntaxNode<'a>],
+    ) -> Option<Receiver> {
         let (index, with) = path
             .iter()
             .enumerate()
@@ -553,7 +567,15 @@ impl<'a> Resolver<'a> {
                 self.udt_field(type_name, name)
             }
             Receiver::Value(ty @ VarTypeRef::Object(_)) => {
-                let binding = self.env.resolve_member_from_scope(scope, ty, name, None)?;
+                // A read finds a Get or a method; a write-only property is
+                // found by its Let or Set.
+                let binding = [
+                    None,
+                    Some(ProjectMemberKind::PropertyLet),
+                    Some(ProjectMemberKind::PropertySet),
+                ]
+                .into_iter()
+                .find_map(|want| self.env.resolve_member_from_scope(scope, ty, name, want))?;
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
                     None => Resolved {
@@ -680,7 +702,25 @@ impl<'a> Resolver<'a> {
         };
         match symbol.kind {
             SymbolKind::Project => NameKind::Project,
-            SymbolKind::Module => NameKind::Module,
+            SymbolKind::Module => {
+                let name = self.env.symbols.name(symbol.name);
+                let is_class = name.is_some_and(|name| {
+                    self.env.all_modules().any(|m| {
+                        fold_identifier(m.module_name) == name.folded
+                            && matches!(
+                                m.module_kind,
+                                calcvba_symbol::manifest::ModuleKind::Class
+                                    | calcvba_symbol::manifest::ModuleKind::Document
+                                    | calcvba_symbol::manifest::ModuleKind::Form
+                            )
+                    })
+                });
+                if is_class {
+                    NameKind::Class
+                } else {
+                    NameKind::Module
+                }
+            }
             SymbolKind::Class => NameKind::Class,
             SymbolKind::Type => NameKind::Type,
             SymbolKind::Enum => NameKind::Enum,

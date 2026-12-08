@@ -25,23 +25,53 @@ use crate::{LoopContext, ProcLower};
 
 impl<'a> ProcLower<'a> {
     pub(crate) fn bind_block(&mut self, block: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        use calcvba_bundle::source::{SourceMark, SourceSpan, StatementKind};
         let mut out = Vec::new();
         for stmt in block.statements() {
-            let bound = self.bind_stmt(stmt)?;
-            if let Some(module) = self.source_module
-                && !bound.is_empty()
+            let (with_depth, loop_depth) = (self.with_stack.len(), self.loop_stack.len());
+            let mut bound = match self.bind_stmt(stmt) {
+                Ok(bound) => bound,
+                Err(error) => {
+                    // An analysis records the error and goes on with the next
+                    // statement, in the block context the failed one started in.
+                    self.g.tolerate(error)?;
+                    self.with_stack.truncate(with_depth);
+                    self.loop_stack.truncate(loop_depth);
+                    continue;
+                }
+            };
+            let Some(module) = self.source_module else {
+                out.extend(bound);
+                continue;
+            };
+            // A debug compilation keeps `Stop` as an effect-free statement the debugger
+            // breaks on; an ordinary compilation drops it.
+            let kind = if Self::is_stop_statement(stmt) {
+                bound.push(CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)));
+                StatementKind::Stop
+            } else {
+                StatementKind::Statement
+            };
+            if !bound.is_empty()
                 && stmt.kind() != SyntaxKind::LabelStmt
                 && let Some((start, end)) = crate::source::statement_span(stmt)
             {
-                out.push(CoreStmt::Source(calcvba_bundle::source::SourceSpan {
-                    module,
-                    start,
-                    end,
+                out.push(CoreStmt::Source(SourceMark {
+                    span: SourceSpan { module, start, end },
+                    kind,
                 }));
             }
             out.extend(bound);
         }
         Ok(out)
+    }
+
+    fn is_stop_statement(node: SyntaxNode<'_>) -> bool {
+        node.kind() == SyntaxKind::CallStmt
+            && node
+                .call_callee()
+                .and_then(|callee| callee.first_significant_token())
+                .is_some_and(|t| fold_identifier(t.text) == "stop")
     }
 
     fn bind_stmt(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
@@ -1079,13 +1109,16 @@ impl<'a> ProcLower<'a> {
             if normalized == "-1" {
                 return Ok(vec![CoreStmt::Error(ErrorOp::OnErrorGotoMinus1)]);
             }
-            let name = lref.first_significant_token().map(|t| t.text).unwrap_or("");
+            let token = lref.first_significant_token();
+            let name = token.map(|t| t.text).unwrap_or("");
             if name == "0" {
                 return Ok(vec![CoreStmt::Error(ErrorOp::OnErrorGoto0)]);
             }
-            return Ok(vec![CoreStmt::Error(ErrorOp::OnErrorGotoLabel(
-                self.label_id(name),
-            ))]);
+            let id = match token {
+                Some(token) => self.label_ref(token),
+                None => self.label_id(name),
+            };
+            return Ok(vec![CoreStmt::Error(ErrorOp::OnErrorGotoLabel(id))]);
         }
         if toks.iter().any(|t| t.text == "0") {
             return Ok(vec![CoreStmt::Error(ErrorOp::OnErrorGoto0)]);
@@ -1105,9 +1138,9 @@ impl<'a> ProcLower<'a> {
             .child_nodes()
             .iter()
             .filter(|n| n.kind() == SyntaxKind::LabelRef)
-            .map(|lref| {
-                let name = lref.first_significant_token().map(|t| t.text).unwrap_or("");
-                self.label_id(name)
+            .map(|lref| match lref.first_significant_token() {
+                Some(token) => self.label_ref(token),
+                None => self.label_id(""),
             })
             .collect();
         if targets.is_empty() {
@@ -1131,13 +1164,16 @@ impl<'a> ProcLower<'a> {
             return Ok(vec![CoreStmt::Error(ErrorOp::ResumeNext)]);
         }
         if let Some(lref) = node.label_ref() {
-            let name = lref.first_significant_token().map(|t| t.text).unwrap_or("");
+            let token = lref.first_significant_token();
+            let name = token.map(|t| t.text).unwrap_or("");
             if name == "0" {
                 return Ok(vec![CoreStmt::Error(ErrorOp::Resume)]);
             }
-            return Ok(vec![CoreStmt::Error(ErrorOp::ResumeLabel(
-                self.label_id(name),
-            ))]);
+            let id = match token {
+                Some(token) => self.label_ref(token),
+                None => self.label_id(name),
+            };
+            return Ok(vec![CoreStmt::Error(ErrorOp::ResumeLabel(id))]);
         }
         Ok(vec![CoreStmt::Error(ErrorOp::Resume)])
     }
@@ -2394,11 +2430,10 @@ impl<'a> ProcLower<'a> {
         let lref = node
             .label_ref()
             .ok_or_else(|| BindError::Malformed("label reference".into()))?;
-        let name = lref
+        let token = lref
             .first_significant_token()
-            .ok_or_else(|| BindError::Malformed("empty label reference".into()))?
-            .text;
-        Ok(self.label_id(name))
+            .ok_or_else(|| BindError::Malformed("empty label reference".into()))?;
+        Ok(self.label_ref(token))
     }
 
     /// Resolve a bare name to a writable place (loop counters, ReDim targets).

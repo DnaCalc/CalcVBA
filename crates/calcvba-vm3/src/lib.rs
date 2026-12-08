@@ -24,6 +24,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 mod bytecode;
+pub mod debug;
 use crate::bytecode::{
     CompiledFunc, FastArg, FastCallArg, FastConst, InstRef, LocalSlotInit, PackedOp, PackedPlace,
     TAG_CONST, TAG_GLOBAL, TAG_LOCAL, TAG_TEMP, VmOp,
@@ -117,6 +118,9 @@ pub enum Vm3Error {
     /// `End` inside a nested activation: it unwinds every enclosing activation to the
     /// outermost `run_loop`, which ends the run as `End` there does. Never returned from the VM.
     Halted,
+    /// A debugger stop parked the invocation at a statement entry. Only the debug entries
+    /// ([`Vm3::debug_call`], [`Vm3::debug_resume`]) see it; they keep the frames for a resume.
+    DebugBreak,
 }
 
 impl std::fmt::Display for Vm3Error {
@@ -132,6 +136,7 @@ impl std::fmt::Display for Vm3Error {
                 fault.code, fault.message
             ),
             Vm3Error::Halted => write!(f, "the run ended with End"),
+            Vm3Error::DebugBreak => write!(f, "stopped by the debugger"),
         }
     }
 }
@@ -249,6 +254,9 @@ struct Frame {
     /// The `GoSub` Resumption List — a per-activation LIFO stack of return blocks
     /// (MS-VBAL §5.4.2.14). `GoSub` pushes its `ret`; `Return` pops the most recent.
     gosub_stack: Vec<BlockId>,
+    /// This activation's identity, unique within the VM: a debugger step tells recursion,
+    /// sibling calls and unwinding apart by it rather than by procedure or depth.
+    activation: u64,
 }
 
 impl Frame {
@@ -394,6 +402,10 @@ pub struct Vm3<'h> {
     /// Nested `run_loop` activations (host entries, object dispatch, event handlers, native
     /// callbacks): `End` below the outermost unwinds with [`Vm3Error::Halted`].
     run_depth: usize,
+    /// The next frame's activation identity.
+    next_activation: u64,
+    /// Source-level debugging state, when a debugger is attached.
+    debugger: Option<Box<debug::Debugger<'h>>>,
 }
 
 impl<'h> Vm3<'h> {
@@ -413,6 +425,8 @@ impl<'h> Vm3<'h> {
             param_array_aliases: HashMap::new(),
             as_new_slots: HashMap::new(),
             run_depth: 0,
+            next_activation: 0,
+            debugger: None,
         }
     }
 
@@ -673,6 +687,8 @@ impl<'h> Vm3<'h> {
             param_array_aliases: HashMap::new(),
             as_new_slots: HashMap::new(),
             run_depth: 0,
+            next_activation: 0,
+            debugger: None,
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -1270,6 +1286,8 @@ impl<'h> Vm3<'h> {
         let num_slots = code.num_slots;
         let num_locals = code.num_locals;
         let pc = code.block_start_pc.get(f.entry.0).copied().unwrap_or(0) as usize;
+        let activation = self.next_activation;
+        self.next_activation += 1;
         let mut frame = if let Some(mut pooled) = self.cache.frame_pool.pop() {
             if pooled.slots.len() < num_slots {
                 pooled.slots.resize_with(num_slots, Variant::empty);
@@ -1290,6 +1308,7 @@ impl<'h> Vm3<'h> {
             pooled.current_line = 0;
             pooled.saved_error_mode = ErrorMode::None;
             pooled.saved_active_error = None;
+            pooled.activation = activation;
             pooled
         } else {
             Frame {
@@ -1314,6 +1333,7 @@ impl<'h> Vm3<'h> {
                 saved_error_mode: ErrorMode::None,
                 saved_active_error: None,
                 gosub_stack: Vec::new(),
+                activation,
             }
         };
         if !code.non_empty_locals.is_empty() {
@@ -2702,6 +2722,23 @@ impl<'h> Vm3<'h> {
                                 && self.param_array_aliases.is_empty()
                                 && self.exec.events.withevents.is_empty()
                                 && self.frames[top].local_alias_mask == 0;
+                        }
+                        // A debugger stops after the boundary's cleanup and before the
+                        // statement's effects; a resume continues from `pc`.
+                        if self.debugger.is_some() {
+                            let fr = &mut self.frames[top];
+                            fr.block = BlockId(cur_block as usize);
+                            fr.pc = pc;
+                            fr.at_block_start = false;
+                            if self.debug_should_stop(top, cur_prog, cur_func, cur_block as usize) {
+                                match self.debug_stop_in_place() {
+                                    None => return Err(Vm3Error::DebugBreak),
+                                    Some(debug::DebugResume::Terminate) => {
+                                        return Err(Vm3Error::Halted);
+                                    }
+                                    Some(debug::DebugResume::Step(_)) => continue 'dispatch,
+                                }
+                            }
                         }
                     }
                     VmOp::Jump {

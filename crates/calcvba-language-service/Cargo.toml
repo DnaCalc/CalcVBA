@@ -12,6 +12,7 @@ calcvba-diagnostics.workspace = true
 calcvba-syntax.workspace = true
 calcvba-symbol.workspace = true
 calcvba-bind.workspace = true
+calcvba-bundle.workspace = true
 calcvba-project.workspace = true
 
 [lints]
@@ -19,3 +20,5 @@ workspace = true
 
 [dev-dependencies]
 calcvba-diagnostics.workspace = true
+calcvba-symbol.workspace = true
+calcvba-com = { workspace = true, features = ["fixture-typelibs"] }

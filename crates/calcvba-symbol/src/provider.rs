@@ -103,6 +103,13 @@ pub trait Provider {
         let _ = parts;
         None
     }
+    /// The names of the members `recv`'s type declares, when this provider owns
+    /// the type, in declaration order (each name once). For listing members to
+    /// an editor; [`Provider::resolve_member`] stays the lookup.
+    fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
+        let _ = recv;
+        None
+    }
     /// Resolve the default member of `recv`'s type, if this provider owns it.
     fn resolve_default_member(&self, recv: &VarTypeRef) -> Option<Binding> {
         let _ = recv;
@@ -449,6 +456,12 @@ impl ResolutionEnvironment {
         self.providers
             .iter()
             .any(|provider| provider.declares_evaluate_member(type_name))
+    }
+    /// The member names the first provider owning `recv`'s type declares.
+    pub fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
+        self.providers
+            .iter()
+            .find_map(|provider| provider.member_names(recv))
     }
     pub fn object_interface(
         &self,

@@ -8,6 +8,7 @@
 //! columns.
 
 mod analysis;
+pub mod completion;
 pub mod diagnostics;
 pub mod navigate;
 pub mod outline;
@@ -17,6 +18,7 @@ mod syntax;
 pub mod text;
 pub mod workspace;
 
+pub use completion::CompletionItem;
 pub use diagnostics::WorkspaceDiagnostic;
 pub use navigate::{Hover, Location, NameKind};
 pub use outline::{OutlineItem, OutlineKind};

@@ -94,7 +94,11 @@ The source compiler is also the foundation for code transformation tools.
 parse, resolution environment and binder over a workspace of projects; its
 compile diagnostics are the binder's errors for the same project input.
 The [VM3 debugger design](design/vm3-debugger.md) describes the source and
-runtime hooks needed by DNA Calc and Formula Explorer.
+runtime hooks needed by DNA Calc and Formula Explorer, and the debugger's
+processes: `calcvba-debug-agent` runs in the host on the owning VBA thread,
+`calcvba-dap` (`calcvba-cli dap`) is the separate adapter process speaking
+the Debug Adapter Protocol to the IDE, and `calcvba-debug-wire` is the
+protocol between them. `calcvba-cli debug` is the standalone debug host.
 
 `tools/calcvba-skills` (CalcVBASkills, modelled on RoslynSkills) gives agents
 the same answers: the `vbacli` command line and a slim stdio MCP server run

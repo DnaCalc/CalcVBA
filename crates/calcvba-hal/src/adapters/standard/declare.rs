@@ -897,8 +897,9 @@ unsafe fn raw_element(pointer: *mut core::ffi::c_void, index: usize) -> *mut u8 
 }
 
 /// Refuses an argument an emulated entry would read or write past: a record smaller than the
-/// Win32 structure, or anything else passed by reference. A raw address passed `ByVal` is the
-/// caller's to vouch for, as it is for a DLL; null only where the API documents it.
+/// Win32 structure, or a String, Variant or temporary passed by reference. A raw address passed
+/// `ByVal`, or a numeric variable or array element by reference (a byte buffer's first element),
+/// is the caller's to vouch for, as it is for a DLL; null only where the API documents it.
 fn check_record_argument(
     host: &StandardHostServices,
     descriptor: &DynLinkDescriptorView<'_>,
@@ -918,13 +919,22 @@ fn check_record_argument(
                 .is_ok_and(|address| payload_word(&address) == 0);
             return param.nullable || !null;
         }
-        value.vba_record_layout().is_some_and(|layout| {
+        if let Some(layout) = value.vba_record_layout() {
             let bytes = if layout.holds_text() {
                 layout.declare_shape().map_or(0, |(bytes, _)| bytes)
             } else {
                 layout.size()
             };
-            bytes >= param.bytes
+            return bytes >= param.bytes;
+        }
+        let ComArgValue::Reference(reference) = arg else {
+            return false;
+        };
+        reference.byref_target().is_some_and(|(vt, _)| {
+            matches!(
+                vt,
+                VT_UI1 | VT_I2 | VT_I4 | VT_I8 | VT_R4 | VT_R8 | VT_CY | VT_DATE | VT_BOOL
+            )
         })
     });
     if fits {

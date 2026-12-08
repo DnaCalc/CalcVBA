@@ -1035,3 +1035,34 @@ fn an_in_place_host_runs_immediate_input_at_its_stop() {
     vm.run_entry().unwrap();
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(58));
 }
+
+#[test]
+fn a_record_view_lists_a_udt_values_fields() {
+    let source = "Type Point\r\n    X As Long\r\n    Name As String\r\nEnd Type\r\nSub Main()\r\n    Dim p As Point\r\n    p.X = 5\r\n    p.Name = \"a\"\r\n    p.X = 6\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "p.X = 6")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    let p = read(&vm, &compiled, &frame, "p").expect("p");
+    let view = calcvba_vm3::debug::record_fields(&p, &compiled.map).expect("a UDT value");
+    assert_eq!(view.type_name, "Point");
+    let names: Vec<&str> = view.fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["X", "Name"]);
+    assert_eq!(view.fields[0].1.as_i32(), Some(5));
+    assert_eq!(
+        view.fields[1]
+            .1
+            .as_bstr()
+            .map(|text| text.to_string())
+            .as_deref(),
+        Some("a")
+    );
+    assert!(calcvba_vm3::debug::record_fields(&Variant::from_i32(1), &compiled.map).is_none());
+    vm.debug_abandon();
+}

@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use calcvba_bundle::source::{
-    ProcSource, SourceModule, SourcePosition, SourceRevision, SourceSlot, SourceSpan,
+    ProcSource, SourceModule, SourcePosition, SourceRecord, SourceRevision, SourceSlot, SourceSpan,
     SourceVariable, SourceVariableKind, StatementKind,
 };
 
@@ -100,6 +100,9 @@ pub struct SourceMap {
     pub funcs: Vec<Option<FuncSource>>,
     /// Module-level variables of standard modules, with their module.
     pub module_variables: Vec<(u32, SourceVariable)>,
+    /// The user-defined types of every module.
+    #[serde(default)]
+    pub records: Vec<SourceRecord>,
 }
 
 impl SourceMap {

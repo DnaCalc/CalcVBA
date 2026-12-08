@@ -131,12 +131,42 @@ pub struct DebugFrame {
     pub pause: u64,
 }
 
-/// A project class instance's instance variables as stored, for the Locals and Watch views.
+/// A project class instance's instance variables or a UDT value's elements as stored, for the
+/// Locals and Watch views.
 #[derive(Debug, Clone)]
 pub struct ObjectFields {
     pub type_name: String,
-    /// Each instance variable, in the class's field order, with its stored value.
+    /// Each field, in declaration order, with its stored value.
     pub fields: Vec<(String, Variant)>,
+}
+
+/// The elements of the UDT value `value` holds, named from `map`, the source map of the
+/// program that declares the type (by its name and element count). `None` for anything else.
+pub fn record_fields(value: &Variant, map: &SourceMap) -> Option<ObjectFields> {
+    let layout = value.vba_record_layout()?;
+    let type_name = layout.type_name().unwrap_or_default();
+    let count = layout.fields().len();
+    let names = map
+        .records
+        .iter()
+        .find(|record| record.fields.len() == count && record.name.eq_ignore_ascii_case(type_name))
+        .map(|record| record.fields.as_slice());
+    let fields = (0..count)
+        .map(|index| {
+            let value = value
+                .read_record_field_variant(index)
+                .unwrap_or_else(|_| Variant::empty());
+            let name = names
+                .and_then(|names| names.get(index))
+                .cloned()
+                .unwrap_or_default();
+            (name, value)
+        })
+        .collect();
+    Some(ObjectFields {
+        type_name: type_name.to_string(),
+        fields,
+    })
 }
 
 /// The fields of the project class instance `value` holds (through a `VT_BYREF` cell too).

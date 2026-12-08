@@ -266,6 +266,7 @@ pub fn elaborate_with_source_map(
             })
             .collect(),
         module_variables: core.module_variables.clone(),
+        records: core.records.clone(),
     });
     Ok((ox_program, source_map))
 }

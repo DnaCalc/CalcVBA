@@ -1066,3 +1066,72 @@ fn a_record_view_lists_a_udt_values_fields() {
     assert!(calcvba_vm3::debug::record_fields(&Variant::from_i32(1), &compiled.map).is_none());
     vm.debug_abandon();
 }
+
+const EDIT_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    total = Twice(1)\r\n    total = total + Twice(10)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+
+#[test]
+fn an_edit_to_a_procedure_off_the_stack_takes_effect_at_its_next_call() {
+    let compiled = module(EDIT_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let at = compiled.breakpoint("Main", "total = total + Twice(10)");
+    assert!(vm.set_breakpoint(at));
+    let twice_line = compiled.breakpoint("Twice", "Twice = v * 2");
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let edited = module(&EDIT_PROGRAM.replace("v * 2", "v * 3"));
+    let changed = vm
+        .debug_replace_program(0, edited.program.clone(), &edited.map)
+        .unwrap();
+    assert_eq!(changed, [compiled.func("Twice")]);
+    // The stop stays where it was and the breakpoint in the unchanged Main survives.
+    assert_eq!(vm.debug_frames()[0].at, at);
+    assert!(vm.clear_breakpoint(at));
+    assert!(
+        !vm.clear_breakpoint(twice_line),
+        "a breakpoint in Twice's old code is gone"
+    );
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 30));
+}
+
+#[test]
+fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
+    let compiled = module(EDIT_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Twice", "Twice = v * 2")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    for edit in [
+        // Twice has a frame on the stack.
+        EDIT_PROGRAM.replace("v * 2", "v * 3"),
+        // So has Main.
+        EDIT_PROGRAM.replace("total = Twice(1)", "total = Twice(2)"),
+        // A new module variable.
+        EDIT_PROGRAM.replace(
+            "Public total As Long",
+            "Public total As Long\r\nPublic extra As Long",
+        ),
+        // A new procedure.
+        format!("{EDIT_PROGRAM}Sub Extra()\r\nEnd Sub\r\n"),
+    ] {
+        let edited = module(&edit);
+        let error = vm
+            .debug_replace_program(0, edited.program.clone(), &edited.map)
+            .unwrap_err();
+        assert!(
+            matches!(error, calcvba_vm3::debug::EditError::NeedsReset(_)),
+            "{edit}: {error:?}"
+        );
+    }
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
+}

@@ -344,6 +344,111 @@ impl Debugger<'_> {
     }
 }
 
+/// The debug facts of one linked program's functions, from its source map.
+fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> {
+    let mut funcs = Vec::with_capacity(program.funcs.len());
+    for (index, func) in program.funcs.iter().enumerate() {
+        let blocks = func.blocks.len();
+        let mut sites = FuncSites {
+            class_module: false,
+            sites: vec![Site::None; blocks],
+            statements: vec![None; blocks],
+        };
+        if let Some(map) = map
+            && let Some(source) = map.func(FuncId(index))
+        {
+            sites.class_module = map
+                .modules
+                .get(source.module() as usize)
+                .is_some_and(|module| module.class_module);
+            for statement in &source.statements {
+                if let Some(site) = sites.sites.get_mut(statement.entry.0) {
+                    *site = match statement.kind {
+                        StatementKind::Statement => Site::Statement,
+                        StatementKind::Stop => Site::Stop,
+                    };
+                }
+            }
+            for (block, statement) in source.block_statement.iter().enumerate() {
+                if let (Some(entry), Some(statement)) = (
+                    sites.statements.get_mut(block),
+                    statement.and_then(|at| source.statements.get(at as usize)),
+                ) {
+                    *entry = Some(statement.entry);
+                }
+            }
+        }
+        funcs.push(sites);
+    }
+    funcs
+}
+
+/// Why [`Vm3::debug_replace_program`] did not apply an edit. The VM is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// The run cannot go on with this edit; it needs a reset (End, then a fresh run).
+    NeedsReset(String),
+    /// The call itself is wrong (no debugger, a unit out of range, ...).
+    Malformed(String),
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsReset(reason) => write!(f, "the edit needs a reset: {reason}"),
+            Self::Malformed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// The first table other than the functions in which `new` differs from `old`.
+fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
+    let CalcProgram {
+        funcs: _,
+        globals,
+        classes,
+        record_layouts,
+        record_names,
+        entry,
+        global_initializer,
+        unit_name,
+        event_routes,
+        external_calls,
+        com_class_exports,
+        com_interfaces,
+        exports,
+        imports,
+        codepage,
+    } = new;
+    [
+        (old.globals == *globals, "module variables or Statics"),
+        (old.classes == *classes, "classes"),
+        (
+            old.record_layouts == *record_layouts && old.record_names == *record_names,
+            "user-defined types",
+        ),
+        (
+            old.entry == *entry && old.global_initializer == *global_initializer,
+            "the entry procedure",
+        ),
+        (old.unit_name == *unit_name, "the project name"),
+        (old.event_routes == *event_routes, "event handlers"),
+        (old.external_calls == *external_calls, "Declare statements"),
+        (
+            old.com_class_exports == *com_class_exports
+                && old.com_interfaces == *com_interfaces
+                && old.exports == *exports
+                && old.imports == *imports,
+            "references or exports",
+        ),
+        (old.codepage == *codepage, "the code page"),
+    ]
+    .into_iter()
+    .find_map(|(same, what)| (!same).then_some(what))
+}
+
 fn malformed(message: &str) -> Vm3Error {
     Vm3Error::Malformed(message.into())
 }
@@ -366,44 +471,13 @@ impl<'h> Vm3<'h> {
         {
             return Err(malformed("a debug invocation is in progress"));
         }
-        let mut units = Vec::with_capacity(maps.len());
-        for (loaded, map) in self.exec.programs.iter().zip(maps) {
-            let mut funcs = Vec::with_capacity(loaded.program.funcs.len());
-            for (index, func) in loaded.program.funcs.iter().enumerate() {
-                let blocks = func.blocks.len();
-                let mut sites = FuncSites {
-                    class_module: false,
-                    sites: vec![Site::None; blocks],
-                    statements: vec![None; blocks],
-                };
-                if let Some(map) = map
-                    && let Some(source) = map.func(FuncId(index))
-                {
-                    sites.class_module = map
-                        .modules
-                        .get(source.module() as usize)
-                        .is_some_and(|module| module.class_module);
-                    for statement in &source.statements {
-                        if let Some(site) = sites.sites.get_mut(statement.entry.0) {
-                            *site = match statement.kind {
-                                StatementKind::Statement => Site::Statement,
-                                StatementKind::Stop => Site::Stop,
-                            };
-                        }
-                    }
-                    for (block, statement) in source.block_statement.iter().enumerate() {
-                        if let (Some(entry), Some(statement)) = (
-                            sites.statements.get_mut(block),
-                            statement.and_then(|at| source.statements.get(at as usize)),
-                        ) {
-                            *entry = Some(statement.entry);
-                        }
-                    }
-                }
-                funcs.push(sites);
-            }
-            units.push(funcs);
-        }
+        let units = self
+            .exec
+            .programs
+            .iter()
+            .zip(maps)
+            .map(|(loaded, map)| unit_sites(loaded.program, *map))
+            .collect();
         for unit in &mut self.cache.typed_entries {
             for entry in unit.iter_mut() {
                 *entry = None;
@@ -1026,5 +1100,69 @@ impl<'h> Vm3<'h> {
         self.prune_param_array_aliases_from_depth(base);
         self.maybe_drain();
         outcome.map(|()| value)
+    }
+
+    /// Continue with an edited program for linked unit `unit`: `program` and `map` are a
+    /// debug compilation of the edited project. Applied only when the edit changes the bodies
+    /// of procedures that have no activation on the call stack, and nothing else; those run
+    /// their new code from their next call. Breakpoints in them are cleared (set them again
+    /// from `map`). Returns the changed functions.
+    ///
+    /// Which further edits the VBE continues after (an edit to a procedure on the stack, a new
+    /// procedure, a new declaration) is not yet observed; they give [`EditError::NeedsReset`].
+    pub fn debug_replace_program(
+        &mut self,
+        unit: usize,
+        program: CalcProgram,
+        map: &SourceMap,
+    ) -> Result<Vec<FuncId>, EditError> {
+        if self.debugger.is_none() {
+            return Err(EditError::Malformed("debugging is not enabled".into()));
+        }
+        let old = self
+            .exec
+            .programs
+            .get(unit)
+            .ok_or_else(|| EditError::Malformed("unit out of range".into()))?
+            .program;
+        if program.funcs.len() != old.funcs.len() {
+            return Err(EditError::NeedsReset(
+                "procedures were added or removed".into(),
+            ));
+        }
+        if let Some(what) = changed_table(old, &program) {
+            return Err(EditError::NeedsReset(format!("the edit changes {what}")));
+        }
+        let changed: Vec<FuncId> = (0..old.funcs.len())
+            .filter(|&index| old.funcs[index] != program.funcs[index])
+            .map(FuncId)
+            .collect();
+        if let Some(frame) = self
+            .frames
+            .iter()
+            .find(|frame| frame.prog == unit && changed.contains(&frame.func))
+        {
+            return Err(EditError::NeedsReset(format!(
+                "{} has an activation on the call stack",
+                old.funcs[frame.func.0].name
+            )));
+        }
+        let sites = unit_sites(&program, Some(map));
+        let program = Box::new(program);
+        // SAFETY: the box is kept in `debug_programs` for the VM's whole life, so the reference
+        // stays valid as long as any part of the VM can hold it; the heap contents never move.
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        self.debug_programs.push(program);
+        self.exec.programs[unit].program = swapped;
+        for func in &changed {
+            self.cache.compiled[unit][func.0] = None;
+            self.cache.typed_entries[unit][func.0] = None;
+        }
+        let debugger = self.debugger.as_mut().expect("checked above");
+        debugger.funcs[unit] = sites;
+        debugger
+            .breakpoints
+            .retain(|at| at.unit != unit || !changed.contains(&at.func));
+        Ok(changed)
     }
 }

@@ -68,8 +68,6 @@ struct Adapter<W: Write> {
     frames: Vec<u64>,
     /// DAP variables reference `i + 1` is the agent's reference `references[i]`.
     references: Vec<u64>,
-    /// Modules without a file, by DAP source reference `i + 1`.
-    source_refs: Vec<String>,
     exited: bool,
     terminated: bool,
     agent_connected: bool,
@@ -124,7 +122,6 @@ pub fn serve(
         pending: HashMap::new(),
         frames: Vec::new(),
         references: Vec::new(),
-        source_refs: Vec::new(),
         exited: false,
         terminated: false,
         agent_connected: false,
@@ -258,37 +255,38 @@ impl<W: Write> Adapter<W> {
         self.references.clear();
     }
 
-    fn source_of(&mut self, module: &str) -> Value {
-        let info = self
-            .modules
-            .iter()
-            .find(|info| info.name.eq_ignore_ascii_case(module));
-        match info.and_then(|info| info.path.clone()) {
-            Some(path) => {
-                let name = Path::new(&path)
-                    .file_name()
-                    .map_or_else(|| module.to_string(), |n| n.to_string_lossy().into_owned());
-                json!({"name": name, "path": path})
-            }
-            None => {
-                let index = match self
-                    .source_refs
-                    .iter()
-                    .position(|name| name.eq_ignore_ascii_case(module))
-                {
-                    Some(index) => index,
-                    None => {
-                        self.source_refs.push(module.to_string());
-                        self.source_refs.len() - 1
-                    }
-                };
-                json!({"name": module, "sourceReference": index + 1})
-            }
-        }
+    fn info(&self, id: u64) -> Option<&ModuleInfo> {
+        self.modules.iter().find(|info| info.id == id)
     }
 
-    /// The compiled module a DAP source names, and the revision of the file on disk.
-    fn module_of(&self, source: &Value) -> Option<(String, Option<String>)> {
+    /// The DAP source for a module id: its file when it has one, else a `sourceReference`
+    /// equal to the id. A name another project also uses is qualified by the project.
+    fn source_of(&self, id: u64) -> Value {
+        let Some(info) = self.info(id) else {
+            return json!({"name": format!("module {id}"), "sourceReference": id});
+        };
+        if let Some(path) = &info.path {
+            let name = Path::new(path)
+                .file_name()
+                .map_or_else(|| info.name.clone(), |n| n.to_string_lossy().into_owned());
+            return json!({"name": name, "path": path});
+        }
+        let shared = self
+            .modules
+            .iter()
+            .any(|other| other.id != id && other.name.eq_ignore_ascii_case(&info.name));
+        let name = if shared && !info.project.is_empty() {
+            format!("{}.{}", info.project, info.name)
+        } else {
+            info.name.clone()
+        };
+        json!({"name": name, "sourceReference": id})
+    }
+
+    /// The compiled module a DAP source names, and the revision of the text the client's lines
+    /// are in: the file on disk for a path, the compiled text for a `sourceReference` (the
+    /// client shows what `source` returned). A bare name binds only when one module has it.
+    fn module_of(&self, source: &Value) -> Option<(u64, String)> {
         if let Some(path) = str_arg(source, "path") {
             let path = Path::new(path);
             if let Some(info) = self.modules.iter().find(|info| {
@@ -297,25 +295,28 @@ impl<W: Write> Adapter<W> {
                     .is_some_and(|own| same_path(Path::new(own), path))
             }) {
                 let revision = std::fs::read_to_string(path)
-                    .ok()
-                    .map(|text| revision_text(&text));
-                return Some((info.name.clone(), revision));
+                    .map_or_else(|_| info.revision.clone(), |text| revision_text(&text));
+                return Some((info.id, revision));
             }
         }
         if let Some(reference) = source.get("sourceReference").and_then(Value::as_u64)
-            && reference > 0
-            && let Some(name) = self.source_refs.get(reference as usize - 1)
+            && let Some(info) = self.info(reference)
         {
-            return Some((name.clone(), None));
+            return Some((info.id, info.revision.clone()));
         }
         let name = str_arg(source, "name")?;
         let stem = Path::new(name)
             .file_stem()
             .map_or(name.to_string(), |stem| stem.to_string_lossy().into_owned());
-        self.modules
-            .iter()
-            .find(|info| info.name.eq_ignore_ascii_case(&stem))
-            .map(|info| (info.name.clone(), None))
+        let mut named = self.modules.iter().filter(|info| {
+            info.name.eq_ignore_ascii_case(&stem)
+                || format!("{}.{}", info.project, info.name).eq_ignore_ascii_case(&stem)
+        });
+        let info = named.next()?;
+        named
+            .next()
+            .is_none()
+            .then(|| (info.id, info.revision.clone()))
     }
 
     fn handle_id(list: &mut Vec<u64>, agent: u64) -> u64 {
@@ -492,9 +493,7 @@ impl<W: Write> Adapter<W> {
                     .map(|(module, _)| module)
                     .or_else(|| {
                         let reference = arguments.get("sourceReference")?.as_u64()?;
-                        self.source_refs
-                            .get((reference as usize).checked_sub(1)?)
-                            .cloned()
+                        self.info(reference).map(|info| info.id)
                     });
                 match module {
                     Some(module) => {
@@ -740,7 +739,7 @@ impl<W: Write> Adapter<W> {
     fn range_fields(&mut self, range: Option<&calcvba_debug_wire::Range>) -> Value {
         match range {
             Some(range) => json!({
-                "source": self.source_of(&range.module),
+                "source": self.source_of(range.module),
                 "line": range.line, "column": range.column,
                 "endLine": range.end_line, "endColumn": range.end_column,
             }),

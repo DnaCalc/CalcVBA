@@ -37,11 +37,18 @@ pub struct ModuleSource {
     pub text: String,
 }
 
-/// The modules as the adapter sees them in the handshake.
-pub fn module_infos(sources: &[ModuleSource]) -> Vec<ModuleInfo> {
+/// The modules as the adapter sees them in the handshake. A module's id is its position in
+/// `sources` plus one; `programs` are the linked units, which name the projects.
+pub fn module_infos(programs: &[&CalcProgram], sources: &[ModuleSource]) -> Vec<ModuleInfo> {
     sources
         .iter()
-        .map(|source| ModuleInfo {
+        .zip(1..)
+        .map(|(source, id)| ModuleInfo {
+            id,
+            project: programs
+                .get(source.unit)
+                .map(|program| program.unit_name.clone())
+                .unwrap_or_default(),
             name: source.name.clone(),
             path: source.path.clone(),
             revision: revision_text(&source.text),
@@ -164,7 +171,8 @@ pub struct Session<'p> {
     maps: Vec<Option<&'p SourceMap>>,
     sources: Vec<ModuleSource>,
     pause: DebugPauseHandle,
-    breakpoints: HashMap<String, Vec<Placed>>,
+    /// Placed breakpoints by module id.
+    breakpoints: HashMap<u64, Vec<Placed>>,
     next_breakpoint: u64,
     configured: bool,
     entry_stop: bool,
@@ -180,11 +188,21 @@ enum Flow {
     Resume(Resume),
 }
 
-fn location_of(map: &SourceMap, span: SourceSpan) -> Option<Range> {
+/// The range of `span` in unit `unit`, naming the module by its id in `sources`.
+fn location_of(
+    sources: &[ModuleSource],
+    unit: usize,
+    map: &SourceMap,
+    span: SourceSpan,
+) -> Option<Range> {
     let module = map.modules.get(span.module as usize)?;
+    let id = (1..)
+        .zip(sources)
+        .find(|(_, source)| source.unit == unit && source.name.eq_ignore_ascii_case(&module.name))?
+        .0;
     let (start, end) = map.positions(span)?;
     Some(Range {
-        module: module.name.clone(),
+        module: id,
         line: start.line,
         column: start.column,
         end_line: end.line,
@@ -194,7 +212,7 @@ fn location_of(map: &SourceMap, span: SourceSpan) -> Option<Range> {
 
 fn unbound_message(reason: UnboundReason) -> String {
     match reason {
-        UnboundReason::UnknownModule => "no compiled module of that name".into(),
+        UnboundReason::UnknownModule => "no compiled module with that id".into(),
         UnboundReason::RevisionMismatch { .. } => {
             "the module was compiled from different text; recompile to bind".into()
         }
@@ -411,7 +429,12 @@ impl<'p> Session<'p> {
             .flatten()
             .and_then(|map| {
                 let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
-                location_of(map, map.statement(statement)?.span)
+                location_of(
+                    &self.sources,
+                    stop.at.unit,
+                    map,
+                    map.statement(statement)?.span,
+                )
             });
         self.event(Event::Stopped(Stopped {
             reason,
@@ -461,14 +484,12 @@ impl<'p> Session<'p> {
         let (result, flow) = match command {
             Command::Modules => (
                 Ok(Reply::Modules {
-                    modules: module_infos(&self.sources),
+                    modules: module_infos(&self.programs, &self.sources),
                 }),
                 Flow::Stay,
             ),
             Command::Source { module } => (
-                self.sources
-                    .iter()
-                    .find(|source| source.name.eq_ignore_ascii_case(&module))
+                self.source(module)
                     .map(|source| Reply::Source {
                         text: source.text.clone(),
                     })
@@ -481,7 +502,7 @@ impl<'p> Session<'p> {
                 breakpoints,
             } => (
                 Ok(Reply::Breakpoints {
-                    breakpoints: self.set_breakpoints(vm, &module, revision, &breakpoints),
+                    breakpoints: self.set_breakpoints(vm, module, &revision, &breakpoints),
                 }),
                 Flow::Stay,
             ),
@@ -555,12 +576,11 @@ impl<'p> Session<'p> {
     fn set_breakpoints(
         &mut self,
         vm: &mut Vm3<'_>,
-        module: &str,
-        revision: Option<String>,
+        module: u64,
+        revision: &str,
         requested: &[SourceBreakpoint],
     ) -> Vec<BreakpointState> {
-        let key = module.to_ascii_lowercase();
-        for placed in self.breakpoints.remove(&key).unwrap_or_default() {
+        for placed in self.breakpoints.remove(&module).unwrap_or_default() {
             if let Some(at) = placed.at {
                 let still_used = self
                     .breakpoints
@@ -572,10 +592,10 @@ impl<'p> Session<'p> {
                 }
             }
         }
-        let target = self.maps.iter().enumerate().find_map(|(unit, map)| {
-            let map = (*map)?;
-            let index = map.module_index(module)?;
-            Some((unit, map, index))
+        let target = self.source(module).and_then(|source| {
+            let map = self.map(source.unit)?;
+            let index = map.module_index(&source.name)?;
+            Some((source.unit, map, index))
         });
         let mut placed = Vec::new();
         let mut states = Vec::new();
@@ -587,10 +607,8 @@ impl<'p> Session<'p> {
                 Some((_, map, index)) => {
                     let compiled = map.modules[index as usize].revision;
                     let compiled_text = format!("{:016x}:{}", compiled.hash, compiled.len);
-                    if revision
-                        .as_ref()
-                        .is_some_and(|given| *given != compiled_text)
-                    {
+                    let name = &map.modules[index as usize].name;
+                    if revision != compiled_text {
                         SourceResolution::Unbound(UnboundReason::RevisionMismatch { compiled })
                     } else {
                         match breakpoint.column {
@@ -601,13 +619,9 @@ impl<'p> Session<'p> {
                                     .get(breakpoint.line.saturating_sub(1) as usize)
                                     .copied()
                                     .unwrap_or(u32::MAX);
-                                map.resolve_offset(
-                                    module,
-                                    compiled,
-                                    start.saturating_add(column - 1),
-                                )
+                                map.resolve_offset(name, compiled, start.saturating_add(column - 1))
                             }
-                            _ => map.resolve_line(module, compiled, breakpoint.line),
+                            _ => map.resolve_line(name, compiled, breakpoint.line),
                         }
                     }
                 }
@@ -625,7 +639,7 @@ impl<'p> Session<'p> {
                             BreakpointState {
                                 id,
                                 verified: true,
-                                range: location_of(map, bound.span),
+                                range: location_of(&self.sources, unit, map, bound.span),
                                 message: None,
                             },
                         )
@@ -674,7 +688,7 @@ impl<'p> Session<'p> {
             placed.push(Placed { id, at });
             states.push(state);
         }
-        self.breakpoints.insert(key, placed);
+        self.breakpoints.insert(module, placed);
         states
     }
 
@@ -701,6 +715,12 @@ impl<'p> Session<'p> {
 
     fn map(&self, unit: usize) -> Option<&'p SourceMap> {
         self.maps.get(unit).copied().flatten()
+    }
+
+    /// The module with [`ModuleInfo::id`] `id`.
+    fn source(&self, id: u64) -> Option<&ModuleSource> {
+        let index = usize::try_from(id.checked_sub(1)?).ok()?;
+        self.sources.get(index)
     }
 
     fn frame_name(&self, frame: &DebugFrame) -> String {
@@ -731,7 +751,12 @@ impl<'p> Session<'p> {
                 } else {
                     map.statement_of_block(frame.at.func, frame.at.block)
                 }?;
-                location_of(map, map.statement(statement)?.span)
+                location_of(
+                    &self.sources,
+                    frame.at.unit,
+                    map,
+                    map.statement(statement)?.span,
+                )
             });
             let name = self.frame_name(frame);
             let id = self.handle(Handle::Frame(*frame));

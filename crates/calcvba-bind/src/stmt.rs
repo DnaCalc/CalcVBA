@@ -45,6 +45,12 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_stmt(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        self.g.sites.clear();
+        self.bind_stmt_node(node)
+            .inspect_err(|error| self.g.sites.note_node(node, error))
+    }
+
+    fn bind_stmt_node(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         use SyntaxKind::*;
         match node.kind() {
             AssignStmt | LetStmt => self.bind_assign(node, AssignmentIntent::Let),

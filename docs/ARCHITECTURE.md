@@ -89,8 +89,10 @@ The typed host entries use unboxed physical storage when admitted. An owning
 frame supports objects, strings, Variants, tested aggregate/class families,
 internal calls, ByRef aliases and error handling. Unsupported signatures and
 bodies return explicit errors. The ordinary Variant entry remains available.
-The source compiler is also the foundation for code transformation tools;
-there is currently no language-service/LSP or debugger crate in the workspace.
+The source compiler is also the foundation for code transformation tools.
+`calcvba-language-service` answers editor queries from the compiler's own
+parse, resolution environment and binder over a workspace of projects; its
+compile diagnostics are the binder's errors for the same project input.
 The [VM3 debugger design](design/vm3-debugger.md) describes the source and
 runtime hooks needed by DNA Calc and Formula Explorer.
 

@@ -1,0 +1,151 @@
+//! Diagnostics: the compiler's own, located in module text.
+//!
+//! A project's compile error is the error the compiler returns when the host
+//! loads the project (the binder on the same manifest, through
+//! `calcvba_bind::bind_program_located`, which also names the module and span
+//! the error was raised at), converted by the compiler's own `to_diagnostic`. The
+//! compiler stops at its first error, as the VBE's Debug > Compile does.
+//! Every module that fails to parse is reported, each with the diagnostic the
+//! compiler gives when that module is the first to fail: its first parse
+//! error, noting how many more the parser recovered from.
+
+use calcvba_diagnostics::Diagnostic;
+use calcvba_symbol::SymbolModelError;
+use calcvba_syntax::SyntaxKind;
+
+use crate::text::TextRange;
+use crate::workspace::{ModuleId, ProjectId, Workspace};
+
+/// A compiler diagnostic and where an editor marks it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkspaceDiagnostic {
+    /// The module the diagnostic belongs to, when the compiler locates it.
+    pub module: Option<ModuleId>,
+    /// The marked text: the token at the compiler's offset, or the
+    /// compiler's span. `None` when the compiler gives no position.
+    pub range: Option<TextRange>,
+    /// The compiler's diagnostic, unchanged.
+    pub diagnostic: Diagnostic,
+}
+
+impl Workspace {
+    /// Every diagnostic of `project`: syntax errors in each module, then the
+    /// compiler's first compile error once the project parses.
+    pub fn diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        let mut out = Vec::new();
+        let analysis = self.analysis(project);
+        let failure = analysis.compile(self);
+        let mut parse_clean = true;
+        for module in self.modules(project) {
+            let (Some(parse), Some(name)) = (self.module_parse(module), self.module_name(module))
+            else {
+                continue;
+            };
+            if let Some(error) = &parse.directive_error {
+                parse_clean = false;
+                let compiler_reports_this = failure.is_some_and(|f| {
+                    f.module == Some(module)
+                        && matches!(
+                            f.error.error,
+                            calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(_))
+                        )
+                });
+                if !compiler_reports_this {
+                    out.push(WorkspaceDiagnostic {
+                        module: Some(module),
+                        range: None,
+                        diagnostic: calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(
+                            error.clone(),
+                        ))
+                        .to_diagnostic(),
+                    });
+                }
+                continue;
+            }
+            let errors = parse.parse.errors();
+            let Some(first) = errors.first() else {
+                continue;
+            };
+            parse_clean = false;
+            let compiler_reports_this = failure.is_some_and(|f| {
+                f.module == Some(module)
+                    && matches!(
+                        f.error.error,
+                        calcvba_bind::BindError::Symbol(SymbolModelError::Parse { .. })
+                    )
+            });
+            if !compiler_reports_this {
+                // What the compiler reports for this module when it is the
+                // first that fails to parse.
+                let error = calcvba_bind::BindError::Symbol(SymbolModelError::Parse {
+                    module: name.to_string(),
+                    source_text: parse.source.clone(),
+                    errors: errors.to_vec(),
+                });
+                out.push(WorkspaceDiagnostic {
+                    module: Some(module),
+                    range: Some(token_range_at(self, module, first.offset)),
+                    diagnostic: error.to_diagnostic(),
+                });
+            }
+        }
+        if let Some(failure) = failure {
+            let is_syntax = matches!(
+                failure.error.error,
+                calcvba_bind::BindError::Symbol(
+                    SymbolModelError::Parse { .. } | SymbolModelError::Syntax(_)
+                )
+            );
+            // The compiler's syntax error is always reported; its compile error
+            // only once every module parses, as the VBE compiles only then.
+            if is_syntax || parse_clean {
+                let range = match (failure.module, failure.range) {
+                    (Some(module), Some(range)) if range.is_empty() => {
+                        Some(token_range_at(self, module, range.start))
+                    }
+                    (_, range) => range,
+                };
+                out.insert(
+                    0,
+                    WorkspaceDiagnostic {
+                        module: failure.module,
+                        range,
+                        diagnostic: failure.error.to_diagnostic(),
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    /// The diagnostics located in `module`.
+    pub fn module_diagnostics(&self, module: ModuleId) -> Vec<WorkspaceDiagnostic> {
+        let Some(project) = self.module_project(module) else {
+            return Vec::new();
+        };
+        self.diagnostics(project)
+            .into_iter()
+            .filter(|d| d.module == Some(module))
+            .collect()
+    }
+}
+
+/// The non-trivia token starting at or covering `offset`, or an empty range
+/// there when the offset is at a line break or the end of the text.
+fn token_range_at(ws: &Workspace, module: ModuleId, offset: u32) -> TextRange {
+    let Some(parse) = ws.module_parse(module) else {
+        return TextRange::new(offset, offset);
+    };
+    let mut found = None;
+    crate::syntax::visit_tokens(parse.parse.syntax(), &mut |token| {
+        let end = token.offset + token.text.len() as u32;
+        if found.is_none()
+            && token.offset <= offset
+            && offset < end
+            && !matches!(token.kind, SyntaxKind::Newline | SyntaxKind::Whitespace)
+        {
+            found = Some(TextRange::new(token.offset, end));
+        }
+    });
+    found.unwrap_or(TextRange::new(offset, offset))
+}

@@ -1,7 +1,53 @@
 //! Binder errors.
 
-use calcvba_diagnostics::{Diagnostic, DiagnosticCause, DiagnosticPhase};
+use calcvba_diagnostics::{
+    Diagnostic, DiagnosticCause, DiagnosticPhase, DiagnosticSource, SourceSpan,
+};
 use calcvba_symbol::SymbolModelError;
+
+/// Where the binder raised an error: the module, by the name the compiler
+/// scanned it under, and the byte span of the innermost statement or
+/// expression it was binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindErrorSite {
+    pub module: String,
+    pub span: SourceSpan,
+}
+
+/// A [`BindError`] with the place the binder raised it, when it was binding
+/// a statement or expression of a module.
+#[derive(Debug)]
+pub struct LocatedBindError {
+    pub error: BindError,
+    pub site: Option<BindErrorSite>,
+}
+
+impl From<BindError> for LocatedBindError {
+    fn from(error: BindError) -> Self {
+        Self { error, site: None }
+    }
+}
+
+impl std::fmt::Display for LocatedBindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for LocatedBindError {}
+
+impl LocatedBindError {
+    /// The error's diagnostic with its module and span as the source, when it
+    /// has a site and the diagnostic does not already name one.
+    pub fn to_diagnostic(&self) -> Diagnostic {
+        let diagnostic = self.error.to_diagnostic();
+        match &self.site {
+            Some(site) if diagnostic.source.is_none() => diagnostic
+                .with_source(DiagnosticSource::module(site.module.clone()).with_span(site.span)),
+            _ => diagnostic,
+        }
+    }
+}
 
 /// An error raised while binding the CST + resolution into Core IR.
 #[derive(Debug, thiserror::Error)]

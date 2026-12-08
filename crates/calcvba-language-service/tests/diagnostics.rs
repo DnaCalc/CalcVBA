@@ -1,0 +1,169 @@
+mod common;
+
+use calcvba_language_service::Workspace;
+use calcvba_symbol::CatalogTypeLibResolver;
+use common::*;
+
+/// The compiler's own first error for the workspace's current project input.
+fn compiler_diagnostic(
+    ws: &Workspace,
+    project: calcvba_language_service::ProjectId,
+) -> calcvba_diagnostics::Diagnostic {
+    let manifest = ws.compiler_manifest(project);
+    calcvba_bind::bind_program_located(
+        &manifest,
+        &CatalogTypeLibResolver,
+        ws.portability_mode(project),
+    )
+    .expect_err("the compiler should reject the project")
+    .to_diagnostic()
+}
+
+#[test]
+fn a_clean_project_has_no_diagnostics() {
+    let (ws, project) = workspace(&[(
+        "Module1",
+        "Option Explicit\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
+    )]);
+    assert_eq!(ws.diagnostics(project), vec![]);
+}
+
+#[test]
+fn a_syntax_error_is_the_compiler_diagnostic_at_its_token() {
+    let source = "Sub Main()\r\n    x = (1 + 2\r\nEnd Sub\r\n";
+    let (ws, project) = workspace(&[("Module1", source)]);
+    let module = module_id(&ws, project, "Module1");
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let compiler = compiler_diagnostic(&ws, project);
+    assert_eq!(diagnostics[0].diagnostic, compiler);
+    assert_eq!(compiler.code.as_str(), "SYN-E-PARSE");
+    assert_eq!(diagnostics[0].module, Some(module));
+    let span = compiler.source.as_ref().and_then(|s| s.span).unwrap();
+    let range = diagnostics[0].range.unwrap();
+    assert!(range.start <= span.start && span.start <= range.end);
+}
+
+#[test]
+fn syntax_errors_are_reported_in_every_module() {
+    let (ws, project) = workspace(&[
+        ("Module1", "Sub A()\r\n    If Then\r\nEnd Sub\r\n"),
+        ("Module2", "Sub B()\r\n    x = (1 + 2\r\nEnd Sub\r\n"),
+    ]);
+    let diagnostics = ws.diagnostics(project);
+    let modules: Vec<_> = diagnostics
+        .iter()
+        .map(|d| ws.module_name(d.module.unwrap()).unwrap().to_string())
+        .collect();
+    assert!(modules.contains(&"Module1".to_string()), "{diagnostics:#?}");
+    assert!(modules.contains(&"Module2".to_string()), "{diagnostics:#?}");
+    // The first is the compiler's own error, unchanged.
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
+}
+
+#[test]
+fn a_compile_error_is_the_compiler_diagnostic() {
+    let source = "Option Explicit\r\nSub Main()\r\n    total = 1\r\nEnd Sub\r\n";
+    let (ws, project) = workspace(&[("Module1", source)]);
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let compiler = compiler_diagnostic(&ws, project);
+    assert_eq!(compiler.message, "Variable not defined: total");
+    assert_eq!(diagnostics[0].diagnostic, compiler);
+    let module = module_id(&ws, project, "Module1");
+    assert_eq!(diagnostics[0].module, Some(module));
+    assert_eq!(text_of(&ws, module, diagnostics[0].range.unwrap()), "total");
+}
+
+#[test]
+fn a_compile_error_in_a_class_is_marked_in_that_class() {
+    let mut ws = Workspace::new();
+    let project = ws
+        .add_project(project(
+            "VBAProject",
+            vec![
+                module(
+                    "Module1",
+                    calcvba_language_service::ModuleKind::Procedural,
+                    "Sub Main()\r\n    Dim c As New Counter\r\n    c.Bump\r\nEnd Sub\r\n",
+                ),
+                module(
+                    "Counter",
+                    calcvba_language_service::ModuleKind::Class,
+                    "Option Explicit\r\nPrivate n As Long\r\nPublic Sub Bump()\r\n    n = n + stepSize\r\nEnd Sub\r\n",
+                ),
+            ],
+            &[],
+        ))
+        .unwrap();
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let counter = module_id(&ws, project, "Counter");
+    assert_eq!(diagnostics[0].module, Some(counter));
+    assert_eq!(
+        text_of(&ws, counter, diagnostics[0].range.unwrap()),
+        "stepSize"
+    );
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
+}
+
+#[test]
+fn an_edit_replaces_the_diagnostics() {
+    let (mut ws, project) = workspace(&[(
+        "Module1",
+        "Option Explicit\r\nSub Main()\r\n    total = 1\r\nEnd Sub\r\n",
+    )]);
+    let module = module_id(&ws, project, "Module1");
+    assert_eq!(ws.diagnostics(project).len(), 1);
+    ws.set_module_text(
+        module,
+        "Option Explicit\r\nSub Main()\r\n    Dim total As Long\r\n    total = 1\r\nEnd Sub\r\n",
+        2,
+    )
+    .unwrap();
+    assert_eq!(ws.diagnostics(project), vec![]);
+    assert_eq!(ws.module_version(module), Some(2));
+    let insert = find(ws.module_text(module).unwrap(), "total = 1", 0);
+    ws.edit_module_text(module, insert, "total = (1", 3)
+        .unwrap();
+    assert_eq!(ws.diagnostics(project).len(), 1);
+}
+
+#[test]
+fn an_edit_in_a_referenced_project_reaches_its_referrer() {
+    let mut ws = Workspace::new();
+    let library = ws
+        .add_project(project(
+            "Lib",
+            vec![module(
+                "Helpers",
+                calcvba_language_service::ModuleKind::Procedural,
+                "Public Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
+            )],
+            &[],
+        ))
+        .unwrap();
+    let app = ws
+        .add_project(project(
+            "App",
+            vec![module(
+                "Main",
+                calcvba_language_service::ModuleKind::Procedural,
+                "Option Explicit\r\nSub Run()\r\n    Debug.Print Twice(2)\r\nEnd Sub\r\n",
+            )],
+            &["Lib"],
+        ))
+        .unwrap();
+    assert_eq!(ws.diagnostics(app), vec![]);
+    let helpers = module_id(&ws, library, "Helpers");
+    ws.set_module_text(
+        helpers,
+        "Public Function Thrice(ByVal x As Long) As Long\r\n    Thrice = x * 3\r\nEnd Function\r\n",
+        1,
+    )
+    .unwrap();
+    let diagnostics = ws.diagnostics(app);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, app));
+    assert_eq!(ws.diagnostics(library), vec![]);
+}

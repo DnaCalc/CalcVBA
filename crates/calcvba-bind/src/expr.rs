@@ -39,6 +39,12 @@ pub(crate) fn value_bound(mut value: CoreValue, ty: VarTypeRef) -> Bound {
 
 impl<'a> ProcLower<'a> {
     pub(crate) fn bind_expr(&mut self, node: SyntaxNode<'_>) -> Result<Bound, BindError> {
+        self.g.sites.clear();
+        self.bind_expr_node(node)
+            .inspect_err(|error| self.g.sites.note_node(node, error))
+    }
+
+    fn bind_expr_node(&mut self, node: SyntaxNode<'_>) -> Result<Bound, BindError> {
         match node.kind() {
             SyntaxKind::LiteralExpr => self.bind_literal(node),
             SyntaxKind::IdentExpr => self.bind_ident(node),

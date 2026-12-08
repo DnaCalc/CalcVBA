@@ -15,6 +15,15 @@ impl<'a> ProcLower<'a> {
         &mut self,
         node: SyntaxNode<'_>,
     ) -> Result<(CorePlace, VarTypeRef), BindError> {
+        self.g.sites.clear();
+        self.bind_place_node(node)
+            .inspect_err(|error| self.g.sites.note_node(node, error))
+    }
+
+    fn bind_place_node(
+        &mut self,
+        node: SyntaxNode<'_>,
+    ) -> Result<(CorePlace, VarTypeRef), BindError> {
         match node.kind() {
             SyntaxKind::IdentExpr => {
                 let tok = node

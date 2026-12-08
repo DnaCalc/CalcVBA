@@ -29,6 +29,7 @@ pub enum Inbound {
 pub struct Link {
     inbox: Receiver<Inbound>,
     outbox: Sender<Message>,
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 /// A sender the owning thread may hand to output taps.
@@ -80,6 +81,16 @@ impl Link {
         EventSender(self.outbox.clone())
     }
 
+    /// Send what is queued and close the connection. Drop every [`EventSender`] first: the
+    /// writer stops when the last sender goes.
+    pub fn finish(self) {
+        let Self { outbox, writer, .. } = self;
+        drop(outbox);
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+    }
+
     /// A link over in-memory channels, for tests and for hosts that carry the wire themselves:
     /// returns the link, the sender of its requests and the receiver of what it sends.
     pub fn in_memory() -> (Self, Sender<Inbound>, Receiver<Message>) {
@@ -89,6 +100,7 @@ impl Link {
             Self {
                 inbox: in_rx,
                 outbox: out_tx,
+                writer: None,
             },
             in_tx,
             out_rx,
@@ -122,7 +134,7 @@ impl Link {
                 }
             })?;
         let mut write_half = stream;
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("calcvba-debug-writer".into())
             .spawn(move || {
                 for message in out_rx {
@@ -135,6 +147,7 @@ impl Link {
         Ok(Self {
             inbox: in_rx,
             outbox: out_tx,
+            writer: Some(writer),
         })
     }
 }
@@ -143,6 +156,7 @@ impl Link {
 pub struct Listener {
     listener: TcpListener,
     token: Option<String>,
+    handshake: Duration,
 }
 
 impl Listener {
@@ -155,7 +169,16 @@ impl Listener {
                 "the debug agent listens on loopback addresses only",
             ));
         }
-        Ok(Self { listener, token })
+        Ok(Self {
+            listener,
+            token,
+            handshake: Duration::from_secs(10),
+        })
+    }
+
+    /// How long a connecting adapter has to send its attach message (10 s by default).
+    pub fn set_handshake_timeout(&mut self, timeout: Duration) {
+        self.handshake = timeout;
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -167,6 +190,8 @@ impl Listener {
         loop {
             let (stream, _) = self.listener.accept()?;
             stream.set_nodelay(true)?;
+            // A peer that connects and says nothing is dropped after the deadline.
+            stream.set_read_timeout(Some(self.handshake))?;
             let mut input = BufReader::new(stream.try_clone()?);
             let mut output = stream.try_clone()?;
             let attach = read_message(&mut input);
@@ -188,8 +213,30 @@ impl Listener {
             }
             write_message(&mut output, &Message::Hello(hello))?;
             drop(input);
+            stream.set_read_timeout(None)?;
             return Link::start(stream, waker);
         }
+    }
+}
+
+impl Listener {
+    /// Accept adapters on a background thread, one after another, for as long as the returned
+    /// receiver lives: each accepted link is sent and the waker called, so the owning thread
+    /// adopts it ([`crate::Session::adopt_from`]). An adapter can attach to a host that is
+    /// already running VBA, detach, and another can attach later.
+    pub fn serve(self, hello: Hello, waker: Waker) -> io::Result<Receiver<Link>> {
+        let (links, incoming) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("calcvba-debug-listener".into())
+            .spawn(move || {
+                while let Ok(link) = self.accept(hello.clone(), Arc::clone(&waker)) {
+                    if links.send(link).is_err() {
+                        return;
+                    }
+                    waker();
+                }
+            })?;
+        Ok(incoming)
     }
 }
 

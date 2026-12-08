@@ -2,7 +2,7 @@
 //! each procedure can see by name.
 
 use calcvba_bundle::source::{
-    CoreSourceMap, ProcSource, SourceModule, SourceSlot, SourceSpan, SourceVariable,
+    CoreSourceMap, ProcSource, SourceModule, SourceRecord, SourceSlot, SourceSpan, SourceVariable,
     SourceVariableKind,
 };
 use calcvba_symbol::manifest::{ModuleKind, SymbolProjectManifest};
@@ -181,14 +181,44 @@ pub(crate) fn program_source_map(
     let symbols = &env.symbols;
     let mut modules = Vec::new();
     let mut module_variables = Vec::new();
+    let mut records = Vec::new();
     for (index, module) in env.modules().enumerate() {
+        for node in module.syntax.child_nodes() {
+            if node.kind() != SyntaxKind::TypeBlock {
+                continue;
+            }
+            let Some(name) = node.name_token() else {
+                continue;
+            };
+            let fields = node
+                .child_nodes()
+                .into_iter()
+                .filter(|field| field.kind() == SyntaxKind::TypeField)
+                .map(|field| {
+                    field
+                        .declarator_name()
+                        .map(|token| identifier_text(token.text))
+                        .unwrap_or_default()
+                })
+                .collect();
+            records.push(SourceRecord {
+                module: index as u32,
+                name: identifier_text(name.text),
+                fields,
+            });
+        }
         let active = module.syntax.text();
         let original = manifest
             .modules
             .iter()
             .find(|unit| unit.module_name == module.module_name)
             .map_or(active.as_str(), |unit| unit.source.as_str());
-        modules.push(SourceModule::new(module.module_name, original, &active));
+        let mut source_module = SourceModule::new(module.module_name, original, &active);
+        source_module.class_module = matches!(
+            module.module_kind,
+            ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+        );
+        modules.push(source_module);
         if module.module_kind != ModuleKind::Procedural {
             continue;
         }
@@ -218,5 +248,14 @@ pub(crate) fn program_source_map(
         modules,
         procs,
         module_variables,
+        records,
     }
+}
+
+/// A name as declared, without the brackets of a bracketed identifier.
+fn identifier_text(text: &str) -> String {
+    text.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(text)
+        .to_string()
 }

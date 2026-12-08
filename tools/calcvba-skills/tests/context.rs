@@ -364,14 +364,14 @@ fn input_errors_are_coded() {
         "ctx.outline",
         json!({"modul": "Main"}),
     );
-    assert_eq!(error_code(&bad_param), "invalid_input");
+    assert_eq!(error_code(&bad_param), "invalid_args");
     let bad_enum = run(
         &mut sessions,
         &sample(),
         "ctx.search_text",
         json!({"pattern": "x", "syntax_filter": "everything"}),
     );
-    assert_eq!(error_code(&bad_enum), "invalid_input");
+    assert_eq!(error_code(&bad_enum), "invalid_args");
     let no_module = run(
         &mut sessions,
         &sample(),
@@ -405,4 +405,55 @@ fn command_ids_accept_underscores_and_dashes() {
         json!({"module": "Main"}),
     );
     assert_eq!(envelope["command_id"], "ctx.outline");
+}
+
+#[test]
+fn all_diagnostics_list_every_compile_error_past_the_first() {
+    let dir = sample_copy("all-errors");
+    let order = dir.join("Order.cls");
+    std::fs::write(
+        &order,
+        std::fs::read_to_string(&order)
+            .unwrap()
+            .replace("WithVat(mNet)", "WithVatt(mNet)"),
+    )
+    .unwrap();
+    let main = dir.join("Main.bas");
+    std::fs::write(
+        &main,
+        std::fs::read_to_string(&main)
+            .unwrap()
+            .replace("FormatTotal(second.Total)", "FormatTotl(second.Total)"),
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let first = ok(run(&mut sessions, &dir, "diag.get_diagnostics", json!({})));
+    assert_eq!(first["error_count"], 1, "{first:#}");
+    let all = ok(run(
+        &mut sessions,
+        &dir,
+        "diag.get_diagnostics",
+        json!({"all": true}),
+    ));
+    assert_eq!(all["error_count"], 2, "{all:#}");
+    let places: Vec<_> = all["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            format!(
+                "{}:{}:{}",
+                d["module"].as_str().unwrap(),
+                d["line"],
+                d["column"]
+            )
+        })
+        .collect();
+    assert!(places.contains(&"Order:25:13".to_string()), "{places:?}");
+    assert!(places.contains(&"Main:14:35".to_string()), "{places:?}");
+    // The first of all is the one Debug > Compile reports.
+    assert_eq!(
+        all["diagnostics"][0]["message"],
+        first["diagnostics"][0]["message"]
+    );
 }

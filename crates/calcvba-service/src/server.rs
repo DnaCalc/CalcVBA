@@ -1,0 +1,963 @@
+//! The service without its transport: one request line in, one response
+//! line out.
+
+use std::path::Path;
+use std::time::Instant;
+
+use calcvba_language_service::{
+    Diagnostic, DiagnosticSeverity, Location, ModuleId, ModuleKind, NameKind, ProjectId,
+    RenameError, Solution, Symbol, TextEdit, TextRange, Workspace, WorkspaceDiagnostic,
+    WorkspaceError,
+};
+use calcvba_symbol::manifest::{
+    ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
+};
+use serde_json::{Map, Value, json};
+
+use crate::convert::{Encoding, PositionError, offset_of, range_json};
+use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
+
+/// One response line, and whether the service should now exit.
+pub struct Reply {
+    pub line: String,
+    pub shutdown: bool,
+}
+
+/// A command's failure: a protocol error code, a message and details.
+struct Failure {
+    code: &'static str,
+    message: String,
+    details: Option<Value>,
+}
+
+fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+    Failure {
+        code,
+        message: message.into(),
+        details: None,
+    }
+}
+
+type Outcome = Result<Value, Failure>;
+
+/// The service state: the workspace and the session's settings.
+pub struct Server {
+    ws: Workspace,
+    initialized: bool,
+    encoding: Encoding,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Self::with_workspace(Workspace::new())
+    }
+
+    /// A server over `ws` (a workspace with its own type library resolver).
+    pub fn with_workspace(ws: Workspace) -> Self {
+        Self {
+            ws,
+            initialized: false,
+            encoding: Encoding::Utf16,
+        }
+    }
+
+    /// The workspace the service holds.
+    pub fn workspace(&self) -> &Workspace {
+        &self.ws
+    }
+
+    /// Answer one request line.
+    pub fn handle(&mut self, line: &str) -> Reply {
+        let received = Instant::now();
+        let request: Value = match serde_json::from_str(line) {
+            Ok(value @ Value::Object(_)) => value,
+            Ok(_) => return self.invalid(received, "a request is a JSON object"),
+            Err(error) => return self.invalid(received, &format!("not JSON: {error}")),
+        };
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        if !(id.is_number() || id.is_string()) {
+            return self.invalid(received, "the request has no `id` (a number or string)");
+        }
+        let Some(command) = request.get("command").and_then(Value::as_str) else {
+            return self.invalid(received, "the request has no `command`");
+        };
+        let command = command.to_string();
+        let empty = Value::Object(Map::new());
+        let args = request.get("args").unwrap_or(&empty).clone();
+        let started = Instant::now();
+        let mut snapshot = None;
+        let outcome = if command != "initialize" && !self.initialized {
+            Err(fail(
+                codes::NOT_INITIALIZED,
+                "the first request of a session is `initialize`",
+            ))
+        } else {
+            match self.check_snapshot(&args) {
+                Err(failure) => Err(failure),
+                Ok(()) => {
+                    let outcome = self.dispatch(&command, &args, &mut snapshot);
+                    if self.initialized && snapshot.is_none() {
+                        snapshot = Some(self.ws.snapshot());
+                    }
+                    outcome
+                }
+            }
+        };
+        let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let shutdown = command == "shutdown" && outcome.is_ok();
+        let (ok, data, errors) = match outcome {
+            Ok(data) => (true, data, Vec::new()),
+            Err(failure) => {
+                let mut error = json!({"code": failure.code, "message": failure.message});
+                if let Some(details) = failure.details {
+                    error["details"] = details;
+                }
+                (false, Value::Null, vec![error])
+            }
+        };
+        let mut response = json!({
+            "id": id,
+            "ok": ok,
+            "command": command,
+            "protocol": PROTOCOL_VERSION,
+            "data": data,
+            "errors": errors,
+        });
+        if let Some(snapshot) = snapshot {
+            response["snapshot"] = json!(snapshot);
+        }
+        response["timings"] = json!({
+            "execute_ms": round_ms(execute_ms),
+            "total_ms": round_ms(received.elapsed().as_secs_f64() * 1000.0),
+        });
+        Reply {
+            line: response.to_string(),
+            shutdown,
+        }
+    }
+
+    fn invalid(&self, received: Instant, message: &str) -> Reply {
+        let response = json!({
+            "id": Value::Null,
+            "ok": false,
+            "command": Value::Null,
+            "protocol": PROTOCOL_VERSION,
+            "data": Value::Null,
+            "errors": [{"code": codes::INVALID_REQUEST, "message": message}],
+            "timings": {"execute_ms": 0.0, "total_ms": round_ms(received.elapsed().as_secs_f64() * 1000.0)},
+        });
+        Reply {
+            line: response.to_string(),
+            shutdown: false,
+        }
+    }
+
+    fn check_snapshot(&self, args: &Value) -> Result<(), Failure> {
+        let Some(expected) = args.get("if_snapshot") else {
+            return Ok(());
+        };
+        let expected = expected
+            .as_u64()
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "`if_snapshot` is a number"))?;
+        if expected != self.ws.snapshot() {
+            return Err(stale(expected, self.ws.snapshot()));
+        }
+        Ok(())
+    }
+
+    /// Run `command`. An edit sets `snapshot` to the snapshot it made.
+    fn dispatch(&mut self, command: &str, args: &Value, snapshot: &mut Option<u64>) -> Outcome {
+        match command {
+            "initialize" => self.initialize(args),
+            "shutdown" => Ok(json!({})),
+            "ping" => Ok(json!({"pong": true})),
+            "workspace.open" => self.open(args),
+            "workspace.open_inline" => self.open_inline(args),
+            "workspace.status" => Ok(json!({"projects": self.project_infos(&self.ws.projects())})),
+            "module.text" => self.module_text(args),
+            "module.add" => self.module_add(args),
+            "module.remove" => self.module_remove(args),
+            "module.set_text" => self.module_set_text(args),
+            "module.change" => self.module_change(args),
+            "syntax.tree" => self.syntax_tree(args),
+            "syntax.classify" => self.classify(args),
+            "outline" => self.outline(args),
+            "diagnostics" => self.diagnostics(args),
+            "symbol.at" => self.symbol_at(args),
+            "symbol.declared" => self.symbol_declared(args),
+            "symbol.find" => self.symbol_find(args),
+            "symbol.definition" => self.symbol_definition(args),
+            "symbol.references" => self.symbol_references(args),
+            "completion" => self.completion(args),
+            "hover" => self.hover(args),
+            "edit.rename" => self.rename(args, snapshot),
+            "compile" => self.compile(args),
+            _ => Err(fail(
+                codes::UNKNOWN_COMMAND,
+                format!("no command `{command}`"),
+            )),
+        }
+    }
+
+    // ---- Session --------------------------------------------------------
+
+    fn initialize(&mut self, args: &Value) -> Outcome {
+        let asked = args
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or(PROTOCOL_VERSION);
+        let major = |v: &str| v.split('.').next().unwrap_or("").to_string();
+        if major(asked) != major(PROTOCOL_VERSION) {
+            return Err(fail(
+                codes::PROTOCOL_MISMATCH,
+                format!("this service speaks protocol {PROTOCOL_VERSION}, not {asked}"),
+            ));
+        }
+        let encoding = match args.get("position_encoding").and_then(Value::as_str) {
+            None => Encoding::Utf16,
+            Some(text) => Encoding::parse(text).ok_or_else(|| {
+                fail(
+                    codes::INVALID_ARGS,
+                    format!("position_encoding is `utf-16` or `utf-8`, not `{text}`"),
+                )
+            })?,
+        };
+        self.encoding = encoding;
+        self.initialized = true;
+        Ok(json!({
+            "protocol": PROTOCOL_VERSION,
+            "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
+            "position_encoding": encoding.as_str(),
+            "commands": COMMANDS,
+        }))
+    }
+
+    // ---- Workspace and modules -----------------------------------------
+
+    fn open(&mut self, args: &Value) -> Outcome {
+        let path = str_arg(args, "path")?;
+        let ids = self
+            .ws
+            .load_project_file(Path::new(path))
+            .map_err(workspace_failure)?;
+        Ok(json!({"projects": self.project_infos(&ids)}))
+    }
+
+    fn open_inline(&mut self, args: &Value) -> Outcome {
+        let project = args
+            .get("project")
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "missing `project`"))?;
+        let name = str_arg(project, "name")?;
+        let mut modules = Vec::new();
+        for module in project
+            .get("modules")
+            .and_then(Value::as_array)
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "`project.modules` is an array"))?
+        {
+            let module_name = str_arg(module, "name")?;
+            modules.push(ModuleUnit {
+                module_name: module_name.to_string(),
+                module_kind: module_kind(module.get("kind").and_then(Value::as_str))?,
+                attributes: ModuleAttributes::named(module_name),
+                source: str_arg(module, "text")?.to_string(),
+            });
+        }
+        let references = project
+            .get("references")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|name| ProjectReference::Project {
+                        referenced_project_name: name.to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let manifest = SymbolProjectManifest {
+            project_name: name.to_string(),
+            project_kind: ProjectKind::Source,
+            modules,
+            references,
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        let id = self.ws.add_project(manifest).map_err(workspace_failure)?;
+        Ok(json!({"projects": self.project_infos(&[id])}))
+    }
+
+    fn module_text(&self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        Ok(json!({
+            "module": self.ws.module_name(module),
+            "text": self.ws.module_text(module),
+            "version": self.ws.module_version(module),
+        }))
+    }
+
+    fn module_add(&mut self, args: &Value) -> Outcome {
+        let project = self.project_arg(args)?;
+        let name = str_arg(args, "name")?;
+        let kind = module_kind(args.get("kind").and_then(Value::as_str))?;
+        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+        let module = self
+            .ws
+            .add_module(project, name, kind, text)
+            .map_err(workspace_failure)?;
+        Ok(self.module_info(module))
+    }
+
+    fn module_remove(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        self.ws.remove_module(module).map_err(workspace_failure)?;
+        Ok(json!({}))
+    }
+
+    fn module_set_text(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let text = str_arg(args, "text")?;
+        let version = self.next_version(module, args);
+        self.ws
+            .set_module_text(module, text, version)
+            .map_err(workspace_failure)?;
+        Ok(self.module_info(module))
+    }
+
+    fn module_change(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let changes = args
+            .get("changes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "`changes` is an array"))?;
+        let version = self.next_version(module, args);
+        let base = self.ws.snapshot();
+        let mut next = self.ws.current_solution();
+        for change in changes {
+            let range = change
+                .get("range")
+                .ok_or_else(|| fail(codes::INVALID_ARGS, "a change has no `range`"))?;
+            let range = self.range_in(&next, module, range)?;
+            let text = str_arg(change, "text")?;
+            next = next
+                .with_text_change(module, range, text, version)
+                .map_err(workspace_failure)?;
+        }
+        self.ws.try_apply(base, next).map_err(workspace_failure)?;
+        Ok(self.module_info(module))
+    }
+
+    // ---- Syntax ------------------------------------------------------------
+
+    fn syntax_tree(&self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let trivia = args.get("trivia").and_then(Value::as_bool).unwrap_or(false);
+        let parse = self.ws.module_parse(module).ok_or_else(unknown_module)?;
+        let index = self.ws.line_index(module).ok_or_else(unknown_module)?;
+        let root = parse.parse.syntax();
+        Ok(json!({"root": self.node_json(&index, root, trivia)}))
+    }
+
+    fn node_json(
+        &self,
+        index: &calcvba_language_service::LineIndex,
+        node: calcvba_syntax::SyntaxNode<'_>,
+        trivia: bool,
+    ) -> Value {
+        use calcvba_syntax::SyntaxElement;
+        let (start, end) = node.text_range();
+        let mut children = Vec::new();
+        for child in node.children() {
+            match child {
+                SyntaxElement::Node(child) => children.push(self.node_json(index, child, trivia)),
+                SyntaxElement::Token(token) => {
+                    if !trivia && token.kind.is_trivia() {
+                        continue;
+                    }
+                    let range =
+                        TextRange::new(token.offset, token.offset + token.text.len() as u32);
+                    children.push(json!({
+                        "kind": format!("{:?}", token.kind),
+                        "text": token.text,
+                        "range": range_json(index, self.encoding, range),
+                    }));
+                }
+            }
+        }
+        json!({
+            "kind": format!("{:?}", node.kind()),
+            "range": range_json(index, self.encoding, TextRange::new(start, end)),
+            "children": children,
+        })
+    }
+
+    fn classify(&self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let range = match args.get("range") {
+            Some(range) => Some(self.range_in(&self.ws, module, range)?),
+            None => None,
+        };
+        let index = self.ws.line_index(module).ok_or_else(unknown_module)?;
+        let spans: Vec<Value> = self
+            .ws
+            .classify(module, range)
+            .into_iter()
+            .map(|span| {
+                json!({
+                    "range": range_json(&index, self.encoding, span.range),
+                    "class": span.class.as_str(),
+                })
+            })
+            .collect();
+        Ok(json!({"spans": spans}))
+    }
+
+    fn outline(&self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let index = self.ws.line_index(module).ok_or_else(unknown_module)?;
+        fn item(
+            index: &calcvba_language_service::LineIndex,
+            encoding: Encoding,
+            outline: &calcvba_language_service::OutlineItem,
+        ) -> Value {
+            json!({
+                "name": outline.name,
+                "kind": outline_kind(outline.kind),
+                "range": range_json(index, encoding, outline.range),
+                "selection_range": range_json(index, encoding, outline.selection_range),
+                "detail": outline.detail,
+                "children": outline.children.iter().map(|c| item(index, encoding, c)).collect::<Vec<_>>(),
+            })
+        }
+        let items: Vec<Value> = self
+            .ws
+            .outline(module)
+            .iter()
+            .map(|i| item(&index, self.encoding, i))
+            .collect();
+        Ok(json!({"items": items}))
+    }
+
+    // ---- Diagnostics and compile ---------------------------------------
+
+    fn diagnostics(&self, args: &Value) -> Outcome {
+        let diagnostics = if args.get("module").is_some() {
+            let module = self.module_arg(args)?;
+            self.ws.module_diagnostics(module)
+        } else {
+            let project = self.project_arg(args)?;
+            self.ws.diagnostics(project)
+        };
+        Ok(json!({"diagnostics": self.diagnostics_json(&diagnostics)}))
+    }
+
+    fn compile(&self, args: &Value) -> Outcome {
+        let project = self.project_arg(args)?;
+        let diagnostics = self.ws.compile_diagnostics(project);
+        let ok = !diagnostics
+            .iter()
+            .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);
+        Ok(json!({"ok": ok, "diagnostics": self.diagnostics_json(&diagnostics)}))
+    }
+
+    fn diagnostics_json(&self, diagnostics: &[WorkspaceDiagnostic]) -> Vec<Value> {
+        diagnostics
+            .iter()
+            .map(|d| {
+                let Diagnostic {
+                    code,
+                    severity,
+                    message,
+                    ..
+                } = &d.diagnostic;
+                let mut out = json!({
+                    "code": code.as_str(),
+                    "severity": severity.as_str(),
+                    "message": message,
+                });
+                if let Some(module) = d.module {
+                    out["project"] = json!(self.project_of(module));
+                    out["module"] = json!(self.ws.module_name(module));
+                    if let (Some(range), Some(index)) = (d.range, self.ws.line_index(module)) {
+                        out["range"] = range_json(&index, self.encoding, range);
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    // ---- Symbols ---------------------------------------------------------
+
+    fn symbol_at(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let (range, symbol) = self
+            .ws
+            .symbol_at(module, offset)
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, "no name resolves at the position"))?;
+        Ok(json!({
+            "symbol": self.symbol_json(&symbol),
+            "range": self.range_json(module, range),
+        }))
+    }
+
+    fn symbol_declared(&self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let symbols: Vec<Value> = self
+            .ws
+            .declared_symbols(module)
+            .iter()
+            .map(|s| self.symbol_json(s))
+            .collect();
+        Ok(json!({"symbols": symbols}))
+    }
+
+    fn symbol_find(&self, args: &Value) -> Outcome {
+        let name = str_arg(args, "name")?;
+        let kind = match args.get("kind").and_then(Value::as_str) {
+            Some(kind) => Some(
+                NameKind::parse(kind)
+                    .ok_or_else(|| fail(codes::INVALID_ARGS, format!("no symbol kind `{kind}`")))?,
+            ),
+            None => None,
+        };
+        let project = match args.get("project") {
+            Some(_) => Some(self.project_arg(args)?),
+            None => None,
+        };
+        let symbols: Vec<Value> = self
+            .ws
+            .find_symbols(name)
+            .iter()
+            .filter(|s| kind.is_none_or(|k| s.kind == k))
+            .filter(|s| {
+                project.is_none_or(|p| {
+                    s.id.split_once(':')
+                        .and_then(|(_, q)| q.split('.').next())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(self.ws.project_name(p)))
+                })
+            })
+            .map(|s| self.symbol_json(s))
+            .collect();
+        Ok(json!({"symbols": symbols}))
+    }
+
+    fn symbol_definition(&self, args: &Value) -> Outcome {
+        let symbol = self.symbol_arg(args)?;
+        Ok(json!({"symbol": self.symbol_json(&symbol)}))
+    }
+
+    fn symbol_references(&self, args: &Value) -> Outcome {
+        let symbol = self.symbol_arg(args)?;
+        let include_declaration = args
+            .get("include_declaration")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let references: Vec<Value> = self
+            .ws
+            .symbol_references(&symbol, include_declaration)
+            .into_iter()
+            .map(|location| {
+                let mut out = self.location_json(location);
+                out["is_declaration"] = json!(symbol.declaration == Some(location));
+                out
+            })
+            .collect();
+        Ok(json!({"symbol": self.symbol_json(&symbol), "references": references}))
+    }
+
+    fn completion(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let items: Vec<Value> = self
+            .ws
+            .completions(module, offset)
+            .into_iter()
+            .map(|item| json!({"label": item.label, "kind": item.kind.as_str()}))
+            .collect();
+        Ok(json!({"items": items}))
+    }
+
+    fn hover(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let hover = self
+            .ws
+            .hover(module, offset)
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, "no name resolves at the position"))?;
+        Ok(json!({
+            "range": self.range_json(module, hover.range),
+            "kind": hover.kind.as_str(),
+            "text": hover.text,
+        }))
+    }
+
+    // ---- Edits -------------------------------------------------------------
+
+    fn rename(&mut self, args: &Value, snapshot: &mut Option<u64>) -> Outcome {
+        let new_name = str_arg(args, "new_name")?;
+        let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+        let (module, offset) = if args.get("symbol_id").is_some() {
+            let symbol = self.symbol_arg(args)?;
+            let declaration = symbol.declaration.filter(|d| !d.range.is_empty());
+            let Some(declaration) = declaration else {
+                return Err(rename_refused(
+                    "not_renamable",
+                    "this name cannot be renamed",
+                ));
+            };
+            (declaration.module, declaration.range.start)
+        } else {
+            self.position_arg(args)?
+        };
+        let read = self.ws.current_solution();
+        let edits = read
+            .rename(module, offset, new_name)
+            .map_err(|error| match error {
+                RenameError::NotRenamable => rename_refused("not_renamable", &error.to_string()),
+                RenameError::InvalidName(_) => rename_refused("invalid_name", &error.to_string()),
+                RenameError::Conflict(_) => rename_refused("conflict", &error.to_string()),
+            })?;
+        let changes = self.changes_json(&read, &edits);
+        *snapshot = Some(read.snapshot());
+        let mut data = json!({"changes": changes});
+        if apply {
+            let after = read.with_edits(&edits);
+            let applied = self
+                .ws
+                .try_apply(read.snapshot(), after)
+                .map_err(workspace_failure)?;
+            data["snapshot_after"] = json!(applied);
+        }
+        Ok(data)
+    }
+
+    fn changes_json(&self, solution: &Solution, edits: &[TextEdit]) -> Vec<Value> {
+        let mut out: Vec<Value> = Vec::new();
+        let mut current: Option<ModuleId> = None;
+        for edit in edits {
+            let Some(index) = solution.line_index(edit.module) else {
+                continue;
+            };
+            let edit_json = json!({
+                "range": range_json(&index, self.encoding, edit.range),
+                "new_text": edit.new_text,
+            });
+            if current == Some(edit.module)
+                && let Some(edits) = out.last_mut().and_then(|last| last["edits"].as_array_mut())
+            {
+                edits.push(edit_json);
+                continue;
+            }
+            current = Some(edit.module);
+            out.push(json!({
+                "project": solution.module_project(edit.module).map(|p| solution.project_name(p)),
+                "module": solution.module_name(edit.module),
+                "edits": [edit_json],
+            }));
+        }
+        out
+    }
+
+    // ---- Arguments ---------------------------------------------------------
+
+    fn project_arg(&self, args: &Value) -> Result<ProjectId, Failure> {
+        match args.get("project").and_then(Value::as_str) {
+            Some(name) => self.ws.project_by_name(name).ok_or_else(|| {
+                fail(
+                    codes::PROJECT_NOT_FOUND,
+                    format!("no open project `{name}`"),
+                )
+            }),
+            None => {
+                let projects = self.ws.projects();
+                match projects.as_slice() {
+                    [only] => Ok(*only),
+                    [] => Err(fail(codes::PROJECT_NOT_FOUND, "no project is open")),
+                    _ => Err(fail(
+                        codes::INVALID_ARGS,
+                        "name the `project`: more than one is open",
+                    )),
+                }
+            }
+        }
+    }
+
+    fn module_arg(&self, args: &Value) -> Result<ModuleId, Failure> {
+        let name = str_arg(args, "module")?;
+        let not_found = || fail(codes::MODULE_NOT_FOUND, format!("no module `{name}`"));
+        if let Some(project) = args.get("project").and_then(Value::as_str) {
+            let project = self.ws.project_by_name(project).ok_or_else(not_found)?;
+            return self.ws.module_by_name(project, name).ok_or_else(not_found);
+        }
+        if let Some((project, module)) = name.split_once('.')
+            && let Some(project) = self.ws.project_by_name(project)
+        {
+            return self
+                .ws
+                .module_by_name(project, module)
+                .ok_or_else(not_found);
+        }
+        let found: Vec<ModuleId> = self
+            .ws
+            .projects()
+            .into_iter()
+            .filter_map(|p| self.ws.module_by_name(p, name))
+            .collect();
+        match found.as_slice() {
+            [only] => Ok(*only),
+            [] => Err(not_found()),
+            _ => Err(fail(
+                codes::MODULE_NOT_FOUND,
+                format!("`{name}` names a module in more than one project: write `Project.{name}`"),
+            )),
+        }
+    }
+
+    /// `module` and `position`, as a module and a byte offset.
+    fn position_arg(&self, args: &Value) -> Result<(ModuleId, u32), Failure> {
+        let module = self.module_arg(args)?;
+        let position = args
+            .get("position")
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "missing `position`"))?;
+        let offset = self.offset_in(&self.ws, module, position)?;
+        Ok((module, offset))
+    }
+
+    fn offset_in(
+        &self,
+        solution: &Solution,
+        module: ModuleId,
+        position: &Value,
+    ) -> Result<u32, Failure> {
+        let index = solution.line_index(module).ok_or_else(unknown_module)?;
+        let text = solution.module_text(module).ok_or_else(unknown_module)?;
+        offset_of(&index, text, self.encoding, position).map_err(|error| match error {
+            PositionError::Malformed => fail(
+                codes::INVALID_ARGS,
+                "a position is {\"line\", \"column\"} or {\"offset\"}",
+            ),
+            PositionError::OutOfRange => fail(
+                codes::POSITION_OUT_OF_RANGE,
+                format!("{position} is outside the module"),
+            ),
+        })
+    }
+
+    fn range_in(
+        &self,
+        solution: &Solution,
+        module: ModuleId,
+        range: &Value,
+    ) -> Result<TextRange, Failure> {
+        let start = range
+            .get("start")
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "a range has `start` and `end`"))?;
+        let end = range
+            .get("end")
+            .ok_or_else(|| fail(codes::INVALID_ARGS, "a range has `start` and `end`"))?;
+        let start = self.offset_in(solution, module, start)?;
+        let end = self.offset_in(solution, module, end)?;
+        if end < start {
+            return Err(fail(codes::INVALID_ARGS, "a range ends before it starts"));
+        }
+        Ok(TextRange::new(start, end))
+    }
+
+    /// The symbol named by `symbol_id`, or at `module` + `position`.
+    fn symbol_arg(&self, args: &Value) -> Result<Symbol, Failure> {
+        if let Some(id) = args.get("symbol_id").and_then(Value::as_str) {
+            return self
+                .ws
+                .symbol_by_id(id)
+                .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, format!("no symbol `{id}`")));
+        }
+        let (module, offset) = self.position_arg(args)?;
+        self.ws
+            .symbol_at(module, offset)
+            .map(|(_, symbol)| symbol)
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, "no name resolves at the position"))
+    }
+
+    /// The module's next version: the request's `version`, else one more.
+    fn next_version(&self, module: ModuleId, args: &Value) -> i32 {
+        args.get("version")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or_else(|| self.ws.module_version(module).unwrap_or(0) + 1)
+    }
+
+    // ---- Results -----------------------------------------------------------
+
+    fn project_of(&self, module: ModuleId) -> Option<&str> {
+        self.ws
+            .module_project(module)
+            .map(|p| self.ws.project_name(p))
+    }
+
+    fn range_json(&self, module: ModuleId, range: TextRange) -> Value {
+        match self.ws.line_index(module) {
+            Some(index) => range_json(&index, self.encoding, range),
+            None => Value::Null,
+        }
+    }
+
+    fn location_json(&self, location: Location) -> Value {
+        json!({
+            "project": self.project_of(location.module),
+            "module": self.ws.module_name(location.module),
+            "range": self.range_json(location.module, location.range),
+        })
+    }
+
+    fn symbol_json(&self, symbol: &Symbol) -> Value {
+        let mut out = json!({
+            "symbol_id": symbol.id,
+            "name": symbol.name,
+            "kind": symbol.kind.as_str(),
+        });
+        if let Some(container) = &symbol.container {
+            out["container"] = json!(container);
+        }
+        if let Some(declaration) = symbol.declaration {
+            out["declaration"] = self.location_json(declaration);
+        }
+        if let Some(type_name) = &symbol.type_name {
+            out["type"] = json!(type_name);
+        }
+        if let Some(text) = &symbol.declaration_text {
+            out["signature"] = json!(text);
+        }
+        out
+    }
+
+    fn module_info(&self, module: ModuleId) -> Value {
+        json!({
+            "name": self.ws.module_name(module),
+            "project": self.project_of(module),
+            "kind": self.ws.module_kind(module).map(module_kind_name),
+            "version": self.ws.module_version(module),
+            "line_count": self.ws.line_index(module).map(|i| i.line_count()),
+        })
+    }
+
+    fn project_infos(&self, projects: &[ProjectId]) -> Vec<Value> {
+        projects
+            .iter()
+            .map(|project| {
+                let references: Vec<String> = self
+                    .ws
+                    .compiler_manifest(*project)
+                    .references
+                    .iter()
+                    .map(|r| match r {
+                        ProjectReference::Project {
+                            referenced_project_name,
+                        }
+                        | ProjectReference::HostInjected {
+                            referenced_project_name,
+                        } => referenced_project_name.clone(),
+                        ProjectReference::TypeLibrary { name, .. }
+                        | ProjectReference::Native { name, .. } => name.clone(),
+                    })
+                    .collect();
+                json!({
+                    "name": self.ws.project_name(*project),
+                    "modules": self.ws.modules(*project).into_iter().map(|m| self.module_info(m)).collect::<Vec<_>>(),
+                    "references": references,
+                })
+            })
+            .collect()
+    }
+}
+
+fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, Failure> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail(codes::INVALID_ARGS, format!("missing `{name}` (a string)")))
+}
+
+fn module_kind(kind: Option<&str>) -> Result<ModuleKind, Failure> {
+    match kind.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("standard") => Ok(ModuleKind::Procedural),
+        Some("class") => Ok(ModuleKind::Class),
+        Some("document") => Ok(ModuleKind::Document),
+        Some("form") => Ok(ModuleKind::Form),
+        Some(other) => Err(fail(
+            codes::INVALID_ARGS,
+            format!("a module kind is standard, class, document or form, not `{other}`"),
+        )),
+    }
+}
+
+fn module_kind_name(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::Procedural => "standard",
+        ModuleKind::Class => "class",
+        ModuleKind::Document => "document",
+        ModuleKind::Form => "form",
+        ModuleKind::Extension => "extension",
+    }
+}
+
+fn outline_kind(kind: calcvba_language_service::OutlineKind) -> &'static str {
+    use calcvba_language_service::OutlineKind;
+    match kind {
+        OutlineKind::Sub => "sub",
+        OutlineKind::Function => "function",
+        OutlineKind::PropertyGet => "property_get",
+        OutlineKind::PropertyLet => "property_let",
+        OutlineKind::PropertySet => "property_set",
+        OutlineKind::Declare => "declare",
+        OutlineKind::Event => "event",
+        OutlineKind::Type => "type",
+        OutlineKind::Field => "field",
+        OutlineKind::Enum => "enum",
+        OutlineKind::EnumMember => "enum_member",
+        OutlineKind::Const => "const",
+        OutlineKind::Variable => "variable",
+    }
+}
+
+fn workspace_failure(error: WorkspaceError) -> Failure {
+    match error {
+        WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
+        WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
+        WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
+        WorkspaceError::InvalidRange { .. } => {
+            fail(codes::POSITION_OUT_OF_RANGE, error.to_string())
+        }
+        WorkspaceError::Load(_) => fail(codes::LOAD_FAILED, error.to_string()),
+        WorkspaceError::StaleSnapshot { expected, current } => stale(expected, current),
+    }
+}
+
+fn stale(expected: u64, current: u64) -> Failure {
+    Failure {
+        code: codes::STALE_SNAPSHOT,
+        message: format!("the workspace is at snapshot {current}, not {expected}"),
+        details: Some(json!({"expected": expected, "current": current})),
+    }
+}
+
+fn rename_refused(reason: &str, message: &str) -> Failure {
+    Failure {
+        code: codes::RENAME_REFUSED,
+        message: message.to_string(),
+        details: Some(json!({"reason": reason})),
+    }
+}
+
+fn unknown_module() -> Failure {
+    fail(codes::MODULE_NOT_FOUND, "unknown module")
+}
+
+fn round_ms(ms: f64) -> f64 {
+    (ms * 1000.0).round() / 1000.0
+}

@@ -220,3 +220,37 @@ fn the_analysis_agrees_with_the_compile_on_the_conformance_modules() {
     eprintln!("{compiled} conformance modules compiled, {failed} did not");
     assert!(compiled > 400, "{compiled} compiled, {failed} failed");
 }
+
+/// The compiler binds a module that creates a Scripting.Dictionary with its
+/// text rewritten; errors are still marked in the module's own text.
+#[test]
+fn errors_after_a_rewritten_dictionary_are_marked_in_the_modules_own_text() {
+    let source = "Option Explicit\r\n\
+Sub Main()\r\n\
+    Dim d As Object: Set d = CreateObject(\"Scripting.Dictionary\"): q = 1\r\n\
+    w = 2\r\n\
+End Sub\r\n";
+    let found = errors(&[("Module1", source)]);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(_, t, e)| (t.as_str(), e.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("q", "Variable not defined: q"),
+            ("w", "Variable not defined: w")
+        ]
+    );
+    let compile = bind_program_located(
+        &manifest(&[("Module1", source)]),
+        &NullTypeLibs,
+        Mode::Native,
+    )
+    .expect_err("the module should not compile");
+    let site = compile.site.expect("a site");
+    assert_eq!(
+        &source[site.span.start as usize..site.span.end as usize],
+        "q"
+    );
+}

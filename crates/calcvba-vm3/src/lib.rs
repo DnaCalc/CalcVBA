@@ -406,6 +406,13 @@ pub struct Vm3<'h> {
     next_activation: u64,
     /// Source-level debugging state, when a debugger is attached.
     debugger: Option<Box<debug::Debugger<'h>>>,
+    /// Programs an edit swapped in ([`Vm3::debug_replace_program`]). They live as long as the
+    /// VM: an outer dispatch loop may still hold a reference to a program an edit replaced.
+    #[expect(
+        clippy::vec_box,
+        reason = "linked units point into these programs; a Vec<CalcProgram> would move them"
+    )]
+    debug_programs: Vec<Box<CalcProgram>>,
 }
 
 impl<'h> Vm3<'h> {
@@ -427,6 +434,7 @@ impl<'h> Vm3<'h> {
             run_depth: 0,
             next_activation: 0,
             debugger: None,
+            debug_programs: Vec::new(),
         }
     }
 
@@ -689,6 +697,7 @@ impl<'h> Vm3<'h> {
             run_depth: 0,
             next_activation: 0,
             debugger: None,
+            debug_programs: Vec::new(),
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -4406,6 +4415,29 @@ impl<'h> Vm3<'h> {
     /// Route an in-flight fault to the current frame's block fault pad (intra-frame);
     /// the pad's `FaultDispatch` then consults the error mode.
     fn route_fault(&mut self, fault: Fault) -> Result<(), Vm3Error> {
+        self.route_fault_from(fault, false)
+    }
+
+    /// [`Self::route_fault`]; `propagated` when the fault unwound from a callee to the top
+    /// frame's call. An attached debugger may stop at the fault first.
+    fn route_fault_from(&mut self, fault: Fault, propagated: bool) -> Result<(), Vm3Error> {
+        let fault = if self.debugger.is_some() {
+            match self.debug_fault(fault, propagated)? {
+                debug::FaultRoute::Deliver(fault) => fault,
+                debug::FaultRoute::Rerun(entry) => {
+                    let top = self.frames.len() - 1;
+                    self.goto(top, entry);
+                    return Ok(());
+                }
+            }
+        } else {
+            fault
+        };
+        self.deliver_fault(fault)
+    }
+
+    /// Raise `fault` and send the top frame to its block's fault pad.
+    fn deliver_fault(&mut self, fault: Fault) -> Result<(), Vm3Error> {
         let top = self.frames.len() - 1;
         // Re-target `cur` to the faulting frame's program: `propagate_fault` may have popped to a
         // caller in a DIFFERENT program before re-routing here, so the pad lookup + `Err.Source`
@@ -4427,6 +4459,9 @@ impl<'h> Vm3<'h> {
     /// frame — surface it as the run's result.
     fn propagate_fault(&mut self, fault: Fault, base: usize) -> Result<(), Vm3Error> {
         if self.frames.len() <= base + 1 {
+            if self.debugger.is_some() && self.run_depth > 1 {
+                self.debug_fault_leaves_loop();
+            }
             return Err(Vm3Error::Fault(fault));
         }
         let callee = self.frames.pop().expect("frame to unwind");
@@ -4438,7 +4473,7 @@ impl<'h> Vm3<'h> {
             self.maybe_drain();
         }
         // The caller's `CallProc` faulted: route to *its* block's fault pad.
-        self.route_fault(fault)
+        self.route_fault_from(fault, true)
     }
 
     /// Pop a returning callee: restore the caller's error mode and copy out the

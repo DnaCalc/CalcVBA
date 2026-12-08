@@ -14,7 +14,7 @@ use calcvba_symbol::SymbolModelError;
 use calcvba_syntax::SyntaxKind;
 
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A compiler diagnostic and where an editor marks it.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,10 +28,24 @@ pub struct WorkspaceDiagnostic {
     pub diagnostic: Diagnostic,
 }
 
-impl Workspace {
-    /// Every diagnostic of `project`: syntax errors in each module, then the
-    /// compiler's first compile error once the project parses.
+impl Solution {
+    /// Every diagnostic of `project`, for an editor: the compiler's own
+    /// error first (its first syntax error, or its compile error), each other
+    /// module's syntax error, then every further compile error the binder's
+    /// error-tolerant analysis finds. A syntax error does not hide compile
+    /// errors in the lines and modules that parse.
     pub fn diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        self.collect_diagnostics(project, true)
+    }
+
+    /// What Debug > Compile reports for `project`: syntax errors in each
+    /// module, then the compiler's first compile error once the project
+    /// parses. The compile stops at its first error.
+    pub fn compile_diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        self.collect_diagnostics(project, false)
+    }
+
+    fn collect_diagnostics(&self, project: ProjectId, every: bool) -> Vec<WorkspaceDiagnostic> {
         let mut out = Vec::new();
         let analysis = self.analysis(project);
         let failure = analysis.compile(self);
@@ -89,30 +103,57 @@ impl Workspace {
                 });
             }
         }
-        if let Some(failure) = failure {
-            let is_syntax = matches!(
-                failure.error.error,
+        let marked = |module: Option<ModuleId>, range: Option<TextRange>| match (module, range) {
+            (Some(module), Some(range)) if range.is_empty() => {
+                Some(token_range_at(self, module, range.start))
+            }
+            (_, range) => range,
+        };
+        let first = failure.map(|failure| WorkspaceDiagnostic {
+            module: failure.module,
+            range: marked(failure.module, failure.range),
+            diagnostic: failure.error.to_diagnostic(),
+        });
+        if let Some(first) = &first {
+            let is_syntax = failure.is_some_and(|f| {
+                matches!(
+                    f.error.error,
+                    calcvba_bind::BindError::Symbol(
+                        SymbolModelError::Parse { .. } | SymbolModelError::Syntax(_)
+                    )
+                )
+            });
+            // The compiler's syntax error is always reported; its compile
+            // error only once every module parses, as the VBE compiles only
+            // then.
+            if is_syntax || parse_clean {
+                out.insert(0, first.clone());
+            }
+        }
+        if !every {
+            return out;
+        }
+        // Every compile error of the binder's tolerant analysis. Lines that
+        // do not parse are left out of it, so a syntax error in one module
+        // does not hide compile errors in the others; once every module
+        // parses its first error is the compiler's.
+        let analysis_errors = analysis.semantic(self).errors.iter().filter(|error| {
+            !matches!(
+                error.error,
                 calcvba_bind::BindError::Symbol(
                     SymbolModelError::Parse { .. } | SymbolModelError::Syntax(_)
                 )
-            );
-            // The compiler's syntax error is always reported; its compile error
-            // only once every module parses, as the VBE compiles only then.
-            if is_syntax || parse_clean {
-                let range = match (failure.module, failure.range) {
-                    (Some(module), Some(range)) if range.is_empty() => {
-                        Some(token_range_at(self, module, range.start))
-                    }
-                    (_, range) => range,
-                };
-                out.insert(
-                    0,
-                    WorkspaceDiagnostic {
-                        module: failure.module,
-                        range,
-                        diagnostic: failure.error.to_diagnostic(),
-                    },
-                );
+            )
+        });
+        for error in analysis_errors {
+            let (module, range) = analysis.locate(self, error);
+            let diagnostic = WorkspaceDiagnostic {
+                module,
+                range: marked(module, range),
+                diagnostic: error.to_diagnostic(),
+            };
+            if first.as_ref() != Some(&diagnostic) && !out.contains(&diagnostic) {
+                out.push(diagnostic);
             }
         }
         out
@@ -132,7 +173,7 @@ impl Workspace {
 
 /// The non-trivia token starting at or covering `offset`, or an empty range
 /// there when the offset is at a line break or the end of the text.
-fn token_range_at(ws: &Workspace, module: ModuleId, offset: u32) -> TextRange {
+fn token_range_at(ws: &Solution, module: ModuleId, offset: u32) -> TextRange {
     let Some(parse) = ws.module_parse(module) else {
         return TextRange::new(offset, offset);
     };

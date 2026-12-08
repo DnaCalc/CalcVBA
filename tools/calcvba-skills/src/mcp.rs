@@ -168,7 +168,12 @@ Lines/columns are 1-based file positions. Results are one envelope: ok, data, er
         .collect();
     text.push_str(&tools.join("; "));
     text.push_str(
-        "; vba_run({command_id, input}) runs any command (list-commands, describe-command, and every id in list-commands).",
+        "; vba_run({command_id, input}) runs any command (list-commands, describe-command, and every id in list-commands). \
+vba_edit operations: replace_text{file_path, old_text, new_text, replace_all?}, insert_text{file_path, anchor_text, insert_text, position: before|after}, \
+replace_span{file_path, start_line, start_column, end_line, end_column, new_text, expected_text?}, set_content{file_path, new_content}, \
+replace_member{symbol, new_text, member_kind?}, insert_member{file_path, new_text, after?|before?: symbol}, delete_member{symbol}; \
+each may carry expected_sha256 (the sha256 vba_member/vba_read return). file_path takes a module name too. \
+Edits and renames report diagnostics_after: the compiler's errors after the change.",
     );
     text
 }

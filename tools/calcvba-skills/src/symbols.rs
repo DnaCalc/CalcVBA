@@ -214,9 +214,32 @@ fn eq(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim_start_matches('[').trim_end_matches(']'))
 }
 
+/// A module as a declaration: its whole text, named at its start.
+pub fn module_decl(session: &Session, module: ModuleId) -> Decl {
+    let text_len = session.ws.module_text(module).map(str::len).unwrap_or(0) as u32;
+    Decl {
+        module,
+        name: session.module_name(module).to_string(),
+        kind: "module",
+        range: TextRange::new(0, text_len),
+        selection: TextRange::new(0, 0),
+        detail: format!(
+            "{} {}",
+            session.module_kind_name(module),
+            session.module_name(module)
+        ),
+        container: Vec::new(),
+    }
+}
+
 /// The declarations `symbol` names. Several only for the accessors of one
 /// property; any other ambiguity is an error listing the candidates.
 pub fn resolve(session: &Session, symbol: &str) -> Result<Vec<Decl>, CommandError> {
+    // calcvba-service's symbol ids are `<kind>:<qualified name>`.
+    let symbol = match symbol.split_once(':') {
+        Some((kind, rest)) if kind.chars().all(|c| c.is_ascii_lowercase() || c == '_') => rest,
+        _ => symbol,
+    };
     let parts: Vec<&str> = symbol
         .split('.')
         .map(str::trim)
@@ -241,21 +264,7 @@ pub fn resolve(session: &Session, symbol: &str) -> Result<Vec<Decl>, CommandErro
 
     for (modules, rest) in scopes {
         if rest.is_empty() {
-            let module = modules[0];
-            let text_len = session.ws.module_text(module).map(str::len).unwrap_or(0) as u32;
-            return Ok(vec![Decl {
-                module,
-                name: session.module_name(module).to_string(),
-                kind: "module",
-                range: TextRange::new(0, text_len),
-                selection: TextRange::new(0, 0),
-                detail: format!(
-                    "{} {}",
-                    session.module_kind_name(module),
-                    session.module_name(module)
-                ),
-                container: Vec::new(),
-            }]);
+            return Ok(vec![module_decl(session, modules[0])]);
         }
         let mut found = Vec::new();
         for module in modules {

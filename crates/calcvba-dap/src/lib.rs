@@ -1,0 +1,918 @@
+//! The CalcVBA debug adapter: a separate process between the IDE and the host process that
+//! executes the VBA. It speaks the Debug Adapter Protocol over stdio to the IDE (as netcoredbg
+//! does for .NET) and the CalcVBA debug wire protocol over a loopback socket to the in-process
+//! agent (`calcvba-debug-agent`). It owns everything DAP-specific: sequence numbers, the small
+//! integer ids DAP clients expect, source paths and source references, launch and attach, the
+//! launched process's output and exit code. See `docs/design/vm3-debugger.md`, "Debugger
+//! process architecture".
+
+pub mod framing;
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Process, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use calcvba_debug_wire::{
+    Command, ErrorTrapping, Event, Message, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request,
+    RunOutcome, SourceBreakpoint, StopReason, WireError, new_token, read_message, revision_text,
+    write_message,
+};
+use serde_json::{Value, json};
+
+use framing::{read_dap, write_dap};
+
+/// How the adapter starts hosts it launches.
+#[derive(Debug, Clone)]
+pub struct AdapterConfig {
+    /// The standalone host executable (`calcvba-cli`); a launch request's `hostPath` overrides it.
+    pub host: PathBuf,
+    /// Arguments before the program: the host's debug subcommand.
+    pub host_args: Vec<String>,
+}
+
+enum Input {
+    Dap(Value),
+    DapClosed,
+    Agent(Message),
+    AgentClosed,
+    Output(&'static str, String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Launch,
+    Attach,
+}
+
+struct Pending {
+    seq: i64,
+    command: String,
+    arguments: Value,
+}
+
+struct Adapter<W: Write> {
+    out: W,
+    seq: i64,
+    inputs: Sender<Input>,
+    agent: Option<TcpStream>,
+    child: Option<Child>,
+    mode: Option<Mode>,
+    modules: Vec<ModuleInfo>,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    /// DAP frame id `i + 1` is the agent's frame `frames[i]`; valid for one stop.
+    frames: Vec<u64>,
+    /// DAP variables reference `i + 1` is the agent's reference `references[i]`.
+    references: Vec<u64>,
+    /// Modules without a file, by DAP source reference `i + 1`.
+    source_refs: Vec<String>,
+    exited: bool,
+    terminated: bool,
+    agent_connected: bool,
+    config: AdapterConfig,
+}
+
+fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
+    arguments.get(name).and_then(Value::as_str)
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let (a, b) = (canonical(a), canonical(b));
+    if cfg!(windows) {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// Serve one debug session over `input`/`output` (the adapter's stdin and stdout).
+pub fn serve(
+    input: impl Read + Send + 'static,
+    output: impl Write,
+    config: AdapterConfig,
+) -> io::Result<()> {
+    let (inputs, receiver) = mpsc::channel();
+    {
+        let inputs = inputs.clone();
+        std::thread::Builder::new()
+            .name("calcvba-dap-stdin".into())
+            .spawn(move || {
+                let mut input = BufReader::new(input);
+                while let Ok(Some(message)) = read_dap(&mut input) {
+                    if inputs.send(Input::Dap(message)).is_err() {
+                        return;
+                    }
+                }
+                let _ = inputs.send(Input::DapClosed);
+            })?;
+    }
+    let mut adapter = Adapter {
+        out: output,
+        seq: 0,
+        inputs,
+        agent: None,
+        child: None,
+        mode: None,
+        modules: Vec::new(),
+        next_id: 0,
+        pending: HashMap::new(),
+        frames: Vec::new(),
+        references: Vec::new(),
+        source_refs: Vec::new(),
+        exited: false,
+        terminated: false,
+        agent_connected: false,
+        config,
+    };
+    adapter.run(receiver)
+}
+
+impl<W: Write> Adapter<W> {
+    fn run(&mut self, receiver: Receiver<Input>) -> io::Result<()> {
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(Input::Dap(message)) => {
+                    if !self.dap(message)? {
+                        return Ok(());
+                    }
+                }
+                Ok(Input::DapClosed) => {
+                    self.end_child();
+                    return Ok(());
+                }
+                Ok(Input::Agent(message)) => self.agent_message(message)?,
+                Ok(Input::AgentClosed) => {
+                    self.agent = None;
+                    if self.mode == Some(Mode::Attach) {
+                        self.terminate_session()?;
+                    }
+                }
+                Ok(Input::Output(category, text)) => {
+                    // While the agent is connected, Debug.Print reaches the IDE through it; the
+                    // host's own stderr copy would repeat it.
+                    if category == "stdout" || !self.agent_connected || self.agent.is_none() {
+                        self.event("output", json!({"category": category, "output": text}))?;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            self.poll_child()?;
+        }
+    }
+
+    fn send(&mut self, mut message: Value) -> io::Result<()> {
+        self.seq += 1;
+        message["seq"] = json!(self.seq);
+        write_dap(&mut self.out, &message)
+    }
+
+    fn event(&mut self, event: &str, body: Value) -> io::Result<()> {
+        self.send(json!({"type": "event", "event": event, "body": body}))
+    }
+
+    fn respond(&mut self, seq: i64, command: &str, body: Value) -> io::Result<()> {
+        self.send(json!({
+            "type": "response", "request_seq": seq, "success": true,
+            "command": command, "body": body,
+        }))
+    }
+
+    fn fail(&mut self, seq: i64, command: &str, message: &str) -> io::Result<()> {
+        self.send(json!({
+            "type": "response", "request_seq": seq, "success": false,
+            "command": command, "message": message,
+            "body": {"error": {"id": 1, "format": message, "showUser": true}},
+        }))
+    }
+
+    fn poll_child(&mut self) -> io::Result<()> {
+        let status = match self.child.as_mut().map(Child::try_wait) {
+            Some(Ok(Some(status))) => status,
+            _ => return Ok(()),
+        };
+        self.child = None;
+        if !self.exited {
+            self.exited = true;
+            self.event("exited", json!({"exitCode": status.code().unwrap_or(-1)}))?;
+        }
+        self.terminate_session()
+    }
+
+    fn terminate_session(&mut self) -> io::Result<()> {
+        if !self.terminated {
+            self.terminated = true;
+            self.event("terminated", json!({}))?;
+        }
+        Ok(())
+    }
+
+    fn end_child(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Only the host this adapter launched.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Forward a command to the agent; its response is answered as DAP request `seq`.
+    fn forward(
+        &mut self,
+        seq: i64,
+        command: &str,
+        arguments: Value,
+        wire: Command,
+    ) -> io::Result<()> {
+        let Some(agent) = self.agent.as_mut() else {
+            return self.fail(seq, command, "no CalcVBA host is connected");
+        };
+        self.next_id += 1;
+        let id = self.next_id;
+        write_message(agent, &Message::Request(Request { id, command: wire }))?;
+        self.pending.insert(
+            id,
+            Pending {
+                seq,
+                command: command.to_string(),
+                arguments,
+            },
+        );
+        Ok(())
+    }
+
+    fn resumed(&mut self) {
+        self.frames.clear();
+        self.references.clear();
+    }
+
+    fn source_of(&mut self, module: &str) -> Value {
+        let info = self
+            .modules
+            .iter()
+            .find(|info| info.name.eq_ignore_ascii_case(module));
+        match info.and_then(|info| info.path.clone()) {
+            Some(path) => {
+                let name = Path::new(&path)
+                    .file_name()
+                    .map_or_else(|| module.to_string(), |n| n.to_string_lossy().into_owned());
+                json!({"name": name, "path": path})
+            }
+            None => {
+                let index = match self
+                    .source_refs
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(module))
+                {
+                    Some(index) => index,
+                    None => {
+                        self.source_refs.push(module.to_string());
+                        self.source_refs.len() - 1
+                    }
+                };
+                json!({"name": module, "sourceReference": index + 1})
+            }
+        }
+    }
+
+    /// The compiled module a DAP source names, and the revision of the file on disk.
+    fn module_of(&self, source: &Value) -> Option<(String, Option<String>)> {
+        if let Some(path) = str_arg(source, "path") {
+            let path = Path::new(path);
+            if let Some(info) = self.modules.iter().find(|info| {
+                info.path
+                    .as_deref()
+                    .is_some_and(|own| same_path(Path::new(own), path))
+            }) {
+                let revision = std::fs::read_to_string(path)
+                    .ok()
+                    .map(|text| revision_text(&text));
+                return Some((info.name.clone(), revision));
+            }
+        }
+        if let Some(reference) = source.get("sourceReference").and_then(Value::as_u64)
+            && reference > 0
+            && let Some(name) = self.source_refs.get(reference as usize - 1)
+        {
+            return Some((name.clone(), None));
+        }
+        let name = str_arg(source, "name")?;
+        let stem = Path::new(name)
+            .file_stem()
+            .map_or(name.to_string(), |stem| stem.to_string_lossy().into_owned());
+        self.modules
+            .iter()
+            .find(|info| info.name.eq_ignore_ascii_case(&stem))
+            .map(|info| (info.name.clone(), None))
+    }
+
+    fn handle_id(list: &mut Vec<u64>, agent: u64) -> u64 {
+        list.push(agent);
+        list.len() as u64
+    }
+
+    fn lookup(list: &[u64], id: u64) -> Option<u64> {
+        list.get((id as usize).checked_sub(1)?).copied()
+    }
+
+    /// Handle one DAP message; `false` ends the session.
+    fn dap(&mut self, message: Value) -> io::Result<bool> {
+        if str_arg(&message, "type") != Some("request") {
+            return Ok(true);
+        }
+        let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        let command = str_arg(&message, "command").unwrap_or("").to_string();
+        let arguments = message.get("arguments").cloned().unwrap_or(json!({}));
+        match command.as_str() {
+            "initialize" => {
+                self.respond(
+                    seq,
+                    &command,
+                    json!({
+                        "supportsConfigurationDoneRequest": true,
+                        "supportsTerminateRequest": true,
+                        "supportsEvaluateForHovers": true,
+                        "supportsConditionalBreakpoints": false,
+                        "supportsHitConditionalBreakpoints": false,
+                        "supportsSetVariable": false,
+                        "supportsRestartRequest": false,
+                        "supportsStepBack": false,
+                        "exceptionBreakpointFilters": [
+                            {"filter": "all", "label": "Break on All Errors"},
+                            {"filter": "classModule", "label": "Break in Class Module"},
+                            {"filter": "unhandled", "label": "Break on Unhandled Errors"},
+                        ],
+                    }),
+                )?;
+            }
+            "launch" => match self.launch(&arguments) {
+                Ok(()) => {
+                    self.respond(seq, &command, json!({}))?;
+                    self.event("initialized", json!({}))?;
+                }
+                Err(error) => self.fail(seq, &command, &error)?,
+            },
+            "attach" => match self.attach(&arguments) {
+                Ok(()) => {
+                    self.respond(seq, &command, json!({}))?;
+                    self.event("initialized", json!({}))?;
+                }
+                Err(error) => self.fail(seq, &command, &error)?,
+            },
+            "setBreakpoints" => {
+                let source = arguments.get("source").cloned().unwrap_or(json!({}));
+                let breakpoints: Vec<SourceBreakpoint> = arguments
+                    .get("breakpoints")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|b| {
+                                Some(SourceBreakpoint {
+                                    line: u32::try_from(b.get("line")?.as_u64()?).ok()?,
+                                    column: b
+                                        .get("column")
+                                        .and_then(Value::as_u64)
+                                        .and_then(|c| u32::try_from(c).ok()),
+                                    condition: str_arg(b, "condition").map(str::to_string),
+                                    hit_condition: str_arg(b, "hitCondition").map(str::to_string),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self.module_of(&source) {
+                    Some((module, revision)) => self.forward(
+                        seq,
+                        &command,
+                        arguments,
+                        Command::SetBreakpoints {
+                            module,
+                            revision,
+                            breakpoints,
+                        },
+                    )?,
+                    None => {
+                        let unbound: Vec<Value> = breakpoints
+                            .iter()
+                            .map(|b| {
+                                json!({"verified": false, "line": b.line,
+                                "message": "not a module of the program being debugged"})
+                            })
+                            .collect();
+                        self.respond(seq, &command, json!({"breakpoints": unbound}))?;
+                    }
+                }
+            }
+            "setExceptionBreakpoints" => {
+                let filters: Vec<&str> = arguments
+                    .get("filters")
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let trapping = if filters.contains(&"all") {
+                    ErrorTrapping::BreakOnAllErrors
+                } else if filters.contains(&"classModule") {
+                    ErrorTrapping::BreakInClassModule
+                } else if filters.contains(&"unhandled") {
+                    ErrorTrapping::BreakOnUnhandledErrors
+                } else {
+                    ErrorTrapping::Off
+                };
+                self.forward(
+                    seq,
+                    &command,
+                    arguments,
+                    Command::SetErrorTrapping { trapping },
+                )?;
+            }
+            "configurationDone" => {
+                self.forward(seq, &command, arguments, Command::ConfigurationDone)?;
+            }
+            "threads" => {
+                self.respond(
+                    seq,
+                    &command,
+                    json!({"threads": [{"id": 1, "name": "VBA"}]}),
+                )?;
+            }
+            "stackTrace" => self.forward(seq, &command, arguments, Command::StackTrace)?,
+            "scopes" => {
+                let frame = arguments
+                    .get("frameId")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                match Self::lookup(&self.frames, frame) {
+                    Some(frame) => {
+                        self.forward(seq, &command, arguments, Command::Scopes { frame })?;
+                    }
+                    None => self.fail(seq, &command, "unknown frame")?,
+                }
+            }
+            "variables" => {
+                let reference = arguments
+                    .get("variablesReference")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                match Self::lookup(&self.references, reference) {
+                    Some(reference) => {
+                        self.forward(seq, &command, arguments, Command::Variables { reference })?;
+                    }
+                    None => self.respond(seq, &command, json!({"variables": []}))?,
+                }
+            }
+            "evaluate" => {
+                let expression = str_arg(&arguments, "expression").unwrap_or("").to_string();
+                let frame = arguments
+                    .get("frameId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| Self::lookup(&self.frames, id));
+                self.forward(
+                    seq,
+                    &command,
+                    arguments,
+                    Command::Evaluate { expression, frame },
+                )?;
+            }
+            "source" => {
+                let module = arguments
+                    .get("source")
+                    .and_then(|source| self.module_of(source))
+                    .map(|(module, _)| module)
+                    .or_else(|| {
+                        let reference = arguments.get("sourceReference")?.as_u64()?;
+                        self.source_refs
+                            .get((reference as usize).checked_sub(1)?)
+                            .cloned()
+                    });
+                match module {
+                    Some(module) => {
+                        self.forward(seq, &command, arguments, Command::Source { module })?;
+                    }
+                    None => self.fail(seq, &command, "unknown source")?,
+                }
+            }
+            "continue" | "next" | "stepIn" | "stepOut" | "pause" => {
+                let wire = match command.as_str() {
+                    "continue" => Command::Continue,
+                    "next" => Command::StepOver,
+                    "stepIn" => Command::StepIn,
+                    "stepOut" => Command::StepOut,
+                    _ => Command::Pause,
+                };
+                self.forward(seq, &command, arguments, wire)?;
+            }
+            "terminate" => self.forward(seq, &command, arguments, Command::Terminate)?,
+            "disconnect" => {
+                let terminate = arguments
+                    .get("terminateDebuggee")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(self.mode == Some(Mode::Launch));
+                if let Some(agent) = self.agent.as_mut() {
+                    self.next_id += 1;
+                    let wire = if terminate {
+                        Command::Terminate
+                    } else {
+                        Command::Disconnect
+                    };
+                    let _ = write_message(
+                        agent,
+                        &Message::Request(Request {
+                            id: self.next_id,
+                            command: wire,
+                        }),
+                    );
+                }
+                self.respond(seq, &command, json!({}))?;
+                self.end_child();
+                return Ok(false);
+            }
+            _ => self.fail(seq, &command, &format!("unsupported request {command}"))?,
+        }
+        Ok(true)
+    }
+
+    fn start_agent_reader(
+        &mut self,
+        stream: TcpStream,
+        modules: Vec<ModuleInfo>,
+    ) -> io::Result<()> {
+        stream.set_nodelay(true)?;
+        let read_half = stream.try_clone()?;
+        let inputs = self.inputs.clone();
+        std::thread::Builder::new()
+            .name("calcvba-dap-agent".into())
+            .spawn(move || {
+                let mut input = BufReader::new(read_half);
+                while let Ok(Some(message)) = read_message(&mut input) {
+                    if inputs.send(Input::Agent(message)).is_err() {
+                        return;
+                    }
+                }
+                let _ = inputs.send(Input::AgentClosed);
+            })?;
+        self.agent = Some(stream);
+        self.modules = modules;
+        self.agent_connected = true;
+        Ok(())
+    }
+
+    fn pipe(&self, stream: impl Read + Send + 'static, category: &'static str) {
+        let inputs = self.inputs.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("calcvba-dap-{category}"))
+            .spawn(move || {
+                let mut lines = BufReader::new(stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match lines.read_line(&mut line) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {
+                            if inputs.send(Input::Output(category, line.clone())).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    fn launch(&mut self, arguments: &Value) -> Result<(), String> {
+        let program = str_arg(arguments, "program").ok_or("launch needs a program")?;
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let token = new_token();
+        let host = str_arg(arguments, "hostPath")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.config.host.clone());
+        let mut process = Process::new(&host);
+        process.args(&self.config.host_args).arg(program);
+        if let Some(modules) = arguments.get("modules").and_then(Value::as_array) {
+            process.args(modules.iter().filter_map(Value::as_str));
+        }
+        if let Some(entry) = str_arg(arguments, "entry") {
+            process.args(["--entry", entry]);
+        }
+        if arguments
+            .get("stopOnEntry")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            process.arg("--stop-on-entry");
+        }
+        process
+            .args(["--connect", &format!("127.0.0.1:{port}")])
+            .env("CALCVBA_DEBUG_TOKEN", &token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = str_arg(arguments, "cwd") {
+            process.current_dir(cwd);
+        }
+        let mut child = process
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", host.display()))?;
+        if let Some(stdout) = child.stdout.take() {
+            self.pipe(stdout, "stdout");
+        }
+        if let Some(stderr) = child.stderr.take() {
+            self.pipe(stderr, "stderr");
+        }
+        self.child = Some(child);
+        self.mode = Some(Mode::Launch);
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if let Some(Ok(Some(status))) = self.child.as_mut().map(Child::try_wait) {
+                        return Err(format!(
+                            "the host exited ({status}) before its debug agent connected"
+                        ));
+                    }
+                    if Instant::now() > deadline {
+                        self.end_child();
+                        return Err("the host's debug agent did not connect".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        let hello = match read_message(&mut input) {
+            Ok(Some(Message::Hello(hello))) => hello,
+            other => return Err(format!("expected the agent's hello, got {other:?}")),
+        };
+        if hello.token.as_deref() != Some(token.as_str()) || hello.protocol != PROTOCOL {
+            return Err("the connecting agent is not the host this adapter launched".into());
+        }
+        drop(input);
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        self.start_agent_reader(stream, hello.modules)
+            .map_err(|e| e.to_string())
+    }
+
+    fn attach(&mut self, arguments: &Value) -> Result<(), String> {
+        let (port, token) = match arguments.get("processId").and_then(Value::as_u64) {
+            Some(pid) => {
+                let pid = u32::try_from(pid).map_err(|_| "bad processId")?;
+                let rendezvous = Rendezvous::read(pid).map_err(|e| {
+                    format!("process {pid} is not a CalcVBA host waiting for a debugger: {e}")
+                })?;
+                (rendezvous.port, Some(rendezvous.token))
+            }
+            None => (
+                arguments
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|port| u16::try_from(port).ok())
+                    .ok_or("attach needs a processId or a port")?,
+                str_arg(arguments, "token").map(str::to_string),
+            ),
+        };
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect: {e}"))?;
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
+        write_message(
+            &mut stream,
+            &Message::Attach {
+                protocol: PROTOCOL,
+                token,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .map_err(|e| e.to_string())?;
+        let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        let hello = match read_message(&mut input) {
+            Ok(Some(Message::Hello(hello))) => hello,
+            Ok(Some(Message::Response(response))) => {
+                return Err(response
+                    .error
+                    .map_or("refused".into(), |error| error.message));
+            }
+            other => return Err(format!("expected the agent's hello, got {other:?}")),
+        };
+        drop(input);
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        self.mode = Some(Mode::Attach);
+        self.start_agent_reader(stream, hello.modules)
+            .map_err(|e| e.to_string())
+    }
+
+    fn agent_message(&mut self, message: Message) -> io::Result<()> {
+        match message {
+            Message::Response(response) => {
+                let Some(pending) = self.pending.remove(&response.id) else {
+                    return Ok(());
+                };
+                match response.into_result() {
+                    Ok(reply) => self.reply(pending, reply),
+                    Err(WireError { message, .. }) => {
+                        self.fail(pending.seq, &pending.command, &message)
+                    }
+                }
+            }
+            Message::Event(event) => self.agent_event(event.event),
+            _ => Ok(()),
+        }
+    }
+
+    fn range_fields(&mut self, range: Option<&calcvba_debug_wire::Range>) -> Value {
+        match range {
+            Some(range) => json!({
+                "source": self.source_of(&range.module),
+                "line": range.line, "column": range.column,
+                "endLine": range.end_line, "endColumn": range.end_column,
+            }),
+            None => json!({"line": 0, "column": 0, "endLine": 0, "endColumn": 0}),
+        }
+    }
+
+    fn reply(&mut self, pending: Pending, reply: Reply) -> io::Result<()> {
+        let Pending {
+            seq,
+            command,
+            arguments,
+        } = pending;
+        let body = match reply {
+            Reply::Breakpoints { breakpoints } => {
+                let list: Vec<Value> = breakpoints
+                    .iter()
+                    .map(|b| {
+                        let mut value = self.range_fields(b.range.as_ref());
+                        value["id"] = json!(b.id);
+                        value["verified"] = json!(b.verified);
+                        if b.range.is_none() {
+                            value = json!({"id": b.id, "verified": b.verified});
+                            if let Some(source) = arguments.get("source") {
+                                value["source"] = source.clone();
+                            }
+                        }
+                        if let Some(message) = &b.message {
+                            value["message"] = json!(message);
+                        }
+                        value
+                    })
+                    .collect();
+                json!({"breakpoints": list})
+            }
+            Reply::StackTrace { frames } => {
+                let start = arguments
+                    .get("startFrame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let levels = arguments
+                    .get("levels")
+                    .and_then(Value::as_u64)
+                    .filter(|&levels| levels > 0)
+                    .map_or(usize::MAX, |levels| levels as usize);
+                let total = frames.len();
+                let list: Vec<Value> = frames
+                    .iter()
+                    .skip(start)
+                    .take(levels)
+                    .map(|frame| {
+                        let mut value = self.range_fields(frame.range.as_ref());
+                        value["id"] = json!(Self::handle_id(&mut self.frames, frame.id));
+                        value["name"] = json!(frame.name);
+                        value
+                    })
+                    .collect();
+                json!({"stackFrames": list, "totalFrames": total})
+            }
+            Reply::Scopes { scopes } => {
+                let list: Vec<Value> = scopes
+                    .iter()
+                    .map(|scope| {
+                        json!({
+                            "name": scope.name,
+                            "variablesReference": Self::handle_id(&mut self.references, scope.reference),
+                            "expensive": false,
+                            "presentationHint": if scope.name == "Locals" { "locals" } else { "globals" },
+                        })
+                    })
+                    .collect();
+                json!({"scopes": list})
+            }
+            Reply::Variables { variables } => {
+                let list: Vec<Value> = variables
+                    .iter()
+                    .map(|variable| {
+                        let reference = if variable.reference == 0 {
+                            0
+                        } else {
+                            Self::handle_id(&mut self.references, variable.reference)
+                        };
+                        json!({"name": variable.name, "value": variable.value,
+                            "type": variable.type_name, "variablesReference": reference})
+                    })
+                    .collect();
+                json!({"variables": list})
+            }
+            Reply::Evaluate { value } => {
+                let reference = if value.reference == 0 {
+                    0
+                } else {
+                    Self::handle_id(&mut self.references, value.reference)
+                };
+                json!({"result": value.value, "type": value.type_name, "variablesReference": reference})
+            }
+            Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
+            Reply::Modules { .. } | Reply::Done => {
+                if matches!(command.as_str(), "continue" | "next" | "stepIn" | "stepOut") {
+                    self.resumed();
+                }
+                if command == "continue" {
+                    json!({"allThreadsContinued": true})
+                } else {
+                    json!({})
+                }
+            }
+        };
+        self.respond(seq, &command, body)
+    }
+
+    fn agent_event(&mut self, event: Event) -> io::Result<()> {
+        match event {
+            Event::Stopped(stopped) => {
+                self.resumed();
+                let (reason, description) = match stopped.reason {
+                    StopReason::Entry => ("entry", "Entry"),
+                    StopReason::Breakpoint => ("breakpoint", "Breakpoint"),
+                    StopReason::Step => ("step", "Step"),
+                    StopReason::Pause => ("pause", "Paused"),
+                    StopReason::Stop => ("pause", "Stop statement"),
+                    StopReason::Assert => ("pause", "Debug.Assert"),
+                    StopReason::Error => ("exception", "Run-time error"),
+                };
+                let mut body = json!({
+                    "reason": reason, "description": description, "threadId": 1,
+                    "allThreadsStopped": true,
+                });
+                if !stopped.breakpoints.is_empty() {
+                    body["hitBreakpointIds"] = json!(stopped.breakpoints);
+                }
+                if let Some(error) = stopped.error {
+                    body["text"] = json!(format!(
+                        "Run-time error '{}': {}",
+                        error.number, error.description
+                    ));
+                }
+                self.event("stopped", body)
+            }
+            Event::Continued => {
+                self.resumed();
+                self.event(
+                    "continued",
+                    json!({"threadId": 1, "allThreadsContinued": true}),
+                )
+            }
+            Event::Output { text, .. } => {
+                self.event("output", json!({"category": "console", "output": text}))
+            }
+            Event::Breakpoint { breakpoint } => {
+                let mut value = self.range_fields(breakpoint.range.as_ref());
+                value["id"] = json!(breakpoint.id);
+                value["verified"] = json!(breakpoint.verified);
+                self.event(
+                    "breakpoint",
+                    json!({"reason": "changed", "breakpoint": value}),
+                )
+            }
+            Event::Exited { outcome } => {
+                let text = match outcome {
+                    RunOutcome::Completed | RunOutcome::Terminated => None,
+                    RunOutcome::Error {
+                        number,
+                        description,
+                    } => Some(format!("Run-time error '{number}':\n\n{description}\n")),
+                    RunOutcome::Failed { message } => Some(format!("{message}\n")),
+                };
+                if let Some(text) = text {
+                    self.event("output", json!({"category": "stderr", "output": text}))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}

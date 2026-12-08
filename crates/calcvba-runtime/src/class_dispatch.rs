@@ -865,7 +865,8 @@ fn invoke_field_directly(
     }
 }
 
-fn default_zero_for_runtime_type(ty: RuntimeValueType) -> Variant {
+/// The value a declared-type slot that was never written reads as.
+pub fn default_zero_for_runtime_type(ty: RuntimeValueType) -> Variant {
     match ty {
         RuntimeValueType::Byte => Variant::from_u8(0),
         RuntimeValueType::Integer => Variant::from_i16(0),

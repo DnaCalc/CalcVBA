@@ -16,7 +16,8 @@ use calcvba_symbol::manifest::{
 use calcvba_symbol::provider::TypeLibResolver;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
-    CodeLocation, DebugFrame, DebugOutcome, DebugStep, DebugStop, StopReason,
+    CodeLocation, DebugFrame, DebugOutcome, DebugResume, DebugStep, DebugStop, ErrorTrapping,
+    StopReason,
 };
 
 struct NullTypeLibs;
@@ -55,16 +56,19 @@ struct Compiled {
     program: CalcProgram,
     map: SourceMap,
     sources: Vec<String>,
+    manifest: SymbolProjectManifest,
 }
 
 fn compile(modules: &[(&str, ModuleKind, &str)]) -> Compiled {
-    let core = bind_program_with_source_map(&manifest(modules), &NullTypeLibs).expect("bind");
+    let manifest = manifest(modules);
+    let core = bind_program_with_source_map(&manifest, &NullTypeLibs).expect("bind");
     let (program, map) =
         elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
     Compiled {
         program,
         map: map.expect("source map"),
         sources: modules.iter().map(|(_, _, s)| s.to_string()).collect(),
+        manifest,
     }
 }
 
@@ -479,10 +483,17 @@ impl<'c> calcvba_vm3::debug::DebugHost<'c> for ScriptedHost<'c> {
         let frames = vm.debug_frames();
         assert_eq!(vm.debug_stopped(), Some(stop));
         assert_eq!(frames[0].at, stop.at);
+        // An error stop shows the statement that raised; every other stop is at an entry.
+        let (text, error) = if stop.reason == StopReason::Error {
+            let fault = vm.debug_error().expect("an error stop's error");
+            (self.compiled.text(stop.at), format!(" !{}", fault.code))
+        } else {
+            assert!(vm.debug_error().is_none());
+            (self.compiled.stop_text(&stop), String::new())
+        };
         self.log.borrow_mut().push(format!(
-            "{:?} {} [{}]",
+            "{:?} {text}{error} [{}]",
             stop.reason,
-            self.compiled.stop_text(&stop),
             frames.len()
         ));
         if self.script.is_empty() {
@@ -596,4 +607,531 @@ fn an_attention_request_lets_the_host_set_breakpoints_without_stopping() {
     assert_eq!(*log.borrow(), ["attention", "Breakpoint mark = 3 [1]"]);
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(3));
     assert!(!vm.debug_take_terminated());
+}
+
+const DIVIDE_HANDLED: &str = "Public mark As Long\r\nFunction Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\nSub Main()\r\n    On Error GoTo Handler\r\n    mark = 1\r\n    mark = Divide(1, 0)\r\n    mark = 2\r\n    Exit Sub\r\nHandler:\r\n    mark = Err.Number\r\nEnd Sub\r\n";
+
+const DIVIDE_UNHANDLED: &str = "Public mark As Long\r\nFunction Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\nSub Main()\r\n    mark = 1\r\n    mark = Divide(1, 0)\r\n    mark = 2\r\nEnd Sub\r\n";
+
+/// Run `Sub Main` under an in-place host with `trapping`; the log and `mark` afterwards.
+fn run_trapping(
+    compiled: &Compiled,
+    trapping: ErrorTrapping,
+    script: Vec<DebugResume>,
+) -> (Vec<String>, Option<i32>, bool) {
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    vm.set_error_trapping(trapping).unwrap();
+    let (front, log) = host(compiled, script);
+    vm.set_debug_host(Some(front)).unwrap();
+    let outcome = vm.run_entry();
+    let terminated = vm.debug_take_terminated();
+    assert!(vm.debug_error().is_none());
+    let mark = vm.slot(0).and_then(|v| v.as_i32());
+    if !terminated && outcome.is_err() {
+        return (log.take(), None, false);
+    }
+    (log.take(), mark, terminated)
+}
+
+#[test]
+fn break_on_unhandled_errors_passes_a_handled_error_to_its_handler() {
+    let compiled = module(DIVIDE_HANDLED);
+    for trapping in [
+        ErrorTrapping::Off,
+        ErrorTrapping::BreakOnUnhandledErrors,
+        ErrorTrapping::BreakInClassModule,
+    ] {
+        let (log, mark, _) = run_trapping(&compiled, trapping, Vec::new());
+        assert!(log.is_empty(), "{trapping:?}: {log:?}");
+        assert_eq!(mark, Some(11), "{trapping:?}");
+    }
+}
+
+#[test]
+fn break_on_all_errors_stops_at_a_handled_error_then_delivers_it() {
+    let compiled = module(DIVIDE_HANDLED);
+    let (log, mark, terminated) =
+        run_trapping(&compiled, ErrorTrapping::BreakOnAllErrors, Vec::new());
+    assert_eq!(log, ["Error Divide = a \\ b !11 [2]"]);
+    assert_eq!(mark, Some(11));
+    assert!(!terminated);
+}
+
+#[test]
+fn an_unhandled_error_stops_where_it_was_raised_and_resuming_runs_that_statement_again() {
+    let compiled = module(DIVIDE_UNHANDLED);
+    for trapping in [
+        ErrorTrapping::BreakOnUnhandledErrors,
+        ErrorTrapping::BreakInClassModule,
+        ErrorTrapping::BreakOnAllErrors,
+    ] {
+        let (log, mark, terminated) = run_trapping(
+            &compiled,
+            trapping,
+            vec![DebugResume::Step(DebugStep::Into), DebugResume::Terminate],
+        );
+        assert_eq!(
+            log,
+            [
+                "Error Divide = a \\ b !11 [2]",
+                "Error Divide = a \\ b !11 [2]"
+            ],
+            "{trapping:?}"
+        );
+        assert_eq!(mark, Some(1), "{trapping:?}");
+        assert!(terminated, "{trapping:?}");
+    }
+    // Off: the error ends the run.
+    let (log, mark, terminated) = run_trapping(&compiled, ErrorTrapping::Off, Vec::new());
+    assert!(log.is_empty());
+    assert_eq!(mark, None);
+    assert!(!terminated);
+}
+
+#[test]
+fn an_unhandled_class_module_error_stops_at_the_caller_unless_breaking_in_class_modules() {
+    let class = "Public Function Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\n";
+    let source = "Public mark As Long\r\nSub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    mark = 1\r\n    mark = c.Divide(1, 0)\r\n    mark = 2\r\nEnd Sub\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let (log, mark, _) = run_trapping(
+        &compiled,
+        ErrorTrapping::BreakOnUnhandledErrors,
+        vec![DebugResume::Terminate],
+    );
+    assert_eq!(log, ["Error mark = c.Divide(1, 0) !11 [1]"]);
+    assert_eq!(mark, Some(1));
+    for trapping in [
+        ErrorTrapping::BreakInClassModule,
+        ErrorTrapping::BreakOnAllErrors,
+    ] {
+        let (log, mark, _) = run_trapping(&compiled, trapping, vec![DebugResume::Terminate]);
+        assert_eq!(log, ["Error Divide = a \\ b !11 [2]"], "{trapping:?}");
+        assert_eq!(mark, Some(1));
+    }
+}
+
+#[test]
+fn a_debug_call_parks_at_an_unhandled_error_and_resumes_by_running_the_statement_again() {
+    let compiled = module(DIVIDE_UNHANDLED);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    vm.set_error_trapping(ErrorTrapping::BreakOnUnhandledErrors)
+        .unwrap();
+    let main = compiled.func("Main");
+    let stop = stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Error);
+    assert_eq!(compiled.text(stop.at), "Divide = a \\ b");
+    assert_eq!(vm.debug_error().map(|fault| fault.code), Some(11));
+    assert_eq!(vm.debug_frames().len(), 2);
+    let again = stopped(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(again.reason, StopReason::Error);
+    assert_eq!(again.at, stop.at);
+    assert_ne!(again.pause, stop.pause);
+    vm.debug_abandon();
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_error().is_none());
+    // The next invocation starts clean.
+    vm.set_error_trapping(ErrorTrapping::Off).unwrap();
+    let error = vm
+        .debug_call(0, main, Vec::new(), DebugStep::Continue)
+        .unwrap_err();
+    assert!(matches!(error, calcvba_vm3::Vm3Error::Fault(ref fault) if fault.code == 11));
+}
+
+#[test]
+fn an_object_view_lists_a_class_instance_fields_without_running_its_code() {
+    let class = "Public n As Long\r\nPrivate s As String\r\nPublic child As Class1\r\nPublic Property Get Twice() As Long\r\n    Twice = n * 2\r\nEnd Property\r\n";
+    let source = "Sub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    c.n = 21\r\n    Set c.child = New Class1\r\n    Set c = c\r\nEnd Sub\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Set c = c")));
+    let main = compiled.func("Main");
+    let stop = stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Breakpoint);
+    let frame = vm.debug_frames()[0];
+    let c = read(&vm, &compiled, &frame, "c").expect("c");
+    let view = calcvba_vm3::debug::object_fields(&c).expect("a project instance");
+    assert_eq!(view.type_name, "Class1");
+    let names: Vec<&str> = view.fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["n", "s", "child"]);
+    assert_eq!(view.fields[0].1.as_i32(), Some(21));
+    let child = calcvba_vm3::debug::object_fields(&view.fields[2].1).expect("the child");
+    assert_eq!(child.fields[0].1.as_i32(), Some(0), "{child:?}");
+    assert_eq!(
+        child.fields[1].1.vtype(),
+        calcvba_runtime::variant::VarType::String
+    );
+    assert!(
+        calcvba_vm3::debug::object_fields(&child.fields[2].1).is_none(),
+        "Nothing has no fields"
+    );
+    assert!(calcvba_vm3::debug::object_fields(&Variant::from_i32(1)).is_none());
+    vm.debug_abandon();
+}
+
+#[derive(Default)]
+struct Printed(std::sync::Mutex<Vec<String>>);
+
+impl calcvba_hal::callbacks::HostCallbacks for Printed {
+    fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
+        style.max(1)
+    }
+    fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+        default.to_string()
+    }
+    fn on_status_bar(&self, _text: &str) {}
+    fn on_debug_print(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_string());
+    }
+}
+
+impl Printed {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+fn printing_host() -> (
+    std::sync::Arc<dyn calcvba_hal::HostServices>,
+    std::sync::Arc<Printed>,
+) {
+    let printed = std::sync::Arc::new(Printed::default());
+    let services = calcvba_hal::adapters::builder::HostBuilder::new()
+        .profile(calcvba_hal::model::HalProfileId::Linux)
+        .callbacks(printed.clone())
+        .build();
+    (services, printed)
+}
+
+impl Compiled {
+    fn in_frame(
+        &self,
+        frame: &DebugFrame,
+        input: calcvba_bind::frame_code::FrameInput<'_>,
+    ) -> Result<calcvba_ir::source_map::FrameCode, calcvba_bind::frame_code::FrameCompileError>
+    {
+        calcvba_bind::frame_code::compile_in_frame(
+            &self.manifest,
+            &NullTypeLibs,
+            &self.program,
+            &self.map,
+            frame.at.func,
+            input,
+            &ElaborateOptions::default(),
+        )
+    }
+
+    /// Run Immediate-window `line` in `frame`.
+    fn immediate(
+        &self,
+        vm: &mut Vm3<'_>,
+        frame: &DebugFrame,
+        line: &str,
+    ) -> Result<(), calcvba_vm3::Vm3Error> {
+        let code = self
+            .in_frame(frame, calcvba_bind::frame_code::FrameInput::Immediate(line))
+            .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+        vm.debug_execute(frame, code)
+            .map(|value| assert!(value.is_none()))
+    }
+
+    /// Evaluate watch `expression` in `frame`.
+    fn watch(&self, vm: &mut Vm3<'_>, frame: &DebugFrame, expression: &str) -> Variant {
+        let code = self
+            .in_frame(
+                frame,
+                calcvba_bind::frame_code::FrameInput::Watch(expression),
+            )
+            .unwrap_or_else(|error| panic!("{expression}: {error:?}"));
+        vm.debug_execute(frame, code)
+            .unwrap_or_else(|error| panic!("{expression}: {error}"))
+            .expect("a watch value")
+    }
+}
+
+const FRAME_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    Dim r As Long\r\n    Dim a(1 To 3) As Long\r\n    r = 3\r\n    a(2) = 7\r\n    Bump r\r\n    total = r + a(2)\r\nEnd Sub\r\nSub Bump(n As Long)\r\n    n = n + 1\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\n    Twice = Twice + 0\r\nEnd Function\r\n";
+
+#[test]
+fn the_immediate_window_prints_assigns_and_calls_in_the_paused_frame() {
+    let compiled = module(FRAME_PROGRAM);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    let main = compiled.func("Main");
+    stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    compiled
+        .immediate(&mut vm, &frame, "? \"r=\" & r & \" a2=\" & a(2)")
+        .unwrap();
+    assert_eq!(printed.take(), ["r=3 a2=7"]);
+    compiled
+        .immediate(&mut vm, &frame, "Print \"twice \" & Twice(r)")
+        .unwrap();
+    assert_eq!(printed.take(), ["twice 6"]);
+    compiled.immediate(&mut vm, &frame, "r = r * 10").unwrap();
+    assert!(printed.take().is_empty());
+    assert_eq!(long(read(&vm, &compiled, &frame, "r")), 30);
+    assert_eq!(
+        compiled.watch(&mut vm, &frame, "a(2) + r").as_i32(),
+        Some(37)
+    );
+    let a = compiled.watch(&mut vm, &frame, "a");
+    assert!(a.as_safearray().is_some(), "{a:?}");
+    // The run goes on with what the Immediate window changed, and the fixed-size array is
+    // the paused frame's own.
+    assert!(
+        finished(vm.debug_resume(DebugStep::Continue).unwrap()).vtype()
+            == calcvba_runtime::variant::VarType::Empty
+    );
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(38));
+}
+
+#[test]
+fn immediate_input_writes_through_a_byref_parameter_and_the_function_result() {
+    let compiled = module(FRAME_PROGRAM);
+    let (services, _printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Bump", "n = n + 1")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    compiled.immediate(&mut vm, &frame, "n = 100").unwrap();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(108));
+
+    assert!(vm.set_breakpoint(compiled.breakpoint("Twice", "Twice = Twice + 0")));
+    let twice = compiled.func("Twice");
+    stopped(
+        vm.debug_call(0, twice, vec![Variant::from_i32(5)], DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    assert_eq!(compiled.watch(&mut vm, &frame, "Twice").as_i32(), Some(10));
+    compiled.immediate(&mut vm, &frame, "Twice = 1").unwrap();
+    let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(value.as_i32(), Some(1));
+}
+
+#[test]
+fn immediate_input_in_a_class_method_sees_the_instance() {
+    let class = "Public n As Long\r\nPublic Sub Add(k As Long)\r\n    n = n + k\r\nEnd Sub\r\n";
+    let source = "Public total As Long\r\nSub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    c.n = 40\r\n    c.Add 2\r\n    total = c.n\r\nEnd Sub\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Add", "n = n + k")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    compiled
+        .immediate(&mut vm, &frame, "? n + k & \" \" & Me.n")
+        .unwrap();
+    assert_eq!(printed.take(), ["42 40"]);
+    compiled.immediate(&mut vm, &frame, "Me.n = 100").unwrap();
+    let me = compiled.watch(&mut vm, &frame, "Me");
+    assert_eq!(
+        calcvba_vm3::debug::object_fields(&me).unwrap().fields[0]
+            .1
+            .as_i32(),
+        Some(100)
+    );
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(102));
+}
+
+#[test]
+fn immediate_errors_leave_the_paused_invocation_as_it_was() {
+    let compiled = module(FRAME_PROGRAM);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    let error = compiled.immediate(&mut vm, &frame, "? r / 0").unwrap_err();
+    assert!(matches!(error, calcvba_vm3::Vm3Error::Fault(ref fault) if fault.code == 11));
+    assert!(matches!(
+        compiled.in_frame(
+            &frame,
+            calcvba_bind::frame_code::FrameInput::Immediate("? (")
+        ),
+        Err(calcvba_bind::frame_code::FrameCompileError::Compile(_))
+    ));
+    assert!(matches!(
+        compiled.in_frame(
+            &frame,
+            calcvba_bind::frame_code::FrameInput::Immediate("r = 1\r\nr = 2")
+        ),
+        Err(calcvba_bind::frame_code::FrameCompileError::Unsupported(_))
+    ));
+    assert_eq!(vm.debug_frames(), [frame]);
+    compiled.immediate(&mut vm, &frame, "? r").unwrap();
+    assert_eq!(printed.take().len(), 1);
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(11));
+}
+
+/// Runs one Immediate line at its first stop, then continues.
+struct ImmediateHost<'c> {
+    compiled: &'c Compiled,
+    line: Option<&'static str>,
+}
+
+impl<'c> calcvba_vm3::debug::DebugHost<'c> for ImmediateHost<'c> {
+    fn stopped(&mut self, vm: &mut Vm3<'c>, _stop: DebugStop) -> DebugResume {
+        if let Some(line) = self.line.take() {
+            let frame = vm.debug_frames()[0];
+            self.compiled.immediate(vm, &frame, line).unwrap();
+        }
+        DebugResume::Step(DebugStep::Continue)
+    }
+}
+
+#[test]
+fn an_in_place_host_runs_immediate_input_at_its_stop() {
+    let compiled = module(FRAME_PROGRAM);
+    let (services, _printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    vm.set_debug_host(Some(Box::new(ImmediateHost {
+        compiled: &compiled,
+        line: Some("r = 50"),
+    })))
+    .unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    vm.run_entry().unwrap();
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(58));
+}
+
+#[test]
+fn a_record_view_lists_a_udt_values_fields() {
+    let source = "Type Point\r\n    X As Long\r\n    Name As String\r\nEnd Type\r\nSub Main()\r\n    Dim p As Point\r\n    p.X = 5\r\n    p.Name = \"a\"\r\n    p.X = 6\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "p.X = 6")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    let p = read(&vm, &compiled, &frame, "p").expect("p");
+    let view = calcvba_vm3::debug::record_fields(&p, &compiled.map).expect("a UDT value");
+    assert_eq!(view.type_name, "Point");
+    let names: Vec<&str> = view.fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["X", "Name"]);
+    assert_eq!(view.fields[0].1.as_i32(), Some(5));
+    assert_eq!(
+        view.fields[1]
+            .1
+            .as_bstr()
+            .map(|text| text.to_string())
+            .as_deref(),
+        Some("a")
+    );
+    assert!(calcvba_vm3::debug::record_fields(&Variant::from_i32(1), &compiled.map).is_none());
+    vm.debug_abandon();
+}
+
+const EDIT_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    total = Twice(1)\r\n    total = total + Twice(10)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+
+#[test]
+fn an_edit_to_a_procedure_off_the_stack_takes_effect_at_its_next_call() {
+    let compiled = module(EDIT_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let at = compiled.breakpoint("Main", "total = total + Twice(10)");
+    assert!(vm.set_breakpoint(at));
+    let twice_line = compiled.breakpoint("Twice", "Twice = v * 2");
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let edited = module(&EDIT_PROGRAM.replace("v * 2", "v * 3"));
+    let changed = vm
+        .debug_replace_program(0, edited.program.clone(), &edited.map)
+        .unwrap();
+    assert_eq!(changed, [compiled.func("Twice")]);
+    // The stop stays where it was and the breakpoint in the unchanged Main survives.
+    assert_eq!(vm.debug_frames()[0].at, at);
+    assert!(vm.clear_breakpoint(at));
+    assert!(
+        !vm.clear_breakpoint(twice_line),
+        "a breakpoint in Twice's old code is gone"
+    );
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 30));
+}
+
+#[test]
+fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
+    let compiled = module(EDIT_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Twice", "Twice = v * 2")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    for edit in [
+        // Twice has a frame on the stack.
+        EDIT_PROGRAM.replace("v * 2", "v * 3"),
+        // So has Main.
+        EDIT_PROGRAM.replace("total = Twice(1)", "total = Twice(2)"),
+        // A new module variable.
+        EDIT_PROGRAM.replace(
+            "Public total As Long",
+            "Public total As Long\r\nPublic extra As Long",
+        ),
+        // A new procedure.
+        format!("{EDIT_PROGRAM}Sub Extra()\r\nEnd Sub\r\n"),
+    ] {
+        let edited = module(&edit);
+        let error = vm
+            .debug_replace_program(0, edited.program.clone(), &edited.map)
+            .unwrap_err();
+        assert!(
+            matches!(error, calcvba_vm3::debug::EditError::NeedsReset(_)),
+            "{edit}: {error:?}"
+        );
+    }
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
 }

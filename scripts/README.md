@@ -4,6 +4,10 @@
 It excludes four registry-writing COM record fixtures, just as the previous
 NoRegistry check did. It does not run live Excel tests.
 
+`vbacli` runs CalcVBASkills, the agent CLI over the compiler (see
+`tools/calcvba-skills/skills/calcvba-skills/SKILL.md`); it builds the release
+binary on first use.
+
 `run-smoke.ps1` runs the small CLI fixture. `run-*-oracle.ps1` scripts run
 specific Excel/VBA comparisons. The current hosting comparisons accept a
 matching `-RuntimeTestExecutable` built with `cargo test --no-run`.

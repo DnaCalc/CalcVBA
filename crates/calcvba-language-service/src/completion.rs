@@ -15,8 +15,10 @@ use calcvba_symbol::model::{ScopeKind, SymbolId, SymbolKind, Visibility, fold_id
 use calcvba_symbol::signature::VarTypeRef;
 use calcvba_syntax::SyntaxNode;
 
-use crate::resolve::{ModuleView, NameKind, Receiver, Resolved, Resolver, Target};
-use crate::workspace::{ModuleId, Workspace};
+use crate::resolve::{
+    ModuleView, NameKind, Receiver, Resolved, Resolver, Target, VBA_LIBRARY_MEMBERS,
+};
+use crate::workspace::{ModuleId, Solution};
 
 /// One completion candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +38,7 @@ enum Request {
     Scope,
 }
 
-impl Workspace {
+impl Solution {
     /// The names that can be written at `offset`, sorted case-insensitively.
     /// Nothing inside a string or a comment.
     pub fn completions(&self, module: ModuleId, offset: u32) -> Vec<CompletionItem> {
@@ -71,7 +73,10 @@ impl Workspace {
 
 /// Decide the request from the text of the line before `offset`.
 fn request_at(text: &str, offset: usize) -> Option<Request> {
-    let offset = offset.min(text.len());
+    // An offset past the text or inside a character is stale: nothing.
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[line_start..offset];
     // A string or a comment.
@@ -418,35 +423,6 @@ fn type_items(resolver: &Resolver<'_>, items: &mut BTreeMap<String, CompletionIt
     }
     add(items, "Collection", NameKind::LibraryObject);
 }
-
-/// Member names of the VBA library's objects, as the Object Browser spells them.
-const VBA_LIBRARY_MEMBERS: &[&str] = &[
-    "Add",
-    "Assert",
-    "Clear",
-    "Count",
-    "Description",
-    "Execute",
-    "FirstIndex",
-    "Global",
-    "HelpContext",
-    "HelpFile",
-    "IgnoreCase",
-    "Item",
-    "LastDllError",
-    "Length",
-    "MultiLine",
-    "Number",
-    "Pattern",
-    "Print",
-    "Raise",
-    "Remove",
-    "Replace",
-    "Source",
-    "SubMatches",
-    "Test",
-    "Value",
-];
 
 /// The names of the VBA library's functions and predeclared objects.
 fn library_names() -> Vec<&'static str> {

@@ -105,6 +105,15 @@ impl<'a> ProcLower<'a> {
                     .ok_or_else(|| BindError::Malformed("label".into()))?;
                 let name = token.text;
                 let id = self.label_id(name);
+                if let Some(collector) = self.g.collector {
+                    collector.declare(
+                        token,
+                        crate::semantic::LinkTarget::Label {
+                            scope: self.info.proc_scope,
+                            name: fold_identifier(name),
+                        },
+                    );
+                }
                 // A label may be *referenced* any number of times, but defining it
                 // twice in one procedure is a VBA compile error ("Duplicate
                 // declaration in current scope"). Reject it here so vm2 and vm3 agree
@@ -367,6 +376,7 @@ impl<'a> ProcLower<'a> {
         let Some((field, target_ty)) = err_field(member) else {
             return Ok(None);
         };
+        self.note_library_member(member, "ErrObject");
         if matches!(field, calcvba_bundle::coreir::ErrField::LastDllError) {
             return Err(BindError::Unsupported(
                 "Err.LastDllError is read-only".into(),
@@ -415,6 +425,10 @@ impl<'a> ProcLower<'a> {
             "midb" => NativeImplId::MidBStmt,
             _ => return Ok(None),
         };
+        if self.g.collector.is_some() {
+            // An analysis links the statement's name to the library function.
+            self.resolve(name);
+        }
         let items = target
             .index_arg_list()
             .ok_or_else(|| BindError::Malformed("Mid assignment arguments".into()))?
@@ -678,6 +692,7 @@ impl<'a> ProcLower<'a> {
                 .member_name_token()
                 .ok_or_else(|| BindError::Malformed("Err member".into()))?
                 .text;
+            self.note_library_member(member, "ErrObject");
             return self.bind_err_statement(member, arglist);
         }
         // `Debug.Print` / `Debug.Assert` are diagnostics statements; `Debug` is a
@@ -691,6 +706,7 @@ impl<'a> ProcLower<'a> {
                 .member_name_token()
                 .ok_or_else(|| BindError::Malformed("Debug member".into()))?
                 .text;
+            self.note_library_member(member, "Debug");
             return self.bind_debug_statement(member, arglist);
         }
         let bound = self.bind_call_from_callee(callee, arglist)?;
@@ -735,6 +751,24 @@ impl<'a> ProcLower<'a> {
 
     /// `RaiseEvent E(args)` inside a class — the source is the current instance
     /// (`Me`); `event` is the event's index within its declaring class.
+    /// An analysis links the names after `Next` to the loop variables they
+    /// name.
+    fn link_next_variables(&mut self, node: SyntaxNode<'_>) {
+        let mut after_next = false;
+        for token in node.child_tokens() {
+            match token.kind {
+                SyntaxKind::KwNext => after_next = true,
+                SyntaxKind::Ident | SyntaxKind::BracketedIdent if after_next => {
+                    if self.resolve(token.text).is_none() && self.is_implicit_local(token.text) {
+                        // An implicit loop variable: the same implicit local.
+                        let _ = self.implicit_local(token.text);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn bind_raise_event(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         let name_token = node
             .raise_event_name_token()
@@ -746,6 +780,9 @@ impl<'a> ProcLower<'a> {
         let symbol = self
             .resolve_event_in_enclosing_module(name)?
             .ok_or_else(|| self.unresolved(name, "event"))?;
+        self.note_link(name_token.text, || {
+            crate::semantic::LinkTarget::Symbol(symbol)
+        });
         let event = self
             .g
             .ids
@@ -900,6 +937,14 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_for(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        let bound = self.bind_for_loop(node);
+        if self.g.collector.is_some() {
+            self.link_next_variables(node);
+        }
+        bound
+    }
+
+    fn bind_for_loop(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         if node.for_is_each() {
             let var_node = node
                 .foreach_var()
@@ -1399,8 +1444,7 @@ impl<'a> ProcLower<'a> {
             // we only reach `Udt` after descending into a record field, or from
             // a UDT-typed leading variable.)
             if let VarTypeRef::Udt(udt) = &ty
-                && let Some((index, field_ty)) =
-                    self.g.env.udt_field(udt, seg).map(|(i, t)| (i, t.clone()))
+                && let Some((index, field_ty)) = self.udt_field_of(udt, seg)
             {
                 let base = match &recv {
                     CoreValue::Load(p) => p.clone(),

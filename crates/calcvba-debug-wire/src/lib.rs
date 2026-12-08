@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 /// The wire protocol version both sides must agree on.
 pub const PROTOCOL: u32 = 1;
 
+/// The longest line either side reads (16 MiB): module sources are the largest messages.
+pub const MAX_FRAME: usize = 16 << 20;
+
 /// One line of the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -100,6 +103,10 @@ pub enum Command {
         revision: Option<String>,
         breakpoints: Vec<SourceBreakpoint>,
     },
+    /// Which run-time errors stop, as the VBE's Error Trapping option.
+    SetErrorTrapping {
+        trapping: ErrorTrapping,
+    },
     /// The adapter has sent its breakpoints: a waiting entry may run.
     ConfigurationDone,
     Pause,
@@ -123,6 +130,16 @@ pub enum Command {
     Terminate,
     /// Clear breakpoints and let the host run on without a debugger.
     Disconnect,
+}
+
+/// The VBE's Error Trapping options (Tools > Options > General), and `Off` for no error stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorTrapping {
+    Off,
+    BreakOnAllErrors,
+    BreakInClassModule,
+    BreakOnUnhandledErrors,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,21 +393,73 @@ pub fn write_message(out: &mut impl Write, message: &Message) -> io::Result<()> 
     out.flush()
 }
 
-/// Read one message; `Ok(None)` at end of stream.
+/// Read one message; `Ok(None)` at end of stream. A line longer than [`MAX_FRAME`] is
+/// refused as invalid data without reading past the limit.
 pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        if input.read_line(&mut line)? == 0 {
+        let limit = (MAX_FRAME + 1) as u64;
+        if io::Read::take(&mut *input, limit).read_until(b'\n', &mut line)? == 0 {
             return Ok(None);
         }
-        if !line.trim().is_empty() {
+        if line.len() > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a wire message longer than {MAX_FRAME} bytes"),
+            ));
+        }
+        if !line.trim_ascii().is_empty() {
             break;
         }
     }
-    serde_json::from_str(&line)
+    serde_json::from_slice(&line)
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Where a listening agent tells local adapters how to attach to it: the host process id, the
+/// loopback port and the token. Readable only by the user who started the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rendezvous {
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    pub program: String,
+}
+
+/// The rendezvous file of process `pid`, in the user's temporary folder.
+pub fn rendezvous_path(pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("calcvba-debug")
+        .join(format!("{pid}.json"))
+}
+
+impl Rendezvous {
+    /// Write this process's rendezvous file; the host removes it when it stops listening.
+    pub fn write(&self) -> io::Result<std::path::PathBuf> {
+        let path = rendezvous_path(self.pid);
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
+        file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
+        Ok(path)
+    }
+
+    pub fn read(pid: u32) -> io::Result<Self> {
+        let bytes = std::fs::read(rendezvous_path(pid))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
 }
 
 /// A fresh session token: 128 bits from the standard library's per-process random hash keys.
@@ -497,6 +566,33 @@ mod tests {
     fn a_response_without_body_or_error_is_done() {
         let response: Response = serde_json::from_str(r#"{"id":3}"#).unwrap();
         assert_eq!(response.into_result(), Ok(Reply::Done));
+    }
+
+    /// A reader that counts what it hands out.
+    struct Counted<R> {
+        inner: R,
+        read: usize,
+    }
+
+    impl<R: io::Read> io::Read for Counted<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn an_unterminated_line_stops_at_the_frame_limit() {
+        // cvr1 finding 17: a peer streaming one endless line must not grow the reader's memory.
+        let endless = io::Read::take(io::repeat(b'a'), 4 * MAX_FRAME as u64);
+        let mut input = io::BufReader::new(Counted {
+            inner: endless,
+            read: 0,
+        });
+        let error = read_message(&mut input).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(input.get_ref().read <= MAX_FRAME + 2 * 8192);
     }
 
     #[test]

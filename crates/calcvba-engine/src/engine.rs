@@ -1688,6 +1688,36 @@ impl Engine {
         Vm3Snapshot::Ran(values)
     }
 
+    /// A debug compilation of one source project, for VM3 under the debugger: the program and
+    /// its source map, bound with this engine's type libraries, code page and conditional
+    /// compilation target.
+    pub fn compile_with_source_map(
+        &self,
+        manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
+    ) -> Result<(calcvba_ir::CalcProgram, calcvba_ir::source_map::SourceMap), PhaseDiagnostic> {
+        self.check_portability(std::slice::from_ref(manifest))?;
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
+        let manifest = self.manifest_with_runtime_conditional_target(manifest);
+        let _policy = self.host_services.enter_com_policy();
+        let failed = |message: String| {
+            PhaseDiagnostic::from_diagnostic(Diagnostic::error(
+                "BIND-E-DEBUG",
+                SharedDiagnosticPhase::Bind,
+                message,
+            ))
+        };
+        let core = calcvba_bind::bind_program_with_source_map(&manifest, &self.bind_types())
+            .map_err(|error| failed(format!("bind: {error}")))?;
+        let (program, map) = calcvba_ir::elaborate::elaborate_with_source_map(
+            &core,
+            &calcvba_ir::elaborate::ElaborateOptions::default(),
+        )
+        .map_err(|error| failed(format!("elaborate: {error}")))?;
+        let map = map.ok_or_else(|| failed("no source map".into()))?;
+        Ok((program, map))
+    }
+
     /// Like [`Self::execute_manifest_with_variant_snapshot_vm3`], but also surfaces the final
     /// `Err` object and distinguishes an uncaught VBA error from a vm3 defect — the observable
     /// the differential error-state axis needs. Keep the VM alive through entry

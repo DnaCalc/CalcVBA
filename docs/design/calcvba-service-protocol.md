@@ -1,0 +1,314 @@
+# calcvba-service protocol
+
+calcvba-service is a long-lived process that holds a CalcVBA language-service
+workspace (`crates/calcvba-language-service`) and answers requests about it:
+syntax, symbols, diagnostics, references, edits, compile. DNA Kode (C#/WPF)
+and CalcVBASkills (the agent CLI) are its clients. It speaks this protocol,
+our own; an LSP server can be a thin adapter over it later.
+
+Bead: dc-jz14k.9 (epic dc-jz14k). Written before the code (2026-12-08) and
+kept current with it: the catalogue is what the service serves, and the
+section "Not yet implemented" lists what it does not serve yet.
+
+## Shape
+
+- The service is warm: projects stay loaded and analysed between requests.
+- Inside, a `Workspace` holds the current `Solution`, an immutable snapshot
+  of every open project and module (Roslyn's shape). An edit makes a new
+  snapshot; queries read one. Every response names the snapshot it read
+  (`snapshot`), so a client can tell whether two answers agree.
+- Requests are answered in arrival order, one at a time, on one connection.
+  Compiler work inside a request may run in parallel.
+- Positions and ranges name module text; every result position comes with
+  its line, column and offset (see Positions).
+
+## Transport
+
+- JSON Lines: one UTF-8 JSON object per line, no BOM, `\n` after each
+  message. A message never contains a raw newline (JSON escapes them).
+- `calcvba-service --stdio` (the default) reads requests on stdin and writes
+  responses on stdout. Logging goes to stderr.
+- `calcvba-service --listen <endpoint>` accepts local connections: a Unix
+  domain socket path on Linux and macOS, a named pipe
+  (`\\.\pipe\<name>`) on Windows. Every connection is a session over the
+  same workspace; each must `initialize` first.
+- The process exits after answering `shutdown`, or when stdin closes
+  (stdio mode).
+
+## Messages
+
+A request:
+
+```json
+{"id": 7, "command": "symbol.at", "args": {"module": "Module1", "position": {"line": 12, "column": 9}}}
+```
+
+- `id`: a number or string, echoed in the response. Required.
+- `command`: a command id from the catalogue below.
+- `args`: an object; omitted means `{}`. Unknown fields are ignored.
+
+The response envelope (modelled on RoslynSkills' `CommandEnvelope`, with
+snake_case keys):
+
+```json
+{
+  "id": 7,
+  "ok": true,
+  "command": "symbol.at",
+  "protocol": "1.0",
+  "snapshot": 12,
+  "data": { },
+  "errors": [],
+  "timings": {"execute_ms": 0.41, "total_ms": 0.47}
+}
+```
+
+- `ok`: `true` when `errors` is empty. A compile that finds errors is a
+  successful command (`ok: true`) whose `data` lists the diagnostics.
+- `snapshot`: the solution snapshot the command read, or for an edit the
+  snapshot it made. Absent before `initialize`.
+- `data`: the command's result; `null` when `ok` is false.
+- `errors`: `[{"code": "...", "message": "...", "details": {...}}]`;
+  `details` is optional.
+- `timings`: `execute_ms` (the command itself) and `total_ms` (from reading
+  the request line to making the response), in milliseconds. A query that
+  is the first on a new snapshot includes building that snapshot's project
+  analysis.
+
+A malformed line gets a response with `id: null`, `ok: false` and code
+`invalid_request`.
+
+### Error codes
+
+| code | meaning |
+|---|---|
+| `invalid_request` | the line is not a JSON object with `id` and `command` |
+| `not_initialized` | a command other than `initialize` before `initialize` |
+| `protocol_mismatch` | `initialize` asked for another major version |
+| `unknown_command` | the command id is not in the catalogue |
+| `invalid_args` | a required argument is missing or has the wrong type |
+| `project_not_found` | no open project has that name |
+| `module_not_found` | no module has that name, or the name is ambiguous |
+| `position_out_of_range` | the position is past the end of the module, or an edit range is reversed or splits a character |
+| `symbol_not_found` | nothing resolves at the position, or the symbol id is unknown |
+| `stale_snapshot` | `if_snapshot` names a snapshot the workspace has moved on from |
+| `load_failed` | the project file could not be read or loaded |
+| `duplicate_project`, `duplicate_module` | the name is already open |
+| `rename_refused` | the rename is not valid; `details.reason` says why |
+| `internal_error` | a fault in the service; the message says where |
+
+## Handshake
+
+The first request on a session is `initialize`:
+
+```json
+{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16"}}
+```
+
+The response data:
+
+```json
+{
+  "protocol": "1.0",
+  "server": {"name": "calcvba-service", "version": "0.1.0"},
+  "position_encoding": "utf-16",
+  "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."]
+}
+```
+
+- `protocol` is `major.minor`. A client asking for another major version
+  gets `protocol_mismatch`; minor versions only add commands and fields.
+- `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
+  or `utf-8` (byte offsets). It sets what `column` and `offset` count.
+
+## Positions and names
+
+A position in `args` is either
+
+- `{"line": L, "column": C}`: 1-based line and 1-based column, as editors
+  and RoslynSkills show them; or
+- `{"offset": N}`: 0-based offset from the start of the module text.
+
+Columns and offsets count UTF-16 code units, or bytes under
+`position_encoding: "utf-8"`. `\r\n` counts as two units (as Roslyn and
+DNA Kode's service positions do).
+
+A position or range in a result carries all three:
+
+```json
+{"start": {"line": 3, "column": 5, "offset": 41}, "end": {"line": 3, "column": 10, "offset": 46}}
+```
+
+Names:
+
+- `project`: a project name, case-insensitive (`"VBAProject"`). Optional
+  when one project is open.
+- `module`: a module name (`"Module1"`), or `"Project.Module"` when two open
+  projects have a module of that name. Case-insensitive.
+- `symbol_id`: a symbol's stable id (see Symbols).
+
+Any command may carry `"if_snapshot": N`: the command fails with
+`stale_snapshot` unless the current snapshot is `N`. Edits use it for
+optimistic concurrency (Roslyn's `TryApplyChanges`).
+
+## Symbols
+
+A symbol is something a name in the code refers to: a project, module or
+class, a procedure or property, an event, a `Declare`, a `Type`, an `Enum`
+and its members, a `Type` field, a variable, parameter, constant or label,
+or a library member (a VBA library function, object or constant, or a
+member of a referenced type library).
+
+```json
+{
+  "symbol_id": "function:VBAProject.Module1.Twice",
+  "name": "Twice",
+  "kind": "function",
+  "container": "VBAProject.Module1",
+  "declaration": {"module": "Module1", "range": {"start": {}, "end": {}}},
+  "type": "Long",
+  "signature": "Public Function Twice(ByVal x As Long) As Long"
+}
+```
+
+- `symbol_id` is `<kind>:<qualified name>`. The qualified name is the
+  project, module, procedure and member names that contain the declaration,
+  as declared (`variable:VBAProject.Module1.Main.total`,
+  `field:VBAProject.Module1.Pair.a`,
+  `enum_member:VBAProject.Module1.Colour.Red`). A library member is
+  `<kind>:<library>.<name>` (`library_function:VBA.MsgBox`). The id is
+  stable across edits and sessions while the declaration keeps its name,
+  kind and place, and is matched case-insensitively.
+- `kind` is one of `project`, `module`, `class`, `sub`, `function`,
+  `property`, `event`, `declare`, `type`, `enum`, `enum_member`, `field`,
+  `variable`, `parameter`, `const`, `label`, `library_function`,
+  `library_object`, `library_const`.
+- `declaration` is absent for library members (they have no source).
+- `type` is the declared type (`Variant` when none is written), absent for
+  modules, projects, types and labels.
+
+## Command catalogue
+
+`initialize` lists exactly these commands. A session on a sample project
+(`crates/calcvba-service/tests/process.rs`, examples/native/classes, debug
+build, 2026-12-08): initialize 0.03 ms, workspace.open 0.7, diagnostics 9.6
+(the snapshot's first analysis and compile), symbol.at 0.2, symbol.references
+0.9, edit.rename with apply 10.8 (the rename is checked by compiling the
+renamed copy), compile 6.1; 36 ms from process start to exit.
+
+### Session
+
+| command | args | data |
+|---|---|---|
+| `initialize` | `protocol`, `client`, `position_encoding` | see Handshake |
+| `shutdown` | | `{}`; the process exits after the response |
+| `ping` | | `{"pong": true}` |
+
+### Workspace and modules
+
+| command | args | data |
+|---|---|---|
+| `workspace.open` | `path`: a `.basproj` or `.vbp` | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
+| `workspace.status` | | `{projects: [ProjectInfo]}` |
+| `module.text` | `module` | `{module, text, version}` |
+| `module.add` | `project`, `name`, `kind`, `text` | `ModuleInfo` |
+| `module.remove` | `module` | `{}` |
+| `module.set_text` | `module`, `text`, `version?` | `ModuleInfo` |
+| `module.change` | `module`, `changes: [{range, text}]`, `version?` | `ModuleInfo` |
+
+- `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
+  `ModuleInfo` is `{name, project, kind, version, line_count}`.
+- `kind` is `standard`, `class`, `document` or `form`.
+- `module.change` applies its changes in order, each `range` naming the
+  text left by the changes before it (as LSP's incremental sync does).
+  `version` is the client's document version, echoed in `ModuleInfo`.
+
+### Syntax
+
+| command | args | data |
+|---|---|---|
+| `syntax.tree` | `module`, `trivia?` (default `false`) | `{root: Node}` |
+| `syntax.classify` | `module`, `range?` | `{spans: [{range, class}]}` |
+| `outline` | `module` | `{items: [OutlineItem]}` |
+
+- `Node` is `{kind, range, children: [Node | Token]}`; `Token` is
+  `{kind, text, range}`. With `trivia: true` whitespace, line breaks, line
+  continuations and comments are included, and the tokens' texts
+  concatenate to the text the parser saw: the module text, with the lines
+  conditional compilation leaves out blanked to spaces (the tree is
+  lossless; offsets are the module text's).
+- `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
+  `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
+  directive line, `inactive` for a line conditional compilation leaves out),
+  or for a name the kind of the symbol it resolves to (as in Symbols);
+  `identifier` is a name that resolves to nothing. Spans are in text order;
+  whitespace is not classified.
+- `OutlineItem` is `{name, kind, range, selection_range, children}`.
+
+### Diagnostics
+
+| command | args | data |
+|---|---|---|
+| `diagnostics` | `project?` or `module?` | `{diagnostics: [Diagnostic]}` |
+
+`Diagnostic` is `{code, severity, message, module, range}`. `diagnostics`
+is the editor's list: the compiler's own error first (its first syntax
+error, or its compile error), each other module's syntax error, then every
+further compile error of the binder's error-tolerant analysis
+(`calcvba_bind::analyze_program`, over the texts with the lines that do not
+parse left out), so a syntax error does not hide compile errors elsewhere.
+`message` and `code` are the compiler's own.
+
+### Symbols and navigation
+
+| command | args | data |
+|---|---|---|
+| `symbol.at` | `module`, `position` | `{symbol: Symbol, range}`: the name at the position and what it refers to |
+| `symbol.declared` | `module` | `{symbols: [Symbol]}`: every declaration in the module |
+| `symbol.find` | `name`, `kind?`, `project?` | `{symbols: [Symbol]}`: declarations with that name |
+| `symbol.definition` | `symbol_id` or `module` + `position` | `{symbol: Symbol}` |
+| `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
+| `completion` | `module`, `position` | `{items: [{label, kind}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope |
+| `hover` | `module`, `position` | `{range, kind, text}` |
+
+### Edits
+
+| command | args | data |
+|---|---|---|
+| `edit.rename` | `symbol_id` or `module` + `position`, `new_name`, `apply?` (default `false`) | `{changes: [ModuleChange], snapshot_after?}` |
+
+- `ModuleChange` is `{module, edits: [{range, new_text}]}`, ranges in the
+  text of the snapshot the command read.
+- A rename is checked before it is returned: in a copy of the solution with
+  the edits made, every renamed name must still resolve to the renamed
+  declaration and the project must compile as it did. Otherwise the
+  command fails with `rename_refused` and `details.reason` one of
+  `not_renamable`, `invalid_name`, `conflict`, `breaks_compile`.
+- With `apply: true` the edits become the workspace's next snapshot
+  (`snapshot_after`); the envelope's `snapshot` is the one read.
+
+### Compile
+
+| command | args | data |
+|---|---|---|
+| `compile` | `project` | `{ok, diagnostics: [Diagnostic]}` |
+
+`compile` binds the project as the host does when it loads it and reports
+what the VBE's Debug > Compile does: every module that does not parse, then
+the compiler's first compile error once the project parses (the compile
+stops at the first). `ok` is `false` when there is an error.
+
+## Not yet implemented
+
+Planned for this protocol, not served yet (`unknown_command` today):
+
+- `--listen` (socket and named pipe); stdio only.
+- `workspace.close`.
+- `workspace.open` of Office files (`.xlsm`, `.xlam`, `.xls`, `.docm`)
+  through `calcvba-ovba`.
+- `type.info`, `type.members`, `signature.help`.
+- `edit.normalize_case` (the VBE's case normalisation as text changes).
+- `run`: run a procedure of a compiled project and return its
+  `Debug.Print` output and result.
+- Server events (diagnostics pushed after edits).

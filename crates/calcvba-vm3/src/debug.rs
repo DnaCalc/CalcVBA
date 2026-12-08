@@ -21,10 +21,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use calcvba_ir::source_map::{SourceMap, StatementKind};
-use calcvba_ir::{BlockId, FuncId};
-use calcvba_rt_abi::SavedErrState;
-use calcvba_runtime::Variant;
+use calcvba_ir::source_map::{FrameCode, SourceMap, StatementKind};
+use calcvba_ir::{BlockId, CalcProgram, FuncId};
+use calcvba_rt_abi::{ErrorMode, Fault, SavedErrState};
+use calcvba_runtime::class_dispatch::default_zero_for_runtime_type;
+use calcvba_runtime::variant::VarType;
+use calcvba_runtime::{ObjectRefExt, Variant};
 
 use crate::{Loc, Vm3, Vm3Error};
 
@@ -33,6 +35,15 @@ enum Site {
     None,
     Statement,
     Stop,
+}
+
+/// One function's debug facts, per block.
+#[derive(Default)]
+struct FuncSites {
+    class_module: bool,
+    sites: Vec<Site>,
+    /// The entry block of the statement whose code the block holds.
+    statements: Vec<Option<BlockId>>,
 }
 
 /// How a debug invocation continues.
@@ -56,6 +67,28 @@ pub enum StopReason {
     Pause,
     /// A `Stop` statement.
     StopStatement,
+    /// A run-time error the [`ErrorTrapping`] option breaks on; [`Vm3::debug_error`] has it.
+    Error,
+}
+
+/// The VBE's Error Trapping option (Tools > Options > General), which decides the run-time
+/// errors that stop. `Off`, the default, never stops at an error.
+///
+/// An error stop happens before the error is raised: `Err` still holds what it held. On
+/// resume, an error an active handler catches goes to that handler; an unhandled one runs
+/// the statement that raised it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorTrapping {
+    #[default]
+    Off,
+    /// Any error stops, whether or not an error handler is active and whether or not the
+    /// code is in a class module.
+    BreakOnAllErrors,
+    /// An unhandled error stops at the line that raised it, in a class module too.
+    BreakInClassModule,
+    /// An unhandled error stops at the line that raised it; one raised in a class module
+    /// stops at the line that invoked the class's procedure.
+    BreakOnUnhandledErrors,
 }
 
 /// A block of a function of a linked unit (an index into the programs given to
@@ -71,7 +104,8 @@ pub struct CodeLocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DebugStop {
     pub reason: StopReason,
-    /// The statement entry block the top frame stopped at.
+    /// The statement entry block the top frame stopped at; for an error stop, the block that
+    /// raised the error.
     pub at: CodeLocation,
     /// This stop's identity; frames from an earlier stop read nothing.
     pub pause: u64,
@@ -95,6 +129,71 @@ pub struct DebugFrame {
     /// The top frame's statement entry; for a caller, the block holding its call.
     pub at: CodeLocation,
     pub pause: u64,
+}
+
+/// A project class instance's instance variables or a UDT value's elements as stored, for the
+/// Locals and Watch views.
+#[derive(Debug, Clone)]
+pub struct ObjectFields {
+    pub type_name: String,
+    /// Each field, in declaration order, with its stored value.
+    pub fields: Vec<(String, Variant)>,
+}
+
+/// The elements of the UDT value `value` holds, named from `map`, the source map of the
+/// program that declares the type (by its name and element count). `None` for anything else.
+pub fn record_fields(value: &Variant, map: &SourceMap) -> Option<ObjectFields> {
+    let layout = value.vba_record_layout()?;
+    let type_name = layout.type_name().unwrap_or_default();
+    let count = layout.fields().len();
+    let names = map
+        .records
+        .iter()
+        .find(|record| record.fields.len() == count && record.name.eq_ignore_ascii_case(type_name))
+        .map(|record| record.fields.as_slice());
+    let fields = (0..count)
+        .map(|index| {
+            let value = value
+                .read_record_field_variant(index)
+                .unwrap_or_else(|_| Variant::empty());
+            let name = names
+                .and_then(|names| names.get(index))
+                .cloned()
+                .unwrap_or_default();
+            (name, value)
+        })
+        .collect();
+    Some(ObjectFields {
+        type_name: type_name.to_string(),
+        fields,
+    })
+}
+
+/// The fields of the project class instance `value` holds (through a `VT_BYREF` cell too).
+/// The read is raw: no Property Get or default member runs and no `As New` object is
+/// created. `None` for Nothing, a foreign object or a value that is not an object.
+pub fn object_fields(value: &Variant) -> Option<ObjectFields> {
+    let object = value.as_object_ref()?;
+    if !object.is_project_instance() {
+        return None;
+    }
+    let class = object.try_class_descriptor()?;
+    Some(ObjectFields {
+        type_name: class.type_name().to_string(),
+        fields: class
+            .fields
+            .iter()
+            .map(|field| {
+                // A field never written is stored Empty and reads as its type's zero, as a
+                // late-bound read of it does.
+                let value = object
+                    .project_field_get(field.token)
+                    .filter(|value| value.vtype() != VarType::Empty)
+                    .unwrap_or_else(|| default_zero_for_runtime_type(field.value_type));
+                (field.name.to_string(), value)
+            })
+            .collect(),
+    })
 }
 
 /// Requests a pause from any thread; the owning thread stops at the next statement entry
@@ -158,9 +257,26 @@ struct Current {
     base: usize,
 }
 
+/// An error stop: the fault not yet raised and how the run continues past it.
+struct ErrorStop {
+    fault: Fault,
+    /// An active handler catches it.
+    handled: bool,
+    /// The entry of the statement that raised it.
+    statement: BlockId,
+}
+
+/// How [`Vm3::route_fault`] goes on after the debugger looked at a fault.
+pub(crate) enum FaultRoute {
+    /// Raise it and route it to the block's fault pad.
+    Deliver(Fault),
+    /// Run the statement that raised it again from its entry block.
+    Rerun(BlockId),
+}
+
 pub(crate) struct Debugger<'h> {
-    /// `[unit][func][block]`.
-    sites: Vec<Vec<Vec<Site>>>,
+    /// `[unit][func]`.
+    funcs: Vec<Vec<FuncSites>>,
     breakpoints: HashSet<CodeLocation>,
     mode: Mode,
     pause: Arc<AtomicBool>,
@@ -173,16 +289,51 @@ pub(crate) struct Debugger<'h> {
     next_pause: u64,
     /// A host ended a run with [`DebugResume::Terminate`] since the last take.
     terminated: bool,
+    trapping: ErrorTrapping,
+    error: Option<ErrorStop>,
+    /// The next statement entry check of this activation at this block does not stop (the
+    /// statement runs again after an error stop).
+    skip: Option<(u64, CodeLocation)>,
+    /// A fault left a nested dispatch loop and is on its way to the loop's caller, where it
+    /// routes again: not a new error.
+    fault_leaving: bool,
 }
 
 impl Debugger<'_> {
+    fn func_sites(&self, unit: usize, func: FuncId) -> Option<&FuncSites> {
+        self.funcs.get(unit)?.get(func.0)
+    }
+
     fn site(&self, location: CodeLocation) -> Site {
-        self.sites
-            .get(location.unit)
-            .and_then(|funcs| funcs.get(location.func.0))
-            .and_then(|blocks| blocks.get(location.block.0))
+        self.func_sites(location.unit, location.func)
+            .and_then(|func| func.sites.get(location.block.0))
             .copied()
             .unwrap_or(Site::None)
+    }
+
+    fn statement_entry(&self, location: CodeLocation) -> Option<BlockId> {
+        *self
+            .func_sites(location.unit, location.func)?
+            .statements
+            .get(location.block.0)?
+    }
+
+    fn class_module(&self, unit: usize, func: FuncId) -> bool {
+        self.func_sites(unit, func)
+            .is_some_and(|func| func.class_module)
+    }
+
+    /// Whether a stop may happen in the dispatch loop at `run_depth`: with a host anywhere,
+    /// otherwise in the debug invocation's own loop.
+    fn may_stop_at_depth(&self, run_depth: usize) -> bool {
+        if self.in_host {
+            return false;
+        }
+        self.host.is_some()
+            || self
+                .invocation
+                .as_ref()
+                .is_some_and(|invocation| invocation.run_depth == run_depth)
     }
 
     /// The frame the stop rules count from: the invocation's base, or the whole stack.
@@ -191,6 +342,111 @@ impl Debugger<'_> {
             .as_ref()
             .map_or(0, |invocation| invocation.base)
     }
+}
+
+/// The debug facts of one linked program's functions, from its source map.
+fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> {
+    let mut funcs = Vec::with_capacity(program.funcs.len());
+    for (index, func) in program.funcs.iter().enumerate() {
+        let blocks = func.blocks.len();
+        let mut sites = FuncSites {
+            class_module: false,
+            sites: vec![Site::None; blocks],
+            statements: vec![None; blocks],
+        };
+        if let Some(map) = map
+            && let Some(source) = map.func(FuncId(index))
+        {
+            sites.class_module = map
+                .modules
+                .get(source.module() as usize)
+                .is_some_and(|module| module.class_module);
+            for statement in &source.statements {
+                if let Some(site) = sites.sites.get_mut(statement.entry.0) {
+                    *site = match statement.kind {
+                        StatementKind::Statement => Site::Statement,
+                        StatementKind::Stop => Site::Stop,
+                    };
+                }
+            }
+            for (block, statement) in source.block_statement.iter().enumerate() {
+                if let (Some(entry), Some(statement)) = (
+                    sites.statements.get_mut(block),
+                    statement.and_then(|at| source.statements.get(at as usize)),
+                ) {
+                    *entry = Some(statement.entry);
+                }
+            }
+        }
+        funcs.push(sites);
+    }
+    funcs
+}
+
+/// Why [`Vm3::debug_replace_program`] did not apply an edit. The VM is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// The run cannot go on with this edit; it needs a reset (End, then a fresh run).
+    NeedsReset(String),
+    /// The call itself is wrong (no debugger, a unit out of range, ...).
+    Malformed(String),
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NeedsReset(reason) => write!(f, "the edit needs a reset: {reason}"),
+            Self::Malformed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// The first table other than the functions in which `new` differs from `old`.
+fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
+    let CalcProgram {
+        funcs: _,
+        globals,
+        classes,
+        record_layouts,
+        record_names,
+        entry,
+        global_initializer,
+        unit_name,
+        event_routes,
+        external_calls,
+        com_class_exports,
+        com_interfaces,
+        exports,
+        imports,
+        codepage,
+    } = new;
+    [
+        (old.globals == *globals, "module variables or Statics"),
+        (old.classes == *classes, "classes"),
+        (
+            old.record_layouts == *record_layouts && old.record_names == *record_names,
+            "user-defined types",
+        ),
+        (
+            old.entry == *entry && old.global_initializer == *global_initializer,
+            "the entry procedure",
+        ),
+        (old.unit_name == *unit_name, "the project name"),
+        (old.event_routes == *event_routes, "event handlers"),
+        (old.external_calls == *external_calls, "Declare statements"),
+        (
+            old.com_class_exports == *com_class_exports
+                && old.com_interfaces == *com_interfaces
+                && old.exports == *exports
+                && old.imports == *imports,
+            "references or exports",
+        ),
+        (old.codepage == *codepage, "the code page"),
+    ]
+    .into_iter()
+    .find_map(|(same, what)| (!same).then_some(what))
 }
 
 fn malformed(message: &str) -> Vm3Error {
@@ -215,25 +471,13 @@ impl<'h> Vm3<'h> {
         {
             return Err(malformed("a debug invocation is in progress"));
         }
-        let mut sites = Vec::with_capacity(maps.len());
-        for (loaded, map) in self.exec.programs.iter().zip(maps) {
-            let mut funcs = Vec::with_capacity(loaded.program.funcs.len());
-            for (index, func) in loaded.program.funcs.iter().enumerate() {
-                let mut blocks = vec![Site::None; func.blocks.len()];
-                if let Some(source) = map.and_then(|map| map.func(FuncId(index))) {
-                    for statement in &source.statements {
-                        if let Some(site) = blocks.get_mut(statement.entry.0) {
-                            *site = match statement.kind {
-                                StatementKind::Statement => Site::Statement,
-                                StatementKind::Stop => Site::Stop,
-                            };
-                        }
-                    }
-                }
-                funcs.push(blocks);
-            }
-            sites.push(funcs);
-        }
+        let units = self
+            .exec
+            .programs
+            .iter()
+            .zip(maps)
+            .map(|(loaded, map)| unit_sites(loaded.program, *map))
+            .collect();
         for unit in &mut self.cache.typed_entries {
             for entry in unit.iter_mut() {
                 *entry = None;
@@ -242,7 +486,7 @@ impl<'h> Vm3<'h> {
         self.has_typed_entries = false;
         let pause = Arc::new(AtomicBool::new(false));
         self.debugger = Some(Box::new(Debugger {
-            sites,
+            funcs: units,
             breakpoints: HashSet::new(),
             mode: Mode::Run,
             pause: Arc::clone(&pause),
@@ -253,6 +497,10 @@ impl<'h> Vm3<'h> {
             reason: None,
             next_pause: 0,
             terminated: false,
+            trapping: ErrorTrapping::Off,
+            error: None,
+            skip: None,
+            fault_leaving: false,
         }));
         Ok(DebugPauseHandle(pause))
     }
@@ -272,6 +520,23 @@ impl<'h> Vm3<'h> {
         }
         debugger.host = host;
         Ok(())
+    }
+
+    /// Choose the run-time errors that stop.
+    pub fn set_error_trapping(&mut self, trapping: ErrorTrapping) -> Result<(), Vm3Error> {
+        let debugger = self
+            .debugger
+            .as_mut()
+            .ok_or_else(|| malformed("debugging is not enabled"))?;
+        debugger.trapping = trapping;
+        Ok(())
+    }
+
+    /// The run-time error an error stop is parked at.
+    pub fn debug_error(&self) -> Option<&Fault> {
+        let debugger = self.debugger.as_ref()?;
+        debugger.current?;
+        Some(&debugger.error.as_ref()?.fault)
     }
 
     /// Set a breakpoint at a statement entry. `false` if `at` is not one.
@@ -369,8 +634,16 @@ impl<'h> Vm3<'h> {
             return Err(malformed("no stopped debug invocation"));
         }
         self.set_debug_mode(step);
-        if let Some(debugger) = self.debugger.as_mut() {
-            debugger.current = None;
+        let debugger = self.debugger.as_mut().expect("checked above");
+        debugger.current = None;
+        if let Some(error) = debugger.error.take() {
+            match self.continue_after_error(error) {
+                FaultRoute::Deliver(fault) => self.deliver_fault(fault)?,
+                FaultRoute::Rerun(entry) => {
+                    let top = self.frames.len() - 1;
+                    self.goto(top, entry);
+                }
+            }
         }
         self.debug_run()
     }
@@ -388,6 +661,8 @@ impl<'h> Vm3<'h> {
             return;
         };
         debugger.current = None;
+        debugger.error = None;
+        debugger.skip = None;
         self.finish_debug_invocation(invocation);
     }
 
@@ -497,6 +772,9 @@ impl<'h> Vm3<'h> {
             .take()
             .expect("the invocation outlives its run");
         debugger.current = None;
+        debugger.error = None;
+        debugger.skip = None;
+        debugger.fault_leaving = false;
         let value = self
             .frames
             .get(base)
@@ -526,6 +804,9 @@ impl<'h> Vm3<'h> {
         let debugger = self.debugger.as_mut().expect("the host's debugger");
         debugger.in_host = false;
         debugger.current = None;
+        if resume == DebugResume::Terminate {
+            debugger.error = None;
+        }
         if debugger.host.is_none() {
             debugger.host = Some(host);
         }
@@ -553,15 +834,10 @@ impl<'h> Vm3<'h> {
         let Some(debugger) = self.debugger.as_mut() else {
             return false;
         };
-        if debugger.in_host {
+        // A statement entry starts afresh: no fault is on its way out of a nested loop.
+        debugger.fault_leaving = false;
+        if !debugger.may_stop_at_depth(run_depth) {
             return false;
-        }
-        if debugger.host.is_none() {
-            // Without a host only the invocation's own loop can park.
-            match debugger.invocation.as_ref() {
-                Some(invocation) if invocation.run_depth == run_depth => {}
-                _ => return false,
-            }
         }
         let base = debugger.base();
         let location = CodeLocation {
@@ -569,6 +845,9 @@ impl<'h> Vm3<'h> {
             func,
             block: BlockId(block),
         };
+        if debugger.skip.take() == Some((activation, location)) {
+            return false;
+        }
         let site = debugger.site(location);
         if site == Site::None {
             return false;
@@ -610,5 +889,280 @@ impl<'h> Vm3<'h> {
             debugger.reason = reason;
         }
         reason.is_some()
+    }
+
+    /// Whether an active error handler in the top frame or a caller catches a fault raised now:
+    /// one whose error mode is set and that is not already handling an error.
+    fn fault_is_handled(&self) -> bool {
+        let catches = |mode: ErrorMode, handling: bool| mode != ErrorMode::None && !handling;
+        let engine = &self.exec.err_engine;
+        catches(engine.error_mode, engine.active_error.is_some())
+            || self.frames[1..]
+                .iter()
+                .any(|callee| catches(callee.saved_error_mode, callee.saved_active_error.is_some()))
+    }
+
+    /// Record that a fault leaves a nested dispatch loop for the loop's caller.
+    pub(crate) fn debug_fault_leaves_loop(&mut self) {
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.fault_leaving = true;
+        }
+    }
+
+    /// Look at a fault about to route in the top frame (whose block is the one that faulted).
+    /// `propagated`: the fault unwound from a callee to this frame's call. Stops when the
+    /// [`ErrorTrapping`] option says so, and says how routing goes on.
+    pub(crate) fn debug_fault(
+        &mut self,
+        fault: Fault,
+        propagated: bool,
+    ) -> Result<FaultRoute, Vm3Error> {
+        let top = self.frames.len() - 1;
+        let run_depth = self.run_depth;
+        let frame = &self.frames[top];
+        let location = CodeLocation {
+            unit: frame.prog,
+            func: frame.func,
+            block: frame.block,
+        };
+        let Some(debugger) = self.debugger.as_mut() else {
+            return Ok(FaultRoute::Deliver(fault));
+        };
+        let propagated = propagated || std::mem::take(&mut debugger.fault_leaving);
+        let trapping = debugger.trapping;
+        if trapping == ErrorTrapping::Off || !debugger.may_stop_at_depth(run_depth) {
+            return Ok(FaultRoute::Deliver(fault));
+        }
+        let Some(statement) = debugger.statement_entry(location) else {
+            return Ok(FaultRoute::Deliver(fault));
+        };
+        let debugger = self.debugger.as_ref().expect("checked above");
+        let in_class = debugger.class_module(location.unit, location.func);
+        let class_caller_only = in_class
+            && self.frames[..top]
+                .iter()
+                .all(|frame| debugger.class_module(frame.prog, frame.func));
+        let handled = self.fault_is_handled();
+        let stop = match trapping {
+            ErrorTrapping::Off => false,
+            ErrorTrapping::BreakOnAllErrors => !propagated,
+            ErrorTrapping::BreakInClassModule => !propagated && !handled,
+            // A class module's error unwinds to the line that invoked the class's procedure;
+            // with no caller outside class modules it stops where it was raised.
+            ErrorTrapping::BreakOnUnhandledErrors => {
+                !handled && (!in_class || (class_caller_only && !propagated))
+            }
+        };
+        if !stop {
+            return Ok(FaultRoute::Deliver(fault));
+        }
+        let debugger = self.debugger.as_mut().expect("checked above");
+        debugger.reason = Some(StopReason::Error);
+        debugger.error = Some(ErrorStop {
+            fault,
+            handled,
+            statement,
+        });
+        match self.debug_stop_in_place() {
+            None => Err(Vm3Error::DebugBreak),
+            Some(DebugResume::Terminate) => Err(Vm3Error::Halted),
+            Some(DebugResume::Step(_)) => {
+                let debugger = self.debugger.as_mut().expect("checked above");
+                let error = debugger.error.take().expect("the stop's error");
+                Ok(self.continue_after_error(error))
+            }
+        }
+    }
+
+    /// How a run resumed from an error stop goes on: a handled error goes to its handler, an
+    /// unhandled one runs its statement again (without stopping at its entry).
+    fn continue_after_error(&mut self, error: ErrorStop) -> FaultRoute {
+        if error.handled {
+            return FaultRoute::Deliver(error.fault);
+        }
+        let frame = &self.frames[self.frames.len() - 1];
+        let at = CodeLocation {
+            unit: frame.prog,
+            func: frame.func,
+            block: error.statement,
+        };
+        let activation = frame.activation;
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.skip = Some((activation, at));
+        }
+        FaultRoute::Rerun(error.statement)
+    }
+
+    /// Run debugger input compiled in a stopped frame's scope (`calcvba_bind::frame_code`)
+    /// against that frame, on this thread, as a separate activation: its variables are the
+    /// frame's, its Err mode starts clear and the frame's comes back afterwards, and no stop
+    /// happens while it runs. A watch gives its value. The stop and its frames stay as they
+    /// were; what the input assigned stays assigned.
+    pub fn debug_execute(
+        &mut self,
+        frame: &DebugFrame,
+        code: FrameCode,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        if !self.live_frame(frame) {
+            return Err(malformed("not a frame of the current stop"));
+        }
+        let unit = frame.at.unit;
+        let original = self.exec.programs[unit].program;
+        let count = original.funcs.len();
+        if code.program.funcs.len() != count + 1 || code.func.0 != count {
+            return Err(malformed(
+                "the frame code was not compiled for this program",
+            ));
+        }
+        if code.program.funcs[count].blocks.len() <= code.entry.0 {
+            return Err(malformed("the frame code's entry is out of range"));
+        }
+        let paused_locals = self.frames[frame.index].num_locals;
+        if code
+            .aliases
+            .iter()
+            .any(|&(_, local)| local >= paused_locals)
+        {
+            return Err(malformed(
+                "the frame code names a local the frame does not have",
+            ));
+        }
+        let program = Box::new(code.program);
+        // SAFETY: `program` is heap-allocated and outlives every use of this reference: unit
+        // `unit` points back at `original` below before `program` drops, and nothing else keeps
+        // the reference. Compiled bytecode is owned (the appended function's entry is removed
+        // again), typed entries are off while debugging, and class descriptors were built at
+        // link time. Every function and table other than the appended one equals `original`'s.
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        self.exec.programs[unit].program = swapped;
+        self.cache.compiled[unit].push(None);
+        self.cache.typed_entries[unit].push(None);
+        let debugger = self.debugger.as_mut().expect("a stop has a debugger");
+        let in_host = std::mem::replace(&mut debugger.in_host, true);
+        let outcome = self.run_frame_code(
+            frame,
+            unit,
+            &code.aliases,
+            code.func,
+            code.entry,
+            code.value,
+        );
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.in_host = in_host;
+        }
+        self.exec.programs[unit].program = original;
+        self.cache.compiled[unit].truncate(count);
+        self.cache.typed_entries[unit].truncate(count);
+        drop(program);
+        outcome
+    }
+
+    fn run_frame_code(
+        &mut self,
+        frame: &DebugFrame,
+        unit: usize,
+        aliases: &[(usize, usize)],
+        func: FuncId,
+        entry: BlockId,
+        value: Option<usize>,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        let base = self.frames.len();
+        let mut input = self.new_frame_in(unit, func)?;
+        let paused = &self.frames[frame.index];
+        for &(local, target) in aliases {
+            let loc = paused
+                .alias_of(target)
+                .unwrap_or(Loc::Local(frame.index, target));
+            input.set_alias(local, loc);
+        }
+        let code = self.get_or_compile(unit, func);
+        input.block = entry;
+        input.pc = code.block_start_pc.get(entry.0).copied().unwrap_or(0) as usize;
+        input.at_block_start = true;
+        let saved = self.exec.err_engine.enter_activation();
+        input.saved_error_mode = saved.error_mode;
+        input.saved_active_error = saved.active_error;
+        self.frames.push(input);
+        let outcome = self.run_loop(base);
+        let value = match (&outcome, value) {
+            (Ok(()), Some(local)) => Some(
+                self.frames
+                    .get(base)
+                    .and_then(|input| input.local(local))
+                    .and_then(Variant::as_safearray)
+                    .and_then(|array| array.variant_element(0).ok())
+                    .ok_or_else(|| malformed("the watch left no value"))?,
+            ),
+            _ => None,
+        };
+        self.exec.err_engine.restore(saved);
+        self.truncate_frames_with_withevents_cleanup(base);
+        self.prune_param_array_aliases_from_depth(base);
+        self.maybe_drain();
+        outcome.map(|()| value)
+    }
+
+    /// Continue with an edited program for linked unit `unit`: `program` and `map` are a
+    /// debug compilation of the edited project. Applied only when the edit changes the bodies
+    /// of procedures that have no activation on the call stack, and nothing else; those run
+    /// their new code from their next call. Breakpoints in them are cleared (set them again
+    /// from `map`). Returns the changed functions.
+    ///
+    /// Which further edits the VBE continues after (an edit to a procedure on the stack, a new
+    /// procedure, a new declaration) is not yet observed; they give [`EditError::NeedsReset`].
+    pub fn debug_replace_program(
+        &mut self,
+        unit: usize,
+        program: CalcProgram,
+        map: &SourceMap,
+    ) -> Result<Vec<FuncId>, EditError> {
+        if self.debugger.is_none() {
+            return Err(EditError::Malformed("debugging is not enabled".into()));
+        }
+        let old = self
+            .exec
+            .programs
+            .get(unit)
+            .ok_or_else(|| EditError::Malformed("unit out of range".into()))?
+            .program;
+        if program.funcs.len() != old.funcs.len() {
+            return Err(EditError::NeedsReset(
+                "procedures were added or removed".into(),
+            ));
+        }
+        if let Some(what) = changed_table(old, &program) {
+            return Err(EditError::NeedsReset(format!("the edit changes {what}")));
+        }
+        let changed: Vec<FuncId> = (0..old.funcs.len())
+            .filter(|&index| old.funcs[index] != program.funcs[index])
+            .map(FuncId)
+            .collect();
+        if let Some(frame) = self
+            .frames
+            .iter()
+            .find(|frame| frame.prog == unit && changed.contains(&frame.func))
+        {
+            return Err(EditError::NeedsReset(format!(
+                "{} has an activation on the call stack",
+                old.funcs[frame.func.0].name
+            )));
+        }
+        let sites = unit_sites(&program, Some(map));
+        let program = Box::new(program);
+        // SAFETY: the box is kept in `debug_programs` for the VM's whole life, so the reference
+        // stays valid as long as any part of the VM can hold it; the heap contents never move.
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        self.debug_programs.push(program);
+        self.exec.programs[unit].program = swapped;
+        for func in &changed {
+            self.cache.compiled[unit][func.0] = None;
+            self.cache.typed_entries[unit][func.0] = None;
+        }
+        let debugger = self.debugger.as_mut().expect("checked above");
+        debugger.funcs[unit] = sites;
+        debugger
+            .breakpoints
+            .retain(|at| at.unit != unit || !changed.contains(&at.func));
+        Ok(changed)
     }
 }

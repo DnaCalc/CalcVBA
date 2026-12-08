@@ -7,7 +7,7 @@ pub use crate::resolve::NameKind;
 use crate::resolve::{Resolved, Resolver, Target, walk_with_path};
 use crate::syntax::{header_text, name_text, token_range};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A range in a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,7 +27,7 @@ pub struct Hover {
     pub text: String,
 }
 
-impl Workspace {
+impl Solution {
     /// The declaration of the name at `offset`. A module's declaration is the
     /// start of the module.
     pub fn definition(&self, module: ModuleId, offset: u32) -> Option<Location> {
@@ -49,12 +49,23 @@ impl Workspace {
         let Some((name, resolved)) = self.resolve_at(module, offset) else {
             return Vec::new();
         };
+        self.references_to(&name, &resolved.target, include_declaration)
+    }
+
+    /// Every name spelled `name` that resolves to `target`, in module and
+    /// text order; with `include_declaration`, the declaration too.
+    pub(crate) fn references_to(
+        &self,
+        name: &str,
+        target: &Target,
+        include_declaration: bool,
+    ) -> Vec<Location> {
         let mut out = Vec::new();
-        let folded = fold_identifier(&name);
+        let folded = fold_identifier(name);
         for project in self.projects() {
-            out.extend(self.uses_in_project(project, &folded, &resolved.target));
+            out.extend(self.uses_in_project(project, &folded, target));
         }
-        if let Target::Site { module, range } = resolved.target {
+        if let Target::Site { module, range } = *target {
             let declaration = Location { module, range };
             out.retain(|l| *l != declaration);
             if include_declaration && !range.is_empty() {
@@ -134,7 +145,7 @@ impl Workspace {
     /// The declaration whose name is at `range`, as written: a procedure's or
     /// block's header line, or a variable, constant, parameter, field or
     /// member with its declaring keyword.
-    fn declaration_text(&self, module: ModuleId, range: TextRange) -> Option<String> {
+    pub(crate) fn declaration_text(&self, module: ModuleId, range: TextRange) -> Option<String> {
         if range.is_empty() {
             let kind = match self.module_kind(module)? {
                 calcvba_symbol::manifest::ModuleKind::Procedural => "Module",

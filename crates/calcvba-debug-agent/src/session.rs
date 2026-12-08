@@ -3,23 +3,28 @@
 //! VM. Every method here runs on that thread.
 
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use calcvba_debug_wire::{
-    BreakpointState, Command, ErrorCode, Event, Frame, ModuleInfo, Range, Reply, Request,
-    RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
-    revision_text,
+    BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, Event, Frame,
+    ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope, SourceBreakpoint,
+    StopReason as WireStopReason, Stopped, Variable, revision_text,
 };
+use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::CalcProgram;
 use calcvba_ir::source_map::{
     SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
 };
+use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    StopReason,
+    ErrorTrapping, StopReason, object_fields,
 };
 
-use crate::transport::{Inbound, Link};
+use crate::transport::{EventSender, Inbound, Link};
 use crate::values;
 
 /// One module the host compiled, with the text it compiled.
@@ -55,16 +60,106 @@ struct Placed {
     at: Option<CodeLocation>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// One step from a stored value to one of its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// A project class instance's field, in the class's field order.
+    Field(usize),
+    /// An array element by its storage index.
+    Element(usize),
+}
+
+#[derive(Debug, Clone)]
 enum Handle {
     Frame(DebugFrame),
     Locals(DebugFrame),
     Module(DebugFrame),
+    /// The children of a value: a variable's storage, then fields and elements.
+    Children {
+        frame: DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+        declared: String,
+    },
+}
+
+/// Most children one value shows (array elements past this are not listed).
+const MAX_CHILDREN: usize = 1000;
+
+fn step(value: &Variant, step: Step) -> Option<Variant> {
+    if value.vtype() == VarType::ByRef {
+        return self::step(&value.clone(), step);
+    }
+    match step {
+        Step::Field(index) => object_fields(value)?
+            .fields
+            .into_iter()
+            .nth(index)
+            .map(|(_, value)| value),
+        Step::Element(index) => value.safearray_element(index)?.ok(),
+    }
+}
+
+/// The subscripts of storage index `flat` (the first dimension varies fastest).
+fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: usize) -> String {
+    let mut parts = Vec::with_capacity(bounds.len());
+    for bound in bounds {
+        let count = (bound.count as usize).max(1);
+        parts.push((i64::from(bound.lower) + (flat % count) as i64).to_string());
+        flat /= count;
+    }
+    format!("({})", parts.join(", "))
+}
+
+/// The children of `value`: name, step, stored value and declared type ("" when unknown).
+fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, String)> {
+    if value.vtype() == VarType::ByRef {
+        return children(&value.clone(), declared);
+    }
+    if let Some(fields) = object_fields(value) {
+        return fields
+            .fields
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, value))| (name, Step::Field(index), value, String::new()))
+            .collect();
+    }
+    if value.holds_array()
+        && let Some((bounds, len)) = value.safearray_bounds_len()
+    {
+        let element = declared.strip_suffix("()").unwrap_or("Variant").to_string();
+        return (0..len.min(MAX_CHILDREN))
+            .filter_map(|flat| {
+                let item = value.safearray_element(flat)?.ok()?;
+                Some((
+                    subscripts(&bounds, flat),
+                    Step::Element(flat),
+                    item,
+                    element.clone(),
+                ))
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn has_children(value: &Variant) -> bool {
+    if value.vtype() == VarType::ByRef {
+        return has_children(&value.clone());
+    }
+    object_fields(value).is_some_and(|fields| !fields.fields.is_empty())
+        || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
 }
 
 /// The agent on the owning VBA thread.
 pub struct Session<'p> {
-    link: Link,
+    link: Option<Link>,
+    /// Links a background listener accepted, adopted at the next attention.
+    incoming: Option<Receiver<Link>>,
+    /// Where `Debug.Print` output goes: the current link's events.
+    output: Arc<Mutex<Option<EventSender>>>,
+    /// The host's message pump, run between waits while VBA is stopped.
+    pump: Option<(Box<dyn FnMut() + 'p>, Duration)>,
     programs: Vec<&'p CalcProgram>,
     maps: Vec<Option<&'p SourceMap>>,
     sources: Vec<ModuleSource>,
@@ -72,9 +167,9 @@ pub struct Session<'p> {
     breakpoints: HashMap<String, Vec<Placed>>,
     next_breakpoint: u64,
     configured: bool,
+    entry_stop: bool,
     pause_requested: bool,
     terminate_requested: bool,
-    detached: bool,
     stopped: Option<DebugStop>,
     handles: Vec<Handle>,
 }
@@ -110,15 +205,21 @@ fn unbound_message(reason: UnboundReason) -> String {
 }
 
 impl<'p> Session<'p> {
+    /// A session over `link`; `None` for a host that waits for adapters to attach later
+    /// ([`Self::adopt_from`]).
     pub fn new(
-        link: Link,
+        link: Option<Link>,
         programs: Vec<&'p CalcProgram>,
         maps: Vec<Option<&'p SourceMap>>,
         sources: Vec<ModuleSource>,
         pause: DebugPauseHandle,
     ) -> Self {
+        let output = Arc::new(Mutex::new(link.as_ref().map(Link::events)));
         Self {
             link,
+            incoming: None,
+            output,
+            pump: None,
             programs,
             maps,
             sources,
@@ -126,35 +227,133 @@ impl<'p> Session<'p> {
             breakpoints: HashMap::new(),
             next_breakpoint: 1,
             configured: false,
+            entry_stop: false,
             pause_requested: false,
             terminate_requested: false,
-            detached: false,
             stopped: None,
             handles: Vec::new(),
         }
     }
 
-    pub fn link(&self) -> &Link {
-        &self.link
+    /// Adopt the links a background listener accepts ([`crate::Listener::serve`]); its waker
+    /// makes the owning thread look at the next statement entry, or at the host's next
+    /// [`Self::attention`] call when no VBA runs.
+    pub fn adopt_from(&mut self, incoming: Receiver<Link>) {
+        self.incoming = Some(incoming);
     }
 
-    /// Whether the adapter has gone or disconnected.
+    /// Run `pump` every `interval` while VBA is stopped and no request arrives: a host with a
+    /// UI thread keeps it alive there (and must not start new VBA on this session from it).
+    pub fn set_pump(&mut self, pump: Box<dyn FnMut() + 'p>, interval: Duration) {
+        self.pump = Some((pump, interval));
+    }
+
+    /// An output tap for the owning thread that sends `Debug.Print` text to the current
+    /// adapter as Immediate output.
+    pub fn output_tap(&self) -> Arc<dyn HostOutputTap> {
+        let output = Arc::clone(&self.output);
+        Arc::new(move |channel: HostOutputChannel, text: &str| {
+            if channel != HostOutputChannel::Host {
+                return;
+            }
+            if let Ok(output) = output.lock()
+                && let Some(events) = output.as_ref()
+            {
+                events.event(Event::Output {
+                    category: OutputCategory::Immediate,
+                    text: format!("{text}\n"),
+                });
+            }
+        })
+    }
+
+    fn adopt(&mut self, vm: &mut Vm3<'_>) {
+        let Some(incoming) = &self.incoming else {
+            return;
+        };
+        let mut latest = None;
+        while let Ok(link) = incoming.try_recv() {
+            latest = Some(link);
+        }
+        if let Some(link) = latest {
+            self.drop_link(vm);
+            if let Ok(mut output) = self.output.lock() {
+                *output = Some(link.events());
+            }
+            self.link = Some(link);
+            self.configured = true;
+        }
+    }
+
+    fn drop_link(&mut self, vm: &mut Vm3<'_>) {
+        vm.clear_breakpoints();
+        let _ = vm.set_error_trapping(ErrorTrapping::Off);
+        self.breakpoints.clear();
+        self.pause_requested = false;
+        if let Ok(mut output) = self.output.lock() {
+            *output = None;
+        }
+        self.link = None;
+    }
+
+    fn recv(&mut self) -> Inbound {
+        loop {
+            let Some(link) = self.link.as_ref() else {
+                return Inbound::Closed;
+            };
+            let Some((pump, interval)) = self.pump.as_mut() else {
+                return link.recv();
+            };
+            match link.recv_timeout(*interval) {
+                Some(inbound) => return inbound,
+                None => pump(),
+            }
+        }
+    }
+
+    fn event(&self, event: Event) {
+        if let Some(link) = &self.link {
+            link.event(event);
+        }
+    }
+
+    fn respond(&self, id: u64, result: Result<Reply, (ErrorCode, String)>) {
+        if let Some(link) = &self.link {
+            link.respond(id, result);
+        }
+    }
+
+    /// Stop at the first statement the run enters (reported as an entry stop).
+    pub fn stop_on_entry(&mut self) {
+        self.entry_stop = true;
+        self.pause_requested = true;
+        self.pause.request();
+    }
+
+    /// Give the link back (to [`Link::finish`] it) once the VM no longer holds the session.
+    pub fn into_link(self) -> Option<Link> {
+        self.link
+    }
+
+    /// Whether no adapter is connected.
     pub fn detached(&self) -> bool {
-        self.detached
+        self.link.is_none()
     }
 
     /// Answer requests until the adapter sends `configurationDone` (or goes away).
     pub fn configure(&mut self, vm: &mut Vm3<'_>) {
-        while !self.configured && !self.detached {
-            let inbound = self.link.recv();
+        while !self.configured && self.link.is_some() {
+            let inbound = self.recv();
             self.dispatch(vm, inbound);
         }
     }
 
-    /// Answer whatever the adapter sent while VBA runs. True when the run should stop now
-    /// (a pause or terminate request).
+    /// Adopt a newly attached adapter and answer whatever the adapter sent while VBA runs (or
+    /// while the host is idle). True when the run should stop now (a pause or terminate
+    /// request).
     pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {
-        while let Some(inbound) = self.link.try_recv() {
+        self.adopt(vm);
+        while let Some(inbound) = self.link.as_ref().and_then(Link::try_recv) {
             self.dispatch(vm, inbound);
         }
         self.pause_requested || self.terminate_requested
@@ -165,7 +364,7 @@ impl<'p> Session<'p> {
         if self.terminate_requested {
             return Resume::Terminate;
         }
-        if self.detached {
+        if self.link.is_none() {
             return Resume::Step(DebugStep::Continue);
         }
         let reason = if stop.reason == StopReason::Pause && !self.pause_requested {
@@ -181,7 +380,13 @@ impl<'p> Session<'p> {
                 StopReason::Breakpoint => WireStopReason::Breakpoint,
                 StopReason::Pause => WireStopReason::Pause,
                 StopReason::StopStatement => WireStopReason::Stop,
+                StopReason::Error => WireStopReason::Error,
             }
+        };
+        let reason = if std::mem::take(&mut self.entry_stop) && reason == WireStopReason::Pause {
+            WireStopReason::Entry
+        } else {
+            reason
         };
         self.pause_requested = false;
         if self.terminate_requested {
@@ -208,15 +413,18 @@ impl<'p> Session<'p> {
                 let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
                 location_of(map, map.statement(statement)?.span)
             });
-        self.link.event(Event::Stopped(Stopped {
+        self.event(Event::Stopped(Stopped {
             reason,
             pause: stop.pause,
             breakpoints,
             location,
-            error: None,
+            error: vm.debug_error().map(|fault| ErrorInfo {
+                number: fault.code,
+                description: fault.message.to_string(),
+            }),
         }));
         let resume = loop {
-            let inbound = self.link.recv();
+            let inbound = self.recv();
             if let Flow::Resume(resume) = self.dispatch(vm, inbound) {
                 break resume;
             }
@@ -228,7 +436,7 @@ impl<'p> Session<'p> {
 
     /// The VBA run ended.
     pub fn exited(&mut self, outcome: RunOutcome) {
-        self.link.event(Event::Exited { outcome });
+        self.event(Event::Exited { outcome });
     }
 
     fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
@@ -242,11 +450,8 @@ impl<'p> Session<'p> {
     }
 
     fn detach(&mut self, vm: &mut Vm3<'_>) {
-        vm.clear_breakpoints();
-        self.breakpoints.clear();
-        self.detached = true;
+        self.drop_link(vm);
         self.configured = true;
-        self.pause_requested = false;
     }
 
     fn request(&mut self, vm: &mut Vm3<'_>, request: Request) -> Flow {
@@ -280,6 +485,19 @@ impl<'p> Session<'p> {
                 }),
                 Flow::Stay,
             ),
+            Command::SetErrorTrapping { trapping } => {
+                let trapping = match trapping {
+                    WireTrapping::Off => ErrorTrapping::Off,
+                    WireTrapping::BreakOnAllErrors => ErrorTrapping::BreakOnAllErrors,
+                    WireTrapping::BreakInClassModule => ErrorTrapping::BreakInClassModule,
+                    WireTrapping::BreakOnUnhandledErrors => ErrorTrapping::BreakOnUnhandledErrors,
+                };
+                let result = vm
+                    .set_error_trapping(trapping)
+                    .map(|()| Reply::Done)
+                    .map_err(|error| (ErrorCode::Unsupported, error.to_string()));
+                (result, Flow::Stay)
+            }
             Command::ConfigurationDone => {
                 self.configured = true;
                 (Ok(Reply::Done), Flow::Stay)
@@ -325,12 +543,12 @@ impl<'p> Session<'p> {
                 }
             }
             Command::Disconnect => {
-                self.link.respond(id, Ok(Reply::Done));
+                self.respond(id, Ok(Reply::Done));
                 self.detach(vm);
                 return Flow::Resume(Resume::Step(DebugStep::Continue));
             }
         };
-        self.link.respond(id, result);
+        self.respond(id, result);
         flow
     }
 
@@ -477,7 +695,7 @@ impl<'p> Session<'p> {
         }
         self.handles
             .get(index - 1)
-            .copied()
+            .cloned()
             .ok_or((ErrorCode::StaleHandle, "unknown handle".into()))
     }
 
@@ -561,42 +779,92 @@ impl<'p> Session<'p> {
             .collect()
     }
 
-    fn read(&self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+    fn declared(&self, frame: &DebugFrame, slot: SourceSlot) -> String {
         let program = self.programs[frame.at.unit];
-        let (value, declared) = match variable.slot {
-            SourceSlot::Local(local) => (
-                vm.debug_local(frame, local),
-                program
-                    .funcs
-                    .get(frame.at.func.0)
-                    .and_then(|func| func.locals.get(local))
-                    .map(|local| values::declared_type_name(program, &local.ty)),
-            ),
-            SourceSlot::Global(global) => (
-                vm.debug_global(frame.at.unit, global),
-                program
-                    .globals
-                    .get(global)
-                    .map(|global| values::declared_type_name(program, &global.ty)),
-            ),
+        let declared = match slot {
+            SourceSlot::Local(local) => program
+                .funcs
+                .get(frame.at.func.0)
+                .and_then(|func| func.locals.get(local))
+                .map(|local| values::declared_type_name(program, &local.ty)),
+            SourceSlot::Global(global) => program
+                .globals
+                .get(global)
+                .map(|global| values::declared_type_name(program, &global.ty)),
         };
-        let declared = declared.unwrap_or_else(|| "Variant".into());
-        let (value, type_name) = match value {
-            Some(value) => values::describe(value, &declared),
-            None => ("<not available>".into(), declared),
+        declared.unwrap_or_else(|| "Variant".into())
+    }
+
+    fn stored<'v>(vm: &'v Vm3<'_>, frame: &DebugFrame, slot: SourceSlot) -> Option<&'v Variant> {
+        match slot {
+            SourceSlot::Local(local) => vm.debug_local(frame, local),
+            SourceSlot::Global(global) => vm.debug_global(frame.at.unit, global),
+        }
+    }
+
+    /// Show `value`; a value with children gets a reference that walks `path` from `slot`.
+    fn show(
+        &mut self,
+        name: String,
+        value: Option<&Variant>,
+        declared: String,
+        frame: &DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+    ) -> Variable {
+        let Some(value) = value else {
+            return Variable {
+                name,
+                value: "<not available>".into(),
+                type_name: declared,
+                reference: 0,
+            };
+        };
+        let (mut text, type_name) = values::describe(value, &declared);
+        if let Some(fields) = object_fields(value) {
+            text = fields.type_name.clone();
+        }
+        let reference = if has_children(value) {
+            self.handle(Handle::Children {
+                frame: *frame,
+                slot,
+                path,
+                declared: declared.clone(),
+            })
+        } else {
+            0
         };
         Variable {
-            name: variable.name.clone(),
-            value,
+            name,
+            value: text,
             type_name,
-            reference: 0,
+            reference,
         }
+    }
+
+    fn read(&mut self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+        let declared = self.declared(frame, variable.slot);
+        let value = Self::stored(vm, frame, variable.slot);
+        self.show(
+            variable.name.clone(),
+            value,
+            declared,
+            frame,
+            variable.slot,
+            Vec::new(),
+        )
     }
 
     fn variables(&mut self, vm: &Vm3<'_>, reference: u64) -> Result<Reply, (ErrorCode, String)> {
         let (frame, list) = match self.lookup(reference)? {
             Handle::Locals(frame) => (frame, self.frame_variables(&frame)),
             Handle::Module(frame) => (frame, self.module_variables(&frame)),
+            Handle::Children {
+                frame,
+                slot,
+                path,
+                declared,
+            } => return Ok(self.children(vm, frame, slot, path, &declared)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
@@ -607,6 +875,42 @@ impl<'p> Session<'p> {
                 .map(|variable| self.read(vm, &frame, variable))
                 .collect(),
         })
+    }
+
+    fn children(
+        &mut self,
+        vm: &Vm3<'_>,
+        frame: DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+        declared: &str,
+    ) -> Reply {
+        let Some(root) = Self::stored(vm, &frame, slot) else {
+            return Reply::Variables {
+                variables: Vec::new(),
+            };
+        };
+        let mut owned: Option<Variant> = None;
+        for &next in &path {
+            match step(owned.as_ref().unwrap_or(root), next) {
+                Some(value) => owned = Some(value),
+                None => {
+                    return Reply::Variables {
+                        variables: Vec::new(),
+                    };
+                }
+            }
+        }
+        let value = owned.as_ref().unwrap_or(root);
+        let variables = children(value, declared)
+            .into_iter()
+            .map(|(name, next, item, item_declared)| {
+                let mut item_path = path.clone();
+                item_path.push(next);
+                self.show(name, Some(&item), item_declared, &frame, slot, item_path)
+            })
+            .collect();
+        Reply::Variables { variables }
     }
 
     /// A bare name in the frame's scope. Other expressions need the Immediate evaluator.

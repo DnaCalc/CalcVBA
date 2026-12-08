@@ -133,7 +133,13 @@ pub(crate) fn decls_from_anchor(session: &Session, args: &Args) -> Result<Vec<De
 }
 
 /// Whole file lines `first..=last` (1-based), joined with LF.
-fn file_lines(session: &Session, module: ModuleId, first: u32, last: u32, numbers: bool) -> String {
+pub(crate) fn file_lines(
+    session: &Session,
+    module: ModuleId,
+    first: u32,
+    last: u32,
+    numbers: bool,
+) -> String {
     let lines: Vec<String> = match session.file(module) {
         Some(file) => file.text.lines().map(str::to_string).collect(),
         None => session
@@ -325,7 +331,7 @@ fn collect_tokens(node: SyntaxNode<'_>, out: &mut Vec<(u32, u32, SyntaxKind)>) {
 /// The name tokens of called procedures: a call statement's target and the
 /// base of every `name(...)`. Syntax alone cannot tell an array index from a
 /// call, so `a(1)` on an array counts too.
-fn collect_invocations(node: SyntaxNode<'_>, out: &mut HashSet<u32>) {
+pub(crate) fn collect_invocations(node: SyntaxNode<'_>, out: &mut HashSet<u32>) {
     match node.kind() {
         SyntaxKind::CallStmt => {
             if let Some(target) = node

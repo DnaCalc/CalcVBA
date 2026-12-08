@@ -1,0 +1,15 @@
+[package]
+name = "calcvba-dap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "The CalcVBA debug adapter: Debug Adapter Protocol over stdio to the IDE, the CalcVBA debug wire protocol to the in-process agent of the host running the VBA."
+
+[dependencies]
+calcvba-debug-wire.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

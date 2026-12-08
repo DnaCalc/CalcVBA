@@ -1,0 +1,21 @@
+[package]
+name = "calcvba-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "calcvba-service: a warm process over the CalcVBA language service, speaking our own JSON Lines compiler protocol (docs/design/calcvba-service-protocol.md)."
+
+[[bin]]
+name = "calcvba-service"
+path = "src/main.rs"
+
+[dependencies]
+calcvba-language-service.workspace = true
+calcvba-symbol.workspace = true
+calcvba-syntax.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

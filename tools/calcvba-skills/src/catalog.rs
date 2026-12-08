@@ -42,7 +42,7 @@ pub struct Param {
 }
 
 impl Param {
-    const fn new(name: &'static str, ty: Ty, doc: &'static str) -> Self {
+    pub const fn new(name: &'static str, ty: Ty, doc: &'static str) -> Self {
         Self {
             name,
             ty,
@@ -52,7 +52,7 @@ impl Param {
             aliases: &[],
         }
     }
-    const fn req(mut self) -> Self {
+    pub const fn req(mut self) -> Self {
         self.required = true;
         self
     }
@@ -237,10 +237,151 @@ fn build() -> Vec<Command> {
                     "Only diagnostics located in this module (name or file).",
                 )
                 .alias(&["file_path", "file"]),
+                b(
+                    "all",
+                    "Every compile error the binder finds, not only the first that Debug > Compile shows (default false).",
+                ),
                 i("max_diagnostics", "Maximum diagnostics (default 50)."),
             ]),
             positional: &[&[], &["module"]],
             example: "vbacli diag.get_diagnostics",
+        },
+        Command {
+            id: "nav.find_symbol",
+            summary: "What a symbol or the name at file/line/column is: kind, declaration as written, definition location (library members are external).",
+            mutates: false,
+            params: with_workspace(symbol_anchor()),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.find_symbol Main.bas 10 49",
+        },
+        Command {
+            id: "nav.find_references",
+            summary: "Every use of a declaration, found by the compiler's name resolution (not text matching), with the member each is in.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        b(
+                            "include_declaration",
+                            "Include the declaration itself (default false).",
+                        ),
+                        i("max_results", "Maximum references (default 200)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.find_references Pricing.LinePrice",
+        },
+        Command {
+            id: "nav.call_hierarchy",
+            summary: "Who uses a declaration (incoming: the members whose code names it, with sites) and what a procedure calls (outgoing), to max_depth levels.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        s("direction", "incoming, outgoing or both (default both).")
+                            .one_of(&["incoming", "outgoing", "both"]),
+                        i("max_depth", "Levels to follow, 1-4 (default 1)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.call_hierarchy Pricing.LinePrice --direction incoming --max-depth 3",
+        },
+        Command {
+            id: "ctx.symbol_context",
+            summary: "One call: a declaration's source, its references and the members using it, what it calls, and its module's diagnostics.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        i(
+                            "max_definition_lines",
+                            "Lines of each definition (default 60).",
+                        ),
+                        i("max_references", "Maximum references (default 50)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli ctx.symbol_context Order.AddLine",
+        },
+        Command {
+            id: "ctx.completions",
+            summary: "The names the compiler accepts at a caret: after `x.` the members of x's type (project classes, VBA library, type libraries), after As/New the types, else every name in scope.",
+            mutates: false,
+            params: with_workspace(vec![
+                s("file_path", "Module file or module name.").req().alias(&["file", "module"]),
+                i("line", "1-based file line of the caret.").req(),
+                i("column", "1-based column of the caret (after the `.` for members).").req(),
+                s("prefix", "Only names starting with this (case-insensitive)."),
+                i("max_results", "Maximum names (default 100)."),
+            ]),
+            positional: &[&["file_path", "line", "column"]],
+            example: "vbacli ctx.completions Main.bas 8 11",
+        },
+        Command {
+            id: "query.batch",
+            summary: "Several read-only commands on the same workspace in one call; each result has its own ok, data or errors, and execute_ms.",
+            mutates: false,
+            params: with_workspace(vec![
+                Param::new(
+                    "queries",
+                    Ty::ObjList,
+                    "[{command_id, input}] of read-only commands; input omits workspace_path.",
+                )
+                .req(),
+                b("continue_on_error", "Run the rest after a failed query (default true)."),
+            ]),
+            positional: &[&[]],
+            example: "vbacli query.batch --input '{\"queries\":[{\"command_id\":\"ctx.outline\",\"input\":{\"module\":\"Main\"}},{\"command_id\":\"diag.get_diagnostics\"}]}'",
+        },
+        Command {
+            id: "edit.rename_symbol",
+            summary: "Rename a declaration and every use, checked first (every renamed name must still resolve to it, nothing else may start to, and a project that compiled must still compile). Dry run unless apply=true.",
+            mutates: true,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        s("new_name", "The new name.").req(),
+                        b("apply", "Write the files (default false: report the edits only)."),
+                        i("max_diagnostics", "Maximum diagnostics after the edit (default 20)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol", "new_name"], &["file_path", "line", "column", "new_name"]],
+            example: "vbacli edit.rename_symbol Pricing.LinePrice LineAmount --apply",
+        },
+        Command {
+            id: "edit.transaction",
+            summary: "Atomic text edits across module files: all operations or none, SHA-256 preconditions, LF text matched against CRLF files, the compiler's diagnostics after the edit. apply=false is a dry run.",
+            mutates: true,
+            params: with_workspace(vec![
+                Param::new(
+                    "operations",
+                    Ty::ObjList,
+                    "Ordered edits, each {kind, ...}: replace_text {file_path, old_text, new_text, replace_all?}; insert_text {file_path, anchor_text, insert_text, position: before|after}; replace_span {file_path, start_line, start_column, end_line, end_column, new_text, expected_text?}; set_content {file_path, new_content}; replace_member {symbol, new_text, member_kind?}; insert_member {file_path, new_text, after?|before?: symbol}; delete_member {symbol, member_kind?}. Any may add expected_sha256. file_path takes a module name too.",
+                )
+                .req(),
+                Param::new(
+                    "expected_file_hashes",
+                    Ty::Obj,
+                    "{file or module: sha256} the files must still have.",
+                ),
+                b("apply", "Write the files (default true)."),
+                b("include_diagnostics", "Compile after the edit and report (default true)."),
+                i("max_diagnostics", "Maximum diagnostics after the edit (default 20)."),
+            ]),
+            positional: &[&[]],
+            example: "vbacli edit.transaction --input '{\"operations\":[{\"kind\":\"replace_text\",\"file_path\":\"Pricing\",\"old_text\":\"0.2\",\"new_text\":\"0.21\"}]}'",
         },
     ]
 }

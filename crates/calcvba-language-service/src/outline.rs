@@ -5,7 +5,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::syntax::{header_text, name_text, node_range, token_range};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Workspace};
+use crate::workspace::{ModuleId, Solution};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutlineKind {
@@ -37,7 +37,7 @@ pub struct OutlineItem {
     pub children: Vec<OutlineItem>,
 }
 
-impl Workspace {
+impl Solution {
     /// The module-level declarations of `module` in text order. Declarations
     /// in inactive `#If` branches are absent, as the compiler does not see them.
     pub fn outline(&self, module: ModuleId) -> Vec<OutlineItem> {

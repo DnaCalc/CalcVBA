@@ -71,6 +71,10 @@ pub struct SourceModule {
     /// 1-based lines that hold source text the active compilation does not see: `#If`
     /// directives and the lines of inactive conditional branches.
     pub inactive_lines: Vec<u32>,
+    /// A class, document or form module (the VBE's Error Trapping options treat errors in
+    /// class modules apart).
+    #[serde(default)]
+    pub class_module: bool,
 }
 
 impl SourceModule {
@@ -97,6 +101,7 @@ impl SourceModule {
             revision: SourceRevision::of(original),
             line_starts,
             inactive_lines,
+            class_module: false,
         }
     }
 
@@ -192,6 +197,14 @@ pub struct ProcSource {
     pub variables: Vec<SourceVariable>,
 }
 
+/// A user-defined type (`Type … End Type`): its name and its elements' names in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRecord {
+    pub module: u32,
+    pub name: String,
+    pub fields: Vec<String>,
+}
+
 /// The binder's half of a debug compilation's source map.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CoreSourceMap {
@@ -201,6 +214,9 @@ pub struct CoreSourceMap {
     /// Module-level variables of standard modules (`SourceVariableKind::Module`), with the
     /// module each is declared in.
     pub module_variables: Vec<(u32, SourceVariable)>,
+    /// The user-defined types of every module.
+    #[serde(default)]
+    pub records: Vec<SourceRecord>,
 }
 
 #[cfg(test)]

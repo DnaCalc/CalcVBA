@@ -165,7 +165,7 @@ impl Session {
             Target::ProjectFile(path) => {
                 let projects = ws.load_project_file(path).map_err(|e| {
                     CommandError::new(
-                        code::WORKSPACE_LOAD_FAILED,
+                        code::LOAD_FAILED,
                         format!("cannot load `{}`: {e}", display_path(path)),
                     )
                 })?;
@@ -180,7 +180,7 @@ impl Session {
                 let manifest = folder_manifest(dir)?;
                 let project = ws
                     .add_project(manifest)
-                    .map_err(|e| CommandError::new(code::WORKSPACE_LOAD_FAILED, e.to_string()))?;
+                    .map_err(|e| CommandError::new(code::LOAD_FAILED, e.to_string()))?;
                 (vec![project], Vec::new(), vec![dir.clone()])
             }
         };
@@ -360,10 +360,10 @@ impl Session {
     }
 
     /// The module text's line index.
-    pub fn module_index(&self, module: ModuleId) -> std::rc::Rc<LineIndex> {
+    pub fn module_index(&self, module: ModuleId) -> std::sync::Arc<LineIndex> {
         self.ws
             .line_index(module)
-            .unwrap_or_else(|| std::rc::Rc::new(LineIndex::new("")))
+            .unwrap_or_else(|| std::sync::Arc::new(LineIndex::new("")))
     }
 
     /// The 1-based file line and column of a module offset.
@@ -620,7 +620,7 @@ fn folder_manifest(dir: &Path) -> Result<SymbolProjectManifest, CommandError> {
     for path in module_files_under(dir) {
         let text = std::fs::read_to_string(&path).map_err(|e| {
             CommandError::new(
-                code::WORKSPACE_LOAD_FAILED,
+                code::LOAD_FAILED,
                 format!("cannot read `{}`: {e}", display_path(&path)),
             )
         })?;

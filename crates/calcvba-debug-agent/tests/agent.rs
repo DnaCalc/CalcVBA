@@ -35,16 +35,21 @@ impl TypeLibResolver for NullTypeLibs {
     }
 }
 
-fn compile(name: &str, source: &str) -> (CalcProgram, SourceMap) {
+type Modules = &'static [(&'static str, ModuleKind, &'static str)];
+
+fn compile(modules: Modules) -> (CalcProgram, SourceMap) {
     let manifest = SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
-        modules: vec![ModuleUnit {
-            module_name: name.into(),
-            module_kind: ModuleKind::Procedural,
-            attributes: ModuleAttributes::named(name),
-            source: source.into(),
-        }],
+        modules: modules
+            .iter()
+            .map(|(name, kind, source)| ModuleUnit {
+                module_name: (*name).into(),
+                module_kind: *kind,
+                attributes: ModuleAttributes::named(*name),
+                source: (*source).into(),
+            })
+            .collect(),
         references: Vec::new(),
         reference_projects: Vec::new(),
         conditional_constants: BTreeMap::new(),
@@ -134,7 +139,15 @@ fn debug<T: Send + 'static>(
     source: &'static str,
     script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
 ) -> (T, RunOutcome) {
-    let (program, map) = compile("Mod1", source);
+    let modules: Modules = Box::leak(Box::new([("Mod1", ModuleKind::Procedural, source)]));
+    debug_project(modules, script)
+}
+
+fn debug_project<T: Send + 'static>(
+    modules: Modules,
+    script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
+) -> (T, RunOutcome) {
+    let (program, map) = compile(modules);
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&[&program], &services).unwrap();
     let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
@@ -146,14 +159,17 @@ fn debug<T: Send + 'static>(
         next: 0,
         events: Vec::new(),
     };
-    let sources = vec![ModuleSource {
-        unit: 0,
-        name: "Mod1".into(),
-        path: None,
-        text: source.into(),
-    }];
+    let sources = modules
+        .iter()
+        .map(|(name, _, text)| ModuleSource {
+            unit: 0,
+            name: (*name).into(),
+            path: None,
+            text: (*text).into(),
+        })
+        .collect();
     let session = Rc::new(RefCell::new(Session::new(
-        link,
+        Some(link),
         vec![&program],
         vec![Some(&map)],
         sources,
@@ -375,4 +391,235 @@ fn a_pause_request_stops_a_running_loop_and_terminate_ends_it() {
     });
     assert_eq!(log, ["Pause", "i > 0: true"]);
     assert_eq!(outcome, RunOutcome::Terminated);
+}
+
+fn children(adapter: &mut Adapter, reference: u64) -> Vec<String> {
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables { reference }) else {
+        panic!("variables")
+    };
+    variables
+        .into_iter()
+        .map(|v| {
+            format!(
+                "{} = {} As {}{}",
+                v.name,
+                v.value,
+                v.type_name,
+                if v.reference == 0 { "" } else { " +" }
+            )
+        })
+        .collect()
+}
+
+const SHAPES: Modules = &[
+    (
+        "Mod1",
+        ModuleKind::Procedural,
+        "Sub Main()\r\n    Dim a(1 To 3) As Long\r\n    Dim m(0 To 1, 1 To 2)\r\n    Dim c As Class1\r\n    a(2) = 7\r\n    m(1, 2) = \"x\"\r\n    m(0, 1) = 5\r\n    Set c = New Class1\r\n    c.n = 4\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+    (
+        "Class1",
+        ModuleKind::Class,
+        "Public n As Long\r\nPublic s As String\r\n",
+    ),
+];
+
+#[test]
+fn arrays_and_class_instances_expand_into_elements_and_fields() {
+    let (log, outcome) = debug_project(SHAPES, |adapter| {
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Stop);
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes {
+            frame: frames[0].id,
+        }) else {
+            panic!("scopes")
+        };
+        let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+            reference: scopes[0].reference,
+        }) else {
+            panic!("variables")
+        };
+        let mut log = Vec::new();
+        for variable in variables {
+            log.push(format!(
+                "{} = {} As {}",
+                variable.name, variable.value, variable.type_name
+            ));
+            if variable.reference != 0 {
+                for child in children(adapter, variable.reference) {
+                    log.push(format!("  {child}"));
+                }
+            }
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "a = Long(1 to 3) As Long(1 to 3)",
+            "  (1) = 0 As Long",
+            "  (2) = 7 As Long",
+            "  (3) = 0 As Long",
+            "m = Variant(0 to 1, 1 to 2) As Variant(0 to 1, 1 to 2)",
+            "  (0, 1) = 5 As Variant/Integer",
+            "  (1, 1) = Empty As Variant/Empty",
+            "  (0, 2) = Empty As Variant/Empty",
+            "  (1, 2) = \"x\" As Variant/String",
+            "c = Class1 As Class1",
+            "  n = 4 As Long",
+            "  s = \"\" As String",
+        ]
+    );
+}
+
+const DIVIDE: &str = "Sub Main()\r\n    Dim x As Long\r\n    x = 1\r\n    x = x / 0\r\nEnd Sub\r\n";
+
+#[test]
+fn an_unhandled_error_stops_at_its_statement_when_error_trapping_asks() {
+    let (log, outcome) = debug(DIVIDE, |adapter| {
+        assert_eq!(
+            adapter.call(Command::SetErrorTrapping {
+                trapping: calcvba_debug_wire::ErrorTrapping::BreakOnUnhandledErrors,
+            }),
+            Ok(Reply::Done)
+        );
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        let error = stopped.error.expect("error info");
+        let log = format!(
+            "{:?} line {} error {} {}",
+            stopped.reason,
+            stopped.location.unwrap().line,
+            error.number,
+            error.description
+        );
+        assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(log, "Error line 4 error 11 Division by zero");
+    assert_eq!(outcome, RunOutcome::Terminated);
+}
+
+#[test]
+fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
+    use std::cell::Cell;
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, LOOP)];
+    let (program, map) = compile(modules);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let (links, incoming) = std::sync::mpsc::channel();
+    let pumped = Rc::new(Cell::new(0u32));
+    let mut session = Session::new(
+        None,
+        vec![&program],
+        vec![Some(&map)],
+        Vec::new(),
+        pause.clone(),
+    );
+    session.adopt_from(incoming);
+    {
+        let pumped = Rc::clone(&pumped);
+        session.set_pump(
+            Box::new(move || pumped.set(pumped.get() + 1)),
+            Duration::from_millis(2),
+        );
+    }
+    let session = Rc::new(RefCell::new(session));
+    let driver = std::thread::spawn(move || {
+        // The loop runs with no adapter; then one attaches, as the listener thread would.
+        std::thread::sleep(Duration::from_millis(20));
+        let (link, requests, replies) = Link::in_memory();
+        links.send(link).unwrap();
+        pause.request();
+        let mut adapter = Adapter {
+            requests,
+            replies,
+            pause,
+            next: 0,
+            events: Vec::new(),
+        };
+        assert_eq!(adapter.call(Command::Pause), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Pause);
+        // Stay stopped long enough for the host's pump to run.
+        std::thread::sleep(Duration::from_millis(50));
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "i".into(),
+            frame: None,
+        }) else {
+            panic!("evaluate")
+        };
+        assert!(value.value.parse::<i64>().unwrap() > 0);
+        assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+    });
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    let main = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|func| func.name.eq_ignore_ascii_case("Main"))
+            .unwrap(),
+    );
+    let _ = vm.invoke_function_values(main, Vec::new());
+    assert!(vm.debug_take_terminated());
+    driver.join().unwrap();
+    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+}
+
+#[test]
+fn a_silent_connection_does_not_hold_up_the_next_adapter() {
+    // cvr1 finding 17: the handshake has a deadline.
+    use calcvba_debug_agent::Listener;
+    use calcvba_debug_wire::{Hello, Message, PROTOCOL, RunState, read_message, write_message};
+    use std::io::BufReader;
+    use std::net::TcpStream;
+    let mut listener = Listener::bind("127.0.0.1:0", Some("t0k".into())).unwrap();
+    listener.set_handshake_timeout(Duration::from_millis(200));
+    let addr = listener.local_addr().unwrap();
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "test".into(),
+        program: "p".into(),
+        token: None,
+        state: RunState::Configuring,
+        modules: Vec::new(),
+    };
+    let (done, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let link = listener.accept(hello, std::sync::Arc::new(|| {}));
+        let _ = done.send(link.is_ok());
+    });
+    // Connects and says nothing.
+    let _silent = TcpStream::connect(addr).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let mut adapter = TcpStream::connect(addr).unwrap();
+    write_message(
+        &mut adapter,
+        &Message::Attach {
+            protocol: PROTOCOL,
+            token: Some("t0k".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(accepted.recv_timeout(Duration::from_secs(5)), Ok(true));
+    let mut input = BufReader::new(adapter);
+    assert!(matches!(
+        read_message(&mut input).unwrap(),
+        Some(Message::Hello(_))
+    ));
 }

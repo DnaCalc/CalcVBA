@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use calcvba_bind::{BindError, LocatedBindError};
+use calcvba_bind::{BindError, LocatedBindError, SemanticModel};
 use calcvba_symbol::cond_comp;
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::{ResolutionEnvironment, SymbolModelError};
@@ -19,7 +19,10 @@ pub(crate) struct ProjectAnalysis {
     pub(crate) env: Result<ResolutionEnvironment, SymbolModelError>,
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
+    /// The compiler's input with the lines that do not parse blanked.
+    repaired: SymbolProjectManifest,
     compile: OnceLock<Option<CompileFailure>>,
+    semantic: OnceLock<SemanticModel>,
 }
 
 /// The compiler's first compile error for a project, and where it is.
@@ -61,7 +64,9 @@ impl ProjectAnalysis {
             manifest,
             env,
             env_modules,
+            repaired,
             compile: OnceLock::new(),
+            semantic: OnceLock::new(),
         };
         analysis.map_referenced_modules(ws);
         analysis
@@ -107,7 +112,20 @@ impl ProjectAnalysis {
             .as_ref()
     }
 
-    fn locate(
+    /// The binder's error-tolerant analysis of the texts with the lines that
+    /// do not parse blanked: every compile error, and what each name binds
+    /// to. When every module parses its first error is the compile error.
+    pub(crate) fn semantic(&self, ws: &Solution) -> &SemanticModel {
+        self.semantic.get_or_init(|| {
+            calcvba_bind::analyze_program(
+                &self.repaired,
+                ws.typelibs(),
+                ws.portability_mode(self.project),
+            )
+        })
+    }
+
+    pub(crate) fn locate(
         &self,
         ws: &Solution,
         located: &LocatedBindError,

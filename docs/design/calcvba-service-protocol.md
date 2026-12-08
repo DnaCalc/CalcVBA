@@ -252,10 +252,13 @@ renamed copy), compile 6.1; 36 ms from process start to exit.
 |---|---|---|
 | `diagnostics` | `project?` or `module?` | `{diagnostics: [Diagnostic]}` |
 
-`Diagnostic` is `{code, severity, message, module, range}`: every module
-that does not parse, then the compiler's first compile error once the
-project parses (the VBE's Debug > Compile stops at the first). `message` and
-`code` are the compiler's own.
+`Diagnostic` is `{code, severity, message, module, range}`. `diagnostics`
+is the editor's list: the compiler's own error first (its first syntax
+error, or its compile error), each other module's syntax error, then every
+further compile error of the binder's error-tolerant analysis
+(`calcvba_bind::analyze_program`, over the texts with the lines that do not
+parse left out), so a syntax error does not hide compile errors elsewhere.
+`message` and `code` are the compiler's own.
 
 ### Symbols and navigation
 
@@ -291,8 +294,10 @@ project parses (the VBE's Debug > Compile stops at the first). `message` and
 |---|---|---|
 | `compile` | `project` | `{ok, diagnostics: [Diagnostic]}` |
 
-`compile` binds the project as the host does when it loads it; `ok` is
-`false` when there is a compile error.
+`compile` binds the project as the host does when it loads it and reports
+what the VBE's Debug > Compile does: every module that does not parse, then
+the compiler's first compile error once the project parses (the compile
+stops at the first). `ok` is `false` when there is an error.
 
 ## Not yet implemented
 

@@ -444,3 +444,32 @@ fn rename_returns_checked_edits_and_applies_on_request() {
     assert_eq!(text["text"], json!(MODULE1.replace("Twice", "Double")));
     assert_eq!(session.ok("compile", json!({}))["ok"], json!(true));
 }
+
+// cvr1 finding 13: the editor's list has every compile error; `compile`
+// stops at the first, as Debug > Compile does.
+#[test]
+fn diagnostics_list_every_compile_error_and_compile_the_first() {
+    let mut session = Session::started();
+    let broken = MODULE1
+        .replace("total = Twice(2)", "total = Thrice(2)")
+        .replace("Debug.Print s, total", "Debug.Print s, totl");
+    session.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": broken}),
+    );
+    let listed = session.ok("diagnostics", json!({}));
+    let messages: Vec<_> = listed["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["range"]["start"]["line"].clone(), d["message"].clone()))
+        .collect();
+    assert_eq!(messages.len(), 2, "{listed:#}");
+    assert_eq!(messages[0].0, json!(8));
+    assert_eq!(messages[1].0, json!(9));
+    assert_eq!(messages[1].1, json!("Variable not defined: totl"));
+    let compiled = session.ok("compile", json!({}));
+    assert_eq!(compiled["ok"], json!(false));
+    assert_eq!(compiled["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(compiled["diagnostics"][0], listed["diagnostics"][0]);
+}

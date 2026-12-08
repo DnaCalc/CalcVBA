@@ -9,7 +9,7 @@ use calcvba_syntax::SyntaxKind;
 use crate::navigate::NameKind;
 use crate::syntax::{token_range, visit_tokens};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Solution};
+use crate::workspace::{ExcludedKind, ModuleId, Solution};
 
 /// A token's class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,33 +61,23 @@ impl Solution {
     /// The classified tokens of `module` that overlap `range` (all when
     /// `None`), in text order. Whitespace and line breaks are not classified.
     pub fn classify(&self, module: ModuleId, range: Option<TextRange>) -> Vec<ClassifiedSpan> {
-        let (Some(parse), Some(text)) = (self.module_parse(module), self.module_text(module))
-        else {
+        let Some(parse) = self.module_parse(module) else {
             return Vec::new();
         };
         let names = self.name_kinds(module);
         let mut out = Vec::new();
         // Lines the preprocessor blanked: directives and inactive code.
-        let mut blanked = Vec::new();
-        let mut start = 0usize;
-        for line in text.split_inclusive('\n') {
-            let end = start + line.len();
-            let content = line.trim_end_matches(['\r', '\n']);
-            let seen = &parse.source[start..start + content.len()];
-            if !content.trim().is_empty() && seen.trim().is_empty() {
-                let class = if content.trim_start().starts_with('#') {
-                    Classification::Preprocessor
-                } else {
-                    Classification::Inactive
-                };
-                let lead = content.len() - content.trim_start().len();
-                blanked.push(ClassifiedSpan {
-                    range: TextRange::new((start + lead) as u32, (start + content.len()) as u32),
-                    class,
-                });
-            }
-            start = end;
-        }
+        let blanked: Vec<ClassifiedSpan> = parse
+            .excluded
+            .iter()
+            .map(|line| ClassifiedSpan {
+                range: line.range,
+                class: match line.kind {
+                    ExcludedKind::Directive => Classification::Preprocessor,
+                    ExcludedKind::Inactive => Classification::Inactive,
+                },
+            })
+            .collect();
         let mut blanked = blanked.into_iter().peekable();
         visit_tokens(parse.parse.syntax(), &mut |token| {
             let token_range = token_range(token);

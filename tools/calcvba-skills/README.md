@@ -34,6 +34,14 @@ diagnostics come from `calcvba-language-service`. Positions are file lines and
 columns: a class file's `VERSION`/`BEGIN … END` header lines count, as an
 agent reads the file, though the compiler does not see them.
 
+A workspace can also be an Office file: its VBA project is read with
+`calcvba-office` (nothing runs, and Office is never started), each module
+gets a path inside the file (`Book.xlsm/Module1.bas`), and applied edits go
+back through `Project::put_module` and `OfficeFile::to_bytes`, the file
+replaced through a temporary file. Type libraries the catalog cannot load
+(Office's own object library among them) are listed as
+`unavailable_libraries`, and errors that may name their members are marked.
+
 The CLI loads the workspace per call (about 0.3 ms for the sample in a
 release build); the MCP server keeps it loaded and reloads it when a file
 changes on disk. Once calcvba-service (dc-jz14k.9) serves these queries,

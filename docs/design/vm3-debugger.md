@@ -238,13 +238,17 @@ inside whatever dispatch loop reached it: a host entry, a UDF called by a
 recalculation, an event handler, a callback or `Class_Terminate`. VM3 calls
 `stopped` there, after the statement boundary's cleanup and before the
 statement's effects. The agent sends `stopped` and runs a nested command loop
-on the owner thread. It answers stack, scopes, variables and evaluate from
-raw frame reads until a continue, step or terminate. No native frame unwinds
-and a UDF does not return, so this is the VBE's break mode during a
+on the owner thread until a continue, step or terminate. No native frame
+unwinds and a UDF does not return, so this is the VBE's break mode during a
 recalculation: the calculation that called the UDF waits on the stack below
-the stop. Reads never run VBA: they run no default members and create no
-`As New` objects. Frame ids and variable references carry the pause id, and
-an id from an earlier pause is refused as stale.
+the stop. Stack, scopes and variables come from raw frame reads, which never
+run VBA: they run no default members and create no `As New` objects. Arrays
+open to their elements (first dimension fastest, at most 1000 shown), and
+class instances and records open to their fields. Evaluate does run VBA. A
+watch or Immediate line goes to a compiler the host provides (it holds the
+project manifests), and `debug_execute` runs the result in the stopped frame.
+Frame ids and variable references carry the pause id, and an id from an
+earlier pause is refused as stale.
 
 The transport threads never touch VBA state. The reader queues each request
 and calls the host's waker. That waker sets VM3's `DebugPauseHandle`, an
@@ -254,10 +258,10 @@ a wake-up, so an idle owner thread drains the queue. While VBA runs,
 into a stop. A host that is between calls lets its idle handler call
 `Session::attention`.
 
-A host with a UI thread must keep that thread alive while stopped. It pumps
-its messages between the agent's waits (`Link::recv_timeout`) and refuses to
-start new VBA on the stopped session: no recalculation into it, no new macro
-and no VBA event handler. DNA Calc queues that work on the session lease.
+A host with a UI thread must keep that thread alive while stopped. It gives
+the session a pump (`Session::set_pump`), which the agent runs between waits.
+The host also refuses to start new VBA on the stopped session: no
+recalculation into it, no new macro and no VBA event handler. DNA Calc queues that work on the session lease.
 Excel's own behaviour while the VBE is in break mode during a recalculation
 (repainting, Esc, other workbooks) is still to be observed in the visible VBE.
 
@@ -270,13 +274,21 @@ object per line. The connecting side speaks first.
   with `--connect 127.0.0.1:<port>` and a fresh 128-bit token in
   `CALCVBA_DEBUG_TOKEN`, not on the command line. It accepts only a hello
   that carries that token.
-- **Attach.** The host listens with `--listen`, writes
+- **Attach.** The host listens with `--listen` and writes
   `<temp>/calcvba-debug/<pid>.json` with the port and token (mode 0600 on
-  Unix), waits for the first adapter that presents the token, and removes the
-  file when it exits. The adapter attaches by process id through that file,
-  or by port and token.
+  Unix). It waits for the first adapter that presents the token, and removes
+  the file when it exits. The adapter attaches by process id through that
+  file, or by port and token.
+- **Attach to running VBA.** With `--no-wait` the host runs at once. A
+  background thread accepts adapters, and the session adopts each one at the
+  next statement boundary (`Session::adopt_from`). The adapter can then pause
+  the running code. A detach clears breakpoints and error trapping and lets
+  the run go on, and a later adapter can attach again.
 
-Agents accept loopback addresses only. Named pipes and Unix domain sockets
+A connection must present its attach within 10 s or it is dropped, so a
+silent client cannot hold up the next adapter. A wire frame past 16 MiB
+closes the connection. The adapter limits DAP headers to 4 KiB and bodies to
+64 MiB. Agents accept loopback addresses only. Named pipes and Unix domain sockets
 can replace TCP later with the same framing, for operating-system access
 control.
 
@@ -342,7 +354,7 @@ control.
 ### Hosts
 
 - **Standalone CalcVBA (built).**
-  `calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)`
+  `calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] [--no-wait] | --connect addr)`
   compiles the modules with a source map
   (`Engine::compile_with_source_map`). The process's main thread owns the VM,
   runs `Sub Main` or the entry, streams `Debug.Print` as output events and
@@ -365,6 +377,7 @@ control.
 | `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello |
 | `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it |
+| `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off |
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
 | `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
@@ -386,5 +399,21 @@ pipes and loopback TCP.
 | `stackTrace` | 0.63 ms |
 | `variables` | 0.56 ms |
 | `stepOut` to `stopped` | 0.35 ms |
+| `pause` of running VBA to `stopped` (median of 10) | 0.51 ms |
 | Host listening after start | 6 ms |
 | Attach | 1 ms |
+
+### Open
+
+- Breakpoint conditions and hit counts: the agent reports them as not yet
+  supported (`dc-jz14k.2`).
+- Watches that call a VBA library function the procedure does not already
+  use (`Len(s)`), and VBE-style compile error text in watches
+  (`dc-jz14k.3`).
+- Edit and continue through the adapter: a wire request that takes a
+  recompiled program and sets breakpoints again (`dc-jz14k.4`).
+- The DNA Kode DAP client (`dc-jz14k.13`), and the adapter's place beside the
+  LSP server and in `calcvba-service` (`dc-jz14k.6`, `dc-jz14k.9`).
+- The DNA Calc host and the Excel XLL host have no bead yet.
+- What Excel does while the VBE is in break mode during a recalculation
+  (repainting, Esc, events, new VBA). This needs the visible VBE on Windows.

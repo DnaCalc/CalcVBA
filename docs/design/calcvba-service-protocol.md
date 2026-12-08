@@ -240,16 +240,23 @@ renamed copy), compile 6.1; 36 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `syntax.tree` | `module`, `trivia?` (default `false`) | `{root: Node}` |
+| `syntax.tree` | `module`, `trivia?` (default `false`), `view?` (`document`, the default, or `compiler`) | `{root: Node}`; the compiler view adds `excluded: [{range, kind}]` |
 | `syntax.classify` | `module`, `range?` | `{spans: [{range, class}]}` |
 | `outline` | `module` | `{items: [OutlineItem]}` |
 
 - `Node` is `{kind, range, children: [Node | Token]}`; `Token` is
-  `{kind, text, range}`. With `trivia: true` whitespace, line breaks, line
-  continuations and comments are included, and the tokens' texts
-  concatenate to the text the parser saw: the module text, with the lines
-  conditional compilation leaves out blanked to spaces (the tree is
-  lossless; offsets are the module text's).
+  `{kind, text, range}`. The `document` view is the module's own text: the
+  compiler's parse with each line conditional compilation leaves out as a
+  token of its own, `Directive` for a `#Const`/`#If`/`#ElseIf`/`#Else`/
+  `#End If` line (or a line it continues onto) and `InactiveText` for code
+  in a branch that is not compiled, each without its indentation and line
+  break. With `trivia: true` whitespace, line breaks, line continuations
+  and comments are included too and the tokens' texts concatenate to the
+  module text exactly (the tree is lossless). `Directive` and
+  `InactiveText` tokens are included either way.
+- The `compiler` view is the tree the compiler parses: the same text with
+  the excluded lines blanked to spaces (offsets are the module text's), and
+  `excluded` lists those lines (`kind` is `directive` or `inactive`).
 - `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
   `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
   directive line, `inactive` for a line conditional compilation leaves out),

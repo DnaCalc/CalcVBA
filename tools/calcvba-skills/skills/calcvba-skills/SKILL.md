@@ -1,6 +1,6 @@
 ---
 name: calcvba-skills
-description: Compiler-backed VBA navigation, references, rename, edits and compile diagnostics with CalcVBASkills (vbacli). Use when the user asks to understand, refactor, rename or fix VBA code in a .basproj/.vbp project or a folder of exported .bas/.cls/.frm files. Not for Excel workbooks themselves or non-VBA code.
+description: Compiler-backed VBA navigation, references, rename, edits and compile diagnostics with CalcVBASkills (vbacli). Use when the user asks to understand, refactor, rename or fix VBA code in a .basproj/.vbp project, a folder of exported .bas/.cls/.frm files, or the VBA project inside an Office file (.xlsm, .xlam, .xlsb, .xls, .docm, ...). Not for worksheet data or non-VBA code.
 license: MIT
 compatibility: Claude Code or any agent with a shell; Rust toolchain to build vbacli from the CalcVBA checkout, or the calcvba-skills MCP server.
 metadata:
@@ -21,8 +21,15 @@ compile errors the compiler reports.
 
 - In the CalcVBA checkout: `scripts/vbacli <command> ...` (builds
   `target/release/vbacli` once). Elsewhere: `vbacli` on PATH.
-- Workspace: `--workspace <.basproj|.vbp|folder>`; default `CALCVBA_WORKSPACE`
-  or the current folder (one project file there, or its .bas/.cls/.frm files).
+- Workspace: `--workspace <.basproj|.vbp|folder|Office file>`; default
+  `CALCVBA_WORKSPACE` or the current folder (one project file there, or its
+  .bas/.cls/.frm files).
+- An Office file's modules have paths inside it (`Book.xlsm/Module1.bas`,
+  lines as an exported file without the class header). Edits are written back
+  into the file (close it in Office first); a module's `Attribute` lines
+  cannot be changed there. Office's own object library is not available, so
+  an error marked `possible_library_name` (see `unavailable_libraries`) may
+  compile in Office: judge an edit by `new_errors`.
 - MCP: `vbacli mcp` serves 11 tools plus `vba_run` over stdio; the server's
   instructions carry a parameter cheat-sheet, so call tools directly.
   Claude Code: `claude mcp add calcvba-skills -- /path/to/vbacli mcp`.
@@ -146,7 +153,9 @@ vbacli ctx.search_text "m(Net|Lines)" --mode regex --whole-word
 - `invalid_args`: run `vbacli describe-command <id>` once, fix the input.
 - `workspace_not_found` / `load_failed`: pass `--workspace` with the
   project file; a folder with two project files is ambiguous.
-- `not_editable`: the module has no source file (a loader-generated module).
+- `not_editable`: the module has no source file (a loader-generated module),
+  or the edit changes an `Attribute` line of a module inside an Office file,
+  or the Office file's VBA project is signed.
 - `symbol_not_found` at a position: point the column at a name, not at
   whitespace or a keyword.
 - If you fall back to plain text edits, say so and why.

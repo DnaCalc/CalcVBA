@@ -253,3 +253,26 @@ impl SourceMap {
         }
     }
 }
+
+/// Debugger input (an Immediate-window line or a watch expression) compiled in the scope of a
+/// paused procedure, ready to run against the paused frame.
+///
+/// `program` is the linked program with one function appended: a copy of the paused procedure
+/// whose body starts with the input. Every other function, global, class and table is the
+/// linked program's, so ids in the copy mean what they mean in the running code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameCode {
+    pub program: crate::CalcProgram,
+    /// The appended function (the last one).
+    pub func: FuncId,
+    /// Where the input's code starts: past the procedure's prologue, which would otherwise
+    /// allocate the paused frame's fixed-size arrays again.
+    pub entry: BlockId,
+    /// `(copy's local, paused frame's local)` pairs naming the same variable: parameters,
+    /// locals, `Me` and the function result.
+    pub aliases: Vec<(usize, usize)>,
+    /// For a watch expression: the copy's local that holds `VBA.Array(<expression>)`, a
+    /// one-element array, so an object result is kept as the object rather than its default
+    /// member's value.
+    pub value: Option<usize>,
+}

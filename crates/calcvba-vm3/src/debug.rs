@@ -21,8 +21,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use calcvba_ir::source_map::{SourceMap, StatementKind};
-use calcvba_ir::{BlockId, FuncId};
+use calcvba_ir::source_map::{FrameCode, SourceMap, StatementKind};
+use calcvba_ir::{BlockId, CalcProgram, FuncId};
 use calcvba_rt_abi::{ErrorMode, Fault, SavedErrState};
 use calcvba_runtime::class_dispatch::default_zero_for_runtime_type;
 use calcvba_runtime::variant::VarType;
@@ -887,5 +887,114 @@ impl<'h> Vm3<'h> {
             debugger.skip = Some((activation, at));
         }
         FaultRoute::Rerun(error.statement)
+    }
+
+    /// Run debugger input compiled in a stopped frame's scope (`calcvba_bind::frame_code`)
+    /// against that frame, on this thread, as a separate activation: its variables are the
+    /// frame's, its Err mode starts clear and the frame's comes back afterwards, and no stop
+    /// happens while it runs. A watch gives its value. The stop and its frames stay as they
+    /// were; what the input assigned stays assigned.
+    pub fn debug_execute(
+        &mut self,
+        frame: &DebugFrame,
+        code: FrameCode,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        if !self.live_frame(frame) {
+            return Err(malformed("not a frame of the current stop"));
+        }
+        let unit = frame.at.unit;
+        let original = self.exec.programs[unit].program;
+        let count = original.funcs.len();
+        if code.program.funcs.len() != count + 1 || code.func.0 != count {
+            return Err(malformed(
+                "the frame code was not compiled for this program",
+            ));
+        }
+        if code.program.funcs[count].blocks.len() <= code.entry.0 {
+            return Err(malformed("the frame code's entry is out of range"));
+        }
+        let paused_locals = self.frames[frame.index].num_locals;
+        if code
+            .aliases
+            .iter()
+            .any(|&(_, local)| local >= paused_locals)
+        {
+            return Err(malformed(
+                "the frame code names a local the frame does not have",
+            ));
+        }
+        let program = Box::new(code.program);
+        // SAFETY: `program` is heap-allocated and outlives every use of this reference: unit
+        // `unit` points back at `original` below before `program` drops, and nothing else keeps
+        // the reference. Compiled bytecode is owned (the appended function's entry is removed
+        // again), typed entries are off while debugging, and class descriptors were built at
+        // link time. Every function and table other than the appended one equals `original`'s.
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        self.exec.programs[unit].program = swapped;
+        self.cache.compiled[unit].push(None);
+        self.cache.typed_entries[unit].push(None);
+        let debugger = self.debugger.as_mut().expect("a stop has a debugger");
+        let in_host = std::mem::replace(&mut debugger.in_host, true);
+        let outcome = self.run_frame_code(
+            frame,
+            unit,
+            &code.aliases,
+            code.func,
+            code.entry,
+            code.value,
+        );
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.in_host = in_host;
+        }
+        self.exec.programs[unit].program = original;
+        self.cache.compiled[unit].truncate(count);
+        self.cache.typed_entries[unit].truncate(count);
+        drop(program);
+        outcome
+    }
+
+    fn run_frame_code(
+        &mut self,
+        frame: &DebugFrame,
+        unit: usize,
+        aliases: &[(usize, usize)],
+        func: FuncId,
+        entry: BlockId,
+        value: Option<usize>,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        let base = self.frames.len();
+        let mut input = self.new_frame_in(unit, func)?;
+        let paused = &self.frames[frame.index];
+        for &(local, target) in aliases {
+            let loc = paused
+                .alias_of(target)
+                .unwrap_or(Loc::Local(frame.index, target));
+            input.set_alias(local, loc);
+        }
+        let code = self.get_or_compile(unit, func);
+        input.block = entry;
+        input.pc = code.block_start_pc.get(entry.0).copied().unwrap_or(0) as usize;
+        input.at_block_start = true;
+        let saved = self.exec.err_engine.enter_activation();
+        input.saved_error_mode = saved.error_mode;
+        input.saved_active_error = saved.active_error;
+        self.frames.push(input);
+        let outcome = self.run_loop(base);
+        let value = match (&outcome, value) {
+            (Ok(()), Some(local)) => Some(
+                self.frames
+                    .get(base)
+                    .and_then(|input| input.local(local))
+                    .and_then(Variant::as_safearray)
+                    .and_then(|array| array.variant_element(0).ok())
+                    .ok_or_else(|| malformed("the watch left no value"))?,
+            ),
+            _ => None,
+        };
+        self.exec.err_engine.restore(saved);
+        self.truncate_frames_with_withevents_cleanup(base);
+        self.prune_param_array_aliases_from_depth(base);
+        self.maybe_drain();
+        outcome.map(|()| value)
     }
 }

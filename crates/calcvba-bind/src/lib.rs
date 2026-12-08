@@ -10,6 +10,7 @@
 mod call;
 mod error;
 mod expr;
+pub mod frame_code;
 mod ids;
 mod place;
 pub mod portability;

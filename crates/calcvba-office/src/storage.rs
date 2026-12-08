@@ -352,6 +352,22 @@ fn check_storage_size(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Resul
     Ok(())
 }
 
+/// Whether the PROJECT name `text` (decoded in `cp`) is `unicode` written in another Windows
+/// ANSI code page, as a project saved on a machine whose code page differed from the declared one.
+fn other_code_page(text: &str, unicode: &str, cp: u16) -> bool {
+    if text.is_ascii() || unicode.is_ascii() {
+        return false;
+    }
+    let Ok(bytes) = encode(text, cp) else {
+        return false;
+    };
+    [
+        874u16, 932, 936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258,
+    ]
+    .into_iter()
+    .filter(|other| *other != cp)
+    .any(|other| decode(&bytes, other).is_ok_and(|name| name == unicode))
+}
 /// Every line break becomes CRLF. CRLF, LF CR (Mac-era PROJECT streams), a lone CR (Mac-era
 /// module source) and a lone LF each count as one break.
 fn crlf_lines(text: String) -> String {
@@ -433,15 +449,20 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
                 let (name, version) = value
                     .split_once('/')
                     .ok_or_else(|| invalid("PROJECT document"))?;
-                // PROJECT names a module in MBCS. When the dir's Unicode name differs from its
-                // MBCS name (a CP-1251 ЭтаКнига in a project declared 1252, corpus 96f97327),
-                // the MBCS name read the same way is the match (dc-ienkc).
-                if name == module.name || name == ansi_name {
+                // PROJECT names a module in MBCS: the dir's MBCS name read the same way, or the
+                // dir's Unicode name in another Windows code page (corpus 96f97327 declares 1252,
+                // its dir MBCS names are ????????, PROJECT holds ЭтаКнига in CP-1251; dc-ienkc).
+                if name == module.name
+                    || name == ansi_name
+                    || other_code_page(name, &module.name, properties.codepage)
+                {
                     module.kind = ModuleKind::Document;
                     module.document_version = Some(version.into());
                 }
             } else if let Some(value) = line.strip_prefix("BaseClass=")
-                && (value == module.name || value == ansi_name)
+                && (value == module.name
+                    || value == ansi_name
+                    || other_code_page(value, &module.name, properties.codepage))
             {
                 module.kind = ModuleKind::Form;
             }

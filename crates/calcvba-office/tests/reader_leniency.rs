@@ -101,11 +101,11 @@ fn lf_cr_project_lines_still_name_the_documents() {
     assert_eq!(kind(&file, "Sheet1"), calcvba_office::ModuleKind::Document);
 }
 
-/// dc-ienkc: PROJECT names a document in MBCS. Corpus 96f97327 declares code page 1252 but
-/// stores ЭтаКнига as CP-1251 bytes in both its dir MBCS name and PROJECT, with the Unicode
-/// name in the dir; this fixture repeats that for Sheet1 (Лист1).
+/// dc-ienkc: corpus 96f97327 declares code page 1252; its dir holds ЭтаКнига as a Unicode name
+/// with the lossy MBCS name ????????, and PROJECT's Document= line holds ЭтаКнига in CP-1251.
+/// This fixture repeats that for Sheet1 (Лист1, MBCS ????1).
 #[test]
-fn a_document_is_matched_by_its_mbcs_name() {
+fn a_document_named_in_another_code_page_is_matched() {
     let file = read("document-cp1251");
     assert_eq!(kind(&file, "Лист1"), calcvba_office::ModuleKind::Document);
 }

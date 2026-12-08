@@ -103,6 +103,21 @@ fn string_units(value: &Variant) -> LibResult<Vec<u16>> {
 }
 
 fn string_bytes(value: &Variant) -> LibResult<Vec<u8>> {
+    // A Byte array reads as the String whose storage is those bytes, as its Let conversion does
+    // (Excel 16.0.20625, ww33 win32.bas: `MidB(tz, 5, 64)` over `Dim tz(0 To 171) As Byte`).
+    if let Some(array) = value.as_safearray()
+        && array.element_vartype() == VT_UI1_VALUE
+    {
+        return array
+            .variant_elements()
+            .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))?
+            .iter()
+            .map(|byte| {
+                byte.as_u8()
+                    .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))
+            })
+            .collect();
+    }
     match value.borrowed_string_bytes() {
         Some(bytes) => Ok(bytes.to_vec()),
         None => Ok(as_str(value)?
@@ -412,7 +427,7 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
 /// 16.0.20625 (P_InStr57) searches sharp s as `ss` with LCIDs 1031, 2055, 1033 and 1055, but not
 /// with 1041 or `vbTextCompare`.
 fn sharp_s_as_ss(mode: i32) -> bool {
-    mode > 4 && mode & 0x3FF != 0x11
+    mode > 4 && !calcvba_runtime::regional::is_japanese_lcid(mode as u32)
 }
 
 /// A case-insensitive search where sharp s (and capital sharp s) is `ss`. A match may start or
@@ -5935,5 +5950,24 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod byte_array_tests {
+    use super::*;
+
+    #[test]
+    fn midb_reads_a_byte_array_as_the_string_of_its_bytes() {
+        // Excel 16.0.20625 (ww33 win32.bas): MidB over a Byte array.
+        let bytes: Vec<Variant> = [0x88u8, 0xFF, 0xFF, 0xFF, b'S', 0, b'o', 0]
+            .into_iter()
+            .map(Variant::from_u8)
+            .collect();
+        let array = Variant::from_safearray(
+            SafeArray::from_typed_variants(VT_UI1_VALUE, bytes).expect("byte array"),
+        );
+        let text = mid_b(&[array, Variant::from_i32(5), Variant::from_i32(4)]).expect("MidB");
+        assert_eq!(text.borrowed_string_bytes(), Some(&b"S\0o\0"[..]));
     }
 }

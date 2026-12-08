@@ -466,7 +466,7 @@ fn atlas_probe_round_trips_cells_and_refuses_bad_rows() {
 }
 
 /// The probe's own plumbing for the later families: a String of an odd byte count answers as a
-/// `bytes:` cell, AtlasText compares in text mode where AtlasProbe compares in binary, arrays come
+/// `bytes:` cell, one past 65,536 units as a `longbstr:` byte count, AtlasText compares in text mode where AtlasProbe compares in binary, arrays come
 /// back as text, and NPV, IRR and MIRR get their Double arrays from the trailing arguments.
 #[test]
 fn atlas_probe_answers_byte_strings_text_compare_arrays_and_flows() {
@@ -474,6 +474,10 @@ fn atlas_probe_answers_byte_strings_text_compare_arrays_and_flows() {
     let lines = [
         "b.1\tChrB\tr8:4050400000000000".to_string(),
         "b.2\tLeftB\tbstr:00410042 r8:4008000000000000".to_string(),
+        // Past 65,536 units a String answers by its byte count (Space and String at the Long
+        // edges would otherwise be spelt out unit by unit).
+        format!("b.3\tSpace\t{}", r8(65537.0)),
+        format!("b.4\tSpace\t{}", r8(65536.0)),
         "t.1\tLike\tbstr:0041 bstr:0061".to_string(),
         "t.2\tLikeText\tbstr:0041 bstr:0061".to_string(),
         "t.3\t=Text\tbstr:0041 bstr:0061".to_string(),
@@ -494,6 +498,12 @@ fn atlas_probe_answers_byte_strings_text_compare_arrays_and_flows() {
         let (_, out) = run_list(executor, "plumbing", &input, BATCH_ROWS, &[]).unwrap();
         assert_eq!(out["b.1"], "bytes:41\t0", "{executor:?}");
         assert_eq!(out["b.2"], "bytes:410042\t0", "{executor:?}");
+        assert_eq!(out["b.3"], "longbstr:00020002\t0", "{executor:?}");
+        assert_eq!(
+            out["b.4"],
+            format!("bstr:{}\t0", "0020".repeat(65536)),
+            "{executor:?}"
+        );
         assert_eq!(out["t.1"], "bool:0000\t0", "{executor:?}");
         assert_eq!(out["t.2"], "bool:ffff\t0", "{executor:?}");
         assert_eq!(out["t.3"], "bool:ffff\t0", "{executor:?}");

@@ -222,6 +222,9 @@ pub fn synthesize_export_surface_from_core_program(program: &CoreProgram) -> Pro
                 }
                 surface.types.push(ty);
             }
+            // A compiled reference publishes no `Public` variables yet: binding one needs
+            // the variable's declared type, which a compiled export does not carry.
+            ExportToken::ModuleVar { .. } => {}
             ExportToken::ModuleFunc {
                 module,
                 member,

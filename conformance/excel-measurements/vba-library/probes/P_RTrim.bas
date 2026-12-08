@@ -18,7 +18,7 @@ Private Function T(ByVal k As Long) As String
         Case 9: v = RTrim$(Null)                      ' $ form with Null: error 94
         Case 10: v = RTrim("abc" & vbTab)             ' tab is not trimmed
         Case 11: v = RTrim("abc" & ChrW(160))         ' non-breaking space is not trimmed
-        Case 12: v = RTrim("abc" & ChrW(12288))       ' ideographic space is not trimmed
+        Case 12: v = RTrim("abc" & ChrW(12288))       ' ideographic space: Excel trims it
         Case 13: v = RTrim("abc" & vbCrLf & " ")      ' CR LF not trimmed
         Case 14: v = RTrim(String:="abc  ")           ' named argument
         Case 15: v = RTrim("a  b  ")                  ' interior spaces kept

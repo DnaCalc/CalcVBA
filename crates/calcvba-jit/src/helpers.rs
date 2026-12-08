@@ -38,6 +38,8 @@ pub(crate) struct Imports {
     pub(crate) new_object_slot: ClifFuncId,
     pub(crate) predeclared_slot: ClifFuncId,
     pub(crate) predeclared_set: ClifFuncId,
+    pub(crate) extern_global_get_slot: ClifFuncId,
+    pub(crate) extern_global_set: ClifFuncId,
     pub(crate) field_get_slot: ClifFuncId,
     pub(crate) field_set_slot: ClifFuncId,
     pub(crate) withevents_get_slot: ClifFuncId,
@@ -219,6 +221,14 @@ pub(crate) fn register_symbols(builder: &mut JITBuilder) {
     builder.symbol(
         "rt_jit_predeclared_set",
         rt_jit_predeclared_set as *const u8,
+    );
+    builder.symbol(
+        "rt_jit_extern_global_get_to_slot",
+        rt_jit_extern_global_get_to_slot as *const u8,
+    );
+    builder.symbol(
+        "rt_jit_extern_global_set",
+        rt_jit_extern_global_set as *const u8,
     );
     builder.symbol(
         "rt_jit_project_field_get_to_slot",
@@ -840,6 +850,22 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     let predeclared_set = module
         .declare_function(
             "rt_jit_predeclared_set",
+            Linkage::Import,
+            &predeclared_set_sig,
+        )
+        .map_err(module_err)?;
+    // (state, run, program, global, dst area, dst index) and (state, run, program, global,
+    // operand): the predeclared helpers' shapes.
+    let extern_global_get_slot = module
+        .declare_function(
+            "rt_jit_extern_global_get_to_slot",
+            Linkage::Import,
+            &predeclared_slot_sig,
+        )
+        .map_err(module_err)?;
+    let extern_global_set = module
+        .declare_function(
+            "rt_jit_extern_global_set",
             Linkage::Import,
             &predeclared_set_sig,
         )
@@ -2276,6 +2302,8 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
         new_object_slot,
         predeclared_slot,
         predeclared_set,
+        extern_global_get_slot,
+        extern_global_set,
         field_get_slot,
         field_set_slot,
         withevents_get_slot,
@@ -3164,6 +3192,132 @@ pub(crate) unsafe extern "C" fn rt_jit_predeclared_set(
                 &value,
             )
         }
+    })
+}
+
+/// The cell of a referenced project's `Public` module variable: global `global_index` of
+/// program `program_index`.
+fn extern_global_alias(program_index: i32, global_index: i32) -> Option<SlotAlias> {
+    Some(SlotAlias {
+        frame: Some(usize::try_from(program_index).ok()?),
+        area: AREA_GLOBAL,
+        index: u32::try_from(global_index).ok()?,
+    })
+}
+
+/// Where a `ModuleVar` import of the running procedure's program points: the owning
+/// program's index and the global's index in it.
+fn extern_global_target(run: &JitRun, import: calcvba_ir::ImportId) -> Option<(usize, usize)> {
+    let current = run.frames.last()?.program_index;
+    // SAFETY: the image table and its programs are live for the run.
+    let program = unsafe { &*program_image(run, current)?.program };
+    let imported = program.imports.get(import.0)?;
+    for index in 0..run.program_count {
+        // SAFETY: as above; `index` is in range.
+        let other = unsafe { &*program_image(run, index)?.program };
+        if other.unit_name.eq_ignore_ascii_case(&imported.unit) {
+            let export = other
+                .exports
+                .iter()
+                .find(|export| export.token.matches(&imported.token))?;
+            return match export.target {
+                ExportTarget::Global(global) => Some((index, global)),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+// SAFETY CONTRACT: as `rt_jit_predeclared_to_slot`.
+pub(crate) unsafe extern "C" fn rt_jit_extern_global_get_to_slot(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    program_index: i32,
+    global_index: i32,
+    dst_area: i32,
+    dst_index: i32,
+) -> i32 {
+    status_guard(|| {
+        if state.is_null() || run.is_null() || dst_area < 0 || dst_index < 0 {
+            return ST_FAULT;
+        }
+        let Some(alias) = extern_global_alias(program_index, global_index) else {
+            return ST_FAULT;
+        };
+        let (value, binding) = {
+            // SAFETY: null was rejected; this read-only borrow ends before any activation.
+            let run = unsafe { &*run };
+            let Some(value) = slot_alias_ref(run, alias).cloned() else {
+                return ST_FAULT;
+            };
+            (value, run.as_new_slots.get(&alias).cloned())
+        };
+        // An `As New` variable that holds Nothing gets its instance from its own program.
+        let value = match binding {
+            Some(binding) if jit_is_nothing(&value) => {
+                // SAFETY: the compiled-run boundary owns the live unique state; no typed run
+                // borrow spans the activation.
+                let object =
+                    match unsafe { instantiate_as_new_for_jit(run, state, program_index, binding) }
+                    {
+                        Ok(object) => object,
+                        Err(status) => return status,
+                    };
+                // SAFETY: activation returned and no typed run borrow is live.
+                let run = unsafe { &mut *run };
+                let Some(cell) = slot_alias_mut(run, alias) else {
+                    return ST_FAULT;
+                };
+                *cell = object.clone();
+                object
+            }
+            _ => value,
+        };
+        // SAFETY: null was rejected and the compiled caller gives unique run ownership.
+        let run = unsafe { &mut *run };
+        let Some(slot) = slot_mut(run, dst_area as u32, dst_index as u32) else {
+            return ST_FAULT;
+        };
+        // SAFETY: the current compiled-run boundary owns the live unique state handle;
+        // typed references and owned values remain live and nonaliasing for this call.
+        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
+    })
+}
+
+// SAFETY CONTRACT: as `rt_jit_predeclared_set`.
+pub(crate) unsafe extern "C" fn rt_jit_extern_global_set(
+    state: *mut RawExecState,
+    run: *mut JitRun,
+    program_index: i32,
+    global_index: i32,
+    operand: *const JitVariantOperandDesc,
+) -> i32 {
+    status_guard(|| {
+        if state.is_null() || run.is_null() || operand.is_null() {
+            return ST_FAULT;
+        }
+        let Some(alias) = extern_global_alias(program_index, global_index) else {
+            return ST_FAULT;
+        };
+        // SAFETY: the compiled caller provides one live descriptor.
+        let operand = unsafe { *operand };
+        // SAFETY: the current compiled-run boundary owns the live unique state handle;
+        // no typed run borrow spans a possible As-New initializer callback.
+        let mut value = match unsafe { variant_operand_value_with_as_new(run, state, operand) } {
+            Ok(value) => value,
+            Err(status) => return status,
+        };
+        // SAFETY: the lookup returned and no typed run borrow is live.
+        let run = unsafe { &mut *run };
+        let Some(slot) = slot_alias_mut(run, alias) else {
+            return ST_FAULT;
+        };
+        // An array copied into a variable takes that variable's storage kind.
+        value.adopt_assignment_target_fixedness(slot);
+        // SAFETY: the current compiled-run boundary owns the live unique state handle;
+        // typed references and owned values remain live and nonaliasing for this call.
+        unsafe { replace_jit_slot_with_cleanup(state, slot, value) }
     })
 }
 
@@ -5371,7 +5525,7 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
         let mut values = values.into_iter();
         let object = match base {
             CalcAddrBase::ObjectField { .. } => values.next(),
-            CalcAddrBase::Place(_) => None,
+            CalcAddrBase::Place(_) | CalcAddrBase::ExternGlobal(_) => None,
         };
         let mut steps = Vec::with_capacity(path.len());
         for step in path {
@@ -5414,6 +5568,25 @@ pub(crate) unsafe extern "C" fn rt_jit_addr_of_to_slot(
                     Some(cell) => cell,
                     // SAFETY: only the active owning entry's error state is updated.
                     None => return unsafe { rt_raise_runtime_error_number(state, 13) },
+                }
+            }
+            (CalcAddrBase::ExternGlobal(import), _) => {
+                // SAFETY: the active run is unique outside host calls.
+                let run = unsafe { &mut *run };
+                let Some((program, global)) = extern_global_target(run, *import) else {
+                    return ST_FAULT;
+                };
+                let Ok(global) = u32::try_from(global) else {
+                    return ST_FAULT;
+                };
+                let alias = SlotAlias {
+                    frame: Some(program),
+                    area: AREA_GLOBAL,
+                    index: global,
+                };
+                match slot_alias_mut(run, alias) {
+                    Some(cell) => cell as *mut Variant,
+                    None => return ST_FAULT,
                 }
             }
             (CalcAddrBase::ObjectField { .. }, None) => return ST_FAULT,

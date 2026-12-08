@@ -66,7 +66,7 @@ impl SurfaceProvider {
         want: Option<ProjectMemberKind>,
     ) -> Option<&'a SurfaceMember> {
         let folded = fold_identifier(name);
-        let bindable = |m: &&SurfaceMember| Self::is_bindable_cross_project(m);
+        let bindable = |m: &&SurfaceMember| Self::is_bindable_cross_project(ty, m);
         match want {
             Some(kind) => ty
                 .members
@@ -88,7 +88,7 @@ impl SurfaceProvider {
         ty: &SurfaceType,
         want: Option<ProjectMemberKind>,
     ) -> Option<&SurfaceMember> {
-        let bindable = |m: &&SurfaceMember| Self::is_bindable_cross_project(m);
+        let bindable = |m: &&SurfaceMember| Self::is_bindable_cross_project(ty, m);
         match want {
             Some(kind) => ty
                 .members
@@ -106,20 +106,23 @@ impl SurfaceProvider {
         }
     }
 
-    /// A field-backed surface member (a `Public` module variable, or a class field
-    /// surfaced as a property pair) has no callable export — a module variable is a
-    /// global, a class field is an instance slot — so it cannot be reached across a
-    /// bundle boundary (an `ExternProc` import would find no export; a `LateDispatch`
-    /// by name would find no method). Exclude it so a cross-project reference fails
-    /// cleanly at bind time ("unresolved") rather than opaquely at link/run time.
-    /// (Cross-bundle field/variable access needs synthesized accessor procs — TODO.)
-    fn is_bindable_cross_project(m: &SurfaceMember) -> bool {
-        m.origin != MemberOrigin::Field
+    /// A standard module's `Public` variable is the variable itself: it binds to the
+    /// variable's symbol (see [`Self::member_binding`]) and the binder reaches it through
+    /// the owning project's `ModuleVar` export. A class's field is an instance slot with
+    /// no callable export (a `LateDispatch` by name would find no method), so it stays
+    /// out and a cross-project reference fails cleanly at bind time ("unresolved") rather
+    /// than opaquely at run time.
+    fn is_bindable_cross_project(ty: &SurfaceType, m: &SurfaceMember) -> bool {
+        m.origin != MemberOrigin::Field || (ty.global_namespace && !Self::is_coclass(ty))
     }
 
     /// One uniform cross-bundle route. A coclass member dispatches on its receiver
-    /// (`has_receiver: true`); a hidden-module function is an import-backed call.
+    /// (`has_receiver: true`); a hidden-module function is an import-backed call; a
+    /// hidden module's `Public` variable is the variable (its symbol, a `Value` route).
     fn member_binding(&self, ty: &SurfaceType, m: &SurfaceMember) -> Binding {
+        if m.origin == MemberOrigin::Field {
+            return Binding::new(Some(m.symbol), DispatchRoute::Value);
+        }
         Binding {
             symbol: None,
             is_default: m.is_default,
@@ -192,10 +195,9 @@ impl SurfaceProvider {
             .iter()
             .filter(|t| t.global_namespace && !Self::is_coclass(t))
         {
-            let has_member = ty
-                .members
-                .iter()
-                .any(|m| Self::is_bindable_cross_project(m) && fold_identifier(&m.name) == folded);
+            let has_member = ty.members.iter().any(|m| {
+                Self::is_bindable_cross_project(ty, m) && fold_identifier(&m.name) == folded
+            });
             if has_member {
                 let owner = format!("type:{}", fold_identifier(&ty.name));
                 if !owners.contains(&owner) {

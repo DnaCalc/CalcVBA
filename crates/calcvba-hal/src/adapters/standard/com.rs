@@ -1080,6 +1080,13 @@ impl ComHal for StandardHostServices {
 
     fn enumerate_object(&self, object: ObjectRef) -> HalResult<Vec<Variant>> {
         let capability = CapabilityId::ComActivationDispatch;
+        // A portable class's collection, as for its TypeName.
+        #[cfg(not(windows))]
+        if self.policy.allow_com_activation
+            && let Some(items) = super::builtin_com::BuiltinObject::enumerate(self, &object)?
+        {
+            return Ok(items);
+        }
         if !self.supports(capability) {
             return Err(self.unsupported(capability, "enumerate_object"));
         }

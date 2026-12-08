@@ -613,6 +613,13 @@ impl<'h> Vm3<'h> {
         true
     }
 
+    /// Whether `at` is a statement entry, where a breakpoint can be set.
+    pub fn debug_breakable(&self, at: CodeLocation) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.site(at) != Site::None)
+    }
+
     pub fn clear_breakpoint(&mut self, at: CodeLocation) -> bool {
         self.debugger
             .as_mut()

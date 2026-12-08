@@ -154,7 +154,7 @@ End Function
 ' The "subtype:hex" cell of a result.
 Private Function Cell(v As Variant) As String
     Dim w As TWords, one As TWord, d As TDouble, f As TSingle, c As TCurrency, t As TDate
-    Dim i As Long, s As String, units As String
+    Dim i As Long, s As String, parts() As String
     Select Case VarType(v)
         Case vbEmpty: Cell = "empty"
         Case vbNull: Cell = "null"
@@ -182,18 +182,29 @@ Private Function Cell(v As Variant) As String
             Cell = "date:" & HexWords(w)
         Case vbString
             s = v
-            If LenB(s) Mod 2 = 1 Then
-                ' An odd byte count (ChrB, LeftB, MidB): every byte.
-                For i = 1 To LenB(s)
-                    units = units & Right$(HexWord(AscB(MidB$(s, i, 1))), 2)
-                Next
-                Cell = "bytes:" & units
+            If LenB(s) > 131072 Then
+                ' Longer than 65,536 units (Space and String near the Long edges): its byte count.
+                Cell = "longbstr:" & HexWord(LenB(s))
                 Exit Function
             End If
+            If LenB(s) = 0 Then
+                Cell = "bstr:"
+                Exit Function
+            End If
+            If LenB(s) Mod 2 = 1 Then
+                ' An odd byte count (ChrB, LeftB, MidB): every byte.
+                ReDim parts(1 To LenB(s))
+                For i = 1 To LenB(s)
+                    parts(i) = Right$(HexWord(AscB(MidB$(s, i, 1))), 2)
+                Next
+                Cell = "bytes:" & Join(parts, "")
+                Exit Function
+            End If
+            ReDim parts(1 To Len(s))
             For i = 1 To Len(s)
-                units = units & Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
+                parts(i) = Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
             Next
-            Cell = "bstr:" & units
+            Cell = "bstr:" & Join(parts, "")
         Case Else
             Cell = "vt" & VarType(v)
     End Select
@@ -245,6 +256,13 @@ Private Function Apply(ByVal fn As String, a() As Variant, ByVal n As Long) As V
         Case "2 Mod": Apply = a(1) Mod a(2)
         Case "2 +": Apply = a(1) + a(2)
         Case "2 -": Apply = a(1) - a(2)
+        Case "1 Not": Apply = Not a(1)
+        Case "2 And": Apply = a(1) And a(2)
+        Case "2 Or": Apply = a(1) Or a(2)
+        Case "2 Xor": Apply = a(1) Xor a(2)
+        Case "2 Eqv": Apply = a(1) Eqv a(2)
+        Case "2 Imp": Apply = a(1) Imp a(2)
+        Case "1 CLngPtr": Apply = CLngPtr(a(1))
         Case Else: Apply = ApplyConversion(fn, a, n)
     End Select
 End Function
@@ -275,6 +293,12 @@ Private Function ApplyConversion(ByVal fn As String, a() As Variant, ByVal n As 
         Case "1 IsDate": ApplyConversion = IsDate(a(1))
         Case "1 VarType": ApplyConversion = VarType(a(1))
         Case "1 TypeName": ApplyConversion = TypeName(a(1))
+        Case "1 IsArray": ApplyConversion = IsArray(a(1))
+        Case "1 IsEmpty": ApplyConversion = IsEmpty(a(1))
+        Case "1 IsError": ApplyConversion = IsError(a(1))
+        Case "1 IsNull": ApplyConversion = IsNull(a(1))
+        Case "1 IsObject": ApplyConversion = IsObject(a(1))
+        Case "1 IsMissing": ApplyConversion = IsMissing(a(1))
         Case "2 =": ApplyConversion = (a(1) = a(2))
         Case "2 <>": ApplyConversion = (a(1) <> a(2))
         Case "2 <": ApplyConversion = (a(1) < a(2))
@@ -287,6 +311,9 @@ Private Function ApplyConversion(ByVal fn As String, a() As Variant, ByVal n As 
         Case "1 QBColor": ApplyConversion = QBColor(a(1))
         Case "3 IIf": ApplyConversion = IIf(a(1), a(2), a(3))
         Case "3 Choose": ApplyConversion = Choose(a(1), a(2), a(3))
+        Case "1 Error": ApplyConversion = Error(a(1))
+        Case "1 Error$": ApplyConversion = Error$(a(1))
+        Case "4 Switch": ApplyConversion = Switch(a(1), a(2), a(3), a(4))
         Case Else: ApplyConversion = ApplyText(fn, a, n)
     End Select
 End Function
@@ -344,6 +371,22 @@ Private Function ApplyText(ByVal fn As String, a() As Variant, ByVal n As Long) 
         Case "1 Space": ApplyText = Space(a(1))
         Case "2 String": ApplyText = String(a(1), a(2))
         Case "1 StrReverse": ApplyText = StrReverse(a(1))
+        Case "1 LCase$": ApplyText = LCase$(a(1))
+        Case "1 UCase$": ApplyText = UCase$(a(1))
+        Case "1 Trim$": ApplyText = Trim$(a(1))
+        Case "1 LTrim$": ApplyText = LTrim$(a(1))
+        Case "1 RTrim$": ApplyText = RTrim$(a(1))
+        Case "1 Hex$": ApplyText = Hex$(a(1))
+        Case "1 Oct$": ApplyText = Oct$(a(1))
+        Case "1 Chr$": ApplyText = Chr$(a(1))
+        Case "1 ChrW$": ApplyText = ChrW$(a(1))
+        Case "1 ChrB$": ApplyText = ChrB$(a(1))
+        Case "1 Space$": ApplyText = Space$(a(1))
+        Case "2 Right$": ApplyText = Right$(a(1), a(2))
+        Case "2 LeftB$": ApplyText = LeftB$(a(1), a(2))
+        Case "2 RightB$": ApplyText = RightB$(a(1), a(2))
+        Case "2 String$": ApplyText = String$(a(1), a(2))
+        Case "3 MidB$": ApplyText = MidB$(a(1), a(2), a(3))
         Case "2 Split": ApplyText = ArrayText(Split(a(1), a(2)))
         Case "4 Split": ApplyText = ArrayText(Split(a(1), a(2), a(3), a(4)))
         Case "4 Filter": ApplyText = ArrayText(Filter(Split(a(1), ","), a(2), a(3), a(4)))
@@ -397,7 +440,299 @@ Private Function ApplyDate(ByVal fn As String, a() As Variant, ByVal n As Long) 
         Case "2 MonthName": ApplyDate = MonthName(a(1), a(2))
         Case "1 WeekdayName": ApplyDate = WeekdayName(a(1))
         Case "3 WeekdayName": ApplyDate = WeekdayName(a(1), a(2), a(3))
-        Case Else: ApplyDate = ApplyFinancial(fn, a, n)
+        Case Else: ApplyDate = ApplyLet(fn, a, n)
+    End Select
+End Function
+
+' Let to a typed variable (dc-759hh.4): the value the variable holds after "t = a(1)".
+Private Function ApplyLet(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Dim y As Byte, i As Integer, l As Long, f As Single, d As Double, c As Currency
+    Dim t As Date, b As Boolean, s As String
+#If Win64 Then
+    Dim q As LongLong
+#End If
+    Select Case n & " " & fn
+        Case "1 LetByte": y = a(1): ApplyLet = y
+        Case "1 LetInteger": i = a(1): ApplyLet = i
+        Case "1 LetLong": l = a(1): ApplyLet = l
+#If Win64 Then
+        Case "1 LetLongLong": q = a(1): ApplyLet = q
+#End If
+        Case "1 LetSingle": f = a(1): ApplyLet = f
+        Case "1 LetDouble": d = a(1): ApplyLet = d
+        Case "1 LetCurrency": c = a(1): ApplyLet = c
+        Case "1 LetDate": t = a(1): ApplyLet = t
+        Case "1 LetBoolean": b = a(1): ApplyLet = b
+        Case "1 LetString": s = a(1): ApplyLet = s
+        Case Else
+            If InStr(1, fn, ":", vbBinaryCompare) > 0 Then
+                ApplyLet = ApplyTyped(fn, a, n)
+            Else
+                ApplyLet = ApplyFinancial(fn, a, n)
+            End If
+    End Select
+End Function
+
+' Typed operands (dc-759hh.4): both operands Let into typed variables first, then the operator
+' on the typed variables. The function is "<op>:<types>" (S String, D Double, L Long, I Integer,
+' C Currency, Y Byte, F Single, T Date, B Boolean), e.g. "-:SD" is s1 - d2 with s1 As String.
+Private Function ApplyTyped(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Dim s1 As String, s2 As String, d1 As Double, d2 As Double, l1 As Long, l2 As Long
+    Dim i1 As Integer, i2 As Integer, c1 As Currency, c2 As Currency, y1 As Byte, y2 As Byte
+    Dim f1 As Single, f2 As Single, t1 As Date, t2 As Date, b1 As Boolean, b2 As Boolean
+    If n <> 2 Then Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
+    Select Case fn
+        Case "+:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 + d2
+        Case "-:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 - d2
+        Case "*:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 * d2
+        Case "/:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 / d2
+        Case "\:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 \ d2
+        Case "Mod:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 Mod d2
+        Case "^:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 ^ d2
+        Case "&:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 & d2
+        Case "=:SD": s1 = a(1): d2 = a(2): ApplyTyped = (s1 = d2)
+        Case "<:SD": s1 = a(1): d2 = a(2): ApplyTyped = (s1 < d2)
+        Case "+:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 + l2
+        Case "-:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 - l2
+        Case "*:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 * l2
+        Case "/:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 / l2
+        Case "\:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 \ l2
+        Case "Mod:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 Mod l2
+        Case "^:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 ^ l2
+        Case "&:SL": s1 = a(1): l2 = a(2): ApplyTyped = s1 & l2
+        Case "=:SL": s1 = a(1): l2 = a(2): ApplyTyped = (s1 = l2)
+        Case "<:SL": s1 = a(1): l2 = a(2): ApplyTyped = (s1 < l2)
+        Case "+:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 + i2
+        Case "-:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 - i2
+        Case "*:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 * i2
+        Case "/:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 / i2
+        Case "\:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 \ i2
+        Case "Mod:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 Mod i2
+        Case "^:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 ^ i2
+        Case "&:SI": s1 = a(1): i2 = a(2): ApplyTyped = s1 & i2
+        Case "=:SI": s1 = a(1): i2 = a(2): ApplyTyped = (s1 = i2)
+        Case "<:SI": s1 = a(1): i2 = a(2): ApplyTyped = (s1 < i2)
+        Case "+:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 + c2
+        Case "-:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 - c2
+        Case "*:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 * c2
+        Case "/:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 / c2
+        Case "\:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 \ c2
+        Case "Mod:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 Mod c2
+        Case "^:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 ^ c2
+        Case "&:SC": s1 = a(1): c2 = a(2): ApplyTyped = s1 & c2
+        Case "=:SC": s1 = a(1): c2 = a(2): ApplyTyped = (s1 = c2)
+        Case "<:SC": s1 = a(1): c2 = a(2): ApplyTyped = (s1 < c2)
+        Case "+:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 + y2
+        Case "-:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 - y2
+        Case "*:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 * y2
+        Case "/:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 / y2
+        Case "\:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 \ y2
+        Case "Mod:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 Mod y2
+        Case "^:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 ^ y2
+        Case "&:SY": s1 = a(1): y2 = a(2): ApplyTyped = s1 & y2
+        Case "=:SY": s1 = a(1): y2 = a(2): ApplyTyped = (s1 = y2)
+        Case "<:SY": s1 = a(1): y2 = a(2): ApplyTyped = (s1 < y2)
+        Case "+:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 + f2
+        Case "-:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 - f2
+        Case "*:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 * f2
+        Case "/:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 / f2
+        Case "\:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 \ f2
+        Case "Mod:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 Mod f2
+        Case "^:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 ^ f2
+        Case "&:SF": s1 = a(1): f2 = a(2): ApplyTyped = s1 & f2
+        Case "=:SF": s1 = a(1): f2 = a(2): ApplyTyped = (s1 = f2)
+        Case "<:SF": s1 = a(1): f2 = a(2): ApplyTyped = (s1 < f2)
+        Case "+:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 + t2
+        Case "-:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 - t2
+        Case "*:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 * t2
+        Case "/:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 / t2
+        Case "\:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 \ t2
+        Case "Mod:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 Mod t2
+        Case "^:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 ^ t2
+        Case "&:ST": s1 = a(1): t2 = a(2): ApplyTyped = s1 & t2
+        Case "=:ST": s1 = a(1): t2 = a(2): ApplyTyped = (s1 = t2)
+        Case "<:ST": s1 = a(1): t2 = a(2): ApplyTyped = (s1 < t2)
+        Case "+:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 + b2
+        Case "-:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 - b2
+        Case "*:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 * b2
+        Case "/:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 / b2
+        Case "\:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 \ b2
+        Case "Mod:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 Mod b2
+        Case "^:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 ^ b2
+        Case "&:SB": s1 = a(1): b2 = a(2): ApplyTyped = s1 & b2
+        Case "=:SB": s1 = a(1): b2 = a(2): ApplyTyped = (s1 = b2)
+        Case "<:SB": s1 = a(1): b2 = a(2): ApplyTyped = (s1 < b2)
+        Case "+:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 + s2
+        Case "-:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 - s2
+        Case "*:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 * s2
+        Case "/:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 / s2
+        Case "\:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 \ s2
+        Case "Mod:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 Mod s2
+        Case "^:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 ^ s2
+        Case "&:DS": d1 = a(1): s2 = a(2): ApplyTyped = d1 & s2
+        Case "=:DS": d1 = a(1): s2 = a(2): ApplyTyped = (d1 = s2)
+        Case "<:DS": d1 = a(1): s2 = a(2): ApplyTyped = (d1 < s2)
+        Case "+:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 + s2
+        Case "-:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 - s2
+        Case "*:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 * s2
+        Case "/:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 / s2
+        Case "\:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 \ s2
+        Case "Mod:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 Mod s2
+        Case "^:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 ^ s2
+        Case "&:LS": l1 = a(1): s2 = a(2): ApplyTyped = l1 & s2
+        Case "=:LS": l1 = a(1): s2 = a(2): ApplyTyped = (l1 = s2)
+        Case "<:LS": l1 = a(1): s2 = a(2): ApplyTyped = (l1 < s2)
+        Case "+:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 + s2
+        Case "-:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 - s2
+        Case "*:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 * s2
+        Case "/:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 / s2
+        Case "\:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 \ s2
+        Case "Mod:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 Mod s2
+        Case "^:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 ^ s2
+        Case "&:IS": i1 = a(1): s2 = a(2): ApplyTyped = i1 & s2
+        Case "=:IS": i1 = a(1): s2 = a(2): ApplyTyped = (i1 = s2)
+        Case "<:IS": i1 = a(1): s2 = a(2): ApplyTyped = (i1 < s2)
+        Case "+:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 + s2
+        Case "-:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 - s2
+        Case "*:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 * s2
+        Case "/:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 / s2
+        Case "\:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 \ s2
+        Case "Mod:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 Mod s2
+        Case "^:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 ^ s2
+        Case "&:CS": c1 = a(1): s2 = a(2): ApplyTyped = c1 & s2
+        Case "=:CS": c1 = a(1): s2 = a(2): ApplyTyped = (c1 = s2)
+        Case "<:CS": c1 = a(1): s2 = a(2): ApplyTyped = (c1 < s2)
+        Case "+:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 + s2
+        Case "-:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 - s2
+        Case "*:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 * s2
+        Case "/:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 / s2
+        Case "\:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 \ s2
+        Case "Mod:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 Mod s2
+        Case "^:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 ^ s2
+        Case "&:YS": y1 = a(1): s2 = a(2): ApplyTyped = y1 & s2
+        Case "=:YS": y1 = a(1): s2 = a(2): ApplyTyped = (y1 = s2)
+        Case "<:YS": y1 = a(1): s2 = a(2): ApplyTyped = (y1 < s2)
+        Case "+:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 + s2
+        Case "-:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 - s2
+        Case "*:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 * s2
+        Case "/:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 / s2
+        Case "\:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 \ s2
+        Case "Mod:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 Mod s2
+        Case "^:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 ^ s2
+        Case "&:FS": f1 = a(1): s2 = a(2): ApplyTyped = f1 & s2
+        Case "=:FS": f1 = a(1): s2 = a(2): ApplyTyped = (f1 = s2)
+        Case "<:FS": f1 = a(1): s2 = a(2): ApplyTyped = (f1 < s2)
+        Case "+:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 + s2
+        Case "-:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 - s2
+        Case "*:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 * s2
+        Case "/:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 / s2
+        Case "\:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 \ s2
+        Case "Mod:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 Mod s2
+        Case "^:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 ^ s2
+        Case "&:TS": t1 = a(1): s2 = a(2): ApplyTyped = t1 & s2
+        Case "=:TS": t1 = a(1): s2 = a(2): ApplyTyped = (t1 = s2)
+        Case "<:TS": t1 = a(1): s2 = a(2): ApplyTyped = (t1 < s2)
+        Case "+:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 + s2
+        Case "-:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 - s2
+        Case "*:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 * s2
+        Case "/:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 / s2
+        Case "\:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 \ s2
+        Case "Mod:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 Mod s2
+        Case "^:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 ^ s2
+        Case "&:BS": b1 = a(1): s2 = a(2): ApplyTyped = b1 & s2
+        Case "=:BS": b1 = a(1): s2 = a(2): ApplyTyped = (b1 = s2)
+        Case "<:BS": b1 = a(1): s2 = a(2): ApplyTyped = (b1 < s2)
+        Case "+:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 + s2
+        Case "-:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 - s2
+        Case "*:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 * s2
+        Case "/:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 / s2
+        Case "\:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 \ s2
+        Case "Mod:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 Mod s2
+        Case "^:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 ^ s2
+        Case "&:SS": s1 = a(1): s2 = a(2): ApplyTyped = s1 & s2
+        Case "=:SS": s1 = a(1): s2 = a(2): ApplyTyped = (s1 = s2)
+        Case "<:SS": s1 = a(1): s2 = a(2): ApplyTyped = (s1 < s2)
+        Case "+:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 + d2
+        Case "-:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 - d2
+        Case "*:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 * d2
+        Case "/:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 / d2
+        Case "\:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 \ d2
+        Case "Mod:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 Mod d2
+        Case "^:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 ^ d2
+        Case "&:DD": d1 = a(1): d2 = a(2): ApplyTyped = d1 & d2
+        Case "=:DD": d1 = a(1): d2 = a(2): ApplyTyped = (d1 = d2)
+        Case "<:DD": d1 = a(1): d2 = a(2): ApplyTyped = (d1 < d2)
+        Case "+:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 + l2
+        Case "-:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 - l2
+        Case "*:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 * l2
+        Case "/:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 / l2
+        Case "\:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 \ l2
+        Case "Mod:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 Mod l2
+        Case "^:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 ^ l2
+        Case "&:LL": l1 = a(1): l2 = a(2): ApplyTyped = l1 & l2
+        Case "=:LL": l1 = a(1): l2 = a(2): ApplyTyped = (l1 = l2)
+        Case "<:LL": l1 = a(1): l2 = a(2): ApplyTyped = (l1 < l2)
+        Case "+:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 + i2
+        Case "-:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 - i2
+        Case "*:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 * i2
+        Case "/:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 / i2
+        Case "\:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 \ i2
+        Case "Mod:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 Mod i2
+        Case "^:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 ^ i2
+        Case "&:II": i1 = a(1): i2 = a(2): ApplyTyped = i1 & i2
+        Case "=:II": i1 = a(1): i2 = a(2): ApplyTyped = (i1 = i2)
+        Case "<:II": i1 = a(1): i2 = a(2): ApplyTyped = (i1 < i2)
+        Case "+:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 + c2
+        Case "-:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 - c2
+        Case "*:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 * c2
+        Case "/:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 / c2
+        Case "\:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 \ c2
+        Case "Mod:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 Mod c2
+        Case "^:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 ^ c2
+        Case "&:CC": c1 = a(1): c2 = a(2): ApplyTyped = c1 & c2
+        Case "=:CC": c1 = a(1): c2 = a(2): ApplyTyped = (c1 = c2)
+        Case "<:CC": c1 = a(1): c2 = a(2): ApplyTyped = (c1 < c2)
+        Case "+:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 + y2
+        Case "-:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 - y2
+        Case "*:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 * y2
+        Case "/:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 / y2
+        Case "\:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 \ y2
+        Case "Mod:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 Mod y2
+        Case "^:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 ^ y2
+        Case "&:YY": y1 = a(1): y2 = a(2): ApplyTyped = y1 & y2
+        Case "=:YY": y1 = a(1): y2 = a(2): ApplyTyped = (y1 = y2)
+        Case "<:YY": y1 = a(1): y2 = a(2): ApplyTyped = (y1 < y2)
+        Case "+:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 + f2
+        Case "-:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 - f2
+        Case "*:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 * f2
+        Case "/:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 / f2
+        Case "\:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 \ f2
+        Case "Mod:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 Mod f2
+        Case "^:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 ^ f2
+        Case "&:FF": f1 = a(1): f2 = a(2): ApplyTyped = f1 & f2
+        Case "=:FF": f1 = a(1): f2 = a(2): ApplyTyped = (f1 = f2)
+        Case "<:FF": f1 = a(1): f2 = a(2): ApplyTyped = (f1 < f2)
+        Case "+:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 + t2
+        Case "-:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 - t2
+        Case "*:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 * t2
+        Case "/:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 / t2
+        Case "\:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 \ t2
+        Case "Mod:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 Mod t2
+        Case "^:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 ^ t2
+        Case "&:TT": t1 = a(1): t2 = a(2): ApplyTyped = t1 & t2
+        Case "=:TT": t1 = a(1): t2 = a(2): ApplyTyped = (t1 = t2)
+        Case "<:TT": t1 = a(1): t2 = a(2): ApplyTyped = (t1 < t2)
+        Case "+:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 + b2
+        Case "-:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 - b2
+        Case "*:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 * b2
+        Case "/:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 / b2
+        Case "\:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 \ b2
+        Case "Mod:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 Mod b2
+        Case "^:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 ^ b2
+        Case "&:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 & b2
+        Case "=:BB": b1 = a(1): b2 = a(2): ApplyTyped = (b1 = b2)
+        Case "<:BB": b1 = a(1): b2 = a(2): ApplyTyped = (b1 < b2)
+        Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
     End Select
 End Function
 

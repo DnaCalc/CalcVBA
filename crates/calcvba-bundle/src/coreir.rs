@@ -294,6 +294,13 @@ pub enum CorePlace {
     PredeclaredExtern {
         import: usize,
     },
+    /// A referenced project's `Public` module variable: the variable itself, in the
+    /// owning project's globals. `import` indexes [`CoreProgram::imports`] (a `ModuleVar`
+    /// token); `ty` is the variable's declared type.
+    GlobalExtern {
+        import: usize,
+        ty: VarTypeRef,
+    },
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────

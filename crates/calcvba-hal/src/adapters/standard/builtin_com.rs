@@ -23,7 +23,15 @@ use xml::XmlElement;
 
 pub(super) enum BuiltinObject {
     FileSystem,
-    Entry { folder: bool, path: Vec<u16> },
+    Entry {
+        folder: bool,
+        path: Vec<u16>,
+    },
+    /// A folder's `Files` or `SubFolders` collection.
+    Entries {
+        folders: bool,
+        path: Vec<u16>,
+    },
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
@@ -42,6 +50,8 @@ impl BuiltinObject {
             Self::FileSystem => "FileSystemObject",
             Self::Entry { folder: true, .. } => "Folder",
             Self::Entry { folder: false, .. } => "File",
+            Self::Entries { folders: false, .. } => "Files",
+            Self::Entries { folders: true, .. } => "Folders",
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
@@ -98,6 +108,17 @@ impl BuiltinObject {
             .map(Some)
     }
 
+    /// The items `For Each` visits in a built-in collection, or `None` for another object.
+    pub(super) fn enumerate(
+        host: &StandardHostServices,
+        object: &ObjectRef,
+    ) -> HalResult<Option<Vec<Variant>>> {
+        match object.local_state::<Self>().as_deref() {
+            Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn type_name(object: &ObjectRef) -> Option<&'static str> {
         object.local_state::<Self>().map(|state| state.name())
     }
@@ -127,6 +148,16 @@ impl BuiltinObject {
             && let Some(value) = fso::entry_property(host, *folder, path, member, args)?
         {
             return Ok(value);
+        }
+        if let Self::Entries { folders, path } = self
+            && !put
+            && member == "count"
+            && args.is_empty()
+        {
+            let count = fso::entries(host, *folders, path)?.len();
+            return Ok(Variant::from_i32(
+                i32::try_from(count).map_err(|_| fault(host, 6))?,
+            ));
         }
         match self {
             Self::FileSystem if member == "createtextfile" && !put => {

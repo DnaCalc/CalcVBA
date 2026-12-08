@@ -72,6 +72,7 @@ fn mark_inst(inst: &CalcInst, facts: &mut EscapeFacts) {
             match base {
                 CalcAddrBase::Place(place) => mark_place(place, facts),
                 CalcAddrBase::ObjectField { object, .. } => mark_operand(object, facts),
+                CalcAddrBase::ExternGlobal(_) => {}
             }
             for step in path {
                 if let CalcAddrStep::Index(indices) = step {

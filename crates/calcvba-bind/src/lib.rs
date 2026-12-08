@@ -846,6 +846,17 @@ fn core_long_ptr_width(
     }
 }
 
+/// True for a user-defined type, or an array of one.
+fn holds_record(ty: &VarTypeRef) -> bool {
+    match ty {
+        VarTypeRef::Udt(_) => true,
+        VarTypeRef::Array(element) | VarTypeRef::FixedArray { element, .. } => {
+            holds_record(element)
+        }
+        _ => false,
+    }
+}
+
 /// This bundle's export table: each public coclass → a `Class` token resolving to
 /// its `ClassId`; each public hidden-module member → a `ModuleFunc` token resolving
 /// to its proc/accessor `ProcId`. Built from the active export surface (the single
@@ -879,6 +890,23 @@ fn build_exports(env: &ResolutionEnvironment, ids: &IdAllocator) -> Vec<BundleEx
 /// accessor), keyed by its originating symbol + kind.
 fn export_module_members(ids: &IdAllocator, ty: &SurfaceType, out: &mut Vec<BundleExport>) {
     for m in &ty.members {
+        // A standard module's `Public` variable: the variable itself (its read member
+        // stands for the pair of accessors the surface describes).
+        if m.origin == MemberOrigin::Field {
+            if ty.global_namespace
+                && m.member_kind == calcvba_bundle::ProjectMemberKind::PropertyGet
+                && let Some(&global) = ids.global_of.get(&m.symbol)
+            {
+                out.push(BundleExport {
+                    token: ExportToken::ModuleVar {
+                        module: ty.name.clone(),
+                        member: m.name.clone(),
+                    },
+                    target: ExportTarget::Global(global.0),
+                });
+            }
+            continue;
+        }
         let proc = match m.origin {
             MemberOrigin::Proc => ids.proc_of.get(&m.symbol).copied(),
             MemberOrigin::PropertyAccessor | MemberOrigin::Field => ids
@@ -2174,7 +2202,46 @@ impl<'a> ProcLower<'a> {
                 self.symbol_type(sym),
             ));
         }
-        None
+        self.referenced_module_variable(sym)
+    }
+
+    /// A referenced project's `Public` standard-module variable (its export surface binds
+    /// the name to the variable's symbol): the variable itself, in the owning project's
+    /// globals, reached through a `ModuleVar` import. A variable of a user-defined type
+    /// stays unbound: its record layout belongs to the other project.
+    fn referenced_module_variable(&self, sym: SymbolId) -> Option<(CorePlace, VarTypeRef)> {
+        use calcvba_symbol::model::ScopeKind;
+        let symbols = &self.g.env.symbols;
+        let symbol = symbols.symbol(sym)?;
+        if symbol.kind != SymbolKind::Field {
+            return None;
+        }
+        let module_scope = symbols.scope(symbol.scope).ok()?;
+        let project_scope = symbols.scope(module_scope.parent?).ok()?;
+        if module_scope.kind != ScopeKind::Module
+            || project_scope.kind != ScopeKind::ReferencedProject
+        {
+            return None;
+        }
+        let name_of = |id| symbols.name(id).map(|name| name.first_spelling.clone());
+        let unit = name_of(project_scope.name?)?;
+        let module = name_of(module_scope.name?)?;
+        let member = name_of(symbol.name)?;
+        let ty = self.symbol_type(sym);
+        if holds_record(&ty) {
+            return None;
+        }
+        let import = self.g.intern_import(BundleImport {
+            unit,
+            token: ExportToken::ModuleVar { module, member },
+        });
+        Some((
+            CorePlace::GlobalExtern {
+                import,
+                ty: ty.clone(),
+            },
+            ty,
+        ))
     }
 
     /// VBA without `Option Explicit` creates a procedure-local variable when an

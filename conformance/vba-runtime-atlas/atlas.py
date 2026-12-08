@@ -9,13 +9,17 @@
                                               reading and digests, one line per set in excel/runs.tsv
   python -I atlas.py score-crt [set ..]      Windows: Excel's answers against msvcr100/110/120 and
                                               ucrtbase sin cos atan exp log sqrt pow (ctypes)
-  python -I atlas.py judge <report-dir> [--status] [--bank <dir> --lane <lane>]
+  python -I atlas.py judge <report-dir> [--status] [--show] [--bank <dir> --lane <lane>]
                                               Excel's answers against CalcVBA's (the files written by
                                               VBA_ATLAS_REPORT=<report-dir> cargo test -p
                                               calcvba-differential --test it vba_runtime_atlas::): counts per
                                               function and backend; --status rewrites status.tsv;
                                               --bank writes a WitnessSet per set and function for the
-                                              rows that differ
+                                              rows that differ; --show prints each differing row
+                                              readably (numbers in decimal, text quoted)
+  python -I atlas.py digests <report-dir> [--against <file>]
+                                              one answers digest per set and backend of a CalcVBA
+                                              run, to compare hosts; --against prints the differences
 """
 
 import csv
@@ -308,6 +312,62 @@ PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", 
                "date:c0f2d5a000000000", "bstr:", "bstr:0041d83dde00ffff"]
 
 
+def logic_edges():
+    """The inventory's later additions (dc-759hh.1): Not And Or Xor Eqv Imp over subtype pairs
+    (the result's type, operand rounding to Long, Null's rules, text operands), CLngPtr over ties
+    and the LongLong edges, and IsArray IsEmpty IsError IsNull IsObject IsMissing of every cell."""
+    operands = ["empty", "null", "bool:0000", "bool:ffff", "i2:0000", "i2:ffff", "i2:7fff", "i4:80000000",
+                i8(2 ** 32), "ui1:0f", r8(2.5), r8(-1.5), r8(2147483647.5), r4(1.5), cy(25000), date(2.5),
+                bstr("3"), bstr("True"), bstr("x"), "error:000007d7"]
+    calls = [(op, a + " " + b) for op in ("And", "Or", "Xor", "Eqv", "Imp") for a in operands for b in operands]
+    nots = operands + ["ui1:00", "ui1:ff", "i2:8000", "i4:7fffffff", i8(-1), r8(0.5), r8(-0.5), r8(32767.5),
+                       r8(-2147483648.5), r8(2147483648.0), r8(1e10), r4(2.5), cy(15000), cy(-5000),
+                       bstr("2.5"), bstr("&HFFFF"), bstr("False"), bstr("")]
+    calls += [("Not", c) for c in nots]
+    calls += [("CLngPtr", r8(k + 0.5)) for k in range(-5, 6)]
+    calls += [("CLngPtr", c) for c in (r8w(0x43E0000000000000), r8w(0x43DFFFFFFFFFFFFF), r8w(0xC3E0000000000000),
+                                       r8w(0xC3E0000000000001), r8(2147483648.0), r8(-2147483649.0),
+                                       cy(-(2 ** 63)), cy(25), i8(2 ** 63 - 1), bstr("2.5"), bstr("&H80000000"),
+                                       "bool:ffff", "empty", "null", "error:000007d7")]
+    cells = PROBE_CELLS + ["error:80020004", "error:000001c0", "error:00000000"]
+    for fn in ("IsArray", "IsEmpty", "IsError", "IsNull", "IsObject", "IsMissing"):
+        calls += [(fn, c) for c in cells]
+    return [(f"logic-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def typed_values():
+    """Operand values per typed variable kind (typed_shape)."""
+    return {
+    "S": [bstr(t) for t in ("-0", "2.5", " 3 ", "&HFFFF", "1d2", "x", "", "2147483648", "0.1", "True")],
+    "D": [r8(x) for x in (0.0, -0.0, 1.5, 2.5, -2.5, 0.1, 1e300, 32767.5)],
+    "L": [i4(n) for n in (0, 1, -1, 3, 2147483647, -2147483648)],
+    "I": [i2(n) for n in (0, 1, -1, 3, 32767, -32768)],
+    "C": [cy(u) for u in (0, 15000, -25000, 1, 9223372036854775807)],
+    "Y": ["ui1:00", "ui1:01", "ui1:03", "ui1:ff"],
+    "F": [r4(x) for x in (0.0, 1.5, 2.5, 0.1, 3.4e38)],
+    "T": [date(x) for x in (0.0, 1.5, -0.5, 36526.75)],
+    "B": ["bool:0000", "bool:ffff"],
+    }
+
+
+TYPED_OPS = ["+", "-", "*", "/", "\\", "Mod", "^", "&", "=", "<"]
+
+
+def typed_shape():
+    """Operators on typed variables (dc-759hh.4): String with each numeric type in both orders and
+    each type with itself; both operands are Let into typed variables first (AtlasProbe.ApplyTyped)."""
+    pairs = [("S", t) for t in "DLICYFTB"] + [(t, "S") for t in "DLICYFTB"] + [(t, t) for t in "SDLICYFTB"]
+    calls, values = [], typed_values()
+    for x, y in pairs:
+        for op in TYPED_OPS:
+            # Against a String, three values of the other type; a type with itself, every pair
+            # (five Strings).
+            xs = values[x][:3] if y == "S" and x != "S" else values[x][:5] if x == y == "S" else values[x]
+            ys = values[y][:3] if x == "S" and y != "S" else values[y][:5] if x == y == "S" else values[y]
+            calls += [(f"{op}:{x}{y}", a + " " + b) for a in xs for b in ys]
+    return [(f"typed-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def probe_cells():
     """CVar of every cell kind: Excel's answers must repeat the arguments (the probe's own check)."""
     rows = [(f"probe-cells.{i + 1}", "CVar", c) for i, c in enumerate(PROBE_CELLS)]
@@ -473,6 +533,38 @@ def conv_edges():
     calls += [("IIf", c + " " + bstr("T") + " " + bstr("F")) for c in (
         r8(0.0), r8(-0.0), r8(float("nan")), r8(0.4), bstr("True"), bstr("0"), bstr("x"), "null", "empty", cy(1))]
     calls += [("Choose", r8(x) + " " + bstr("A") + " " + bstr("B")) for x in (1.0, 1.5, 2.5, 0.5, 2.6, -0.5, 3.0, 0.4999)]
+    # Error's message table: every number up to 1100, then the edges of its argument.
+    calls += [("Error", i4(n)) for n in range(0, 1101)]
+    calls += [("Error", c) for c in (i4(-1), i4(-2147483648), i4(2147483647), i4(31001), i4(31004), i4(32767),
+                                     i4(32768), i4(65535), i4(65536), r8(5.5), r8(6.5), r8(-0.5), bstr("9"),
+                                     bstr("x"), "bool:ffff", "empty", "null", "error:0000000d", cy(130000))]
+    calls += [("Error$", c) for c in (i4(5), i4(0), i4(65536), "null", "empty")]
+    calls += [("Switch", " ".join(t)) for t in (
+        ("bool:0000", bstr("A"), "bool:ffff", bstr("B")), ("bool:0000", bstr("A"), "bool:0000", bstr("B")),
+        ("null", bstr("A"), "bool:ffff", bstr("B")), (r8(0.4), bstr("A"), "bool:ffff", bstr("B")),
+        (bstr("True"), bstr("A"), "bool:ffff", bstr("B")), (bstr("x"), bstr("A"), "bool:ffff", bstr("B")),
+        ("empty", bstr("A"), "null", bstr("B")), ("error:0000000d", bstr("A"), "bool:ffff", bstr("B")),
+        (r8(float("nan")), bstr("A"), "bool:0000", bstr("B")), ("bool:ffff", "null", "bool:ffff", bstr("B")))]
+    # Implicit String <-> number coercion in the arithmetic operators.
+    text_pairs = [(bstr("1"), "i2:0002"), (bstr("1"), bstr("2")), (bstr("1.5"), "i2:0001"), (bstr("1,5"), "i2:0001"),
+                  (bstr("&H10"), "i2:0001"), (bstr(" 1 "), "i2:0001"), (bstr("1e3"), "i2:0001"), (bstr("1d2"), "i2:0001"),
+                  (bstr("x"), "i2:0001"), (bstr(""), "i2:0001"), (bstr("True"), "i2:0001"), ("bool:ffff", bstr("1")),
+                  (date(1.5), bstr("1")), (cy(1), bstr("0.00005")), ("null", bstr("1")), ("empty", bstr("1")),
+                  (bstr("32767"), "i2:0001"), (bstr("2147483647"), "i4:00000001"), (bstr("-0"), r8(0.0)),
+                  (bstr("1E400"), "i2:0001"), (bstr("$1"), "i2:0001"), (bstr("(1)"), "i2:0001")]
+    for op in ("+", "-", "*", "/", "\\", "Mod", "^"):
+        calls += [(op, a + " " + b) for a, b in text_pairs]
+    # Let to a typed variable ("t = a(1)"): the implicit coercion, over the number texts, ties
+    # and every other subtype.
+    let_values = [bstr(s) for s in NUMBER_TEXTS]
+    let_values += [r8(x) for x in (0.5, 1.5, 2.5, -0.5, -1.5, 254.5, 255.5, 32767.5, -32768.5, 2147483647.5,
+                                   -2147483648.5, 1e15 + 0.5, 0.1, 1 / 3, 3.4028235677973366e38, 1e-46, -0.0, 1e300)]
+    let_values += ["empty", "null", "bool:ffff", "bool:0000", "i2:8000", "i4:7fffffff", "ui1:ff", "error:0000000d",
+                   "i8:7fffffffffffffff", r4(2.5), cy(25000), cy(-5), date(36526.75), date(-0.5),
+                   bstr("2020/01/02"), bstr("13:30"), bstr("True")]
+    for fn in ("LetByte", "LetInteger", "LetLong", "LetLongLong", "LetSingle", "LetDouble", "LetCurrency",
+               "LetDate", "LetBoolean", "LetString"):
+        calls += [(fn, v) for v in let_values]
     return [(f"conv-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
@@ -624,6 +716,25 @@ def text_edges():
     for s0, v in (("abcdef", "XY"), ("ab", "XYZ"), ("abc", ""), ("", "X"), ("abcd", r8(1.5)), ("abcd", "null")):
         val = v if v == "null" or v.startswith("r8:") else bstr(v)
         calls += [("LSet", bstr(s0) + " " + val), ("RSet", bstr(s0) + " " + val)]
+    # The $ forms (String results; Null is error 94 where the Variant form gives Null) beside
+    # their Variant forms, over Null, Empty, numbers, Boolean, Date, Error and text.
+    dollar_args = ["null", "empty", r8(1.5), r8(-0.0), "bool:ffff", date(36526.75), "error:0000000d", cy(15),
+                   bstr(" aB c "), bstr(""), bstr("\u00e9\u00df")]
+    for fn in ("LCase", "UCase", "Trim", "LTrim", "RTrim", "Hex", "Oct", "Str"):
+        calls += [(f, c) for c in dollar_args for f in (fn, fn + "$")]
+    for fn in ("Chr", "ChrW", "ChrB", "Space"):
+        calls += [(f, c) for c in ("null", "empty", r8(65.5), bstr("66"), "bool:0000")
+                  for f in (fn, fn + "$")]
+    for fn in ("Left", "Right", "LeftB", "RightB"):
+        calls += [(f, a + " " + b) for a, b in (("null", r8(1)), (bstr("abc"), "null"), (r8(1.5), r8(2)),
+                                               ("bool:ffff", r8(3)), ("empty", r8(1)))
+                  for f in (fn, fn + "$")]
+    calls += [(f, a + " " + b) for a, b in ((r8(3), bstr("ab")), (r8(2), "null"), ("null", bstr("x")),
+                                           (r8(2), r8(65)), (r8(2), "bool:ffff"))
+              for f in ("String", "String$")]
+    calls += [(f, a + " " + b + " " + c) for a, b, c in (("null", r8(1), r8(1)), (bstr("abc"), r8(2), "null"),
+                                                        (r8(12.5), r8(2), r8(2)), (bstr("abc"), r8(4), r8(1)))
+              for f in ("MidB", "MidB$")]
     return [(f"text-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
@@ -940,6 +1051,11 @@ def cmd_rows():
                "integer parameters at the edges of the type VBE7's type library declares (I2, I4, INT, UI1)")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
+    write_rows("typed-shape", typed_shape(),
+               "operators on typed variables: String with each numeric type both ways, each type with itself")
+    write_rows("logic-edges", logic_edges(),
+               "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
+               " IsObject IsMissing of every cell")
 
 
 def cmd_score_crt(*names):
@@ -1147,9 +1263,55 @@ def git(*args):
         return ""
 
 
+def decode(cell):
+    """A cell as readable text: numbers in decimal (shortest round trip), text quoted."""
+    tag, _, h = cell.partition(":")
+    try:
+        if tag in ("i2", "i4", "i8", "ui1"):
+            n, width = int(h, 16), 4 * len(h)
+            return str(n - (1 << width) if tag != "ui1" and n >> (width - 1) else n) + tag
+        if tag == "r8":
+            return repr(struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0])
+        if tag == "r4":
+            x = struct.unpack("<f", struct.pack("<I", int(h, 16)))[0]
+            for p in range(1, 10):
+                try:
+                    if struct.pack("<f", float(f"{x:.{p}g}")) == struct.pack("<f", x):
+                        return f"{x:.{p}g}!"
+                except OverflowError:
+                    pass
+            return repr(x) + "!"
+        if tag == "date":
+            return "#" + repr(struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0]) + "#"
+        if tag == "cy":
+            n = int(h, 16) - (1 << 64 if int(h, 16) >> 63 else 0)
+            return f"{'-' if n < 0 else ''}{abs(n) // 10000}.{abs(n) % 10000:04d}@"
+        if tag == "bool":
+            return "True" if h == "ffff" else "False"
+        if tag == "error":
+            return f"Error {int(h, 16)}"
+        if tag == "bstr":
+            units = bytes.fromhex(h)
+            text = b"".join(units[k + 1:k + 2] + units[k:k + 1] for k in range(0, len(units), 2))
+            return '"' + text.decode("utf-16-le", "backslashreplace").encode("unicode_escape").decode("ascii") + '"'
+    except (ValueError, struct.error):
+        pass
+    return cell
+
+
+def show(fn, args, excel, ours):
+    """One differing row, readable: the call, Excel's answer and CalcVBA's."""
+    def answer(result, err):
+        return f"raises {err}" if result == "-" else f"{result} {err}" if result in ("refused", "unreadable") \
+            else decode(result)
+    call = f"{fn}({', '.join(decode(c) for c in args.split())})"
+    return f"{call}: Excel {answer(*excel)}, CalcVBA {answer(*ours)}"
+
+
 def cmd_judge(report_dir, *opts):
     opts = list(opts)
     write_status = "--status" in opts
+    show_rows = "--show" in opts
     bank_dir = opts[opts.index("--bank") + 1] if "--bank" in opts else None
     lane = opts[opts.index("--lane") + 1] if "--lane" in opts else "?"
     inv, by_token = inventory()
@@ -1172,7 +1334,7 @@ def cmd_judge(report_dir, *opts):
             for rid, fn, args in rows:
                 if rid not in answers:
                     continue
-                key = (by_token.get(fn, fn), backend)
+                key = (by_token.get(fn) or by_token.get(fn.partition(":")[0], fn), backend)
                 s = stats.setdefault(key, {"rows": 0, "matched": 0, "differing": 0, "refused": 0,
                                            "worst_ulp": 0, "class": "exact", "builds": set()})
                 s["rows"] += 1
@@ -1191,6 +1353,8 @@ def cmd_judge(report_dir, *opts):
                 if ulps is not None:
                     s["worst_ulp"] = max(s["worst_ulp"], ulps)
                 counts[cls] = counts.get(cls, 0) + 1
+                if show_rows:
+                    print(f"  {rid} {backend} {cls}: {show(fn, args, excel, mine)}")
                 bank.setdefault((name, fn), {"meta": meta, "rows": {}})["rows"].setdefault(rid, {
                     "id": rid, "args": [bank_arg(c) for c in args.split()],
                     "expected_bits": bank_result(*excel), "reading": "r0", "backends": {}}
@@ -1243,9 +1407,31 @@ def cmd_judge(report_dir, *opts):
             print("bank:", path, len(entry["rows"]), "rows")
 
 
+def cmd_digests(report_dir, *opts):
+    """CalcVBA's answers per set and backend as one digest line each, so two hosts (Linux and
+    Windows) compare with one file; --against <file> prints only the lines that differ from it."""
+    lines = []
+    for name, (rows, _, _) in all_sets().items():
+        for backend in BACKENDS:
+            path = os.path.join(report_dir, f"{name}.{backend}.tsv")
+            if os.path.exists(path):
+                _, ours = read_answers(path)
+                lines.append("\t".join([name, backend, str(len(rows)), answers_digest(rows, ours)]))
+    if "--against" not in opts:
+        print("\n".join(lines))
+        return
+    with open(opts[list(opts).index("--against") + 1], encoding="utf-8") as f:
+        other = {tuple(l.split("\t")[:2]): l for l in f.read().replace("\r", "").split("\n") if l}
+    differ = [l for l in lines if other.get(tuple(l.split("\t")[:2])) not in (None, l)]
+    missing = sorted(set(other) - {tuple(l.split("\t")[:2]) for l in lines})
+    print("\n".join(["differs\t" + l for l in differ] + ["missing\t" + "\t".join(k) for k in missing]))
+    print(f"{len(lines) - len(differ)} of {len(lines)} set/backend digests equal, {len(differ)} differ,"
+          f" {len(missing)} not run here")
+
+
 if __name__ == "__main__":
     commands = {"rows": cmd_rows, "spec": cmd_spec, "save": cmd_save, "judge": cmd_judge,
-                "score-crt": cmd_score_crt}
+                "score-crt": cmd_score_crt, "digests": cmd_digests}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]](*sys.argv[2:])

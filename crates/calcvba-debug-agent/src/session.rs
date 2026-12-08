@@ -149,13 +149,25 @@ enum Handle {
     Frame(DebugFrame),
     Locals(DebugFrame),
     Module(DebugFrame),
-    /// The children of a value: its root, then fields and elements.
-    Children {
-        frame: DebugFrame,
-        root: Root,
-        path: Vec<Step>,
-        declared: String,
-    },
+    /// The children of a value.
+    Children(Opened),
+}
+
+/// A value with children: its root, then the fields and elements on the way to it.
+#[derive(Debug, Clone)]
+struct Opened {
+    frame: DebugFrame,
+    root: Root,
+    path: Vec<Step>,
+    declared: String,
+    /// The expression naming the value, which names its children.
+    name: Option<String>,
+}
+
+/// A variable's name, and the expression that names it in its frame.
+struct Label {
+    name: String,
+    expression: Option<String>,
 }
 
 /// Most children one value shows (array elements past this are not listed).
@@ -196,14 +208,31 @@ fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: 
     format!("({})", parts.join(", "))
 }
 
+/// Which array elements a request shows: storage indexes `start..start + count`.
+#[derive(Debug, Clone, Copy)]
+struct Page {
+    start: usize,
+    count: usize,
+}
+
+impl Page {
+    fn of(start: Option<u32>, count: Option<u32>) -> Self {
+        Self {
+            start: start.map_or(0, |start| start as usize),
+            count: count.map_or(MAX_CHILDREN, |count| (count as usize).min(MAX_CHILDREN)),
+        }
+    }
+}
+
 /// The children of `value`: name, step, stored value and declared type ("" when unknown).
 fn children(
     value: &Variant,
     declared: &str,
     maps: Maps<'_, '_>,
+    page: Page,
 ) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared, maps);
+        return children(&value.clone(), declared, maps, page);
     }
     if let Some(fields) = fields(value, maps) {
         return fields
@@ -217,7 +246,8 @@ fn children(
         && let Some((bounds, len)) = value.safearray_bounds_len()
     {
         let element = declared.strip_suffix("()").unwrap_or("Variant").to_string();
-        return (0..len.min(MAX_CHILDREN))
+        let end = page.start.saturating_add(page.count).min(len);
+        return (page.start.min(end)..end)
             .filter_map(|flat| {
                 let item = value.safearray_element(flat)?.ok()?;
                 Some((
@@ -230,6 +260,18 @@ fn children(
             .collect();
     }
     Vec::new()
+}
+
+/// An array's element count.
+fn element_count(value: &Variant) -> Option<u32> {
+    if value.vtype() == VarType::ByRef {
+        return element_count(&value.clone());
+    }
+    if !value.holds_array() {
+        return None;
+    }
+    let (_, len) = value.safearray_bounds_len()?;
+    u32::try_from(len).ok()
 }
 
 fn has_children(value: &Variant, maps: Maps<'_, '_>) -> bool {
@@ -262,6 +304,10 @@ pub struct Session<'p> {
     entry_stop: bool,
     pause_requested: bool,
     terminate_requested: bool,
+    /// The adapter asked for the VBE's Reset since the host last looked ([`Self::take_reset`]).
+    reset: bool,
+    /// Requests are being answered from inside a run (the VM's attention or a stop).
+    running: bool,
     stopped: Option<DebugStop>,
     handles: Vec<Handle>,
 }
@@ -333,6 +379,8 @@ impl<'p> Session<'p> {
             entry_stop: false,
             pause_requested: false,
             terminate_requested: false,
+            reset: false,
+            running: false,
             stopped: None,
             handles: Vec::new(),
         }
@@ -456,10 +504,22 @@ impl<'p> Session<'p> {
         }
     }
 
-    /// Adopt a newly attached adapter and answer whatever the adapter sent while VBA runs (or
-    /// while the host is idle). True when the run should stop now (a pause or terminate
-    /// request).
+    /// A host between calls (no VBA running on this session) adopts a newly attached adapter
+    /// and answers what it sent. Call it when the waker wakes the owning thread.
     pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {
+        self.attend(vm)
+    }
+
+    /// The VM's attention flag during a run: answer the adapter; true when the run should stop
+    /// now (a pause or terminate request).
+    pub(crate) fn attention_running(&mut self, vm: &mut Vm3<'_>) -> bool {
+        let was = std::mem::replace(&mut self.running, true);
+        let stop = self.attend(vm);
+        self.running = was;
+        stop
+    }
+
+    fn attend(&mut self, vm: &mut Vm3<'_>) -> bool {
         self.adopt(vm);
         while let Some(inbound) = self.link.as_ref().and_then(Link::try_recv) {
             self.dispatch(vm, inbound);
@@ -467,9 +527,25 @@ impl<'p> Session<'p> {
         self.pause_requested || self.terminate_requested
     }
 
+    /// Whether the adapter asked for the VBE's Reset (`terminate`) since the last call. The run
+    /// it ended has returned as after `End`; a host that stays loaded now resets the project's
+    /// module-level variables and Static locals, as `End` does (`calcvba_host::Session::reset`;
+    /// End's own reset in the VM is dc-gp951). A reset while no VBA ran ends no run.
+    pub fn take_reset(&mut self) -> bool {
+        std::mem::take(&mut self.reset)
+    }
+
     /// VBA stopped: report it and run the nested command loop until the adapter resumes.
     pub fn stopped(&mut self, vm: &mut Vm3<'_>, stop: DebugStop) -> Resume {
-        if self.terminate_requested {
+        let was = std::mem::replace(&mut self.running, true);
+        let resume = self.stopped_in_run(vm, stop);
+        self.running = was;
+        resume
+    }
+
+    fn stopped_in_run(&mut self, vm: &mut Vm3<'_>, stop: DebugStop) -> Resume {
+        if std::mem::take(&mut self.terminate_requested) {
+            self.pause_requested = false;
             return Resume::Terminate;
         }
         if self.link.is_none() {
@@ -499,7 +575,7 @@ impl<'p> Session<'p> {
             reason
         };
         self.pause_requested = false;
-        if self.terminate_requested {
+        if std::mem::take(&mut self.terminate_requested) {
             return Resume::Terminate;
         }
         self.stopped = Some(stop);
@@ -556,6 +632,16 @@ impl<'p> Session<'p> {
     fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
         match inbound {
             Inbound::Request(request) => self.request(vm, request),
+            Inbound::Unknown { id, error } => {
+                self.respond(
+                    id,
+                    Err((
+                        ErrorCode::Unsupported,
+                        format!("this agent does not know the request: {error}"),
+                    )),
+                );
+                Flow::Stay
+            }
             Inbound::Closed => {
                 self.detach(vm);
                 Flow::Resume(Resume::Step(DebugStep::Continue))
@@ -595,6 +681,15 @@ impl<'p> Session<'p> {
                 Ok(Reply::Breakpoints {
                     breakpoints: self.set_breakpoints(vm, module, &revision, &breakpoints),
                 }),
+                Flow::Stay,
+            ),
+            Command::BreakpointLocations {
+                module,
+                revision,
+                line,
+                end_line,
+            } => (
+                Ok(self.breakpoint_locations(vm, module, &revision, line, end_line)),
                 Flow::Stay,
             ),
             // The VM takes an edit only while it runs no VBA: stopped, or before the run.
@@ -640,24 +735,55 @@ impl<'p> Session<'p> {
             Command::StepOut => (Ok(Reply::Done), Flow::Resume(Resume::Step(DebugStep::Out))),
             Command::StackTrace if paused => (Ok(self.stack_trace(vm)), Flow::Stay),
             Command::Scopes { frame } if paused => (self.scopes(frame), Flow::Stay),
-            Command::Variables { reference } if paused => {
-                (self.variables(vm, reference), Flow::Stay)
-            }
+            Command::Variables {
+                reference,
+                start,
+                count,
+            } if paused => (
+                self.variables(vm, reference, Page::of(start, count)),
+                Flow::Stay,
+            ),
             Command::Evaluate {
                 expression,
                 frame,
                 context,
             } if paused => (self.evaluate(vm, &expression, frame, context), Flow::Stay),
+            Command::SetVariable {
+                reference,
+                variable,
+                value,
+            } if paused => (
+                self.set_variable(vm, reference, &variable, &value),
+                Flow::Stay,
+            ),
+            Command::SetExpression {
+                expression,
+                value,
+                frame,
+            } if paused => {
+                let result = self.frame_of(vm, frame).and_then(|frame| {
+                    let target = expression.trim();
+                    self.assign(vm, frame, target, &value, target)
+                });
+                (result, Flow::Stay)
+            }
             Command::StackTrace
             | Command::Scopes { .. }
             | Command::Variables { .. }
-            | Command::Evaluate { .. } => (not_paused(), Flow::Stay),
+            | Command::Evaluate { .. }
+            | Command::SetVariable { .. }
+            | Command::SetExpression { .. } => (not_paused(), Flow::Stay),
+            // The VBE's Reset: a stopped or running run ends as after `End`, and a run not
+            // yet started does not start. A host between calls has no run to end.
             Command::Terminate => {
+                self.reset = true;
                 if paused {
                     (Ok(Reply::Done), Flow::Resume(Resume::Terminate))
                 } else {
-                    self.terminate_requested = true;
-                    self.pause.request();
+                    if self.running || !self.configured {
+                        self.terminate_requested = true;
+                        self.pause.request();
+                    }
                     (Ok(Reply::Done), Flow::Stay)
                 }
             }
@@ -790,6 +916,48 @@ impl<'p> Session<'p> {
         }
         self.breakpoints.insert(module, placed);
         states
+    }
+
+    /// Per line of `line..=end_line`, the statement a line breakpoint there binds to when that
+    /// statement starts on the line.
+    fn breakpoint_locations(
+        &self,
+        vm: &Vm3<'_>,
+        module: u64,
+        revision: &str,
+        line: u32,
+        end_line: Option<u32>,
+    ) -> Reply {
+        let end_line = end_line.unwrap_or(line).max(line);
+        let mut ranges: Vec<Range> = Vec::new();
+        let target = self.source(module).and_then(|source| {
+            let map = self.map(source.unit)?;
+            let index = map.module_index(&source.name)?;
+            Some((source.unit, map, index))
+        });
+        if let Some((unit, map, index)) = target {
+            let compiled = map.modules[index as usize].revision;
+            if revision == format!("{:016x}:{}", compiled.hash, compiled.len) {
+                for at in map.module_statements(index) {
+                    let Some(statement) = map.statement(at) else {
+                        continue;
+                    };
+                    let Some(range) = location_of(&self.sources, unit, &map, statement.span) else {
+                        continue;
+                    };
+                    let breakable = vm.debug_breakable(CodeLocation {
+                        unit,
+                        func: at.func,
+                        block: statement.entry,
+                    });
+                    let first_on_line = ranges.last().is_none_or(|last| last.line != range.line);
+                    if breakable && first_on_line && (line..=end_line).contains(&range.line) {
+                        ranges.push(range);
+                    }
+                }
+            }
+        }
+        Reply::Locations { ranges }
     }
 
     fn handle(&mut self, handle: Handle) -> u64 {
@@ -941,19 +1109,22 @@ impl<'p> Session<'p> {
     /// Show `value`; a value with children gets a reference that walks `path` from `root`.
     fn show(
         &mut self,
-        name: String,
+        label: Label,
         value: Option<&Variant>,
         declared: String,
         frame: &DebugFrame,
         root: &Root,
         path: Vec<Step>,
     ) -> Variable {
+        let Label { name, expression } = label;
         let Some(value) = value else {
             return Variable {
                 name,
                 value: "<not available>".into(),
                 type_name: declared,
                 reference: 0,
+                evaluate_name: expression,
+                indexed: None,
             };
         };
         let (mut text, mut type_name) = values::describe(value, &declared);
@@ -965,12 +1136,13 @@ impl<'p> Session<'p> {
             text = fields.type_name;
         }
         let reference = if has_children(value, &self.maps) {
-            self.handle(Handle::Children {
+            self.handle(Handle::Children(Opened {
                 frame: *frame,
                 root: root.clone(),
                 path,
                 declared: declared.clone(),
-            })
+                name: expression.clone(),
+            }))
         } else {
             0
         };
@@ -979,14 +1151,26 @@ impl<'p> Session<'p> {
             value: text,
             type_name,
             reference,
+            evaluate_name: expression,
+            indexed: element_count(value),
         }
     }
 
-    fn read(&mut self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+    /// Show a variable of the frame; `expression` names it there.
+    fn read(
+        &mut self,
+        vm: &Vm3<'_>,
+        frame: &DebugFrame,
+        variable: &SourceVariable,
+        expression: Option<String>,
+    ) -> Variable {
         let declared = self.declared(frame, variable.slot);
         let value = Self::stored(vm, frame, variable.slot);
         self.show(
-            variable.name.clone(),
+            Label {
+                name: variable.name.clone(),
+                expression,
+            },
             value,
             declared,
             frame,
@@ -995,38 +1179,53 @@ impl<'p> Session<'p> {
         )
     }
 
-    fn variables(&mut self, vm: &Vm3<'_>, reference: u64) -> Result<Reply, (ErrorCode, String)> {
-        let (frame, list) = match self.lookup(reference)? {
-            Handle::Locals(frame) => (frame, self.frame_variables(&frame)),
-            Handle::Module(frame) => (frame, self.module_variables(&frame)),
-            Handle::Children {
-                frame,
-                root,
-                path,
-                declared,
-            } => return Ok(self.children(vm, frame, &root, path, &declared)),
+    fn variables(
+        &mut self,
+        vm: &Vm3<'_>,
+        reference: u64,
+        page: Page,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let (frame, list, module) = match self.lookup(reference)? {
+            Handle::Locals(frame) => (frame, self.frame_variables(&frame), false),
+            Handle::Module(frame) => (frame, self.module_variables(&frame), true),
+            Handle::Children(opened) => return Ok(self.children(vm, &opened, page)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
         };
+        // A module variable that a local of the same name hides has no name in the frame.
+        let hidden: Vec<String> = if module {
+            self.frame_variables(&frame)
+                .into_iter()
+                .map(|variable| variable.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Reply::Variables {
             variables: list
                 .iter()
-                .map(|variable| self.read(vm, &frame, variable))
+                .map(|variable| {
+                    let expression = (!hidden
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&variable.name)))
+                    .then(|| variable.name.clone());
+                    self.read(vm, &frame, variable, expression)
+                })
                 .collect(),
         })
     }
 
-    fn children(
-        &mut self,
-        vm: &Vm3<'_>,
-        frame: DebugFrame,
-        from: &Root,
-        path: Vec<Step>,
-        declared: &str,
-    ) -> Reply {
+    fn children(&mut self, vm: &Vm3<'_>, opened: &Opened, page: Page) -> Reply {
+        let Opened {
+            frame,
+            root: from,
+            path,
+            declared,
+            name,
+        } = opened;
         let root = match from {
-            Root::Slot(slot) => Self::stored(vm, &frame, *slot),
+            Root::Slot(slot) => Self::stored(vm, frame, *slot),
             Root::Value(value) => Some(&**value),
         };
         let Some(root) = root else {
@@ -1035,7 +1234,7 @@ impl<'p> Session<'p> {
             };
         };
         let mut owned: Option<Variant> = None;
-        for &next in &path {
+        for &next in path {
             match step(owned.as_ref().unwrap_or(root), next, &self.maps) {
                 Some(value) => owned = Some(value),
                 None => {
@@ -1046,12 +1245,20 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared, &self.maps)
+        let variables = children(value, declared, &self.maps, page)
             .into_iter()
-            .map(|(name, next, item, item_declared)| {
+            .map(|(child, next, item, item_declared)| {
                 let mut item_path = path.clone();
                 item_path.push(next);
-                self.show(name, Some(&item), item_declared, &frame, from, item_path)
+                let expression = name.as_ref().map(|parent| match next {
+                    Step::Field(_) => format!("{parent}.{child}"),
+                    Step::Element(_) => format!("{parent}{child}"),
+                });
+                let label = Label {
+                    name: child,
+                    expression,
+                };
+                self.show(label, Some(&item), item_declared, frame, from, item_path)
             })
             .collect();
         Reply::Variables { variables }
@@ -1131,56 +1338,58 @@ impl<'p> Session<'p> {
         frame: Option<u64>,
         context: EvaluateContext,
     ) -> Result<Reply, (ErrorCode, String)> {
-        let frame = match frame {
+        let frame = self.frame_of(vm, frame)?;
+        let value = self.evaluate_in(vm, frame, expression.trim(), context)?;
+        Ok(Reply::Evaluate { value })
+    }
+
+    /// The frame a request names, or the top frame.
+    fn frame_of(
+        &self,
+        vm: &Vm3<'_>,
+        frame: Option<u64>,
+    ) -> Result<DebugFrame, (ErrorCode, String)> {
+        match frame {
             Some(id) => match self.lookup(id)? {
-                Handle::Frame(frame) => frame,
-                _ => return Err((ErrorCode::BadRequest, "not a frame id".into())),
+                Handle::Frame(frame) => Ok(frame),
+                _ => Err((ErrorCode::BadRequest, "not a frame id".into())),
             },
-            None => *vm
+            None => vm
                 .debug_frames()
                 .first()
-                .ok_or((ErrorCode::NotPaused, "no frame".to_string()))?,
-        };
-        let text = expression.trim();
-        let found = self
-            .frame_variables(&frame)
-            .into_iter()
-            .chain(self.module_variables(&frame))
-            .find(|variable| variable.name.eq_ignore_ascii_case(text));
-        if let Some(variable) = found {
-            return Ok(Reply::Evaluate {
-                value: self.read(vm, &frame, &variable),
-            });
+                .copied()
+                .ok_or((ErrorCode::NotPaused, "no frame".to_string())),
         }
+    }
+
+    /// Compile debugger input in `frame` with the host's compiler.
+    fn compile_input(
+        &mut self,
+        frame: &DebugFrame,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
         let (unit, func) = (frame.at.unit, frame.at.func);
         let program = self.programs[unit].clone();
         let Some(map) = self.map(unit) else {
-            return Err((ErrorCode::Unsupported, "the frame has no source".into()));
-        };
-        let Some(compiler) = self.compiler.as_mut() else {
-            return Err((
-                ErrorCode::Unsupported,
-                format!("this host shows variables only; it compiles no expressions: {text}"),
+            return Err(FrameCompileError::Unsupported(
+                "the frame has no source".into(),
             ));
         };
-        let mut compile = |input| compiler.compile_in_frame(unit, &program, &map, func, input);
-        let code = if context == EvaluateContext::Repl {
-            match compile(FrameInput::Immediate(text)) {
-                Err(FrameCompileError::Compile(error)) if !prints(text) => {
-                    compile(FrameInput::Watch(text)).map_err(|_| FrameCompileError::Compile(error))
-                }
-                compiled => compiled,
-            }
-        } else {
-            compile(FrameInput::Watch(text))
-        }
-        .map_err(|error| match error {
-            FrameCompileError::Compile(error) => {
-                (ErrorCode::Evaluation, format!("Compile error: {error}"))
-            }
-            FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
-        })?;
-        let value = vm.debug_execute(&frame, code).map_err(|error| {
+        let Some(compiler) = self.compiler.as_mut() else {
+            return Err(FrameCompileError::Unsupported(
+                "this host shows variables only; it compiles no expressions".into(),
+            ));
+        };
+        compiler.compile_in_frame(unit, &program, &map, func, input)
+    }
+
+    /// Run compiled input in `frame`: a watch's value, or `None` for a statement.
+    fn execute(
+        vm: &mut Vm3<'_>,
+        frame: &DebugFrame,
+        code: FrameCode,
+    ) -> Result<Option<Variant>, (ErrorCode, String)> {
+        vm.debug_execute(frame, code).map_err(|error| {
             let message = match error {
                 Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => {
                     format!("Run-time error '{}': {}", fault.code, fault.message)
@@ -1188,13 +1397,48 @@ impl<'p> Session<'p> {
                 other => other.to_string(),
             };
             (ErrorCode::Evaluation, message)
-        })?;
-        let value = match value {
+        })
+    }
+
+    /// Evaluate `text` in `frame`. A variable name in scope reads its storage; other text goes
+    /// to the host's compiler: a watch or hover as an expression, a repl line as an
+    /// Immediate-window statement (or, when it is no statement, as an expression).
+    fn evaluate_in(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        frame: DebugFrame,
+        text: &str,
+        context: EvaluateContext,
+    ) -> Result<Variable, (ErrorCode, String)> {
+        let found = self
+            .frame_variables(&frame)
+            .into_iter()
+            .chain(self.module_variables(&frame))
+            .find(|variable| variable.name.eq_ignore_ascii_case(text));
+        if let Some(variable) = found {
+            return Ok(self.read(vm, &frame, &variable, Some(text.to_string())));
+        }
+        let code = if context == EvaluateContext::Repl {
+            match self.compile_input(&frame, FrameInput::Immediate(text)) {
+                Err(FrameCompileError::Compile(error)) if !prints(text) => self
+                    .compile_input(&frame, FrameInput::Watch(text))
+                    .map_err(|_| FrameCompileError::Compile(error)),
+                compiled => compiled,
+            }
+        } else {
+            self.compile_input(&frame, FrameInput::Watch(text))
+        }
+        .map_err(compile_error)?;
+        let value = match Self::execute(vm, &frame, code)? {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));
+                let label = Label {
+                    name: text.to_string(),
+                    expression: Some(text.to_string()),
+                };
                 self.show(
-                    text.to_string(),
+                    label,
                     Some(&value),
                     String::new(),
                     &frame,
@@ -1208,9 +1452,102 @@ impl<'p> Session<'p> {
                 value: String::new(),
                 type_name: String::new(),
                 reference: 0,
+                evaluate_name: None,
+                indexed: None,
             },
         };
-        Ok(Reply::Evaluate { value })
+        Ok(value)
+    }
+
+    /// The Locals window's edit: assign to variable `name` under `reference`.
+    fn set_variable(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        reference: u64,
+        name: &str,
+        value: &str,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let unknown = || (ErrorCode::BadRequest, format!("no variable {name} here"));
+        let (frame, target) = match self.lookup(reference)? {
+            Handle::Locals(frame) => {
+                let variable = self
+                    .frame_variables(&frame)
+                    .into_iter()
+                    .find(|variable| variable.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(unknown)?;
+                (frame, variable.name)
+            }
+            Handle::Module(frame) => {
+                let variable = self
+                    .module_variables(&frame)
+                    .into_iter()
+                    .find(|variable| variable.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(unknown)?;
+                let hidden = self
+                    .frame_variables(&frame)
+                    .iter()
+                    .any(|local| local.name.eq_ignore_ascii_case(name));
+                if hidden {
+                    return Err((
+                        ErrorCode::Unsupported,
+                        format!("a local variable {name} hides this one in the frame"),
+                    ));
+                }
+                (frame, variable.name)
+            }
+            Handle::Children(opened) => {
+                let parent = opened.name.ok_or((
+                    ErrorCode::Unsupported,
+                    "no expression names this value in the frame".to_string(),
+                ))?;
+                let target = if name.starts_with('(') {
+                    format!("{parent}{name}")
+                } else {
+                    format!("{parent}.{name}")
+                };
+                (opened.frame, target)
+            }
+            Handle::Frame(_) => {
+                return Err((ErrorCode::BadRequest, "not a variables reference".into()));
+            }
+        };
+        self.assign(vm, frame, &target, value, name)
+    }
+
+    /// Assign `value` to `target` in `frame` as the Immediate line `target = value` does, and
+    /// show the new value under `name`.
+    fn assign(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        frame: DebugFrame,
+        target: &str,
+        value: &str,
+        name: &str,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let current = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
+        if current.reference != 0 {
+            return Err((
+                ErrorCode::Unsupported,
+                format!("{target} has elements or fields: set those"),
+            ));
+        }
+        let statement = format!("{target} = {}", value.trim());
+        let code = self
+            .compile_input(&frame, FrameInput::Immediate(&statement))
+            .map_err(compile_error)?;
+        Self::execute(vm, &frame, code)?;
+        let mut shown = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
+        shown.name = name.to_string();
+        Ok(Reply::Evaluate { value: shown })
+    }
+}
+
+fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {
+    match error {
+        FrameCompileError::Compile(error) => {
+            (ErrorCode::Evaluation, format!("Compile error: {error}"))
+        }
+        FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
     }
 }
 

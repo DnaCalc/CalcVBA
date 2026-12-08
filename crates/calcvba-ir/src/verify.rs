@@ -770,6 +770,7 @@ pub fn verify_program(program: &CalcProgram) -> Result<(), Vec<VerifyError>> {
         let (class, target, limit) = match item.target {
             calcvba_bundle::ExportTarget::Proc(target) => (false, target, funcs),
             calcvba_bundle::ExportTarget::Class(target) => (true, target, program.classes.len()),
+            calcvba_bundle::ExportTarget::Global(target) => (false, target, program.globals.len()),
         };
         if target >= limit {
             errors.push(VerifyError::BadExportTarget {
@@ -1458,16 +1459,22 @@ fn verify_inst_refs(
         | CalcInst::NewExtern { import, .. }
         | CalcInst::PredeclaredExtern { import, .. }
         | CalcInst::PredeclaredExternSet { import, .. }
-            if import.0 >= imports =>
-        {
-            errors.push(VerifyError::BadImportRef {
-                func: fi,
-                block: bi,
-                inst: ii,
-                import: import.0,
-                imports,
-            })
+        | CalcInst::ExternGlobalGet { import, .. }
+        | CalcInst::ExternGlobalSet { import, .. }
+        | CalcInst::AddrOf {
+            base: CalcAddrBase::ExternGlobal(import),
+            ..
         }
+        | CalcInst::MakeRef {
+            base: CalcAddrBase::ExternGlobal(import),
+            ..
+        } if import.0 >= imports => errors.push(VerifyError::BadImportRef {
+            func: fi,
+            block: bi,
+            inst: ii,
+            import: import.0,
+            imports,
+        }),
         CalcInst::NewObject { class, .. }
         | CalcInst::Predeclared { class, .. }
         | CalcInst::PredeclaredSet { class, .. }
@@ -1607,6 +1614,7 @@ fn verify_inst_places(
                 CalcAddrBase::ObjectField { object, .. } => {
                     check_operand(fi, bi, site, object, locals, globals, temps, errors);
                 }
+                CalcAddrBase::ExternGlobal(_) => {}
             }
             for step in path {
                 if let CalcAddrStep::Index(indices) = step {
@@ -1622,6 +1630,7 @@ fn verify_inst_places(
         CalcInst::ValidateAssignment { src, .. }
         | CalcInst::PredeclaredSet { value: src, .. }
         | CalcInst::PredeclaredExternSet { value: src, .. }
+        | CalcInst::ExternGlobalSet { value: src, .. }
         | CalcInst::AddRef { object: src }
         | CalcInst::Release { object: src, .. }
         | CalcInst::ErrFieldSet { src, .. } => {
@@ -1632,6 +1641,7 @@ fn verify_inst_places(
         | CalcInst::NewExtern { dst, .. }
         | CalcInst::Predeclared { dst, .. }
         | CalcInst::PredeclaredExtern { dst, .. }
+        | CalcInst::ExternGlobalGet { dst, .. }
         | CalcInst::NewRecord { dst, .. }
         | CalcInst::ErrFieldGet { dst, .. }
         | CalcInst::ErlGet { dst }

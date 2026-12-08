@@ -2533,3 +2533,277 @@ text-edges.2528	LSet	bstr:0061006200630064 r8:3ff8000000000000
 text-edges.2529	RSet	bstr:0061006200630064 r8:3ff8000000000000
 text-edges.2530	LSet	bstr:0061006200630064 null
 text-edges.2531	RSet	bstr:0061006200630064 null
+text-edges.2532	LCase	null
+text-edges.2533	LCase$	null
+text-edges.2534	LCase	empty
+text-edges.2535	LCase$	empty
+text-edges.2536	LCase	r8:3ff8000000000000
+text-edges.2537	LCase$	r8:3ff8000000000000
+text-edges.2538	LCase	r8:8000000000000000
+text-edges.2539	LCase$	r8:8000000000000000
+text-edges.2540	LCase	bool:ffff
+text-edges.2541	LCase$	bool:ffff
+text-edges.2542	LCase	date:40e1d5d800000000
+text-edges.2543	LCase$	date:40e1d5d800000000
+text-edges.2544	LCase	error:0000000d
+text-edges.2545	LCase$	error:0000000d
+text-edges.2546	LCase	cy:000000000000000f
+text-edges.2547	LCase$	cy:000000000000000f
+text-edges.2548	LCase	bstr:002000610042002000630020
+text-edges.2549	LCase$	bstr:002000610042002000630020
+text-edges.2550	LCase	bstr:
+text-edges.2551	LCase$	bstr:
+text-edges.2552	LCase	bstr:00e900df
+text-edges.2553	LCase$	bstr:00e900df
+text-edges.2554	UCase	null
+text-edges.2555	UCase$	null
+text-edges.2556	UCase	empty
+text-edges.2557	UCase$	empty
+text-edges.2558	UCase	r8:3ff8000000000000
+text-edges.2559	UCase$	r8:3ff8000000000000
+text-edges.2560	UCase	r8:8000000000000000
+text-edges.2561	UCase$	r8:8000000000000000
+text-edges.2562	UCase	bool:ffff
+text-edges.2563	UCase$	bool:ffff
+text-edges.2564	UCase	date:40e1d5d800000000
+text-edges.2565	UCase$	date:40e1d5d800000000
+text-edges.2566	UCase	error:0000000d
+text-edges.2567	UCase$	error:0000000d
+text-edges.2568	UCase	cy:000000000000000f
+text-edges.2569	UCase$	cy:000000000000000f
+text-edges.2570	UCase	bstr:002000610042002000630020
+text-edges.2571	UCase$	bstr:002000610042002000630020
+text-edges.2572	UCase	bstr:
+text-edges.2573	UCase$	bstr:
+text-edges.2574	UCase	bstr:00e900df
+text-edges.2575	UCase$	bstr:00e900df
+text-edges.2576	Trim	null
+text-edges.2577	Trim$	null
+text-edges.2578	Trim	empty
+text-edges.2579	Trim$	empty
+text-edges.2580	Trim	r8:3ff8000000000000
+text-edges.2581	Trim$	r8:3ff8000000000000
+text-edges.2582	Trim	r8:8000000000000000
+text-edges.2583	Trim$	r8:8000000000000000
+text-edges.2584	Trim	bool:ffff
+text-edges.2585	Trim$	bool:ffff
+text-edges.2586	Trim	date:40e1d5d800000000
+text-edges.2587	Trim$	date:40e1d5d800000000
+text-edges.2588	Trim	error:0000000d
+text-edges.2589	Trim$	error:0000000d
+text-edges.2590	Trim	cy:000000000000000f
+text-edges.2591	Trim$	cy:000000000000000f
+text-edges.2592	Trim	bstr:002000610042002000630020
+text-edges.2593	Trim$	bstr:002000610042002000630020
+text-edges.2594	Trim	bstr:
+text-edges.2595	Trim$	bstr:
+text-edges.2596	Trim	bstr:00e900df
+text-edges.2597	Trim$	bstr:00e900df
+text-edges.2598	LTrim	null
+text-edges.2599	LTrim$	null
+text-edges.2600	LTrim	empty
+text-edges.2601	LTrim$	empty
+text-edges.2602	LTrim	r8:3ff8000000000000
+text-edges.2603	LTrim$	r8:3ff8000000000000
+text-edges.2604	LTrim	r8:8000000000000000
+text-edges.2605	LTrim$	r8:8000000000000000
+text-edges.2606	LTrim	bool:ffff
+text-edges.2607	LTrim$	bool:ffff
+text-edges.2608	LTrim	date:40e1d5d800000000
+text-edges.2609	LTrim$	date:40e1d5d800000000
+text-edges.2610	LTrim	error:0000000d
+text-edges.2611	LTrim$	error:0000000d
+text-edges.2612	LTrim	cy:000000000000000f
+text-edges.2613	LTrim$	cy:000000000000000f
+text-edges.2614	LTrim	bstr:002000610042002000630020
+text-edges.2615	LTrim$	bstr:002000610042002000630020
+text-edges.2616	LTrim	bstr:
+text-edges.2617	LTrim$	bstr:
+text-edges.2618	LTrim	bstr:00e900df
+text-edges.2619	LTrim$	bstr:00e900df
+text-edges.2620	RTrim	null
+text-edges.2621	RTrim$	null
+text-edges.2622	RTrim	empty
+text-edges.2623	RTrim$	empty
+text-edges.2624	RTrim	r8:3ff8000000000000
+text-edges.2625	RTrim$	r8:3ff8000000000000
+text-edges.2626	RTrim	r8:8000000000000000
+text-edges.2627	RTrim$	r8:8000000000000000
+text-edges.2628	RTrim	bool:ffff
+text-edges.2629	RTrim$	bool:ffff
+text-edges.2630	RTrim	date:40e1d5d800000000
+text-edges.2631	RTrim$	date:40e1d5d800000000
+text-edges.2632	RTrim	error:0000000d
+text-edges.2633	RTrim$	error:0000000d
+text-edges.2634	RTrim	cy:000000000000000f
+text-edges.2635	RTrim$	cy:000000000000000f
+text-edges.2636	RTrim	bstr:002000610042002000630020
+text-edges.2637	RTrim$	bstr:002000610042002000630020
+text-edges.2638	RTrim	bstr:
+text-edges.2639	RTrim$	bstr:
+text-edges.2640	RTrim	bstr:00e900df
+text-edges.2641	RTrim$	bstr:00e900df
+text-edges.2642	Hex	null
+text-edges.2643	Hex$	null
+text-edges.2644	Hex	empty
+text-edges.2645	Hex$	empty
+text-edges.2646	Hex	r8:3ff8000000000000
+text-edges.2647	Hex$	r8:3ff8000000000000
+text-edges.2648	Hex	r8:8000000000000000
+text-edges.2649	Hex$	r8:8000000000000000
+text-edges.2650	Hex	bool:ffff
+text-edges.2651	Hex$	bool:ffff
+text-edges.2652	Hex	date:40e1d5d800000000
+text-edges.2653	Hex$	date:40e1d5d800000000
+text-edges.2654	Hex	error:0000000d
+text-edges.2655	Hex$	error:0000000d
+text-edges.2656	Hex	cy:000000000000000f
+text-edges.2657	Hex$	cy:000000000000000f
+text-edges.2658	Hex	bstr:002000610042002000630020
+text-edges.2659	Hex$	bstr:002000610042002000630020
+text-edges.2660	Hex	bstr:
+text-edges.2661	Hex$	bstr:
+text-edges.2662	Hex	bstr:00e900df
+text-edges.2663	Hex$	bstr:00e900df
+text-edges.2664	Oct	null
+text-edges.2665	Oct$	null
+text-edges.2666	Oct	empty
+text-edges.2667	Oct$	empty
+text-edges.2668	Oct	r8:3ff8000000000000
+text-edges.2669	Oct$	r8:3ff8000000000000
+text-edges.2670	Oct	r8:8000000000000000
+text-edges.2671	Oct$	r8:8000000000000000
+text-edges.2672	Oct	bool:ffff
+text-edges.2673	Oct$	bool:ffff
+text-edges.2674	Oct	date:40e1d5d800000000
+text-edges.2675	Oct$	date:40e1d5d800000000
+text-edges.2676	Oct	error:0000000d
+text-edges.2677	Oct$	error:0000000d
+text-edges.2678	Oct	cy:000000000000000f
+text-edges.2679	Oct$	cy:000000000000000f
+text-edges.2680	Oct	bstr:002000610042002000630020
+text-edges.2681	Oct$	bstr:002000610042002000630020
+text-edges.2682	Oct	bstr:
+text-edges.2683	Oct$	bstr:
+text-edges.2684	Oct	bstr:00e900df
+text-edges.2685	Oct$	bstr:00e900df
+text-edges.2686	Str	null
+text-edges.2687	Str$	null
+text-edges.2688	Str	empty
+text-edges.2689	Str$	empty
+text-edges.2690	Str	r8:3ff8000000000000
+text-edges.2691	Str$	r8:3ff8000000000000
+text-edges.2692	Str	r8:8000000000000000
+text-edges.2693	Str$	r8:8000000000000000
+text-edges.2694	Str	bool:ffff
+text-edges.2695	Str$	bool:ffff
+text-edges.2696	Str	date:40e1d5d800000000
+text-edges.2697	Str$	date:40e1d5d800000000
+text-edges.2698	Str	error:0000000d
+text-edges.2699	Str$	error:0000000d
+text-edges.2700	Str	cy:000000000000000f
+text-edges.2701	Str$	cy:000000000000000f
+text-edges.2702	Str	bstr:002000610042002000630020
+text-edges.2703	Str$	bstr:002000610042002000630020
+text-edges.2704	Str	bstr:
+text-edges.2705	Str$	bstr:
+text-edges.2706	Str	bstr:00e900df
+text-edges.2707	Str$	bstr:00e900df
+text-edges.2708	Chr	null
+text-edges.2709	Chr$	null
+text-edges.2710	Chr	empty
+text-edges.2711	Chr$	empty
+text-edges.2712	Chr	r8:4050600000000000
+text-edges.2713	Chr$	r8:4050600000000000
+text-edges.2714	Chr	bstr:00360036
+text-edges.2715	Chr$	bstr:00360036
+text-edges.2716	Chr	bool:0000
+text-edges.2717	Chr$	bool:0000
+text-edges.2718	ChrW	null
+text-edges.2719	ChrW$	null
+text-edges.2720	ChrW	empty
+text-edges.2721	ChrW$	empty
+text-edges.2722	ChrW	r8:4050600000000000
+text-edges.2723	ChrW$	r8:4050600000000000
+text-edges.2724	ChrW	bstr:00360036
+text-edges.2725	ChrW$	bstr:00360036
+text-edges.2726	ChrW	bool:0000
+text-edges.2727	ChrW$	bool:0000
+text-edges.2728	ChrB	null
+text-edges.2729	ChrB$	null
+text-edges.2730	ChrB	empty
+text-edges.2731	ChrB$	empty
+text-edges.2732	ChrB	r8:4050600000000000
+text-edges.2733	ChrB$	r8:4050600000000000
+text-edges.2734	ChrB	bstr:00360036
+text-edges.2735	ChrB$	bstr:00360036
+text-edges.2736	ChrB	bool:0000
+text-edges.2737	ChrB$	bool:0000
+text-edges.2738	Space	null
+text-edges.2739	Space$	null
+text-edges.2740	Space	empty
+text-edges.2741	Space$	empty
+text-edges.2742	Space	r8:4050600000000000
+text-edges.2743	Space$	r8:4050600000000000
+text-edges.2744	Space	bstr:00360036
+text-edges.2745	Space$	bstr:00360036
+text-edges.2746	Space	bool:0000
+text-edges.2747	Space$	bool:0000
+text-edges.2748	Left	null r8:3ff0000000000000
+text-edges.2749	Left$	null r8:3ff0000000000000
+text-edges.2750	Left	bstr:006100620063 null
+text-edges.2751	Left$	bstr:006100620063 null
+text-edges.2752	Left	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2753	Left$	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2754	Left	bool:ffff r8:4008000000000000
+text-edges.2755	Left$	bool:ffff r8:4008000000000000
+text-edges.2756	Left	empty r8:3ff0000000000000
+text-edges.2757	Left$	empty r8:3ff0000000000000
+text-edges.2758	Right	null r8:3ff0000000000000
+text-edges.2759	Right$	null r8:3ff0000000000000
+text-edges.2760	Right	bstr:006100620063 null
+text-edges.2761	Right$	bstr:006100620063 null
+text-edges.2762	Right	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2763	Right$	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2764	Right	bool:ffff r8:4008000000000000
+text-edges.2765	Right$	bool:ffff r8:4008000000000000
+text-edges.2766	Right	empty r8:3ff0000000000000
+text-edges.2767	Right$	empty r8:3ff0000000000000
+text-edges.2768	LeftB	null r8:3ff0000000000000
+text-edges.2769	LeftB$	null r8:3ff0000000000000
+text-edges.2770	LeftB	bstr:006100620063 null
+text-edges.2771	LeftB$	bstr:006100620063 null
+text-edges.2772	LeftB	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2773	LeftB$	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2774	LeftB	bool:ffff r8:4008000000000000
+text-edges.2775	LeftB$	bool:ffff r8:4008000000000000
+text-edges.2776	LeftB	empty r8:3ff0000000000000
+text-edges.2777	LeftB$	empty r8:3ff0000000000000
+text-edges.2778	RightB	null r8:3ff0000000000000
+text-edges.2779	RightB$	null r8:3ff0000000000000
+text-edges.2780	RightB	bstr:006100620063 null
+text-edges.2781	RightB$	bstr:006100620063 null
+text-edges.2782	RightB	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2783	RightB$	r8:3ff8000000000000 r8:4000000000000000
+text-edges.2784	RightB	bool:ffff r8:4008000000000000
+text-edges.2785	RightB$	bool:ffff r8:4008000000000000
+text-edges.2786	RightB	empty r8:3ff0000000000000
+text-edges.2787	RightB$	empty r8:3ff0000000000000
+text-edges.2788	String	r8:4008000000000000 bstr:00610062
+text-edges.2789	String$	r8:4008000000000000 bstr:00610062
+text-edges.2790	String	r8:4000000000000000 null
+text-edges.2791	String$	r8:4000000000000000 null
+text-edges.2792	String	null bstr:0078
+text-edges.2793	String$	null bstr:0078
+text-edges.2794	String	r8:4000000000000000 r8:4050400000000000
+text-edges.2795	String$	r8:4000000000000000 r8:4050400000000000
+text-edges.2796	String	r8:4000000000000000 bool:ffff
+text-edges.2797	String$	r8:4000000000000000 bool:ffff
+text-edges.2798	MidB	null r8:3ff0000000000000 r8:3ff0000000000000
+text-edges.2799	MidB$	null r8:3ff0000000000000 r8:3ff0000000000000
+text-edges.2800	MidB	bstr:006100620063 r8:4000000000000000 null
+text-edges.2801	MidB$	bstr:006100620063 r8:4000000000000000 null
+text-edges.2802	MidB	r8:4029000000000000 r8:4000000000000000 r8:4000000000000000
+text-edges.2803	MidB$	r8:4029000000000000 r8:4000000000000000 r8:4000000000000000
+text-edges.2804	MidB	bstr:006100620063 r8:4010000000000000 r8:3ff0000000000000
+text-edges.2805	MidB$	bstr:006100620063 r8:4010000000000000 r8:3ff0000000000000

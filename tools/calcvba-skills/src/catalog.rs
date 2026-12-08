@@ -242,6 +242,54 @@ fn build() -> Vec<Command> {
             positional: &[&[], &["module"]],
             example: "vbacli diag.get_diagnostics",
         },
+        Command {
+            id: "nav.find_symbol",
+            summary: "What a symbol or the name at file/line/column is: kind, declaration as written, definition location (library members are external).",
+            mutates: false,
+            params: with_workspace(symbol_anchor()),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.find_symbol Main.bas 10 49",
+        },
+        Command {
+            id: "nav.find_references",
+            summary: "Every use of a declaration, found by the compiler's name resolution (not text matching), with the member each is in.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        b(
+                            "include_declaration",
+                            "Include the declaration itself (default false).",
+                        ),
+                        i("max_results", "Maximum references (default 200)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.find_references Pricing.LinePrice",
+        },
+        Command {
+            id: "ctx.symbol_context",
+            summary: "One call: a declaration's source, its references and the members using it, what it calls, and its module's diagnostics.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        i(
+                            "max_definition_lines",
+                            "Lines of each definition (default 60).",
+                        ),
+                        i("max_references", "Maximum references (default 50)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli ctx.symbol_context Order.AddLine",
+        },
     ]
 }
 

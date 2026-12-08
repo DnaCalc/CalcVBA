@@ -4,6 +4,7 @@
 mod ctx;
 mod diag;
 mod info;
+mod nav;
 
 use std::time::Instant;
 
@@ -96,6 +97,9 @@ fn execute(id: &str, session: &mut Session, args: &Args) -> Result<Value, Comman
         "ctx.read_window" => ctx::read_window(session, args),
         "ctx.search_text" => ctx::search_text(session, args),
         "diag.get_diagnostics" => diag::get_diagnostics(session, args),
+        "nav.find_symbol" => nav::find_symbol(session, args),
+        "nav.find_references" => nav::find_references(session, args),
+        "ctx.symbol_context" => nav::symbol_context(session, args),
         _ => Err(CommandError::new(
             code::UNKNOWN_COMMAND,
             format!("`{id}` is in the catalog but has no implementation"),

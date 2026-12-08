@@ -16,7 +16,7 @@ use calcvba_symbol::signature::VarTypeRef;
 use calcvba_syntax::SyntaxNode;
 
 use crate::resolve::{ModuleView, NameKind, Receiver, Resolved, Resolver, Target};
-use crate::workspace::{ModuleId, Workspace};
+use crate::workspace::{ModuleId, Solution};
 
 /// One completion candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ enum Request {
     Scope,
 }
 
-impl Workspace {
+impl Solution {
     /// The names that can be written at `offset`, sorted case-insensitively.
     /// Nothing inside a string or a comment.
     pub fn completions(&self, module: ModuleId, offset: u32) -> Vec<CompletionItem> {

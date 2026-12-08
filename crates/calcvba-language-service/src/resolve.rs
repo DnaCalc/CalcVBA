@@ -20,7 +20,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use crate::analysis::ProjectAnalysis;
 use crate::syntax::{name_text, token_range, visit_tokens};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Workspace};
+use crate::workspace::{ModuleId, Solution};
 
 /// What a name refers to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -84,7 +84,7 @@ pub(crate) struct ModuleView<'a> {
 }
 
 pub(crate) struct Resolver<'a> {
-    pub(crate) ws: &'a Workspace,
+    pub(crate) ws: &'a Solution,
     pub(crate) analysis: &'a ProjectAnalysis,
     pub(crate) env: &'a ResolutionEnvironment,
     /// (folded scanned module name, declared-name offset) → symbol.
@@ -92,7 +92,7 @@ pub(crate) struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    pub(crate) fn new(ws: &'a Workspace, analysis: &'a ProjectAnalysis) -> Option<Self> {
+    pub(crate) fn new(ws: &'a Solution, analysis: &'a ProjectAnalysis) -> Option<Self> {
         let env = analysis.env.as_ref().ok()?;
         let mut declared = HashMap::new();
         for symbol in env.symbols.symbols() {

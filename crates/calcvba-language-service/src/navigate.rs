@@ -7,7 +7,7 @@ pub use crate::resolve::NameKind;
 use crate::resolve::{Resolved, Resolver, Target, walk_with_path};
 use crate::syntax::{header_text, name_text, token_range};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A range in a module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,7 +27,7 @@ pub struct Hover {
     pub text: String,
 }
 
-impl Workspace {
+impl Solution {
     /// The declaration of the name at `offset`. A module's declaration is the
     /// start of the module.
     pub fn definition(&self, module: ModuleId, offset: u32) -> Option<Location> {

@@ -1,11 +1,12 @@
 //! calcvba-language-service: the VBA language service core.
 //!
-//! A [`Workspace`] holds projects in the compiler's own input shape. Every
-//! query answers from the compiler's parse, resolution environment and
-//! binder over the current module texts, so the language service sees
-//! exactly what the compiler compiles. Positions are byte offsets into a
-//! module's text; [`LineIndex`] converts them to editor lines and UTF-16
-//! columns.
+//! Shaped like Roslyn: a [`Workspace`] holds the current [`Solution`], an
+//! immutable snapshot of the open projects (in the compiler's own input
+//! shape) and their modules. Every query answers from the compiler's parse,
+//! resolution environment and binder over a snapshot's module texts, so the
+//! language service sees exactly what the compiler compiles. Positions are
+//! byte offsets into a module's text; [`LineIndex`] converts them to editor
+//! lines and UTF-16 columns.
 
 mod analysis;
 pub mod completion;
@@ -24,7 +25,9 @@ pub use navigate::{Hover, Location, NameKind};
 pub use outline::{OutlineItem, OutlineKind};
 pub use rename::{RenameError, TextEdit};
 pub use text::{LineIndex, LineRange, Position, TextRange};
-pub use workspace::{ModuleId, ModuleParse, ProjectId, Workspace, WorkspaceError};
+pub use workspace::{
+    ModuleId, ModuleParse, ProjectId, SharedTypeLibResolver, Solution, Workspace, WorkspaceError,
+};
 
 pub use calcvba_diagnostics::{Diagnostic, DiagnosticSeverity};
 pub use calcvba_symbol::manifest::{ModuleKind, SymbolProjectManifest};

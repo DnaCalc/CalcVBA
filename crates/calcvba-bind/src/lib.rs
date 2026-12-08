@@ -108,14 +108,22 @@ pub fn bind_program_located(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> Result<CoreProgram, LocatedBindError> {
-    let manifest =
-        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env =
-        build_resolution_environment(manifest, typelibs).map_err(semantic::symbol_model_error)?;
+    let effective =
+        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    // The site is in the module's own text, not the text the compiler bound.
+    let in_own_text = |mut located: LocatedBindError| {
+        if let Some(site) = &mut located.site {
+            semantic::map_site(&semantic::text_maps(manifest, &effective), site);
+        }
+        located
+    };
+    let env = build_resolution_environment(&effective, typelibs)
+        .map_err(semantic::symbol_model_error)
+        .map_err(in_own_text)?;
     let sites = ErrorSites::default();
-    bind_one_with(&env, manifest, mode, &sites, false, None).map_err(|error| {
+    bind_one_with(&env, &effective, mode, &sites, false, None).map_err(|error| {
         let site = sites.take(&error);
-        LocatedBindError { error, site }
+        in_own_text(LocatedBindError { error, site })
     })
 }
 
@@ -1879,6 +1887,18 @@ impl<'a> ProcLower<'a> {
             field: fold_identifier(unbracket_identifier(field)),
         });
         Some((index, ty))
+    }
+
+    /// In an analysis, record that the name written `name` is the member
+    /// `member_of.name` of the VBA library (an `Err` or `Debug` member the
+    /// binder handles itself).
+    pub(crate) fn note_library_member(&self, name: &str, member_of: &str) {
+        self.note_link(name, || {
+            semantic::LinkTarget::External(format!(
+                "VBA.{member_of}.{}",
+                unbracket_identifier(name)
+            ))
+        });
     }
 
     /// In an analysis, record that the name written `name` binds to `target`.

@@ -85,3 +85,41 @@ fn an_unreadable_run_source_is_a_diagnostic_not_a_usage_error() {
     assert!(text.contains("HOST-E-READ"), "{text}");
     assert_eq!(output.status.code(), Some(1), "{text}");
 }
+
+#[test]
+fn check_counts_record_declares_with_a_portable_implementation_as_replaced() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-time-zone.bas"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .args(["check", "--portability", "--host", "linux", path])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let declares: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["feature"] == "Declare")
+        .map(|finding| {
+            (
+                finding["line"].as_u64().unwrap(),
+                finding["verdict"].clone(),
+            )
+        })
+        .collect();
+    // A UDT parameter binds as a ByRef `Any`, in the report as in the compiled Declare.
+    assert_eq!(
+        declares,
+        (28..=34)
+            .map(|line| (line, "replace".into()))
+            .collect::<Vec<_>>(),
+        "{report}"
+    );
+}

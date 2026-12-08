@@ -848,3 +848,84 @@ fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
         assert_eq!(stderr.trim(), "True", "{backend}");
     }
 }
+
+/// The kernel32 time-zone family over the host's POSIX rule (dc-8svfs.7). The conversions take
+/// the rule the caller supplies, so their rows do not depend on the host zone; they follow the
+/// documented `TIME_ZONE_INFORMATION` contract (relative dates, 5 = the last occurrence,
+/// `UTC = local + bias`). The ambiguous and skipped local hours and the invalid dates are
+/// CalcVBA's reading and await Excel's answer (shm1 RUN-ON-WINDOWS).
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-time-zone.bas"
+    );
+    let conversions = [
+        "us\t2026-03-08 01:59:59.000 0\t2026-03-08 03:00:00.000 0\t2026-11-01 01:59:59.000 0\t2026-11-01 01:00:00.000 0\t2025-12-31 22:30:15.250 3",
+        "us-utc\t2026-07-04 16:00:00.000 6\t2026-01-04 17:00:00.000 0\t2026-03-08 06:59:59.999 0\t2026-11-01 07:00:00.000 0",
+        "eu\t2026-03-29 01:59:59.000 0\t2026-03-29 03:00:00.000 0\t2026-10-25 02:59:59.000 0\t2026-10-25 02:00:00.000 0",
+        "au\t2026-01-15 11:00:00.000 4\t2026-06-15 10:00:00.000 1\t2026-04-05 02:59:59.000 0\t2026-04-05 02:00:00.000 0\t2026-12-24 22:00:00.000 4",
+        "za\t2026-06-02 00:30:00.000 2\t2025-12-31 23:00:00.000 3",
+        "bad\t0:87\t0:87",
+    ];
+    let mut zones = vec![
+        // ww33 (Excel 16.0.20625, South Africa Standard Time) read r=0 and Bias -120.
+        (
+            "SAST-2",
+            "0",
+            "-120\t0\t0\t0/0/0/0/0/0/0/0\t0/0/0/0/0/0/0/0",
+        ),
+        (
+            "CET-1CEST,M3.5.0,M10.5.0/3",
+            "12",
+            "-60\t0\t-60\t0/10/0/5/3/0/0/0\t0/3/0/5/2/0/0/0",
+        ),
+        (
+            "AEST-10AEDT,M10.1.0,M4.1.0/3",
+            "12",
+            "-600\t0\t-60\t0/4/0/1/3/0/0/0\t0/10/0/1/2/0/0/0",
+        ),
+    ];
+    // A zone name reads the rule from the TZif file's footer, as libc does.
+    if std::path::Path::new("/usr/share/zoneinfo/America/New_York").exists() {
+        zones.push((
+            "America/New_York",
+            "12",
+            "300\t0\t-60\t0/11/0/1/2/0/0/0\t0/3/0/2/2/0/0/0",
+        ));
+    }
+    for (tz, results, zone) in zones {
+        for backend in ["vm3", "jit"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+                .env("TZ", tz)
+                .args([
+                    "run",
+                    "--backend",
+                    backend,
+                    "--profile",
+                    "linux-stdio",
+                    "--portability-mode",
+                    "windows-faithful",
+                    path,
+                ])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{tz} {backend}: {stderr}");
+            let lines: Vec<_> = stderr.lines().collect();
+            let (result, fields) = lines[0]
+                .strip_prefix("zone\t")
+                .and_then(|line| line.split_once('\t'))
+                .unwrap_or_else(|| panic!("{tz} {backend}: {stderr}"));
+            assert!(results.contains(result), "{tz} {backend}: {stderr}");
+            assert_eq!(fields, zone, "{tz} {backend}");
+            assert_eq!(
+                lines[1..3],
+                ["clocks\t1\tTrue\tTrue\tTrue\tTrue", "small\t53"],
+                "{tz} {backend}"
+            );
+            assert_eq!(lines[3..], conversions, "{tz} {backend}");
+        }
+    }
+}

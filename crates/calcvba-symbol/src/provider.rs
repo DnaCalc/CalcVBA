@@ -270,7 +270,11 @@ const NAMESPACE_PRIORITY: &[SymbolNamespace] = &[
 /// one image), so it needs every CST, tagged with its origin.
 pub struct ModuleCst {
     pub project_name: String,
+    /// The name the module was scanned under (a source `Attribute VB_Name` overrides the
+    /// manifest's).
     pub module_name: String,
+    /// The module's index in its project's manifest `modules`: its own name and text.
+    pub source_index: usize,
     pub module_scope: ScopeId,
     pub parse: Parse,
     /// `true` for the active project; `false` for a referenced project.
@@ -284,6 +288,8 @@ pub struct ModuleCstRef<'a> {
     /// The project the module belongs to: the active project or a referenced one.
     pub project_name: &'a str,
     pub module_name: &'a str,
+    /// The module's index in its project's manifest `modules`.
+    pub source_index: usize,
     pub module_scope: ScopeId,
     pub syntax: SyntaxNode<'a>,
     pub is_active: bool,
@@ -630,6 +636,7 @@ impl ResolutionEnvironment {
         self.module_csts.iter().map(|m| ModuleCstRef {
             project_name: &m.project_name,
             module_name: &m.module_name,
+            source_index: m.source_index,
             module_scope: m.module_scope,
             syntax: m.parse.syntax(),
             is_active: m.is_active,
@@ -1807,7 +1814,7 @@ fn build_environment(
     // the `Parse` so the binder lowers the same tree (no second parse).
     let mut module_csts: Vec<ModuleCst> = Vec::new();
     let mut type_index = TypeNameIndex::default();
-    for module in &manifest.modules {
+    for (source_index, module) in manifest.modules.iter().enumerate() {
         let source =
             cond_comp::preprocess(&module.source, &active_cc).map_err(SymbolModelError::Syntax)?;
         let parse = calcvba_syntax::parse(&source);
@@ -1843,6 +1850,7 @@ fn build_environment(
         module_csts.push(ModuleCst {
             project_name: manifest.project_name.clone(),
             module_name: scan.module_name.clone(),
+            source_index,
             module_scope: scan.module_scope,
             parse,
             is_active: true,
@@ -1872,7 +1880,7 @@ fn build_environment(
             referenced_target,
         );
         let mut scans: Vec<ModuleScan> = Vec::new();
-        for module in &referenced.modules {
+        for (source_index, module) in referenced.modules.iter().enumerate() {
             let source = cond_comp::preprocess(&module.source, &referenced_cc)
                 .map_err(SymbolModelError::Syntax)?;
             let parse = calcvba_syntax::parse(&source);
@@ -1908,6 +1916,7 @@ fn build_environment(
             module_csts.push(ModuleCst {
                 project_name: referenced.project_name.clone(),
                 module_name: scan.module_name.clone(),
+                source_index,
                 module_scope: scan.module_scope,
                 parse,
                 is_active: false,

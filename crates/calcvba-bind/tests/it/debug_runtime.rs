@@ -1431,3 +1431,30 @@ fn debugger_input_reaches_a_referenced_project() {
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(7));
 }
+
+#[test]
+fn debugger_input_runs_in_a_module_renamed_by_its_vb_name() {
+    // cvr1 finding 8: the module is found by its place in the project, not by name.
+    let source = format!("Attribute VB_Name = \"Logical\"\r\n{FRAME_PROGRAM}");
+    let compiled = module(&source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    assert_eq!(
+        compiled.watch(&mut vm, &frame, "r + a(2)").as_i32(),
+        Some(10)
+    );
+    let Err(calcvba_bind::frame_code::FrameCompileError::Compile(error)) =
+        compiled.in_frame(&frame, calcvba_bind::frame_code::FrameInput::Watch("r +"))
+    else {
+        panic!("compiled");
+    };
+    assert_eq!(error.offset, Some(3));
+    vm.debug_abandon();
+}

@@ -1410,6 +1410,12 @@ impl<'p> Session<'p> {
         text: &str,
         context: EvaluateContext,
     ) -> Result<Variable, (ErrorCode, String)> {
+        if context == EvaluateContext::Hover {
+            return self.data_tip(vm, frame, text).ok_or((
+                ErrorCode::Evaluation,
+                format!("no data tip: a hover shows a variable's value, not {text}"),
+            ));
+        }
         let found = self
             .frame_variables(&frame)
             .into_iter()
@@ -1457,6 +1463,66 @@ impl<'p> Session<'p> {
             },
         };
         Ok(value)
+    }
+
+    /// The variable `name` of `frame` (a local, else a module variable).
+    fn variable_named(&self, frame: &DebugFrame, name: &str) -> Option<SourceVariable> {
+        self.frame_variables(frame)
+            .into_iter()
+            .chain(self.module_variables(frame))
+            .find(|variable| variable.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The VBE's Auto Data Tips: "the value of the variable over which your cursor is placed".
+    /// `text` is a variable, or a path from one through fields (`p.x`, `c.total`) and array
+    /// elements (`a(2)`, `m(i, 1)`, subscripts that are integers or variables). Everything is
+    /// read from storage: no VBA runs, so no default member, property or function is called.
+    fn data_tip(&mut self, vm: &Vm3<'_>, frame: DebugFrame, text: &str) -> Option<Variable> {
+        let path = parse_path(text)?;
+        let head = self.variable_named(&frame, &path.head)?;
+        if path.steps.is_empty() {
+            return Some(self.read(vm, &frame, &head, Some(text.to_string())));
+        }
+        let mut value = deref(Self::stored(vm, &frame, head.slot)?.clone());
+        for step in &path.steps {
+            value = match step {
+                PathStep::Field(name) => {
+                    fields(&value, &self.maps)?
+                        .fields
+                        .into_iter()
+                        .find(|(field, _)| field.eq_ignore_ascii_case(name))?
+                        .1
+                }
+                PathStep::Index(subscripts) => {
+                    let mut numbers = Vec::with_capacity(subscripts.len());
+                    for subscript in subscripts {
+                        numbers.push(match subscript {
+                            Subscript::Number(n) => *n,
+                            Subscript::Name(name) => {
+                                let variable = self.variable_named(&frame, name)?;
+                                subscript_value(Self::stored(vm, &frame, variable.slot)?)?
+                            }
+                        });
+                    }
+                    element(&value, &numbers)?
+                }
+            };
+            value = deref(value);
+        }
+        let value = Rc::new(value);
+        let root = Root::Value(Rc::clone(&value));
+        let label = Label {
+            name: text.to_string(),
+            expression: Some(text.to_string()),
+        };
+        Some(self.show(
+            label,
+            Some(&value),
+            String::new(),
+            &frame,
+            &root,
+            Vec::new(),
+        ))
     }
 
     /// The Locals window's edit: assign to variable `name` under `reference`.
@@ -1549,6 +1615,141 @@ fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {
         }
         FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
     }
+}
+
+/// A data tip's text: a variable and the fields and elements on the way from it.
+struct Path {
+    head: String,
+    steps: Vec<PathStep>,
+}
+
+enum PathStep {
+    Field(String),
+    Index(Vec<Subscript>),
+}
+
+enum Subscript {
+    Number(i64),
+    Name(String),
+}
+
+/// `name(.field | (subscript, ...))*`, or `None` for any other text.
+fn parse_path(text: &str) -> Option<Path> {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let mut at = 0;
+    let skip_spaces = |at: &mut usize| {
+        while chars.get(*at).is_some_and(|c| c.is_whitespace()) {
+            *at += 1;
+        }
+    };
+    let name = |at: &mut usize| -> Option<String> {
+        let start = *at;
+        if !chars.get(*at).is_some_and(|c| c.is_alphabetic()) {
+            return None;
+        }
+        while chars
+            .get(*at)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+        {
+            *at += 1;
+        }
+        Some(chars[start..*at].iter().collect())
+    };
+    let head = name(&mut at)?;
+    let mut steps = Vec::new();
+    while at < chars.len() {
+        match chars[at] {
+            '.' => {
+                at += 1;
+                steps.push(PathStep::Field(name(&mut at)?));
+            }
+            '(' => {
+                at += 1;
+                let mut subscripts = Vec::new();
+                loop {
+                    skip_spaces(&mut at);
+                    let negative = chars.get(at) == Some(&'-');
+                    if negative {
+                        at += 1;
+                    }
+                    let subscript = if chars.get(at).is_some_and(char::is_ascii_digit) {
+                        let start = at;
+                        while chars.get(at).is_some_and(char::is_ascii_digit) {
+                            at += 1;
+                        }
+                        let digits: String = chars[start..at].iter().collect();
+                        let n: i64 = digits.parse().ok()?;
+                        Subscript::Number(if negative { -n } else { n })
+                    } else if negative {
+                        return None;
+                    } else {
+                        Subscript::Name(name(&mut at)?)
+                    };
+                    subscripts.push(subscript);
+                    skip_spaces(&mut at);
+                    match chars.get(at)? {
+                        ',' => at += 1,
+                        ')' => {
+                            at += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+                steps.push(PathStep::Index(subscripts));
+            }
+            _ => return None,
+        }
+    }
+    Some(Path { head, steps })
+}
+
+/// The value a `VT_BYREF` cell refers to.
+fn deref(value: Variant) -> Variant {
+    if value.vtype() == VarType::ByRef {
+        value.clone()
+    } else {
+        value
+    }
+}
+
+/// A variable's value as an array subscript, when it is a whole number.
+fn subscript_value(value: &Variant) -> Option<i64> {
+    let value = deref(value.clone());
+    match value.vtype() {
+        VarType::Byte => value.as_u8().map(i64::from),
+        VarType::Integer => value.as_i16().map(i64::from),
+        VarType::Long | VarType::Int => value.as_i32().map(i64::from),
+        VarType::LongLong => value.as_i64(),
+        VarType::Double => value
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && n.abs() < 1e15)
+            .map(|n| n as i64),
+        _ => None,
+    }
+}
+
+/// An array's element at `subscripts` (one per dimension, first dimension fastest in storage).
+fn element(value: &Variant, subscripts: &[i64]) -> Option<Variant> {
+    if !value.holds_array() {
+        return None;
+    }
+    let (bounds, _) = value.safearray_bounds_len()?;
+    if bounds.len() != subscripts.len() {
+        return None;
+    }
+    let mut flat = 0usize;
+    let mut stride = 1usize;
+    for (bound, &subscript) in bounds.iter().zip(subscripts) {
+        let offset = usize::try_from(subscript - i64::from(bound.lower)).ok()?;
+        let count = bound.count as usize;
+        if offset >= count {
+            return None;
+        }
+        flat += offset * stride;
+        stride *= count;
+    }
+    value.safearray_element(flat)?.ok()
 }
 
 /// Whether an Immediate line prints (`?` or `Print`) rather than runs a statement.

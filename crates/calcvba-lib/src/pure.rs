@@ -427,7 +427,7 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
 /// 16.0.20625 (P_InStr57) searches sharp s as `ss` with LCIDs 1031, 2055, 1033 and 1055, but not
 /// with 1041 or `vbTextCompare`.
 fn sharp_s_as_ss(mode: i32) -> bool {
-    mode > 4 && mode & 0x3FF != 0x11
+    mode > 4 && !calcvba_runtime::regional::is_japanese_lcid(mode as u32)
 }
 
 /// A case-insensitive search where sharp s (and capital sharp s) is `ss`. A match may start or

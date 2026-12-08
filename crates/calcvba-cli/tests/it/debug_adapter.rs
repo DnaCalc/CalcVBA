@@ -856,3 +856,87 @@ fn breakpoint_locations_are_the_lines_a_breakpoint_binds_on() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// restart in a launch session: the VBE's Reset, then a fresh run of the files as they are on
+/// disk now, with the client's breakpoints and exception filter, under the breakpoint ids the
+/// client already has. The old host's exit does not end the session.
+#[test]
+fn restart_resets_and_runs_the_saved_files_again_with_the_same_breakpoints() {
+    let path = demo_file("restart");
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsRestartRequest"], true);
+    client.send("launch", json!({"program": path.to_str().unwrap()}));
+    client.event("initialized");
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    let id = set["breakpoints"][0]["id"].clone();
+    client.request("setExceptionBreakpoints", json!({"filters": ["unhandled"]}));
+    client.request("configurationDone", json!({}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    let value = |client: &mut Client| {
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let frame = stack["stackFrames"][0]["id"].clone();
+        client.request(
+            "evaluate",
+            json!({"expression": "v", "frameId": frame, "context": "watch"}),
+        )["result"]
+            .clone()
+    };
+    assert_eq!(value(&mut client), "20");
+
+    // Saved while stopped; restart runs the new text from the start.
+    std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
+    client.request("restart", json!({}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    assert_eq!(value(&mut client), "30");
+    assert!(
+        client
+            .events
+            .iter()
+            .all(|e| e["event"] != "exited" && e["event"] != "terminated"),
+        "{:?}",
+        client.events
+    );
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn restart_is_refused_in_an_attach_session() {
+    let path = demo_file("restart-attach");
+    let mut host = Command::new(CLI)
+        .args(["debug", path.to_str().unwrap(), "--listen"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the host");
+    let mut stderr = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request("attach", json!({"processId": host.id()}));
+    client.event("initialized");
+    let refused = client.response("restart", json!({}));
+    assert_eq!(refused["success"], false);
+    assert_eq!(
+        refused["message"],
+        "restart needs a launch session; in an attach session terminate is the Reset"
+    );
+    client.request("configurationDone", json!({}));
+    client.event("terminated");
+    client.finish();
+    assert!(host.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

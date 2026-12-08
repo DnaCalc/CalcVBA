@@ -34,13 +34,15 @@ pub struct AdapterConfig {
     pub host_args: Vec<String>,
 }
 
+/// What the adapter's loop handles. Agent inputs carry the generation of the connection they
+/// came from: after a restart the old host's last lines and its close are ignored.
 enum Input {
     Dap(Value),
     DapClosed,
-    Agent(Message),
+    Agent(u64, Message),
     /// A response a newer agent sent that this adapter cannot read: fail its request.
-    AgentUnreadable(u64, String),
-    AgentClosed,
+    AgentUnreadable(u64, u64, String),
+    AgentClosed(u64),
     Output(&'static str, String),
 }
 
@@ -54,6 +56,19 @@ struct Pending {
     seq: i64,
     command: String,
     arguments: Value,
+    /// The adapter's own request (a restart's replay): no DAP response.
+    internal: bool,
+    /// A replayed setBreakpoints: the DAP ids the client already has for these breakpoints.
+    replay: Option<Vec<u64>>,
+}
+
+/// The client's last setBreakpoints for one source, to replay after a restart.
+struct BreakpointSet {
+    /// The source's identity: its path, source reference or name.
+    key: String,
+    arguments: Value,
+    /// DAP ids of its breakpoints, in request order.
+    ids: Vec<u64>,
 }
 
 struct Adapter<W: Write> {
@@ -80,6 +95,14 @@ struct Adapter<W: Write> {
     error: Option<ErrorInfo>,
     /// VBA is stopped (between a stopped event and a resume).
     paused: bool,
+    /// The connection to the current host's agent.
+    generation: u64,
+    /// The launch request's arguments, for a restart.
+    launched: Option<Value>,
+    /// DAP breakpoint ids are the adapter's: agent id -> DAP id for the current host.
+    breakpoint_ids: HashMap<u64, u64>,
+    next_breakpoint: u64,
+    breakpoint_sets: Vec<BreakpointSet>,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -137,6 +160,11 @@ pub fn serve(
         trapping: ErrorTrapping::Off,
         error: None,
         paused: false,
+        generation: 0,
+        launched: None,
+        breakpoint_ids: HashMap::new(),
+        next_breakpoint: 0,
+        breakpoint_sets: Vec::new(),
     };
     adapter.run(receiver)
 }
@@ -154,21 +182,29 @@ impl<W: Write> Adapter<W> {
                     self.end_child();
                     return Ok(());
                 }
-                Ok(Input::Agent(message)) => self.agent_message(message)?,
-                Ok(Input::AgentUnreadable(id, error)) => {
-                    if let Some(pending) = self.pending.remove(&id) {
+                Ok(Input::Agent(generation, message)) if generation == self.generation => {
+                    self.agent_message(message)?;
+                }
+                Ok(Input::AgentUnreadable(generation, id, error))
+                    if generation == self.generation =>
+                {
+                    if let Some(pending) = self.pending.remove(&id)
+                        && !pending.internal
+                    {
                         let message = format!(
                             "the CalcVBA host sent a reply this adapter cannot read (a newer host?): {error}"
                         );
                         self.fail(pending.seq, &pending.command, &message)?;
                     }
                 }
-                Ok(Input::AgentClosed) => {
+                Ok(Input::AgentClosed(generation)) if generation == self.generation => {
                     self.agent = None;
                     if self.mode == Some(Mode::Attach) {
                         self.terminate_session()?;
                     }
                 }
+                // From a host a restart ended.
+                Ok(Input::Agent(..) | Input::AgentUnreadable(..) | Input::AgentClosed(_)) => {}
                 Ok(Input::Output(category, text)) => {
                     // While the agent is connected, Debug.Print reaches the IDE through it; the
                     // host's own stderr copy would repeat it.
@@ -264,9 +300,154 @@ impl<W: Write> Adapter<W> {
                 seq,
                 command: command.to_string(),
                 arguments,
+                internal: false,
+                replay: None,
             },
         );
         Ok(())
+    }
+
+    /// Send the adapter's own request; its reply is handled here, not answered.
+    fn internal(&mut self, wire: Command, arguments: Value, replay: Option<Vec<u64>>) {
+        let Some(agent) = self.agent.as_mut() else {
+            return;
+        };
+        self.next_id += 1;
+        let id = self.next_id;
+        let command = match &wire {
+            Command::SetBreakpoints { .. } => "setBreakpoints",
+            _ => "internal",
+        };
+        if write_message(agent, &Message::Request(Request { id, command: wire })).is_ok() {
+            self.pending.insert(
+                id,
+                Pending {
+                    seq: 0,
+                    command: command.into(),
+                    arguments,
+                    internal: true,
+                    replay,
+                },
+            );
+        }
+    }
+
+    /// The DAP id of the current host's breakpoint `agent`.
+    fn breakpoint_id(&self, agent: u64) -> u64 {
+        self.breakpoint_ids.get(&agent).copied().unwrap_or(agent)
+    }
+
+    /// A source's identity across hosts: its path, else its source reference, else its name.
+    fn source_key(source: &Value) -> String {
+        if let Some(path) = str_arg(source, "path") {
+            let path = Path::new(path);
+            return path
+                .canonicalize()
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned();
+        }
+        match source.get("sourceReference").and_then(Value::as_u64) {
+            Some(reference) => format!("#{reference}"),
+            None => format!("name:{}", str_arg(source, "name").unwrap_or("")),
+        }
+    }
+
+    /// The wire request for a DAP setBreakpoints, or `None` when the source is no module of
+    /// the program.
+    fn breakpoints_command(&self, arguments: &Value) -> Option<Command> {
+        let source = arguments.get("source").cloned().unwrap_or(json!({}));
+        let breakpoints: Vec<SourceBreakpoint> = arguments
+            .get("breakpoints")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|b| {
+                        Some(SourceBreakpoint {
+                            line: u32::try_from(b.get("line")?.as_u64()?).ok()?,
+                            column: b
+                                .get("column")
+                                .and_then(Value::as_u64)
+                                .and_then(|c| u32::try_from(c).ok()),
+                            condition: str_arg(b, "condition").map(str::to_string),
+                            hit_condition: str_arg(b, "hitCondition").map(str::to_string),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The client's lines are in an edited buffer, not in any text the host compiled: give
+        // a revision no compiled module has, so nothing binds.
+        let modified = arguments
+            .get("sourceModified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (module, revision) = self.module_of(&source)?;
+        Some(Command::SetBreakpoints {
+            module,
+            revision: if modified {
+                "modified".into()
+            } else {
+                revision
+            },
+            breakpoints,
+        })
+    }
+
+    /// The VBE's Reset and a fresh run of the launch (dc-jz14k.6): end the host, start it again
+    /// on the files as they are now, then replay the client's exception filter and breakpoints
+    /// and let it run.
+    fn restart(&mut self, seq: i64, arguments: &Value) -> io::Result<()> {
+        if self.mode != Some(Mode::Launch) {
+            return self.fail(
+                seq,
+                "restart",
+                "restart needs a launch session; in an attach session terminate is the Reset",
+            );
+        }
+        let launch = arguments
+            .get("arguments")
+            .filter(|launch| launch.get("program").is_some())
+            .cloned()
+            .or_else(|| self.launched.clone())
+            .unwrap_or(json!({}));
+        if let Some(agent) = self.agent.as_mut() {
+            self.next_id += 1;
+            let request = Request {
+                id: self.next_id,
+                command: Command::Terminate,
+            };
+            let _ = write_message(agent, &Message::Request(request));
+        }
+        self.agent = None;
+        self.end_child();
+        self.resumed();
+        for (_, pending) in std::mem::take(&mut self.pending) {
+            if !pending.internal {
+                self.fail(pending.seq, &pending.command, "the session restarted")?;
+            }
+        }
+        self.breakpoint_ids.clear();
+        if let Err(error) = self.launch(&launch) {
+            self.fail(seq, "restart", &error)?;
+            return self.terminate_session();
+        }
+        if self.trapping != ErrorTrapping::Off {
+            let trapping = self.trapping;
+            self.internal(Command::SetErrorTrapping { trapping }, json!({}), None);
+        }
+        let sets: Vec<(Value, Vec<u64>)> = self
+            .breakpoint_sets
+            .iter()
+            .map(|set| (set.arguments.clone(), set.ids.clone()))
+            .collect();
+        for (arguments, ids) in sets {
+            if let Some(wire) = self.breakpoints_command(&arguments) {
+                self.internal(wire, arguments, Some(ids));
+            }
+        }
+        self.internal(Command::ConfigurationDone, json!({}), None);
+        self.respond(seq, "restart", json!({}))
     }
 
     fn resumed(&mut self) {
@@ -398,7 +579,7 @@ impl<W: Write> Adapter<W> {
                         "supportsLoadedSourcesRequest": true,
                         "supportsSetVariable": true,
                         "supportsSetExpression": true,
-                        "supportsRestartRequest": false,
+                        "supportsRestartRequest": true,
                         "supportsStepBack": false,
                         "supportsExceptionInfoRequest": true,
                         // The VBE's Error Trapping options (Tools > Options > General), worded
@@ -429,60 +610,24 @@ impl<W: Write> Adapter<W> {
                 }
                 Err(error) => self.fail(seq, &command, &error)?,
             },
-            "setBreakpoints" => {
-                let source = arguments.get("source").cloned().unwrap_or(json!({}));
-                let breakpoints: Vec<SourceBreakpoint> = arguments
-                    .get("breakpoints")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|b| {
-                                Some(SourceBreakpoint {
-                                    line: u32::try_from(b.get("line")?.as_u64()?).ok()?,
-                                    column: b
-                                        .get("column")
-                                        .and_then(Value::as_u64)
-                                        .and_then(|c| u32::try_from(c).ok()),
-                                    condition: str_arg(b, "condition").map(str::to_string),
-                                    hit_condition: str_arg(b, "hitCondition").map(str::to_string),
+            "setBreakpoints" => match self.breakpoints_command(&arguments) {
+                Some(wire) => self.forward(seq, &command, arguments, wire)?,
+                None => {
+                    let unbound: Vec<Value> = arguments
+                        .get("breakpoints")
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .map(|b| {
+                                    json!({"verified": false, "line": b.get("line"),
+                                        "message": "not a module of the program being debugged"})
                                 })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // The client's lines are in an edited buffer, not in any text the host
-                // compiled: give a revision no compiled module has, so nothing binds.
-                let modified = arguments
-                    .get("sourceModified")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                match self.module_of(&source) {
-                    Some((module, revision)) => self.forward(
-                        seq,
-                        &command,
-                        arguments,
-                        Command::SetBreakpoints {
-                            module,
-                            revision: if modified {
-                                "modified".into()
-                            } else {
-                                revision
-                            },
-                            breakpoints,
-                        },
-                    )?,
-                    None => {
-                        let unbound: Vec<Value> = breakpoints
-                            .iter()
-                            .map(|b| {
-                                json!({"verified": false, "line": b.line,
-                                "message": "not a module of the program being debugged"})
-                            })
-                            .collect();
-                        self.respond(seq, &command, json!({"breakpoints": unbound}))?;
-                    }
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.respond(seq, &command, json!({"breakpoints": unbound}))?;
                 }
-            }
+            },
             "breakpointLocations" => {
                 let source = arguments.get("source").cloned().unwrap_or(json!({}));
                 let line = arguments
@@ -559,6 +704,7 @@ impl<W: Write> Adapter<W> {
                 }
                 None => self.fail(seq, &command, "VBA is not stopped at a run-time error")?,
             },
+            "restart" => self.restart(seq, &arguments)?,
             "loadedSources" => {
                 let sources: Vec<Value> = self
                     .modules
@@ -736,19 +882,21 @@ impl<W: Write> Adapter<W> {
         stream.set_nodelay(true)?;
         let read_half = stream.try_clone()?;
         let inputs = self.inputs.clone();
+        self.generation += 1;
+        let generation = self.generation;
         std::thread::Builder::new()
             .name("calcvba-dap-agent".into())
             .spawn(move || {
                 let mut input = BufReader::new(read_half);
                 loop {
                     let input = match read_line(&mut input) {
-                        Ok(Some(Line::Message(message))) => Input::Agent(message),
+                        Ok(Some(Line::Message(message))) => Input::Agent(generation, message),
                         Ok(Some(Line::Unreadable {
                             kind,
                             id: Some(id),
                             error,
                         })) if kind.as_deref() == Some("response") => {
-                            Input::AgentUnreadable(id, error)
+                            Input::AgentUnreadable(generation, id, error)
                         }
                         // An event a newer agent added.
                         Ok(Some(Line::Unreadable { .. })) => continue,
@@ -758,7 +906,7 @@ impl<W: Write> Adapter<W> {
                         return;
                     }
                 }
-                let _ = inputs.send(Input::AgentClosed);
+                let _ = inputs.send(Input::AgentClosed(generation));
             })?;
         self.agent = Some(stream);
         self.modules = modules;
@@ -789,6 +937,7 @@ impl<W: Write> Adapter<W> {
 
     fn launch(&mut self, arguments: &Value) -> Result<(), String> {
         let program = str_arg(arguments, "program").ok_or("launch needs a program")?;
+        self.launched = Some(arguments.clone());
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let token = new_token();
@@ -925,6 +1074,7 @@ impl<W: Write> Adapter<W> {
                 };
                 match response.into_result() {
                     Ok(reply) => self.reply(pending, reply),
+                    Err(_) if pending.internal => Ok(()),
                     Err(WireError { message, .. }) => {
                         self.fail(pending.seq, &pending.command, &message)
                     }
@@ -966,17 +1116,32 @@ impl<W: Write> Adapter<W> {
             seq,
             command,
             arguments,
+            internal,
+            replay,
         } = pending;
         let body = match reply {
             Reply::Breakpoints { breakpoints } => {
+                // DAP ids: the ones the client has (a replay), else new ones.
+                let ids: Vec<u64> = match &replay {
+                    Some(ids) => ids.clone(),
+                    None => breakpoints
+                        .iter()
+                        .map(|_| {
+                            self.next_breakpoint += 1;
+                            self.next_breakpoint
+                        })
+                        .collect(),
+                };
                 let list: Vec<Value> = breakpoints
                     .iter()
-                    .map(|b| {
+                    .zip(&ids)
+                    .map(|(b, &id)| {
+                        self.breakpoint_ids.insert(b.id, id);
                         let mut value = self.range_fields(b.range.as_ref());
-                        value["id"] = json!(b.id);
+                        value["id"] = json!(id);
                         value["verified"] = json!(b.verified);
                         if b.range.is_none() {
-                            value = json!({"id": b.id, "verified": b.verified});
+                            value = json!({"id": id, "verified": b.verified});
                             if let Some(source) = arguments.get("source") {
                                 value["source"] = source.clone();
                             }
@@ -987,6 +1152,22 @@ impl<W: Write> Adapter<W> {
                         value
                     })
                     .collect();
+                if replay.is_some() {
+                    for breakpoint in list {
+                        self.event(
+                            "breakpoint",
+                            json!({"reason": "changed", "breakpoint": breakpoint}),
+                        )?;
+                    }
+                    return Ok(());
+                }
+                let key = Self::source_key(arguments.get("source").unwrap_or(&json!({})));
+                self.breakpoint_sets.retain(|set| set.key != key);
+                self.breakpoint_sets.push(BreakpointSet {
+                    key,
+                    arguments: arguments.clone(),
+                    ids,
+                });
                 json!({"breakpoints": list})
             }
             Reply::Locations { ranges } => {
@@ -1096,6 +1277,7 @@ impl<W: Write> Adapter<W> {
                 }
                 return Ok(());
             }
+            _ if internal => return Ok(()),
             Reply::Modules { .. } | Reply::Done => {
                 if matches!(command.as_str(), "continue" | "next" | "stepIn" | "stepOut") {
                     self.resumed();
@@ -1129,7 +1311,12 @@ impl<W: Write> Adapter<W> {
                     "allThreadsStopped": true,
                 });
                 if !stopped.breakpoints.is_empty() {
-                    body["hitBreakpointIds"] = json!(stopped.breakpoints);
+                    let ids: Vec<u64> = stopped
+                        .breakpoints
+                        .iter()
+                        .map(|&id| self.breakpoint_id(id))
+                        .collect();
+                    body["hitBreakpointIds"] = json!(ids);
                 }
                 if let Some(error) = &stopped.error {
                     body["text"] = json!(format!(
@@ -1152,7 +1339,7 @@ impl<W: Write> Adapter<W> {
             }
             Event::Breakpoint { breakpoint } => {
                 let mut value = self.range_fields(breakpoint.range.as_ref());
-                value["id"] = json!(breakpoint.id);
+                value["id"] = json!(self.breakpoint_id(breakpoint.id));
                 value["verified"] = json!(breakpoint.verified);
                 self.event(
                     "breakpoint",

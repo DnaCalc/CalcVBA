@@ -812,7 +812,8 @@ fn watches_and_immediate_lines_run_in_the_stopped_frame() {
             "Repl r = 10 ->  As ",
             "Watch r -> 10 As Long",
             "Watch r = 10 -> True As Boolean",
-            "Hover s & r -> \"ab10\" As String",
+            // A data tip shows a variable, not an expression (Auto Data Tips).
+            "Hover s & r -> Evaluation: no data tip",
             // No statement: the repl shows the expression's value.
             "Repl r + 1 -> 11 As Long",
             "Watch Make(r + 1) -> Class1 As Class1 [\"n = 11 As Long\"]",

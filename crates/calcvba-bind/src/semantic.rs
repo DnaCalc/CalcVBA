@@ -611,6 +611,24 @@ impl Collector {
             }
         }
 
+        // The name of a named argument (`x:=`), under its callee's key.
+        let referenced: HashMap<(String, String, u32), SymbolKey> = model
+            .references
+            .iter()
+            .map(|r| {
+                let (project, module, start, _) = r.location.order();
+                ((project, module, start), r.symbol.clone())
+            })
+            .collect();
+        for cst in env.modules() {
+            let place = NamedArgumentPlace {
+                project: cst.project_name,
+                module: cst.module_name,
+                referenced: &referenced,
+            };
+            link_named_arguments(&mut model, &place, cst.syntax);
+        }
+
         let mut types: HashMap<(usize, u32, u32), VarTypeRef> = HashMap::new();
         for record in self.types.into_inner() {
             if let Some((module, _, _)) = index.locate(record.address) {
@@ -668,6 +686,84 @@ impl SemanticModel {
         self.by_key.insert(symbol.key.clone(), self.symbols.len());
         self.symbols.push(symbol);
     }
+}
+
+/// Link the name of each named argument under `node` to the parameter of
+/// its callee: the symbol keyed `<callee key>.<name>`. A callee with no
+/// declaration in source (a library, type library or late-bound member)
+/// gets that parameter as an external symbol.
+fn link_named_arguments(
+    model: &mut SemanticModel,
+    place: &NamedArgumentPlace<'_>,
+    node: SyntaxNode<'_>,
+) {
+    use calcvba_syntax::SyntaxKind;
+    let named = |args: &SyntaxNode<'_>| {
+        args.arg_items()
+            .into_iter()
+            .any(|item| matches!(item, calcvba_syntax::red::ArgItem::Named { .. }))
+    };
+    if let Some(args) = node.child_node(SyntaxKind::ArgList).filter(named) {
+        let callee = node
+            .first_expr_child()
+            .and_then(|callee| match callee.kind() {
+                SyntaxKind::IdentExpr => first_name_token(callee),
+                SyntaxKind::MemberExpr => callee.member_name_token(),
+                _ => None,
+            });
+        let callee = callee.and_then(|token| {
+            let at = (
+                fold_identifier(place.project),
+                fold_identifier(place.module),
+                token.offset,
+            );
+            place.referenced.get(&at).cloned()
+        });
+        if let Some(callee) = callee {
+            for item in args.arg_items() {
+                let calcvba_syntax::red::ArgItem::Named { name, .. } = item else {
+                    continue;
+                };
+                let written = crate::unbracket_identifier(name.text);
+                let key = SymbolKey(format!("{callee}.{}", fold_identifier(written)));
+                if model.symbol(&key).is_none() {
+                    let in_source = model
+                        .symbol(&callee)
+                        .is_some_and(|s| s.declaration.is_some());
+                    if in_source {
+                        continue;
+                    }
+                    model.add_symbol(SemanticSymbol {
+                        key: key.clone(),
+                        name: written.to_string(),
+                        kind: SemanticSymbolKind::External,
+                        declaration: None,
+                        ty: None,
+                    });
+                }
+                let (start, end) = name.range();
+                model.references.push(SymbolReference {
+                    location: SourceLocation {
+                        project: place.project.to_string(),
+                        module: place.module.to_string(),
+                        span: SourceSpan::new(start, end),
+                    },
+                    symbol: key,
+                });
+            }
+        }
+    }
+    for child in node.child_nodes() {
+        link_named_arguments(model, place, child);
+    }
+}
+
+/// The module [`link_named_arguments`] walks, and each bound name's symbol
+/// by (folded project, folded module, offset).
+struct NamedArgumentPlace<'p> {
+    project: &'p str,
+    module: &'p str,
+    referenced: &'p HashMap<(String, String, u32), SymbolKey>,
 }
 
 /// The first name token directly under `node` (a `Type` block's name).

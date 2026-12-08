@@ -594,3 +594,48 @@ fn creating_a_userform_still_requires_a_forms_host() {
         calcvba_bind::BindError::Unsupported(_)
     ));
 }
+
+#[test]
+fn missing_withevents_source_types_are_located_and_do_not_stop_analysis() {
+    let source = "Option Explicit\r\n\
+                  Private WithEvents firstSource As Missing.Zed\r\n\
+                  Private WithEvents secondSource As Missing.Able\r\n\
+                  Public Function ReadTotal() As Long\r\n\
+                      Dim total As Long\r\n\
+                      total = 5\r\n\
+                      ReadTotal = total\r\n\
+                  End Function\r\n";
+    let mut manifest = manifest(&[("EventSink", source)]);
+    manifest.modules[0].module_kind = ModuleKind::Class;
+
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert_eq!(model.errors.len(), 2, "{:?}", model.errors);
+    let expected = [
+        ("firstSource", "missing.zed"),
+        ("secondSource", "missing.able"),
+    ];
+    for (error, (field, source_type)) in model.errors.iter().zip(expected) {
+        let site = error.site.as_ref().expect("WithEvents declaration site");
+        assert_eq!(site.module, "EventSink");
+        assert_eq!(
+            &source[site.span.start as usize..site.span.end as usize],
+            field
+        );
+        assert!(
+            matches!(&error.error, calcvba_bind::BindError::Unresolved { name, .. } if name == source_type)
+        );
+    }
+
+    let strict = bind_program_located(&manifest, &NullTypeLibs, Mode::Native).unwrap_err();
+    assert_eq!(strict.to_diagnostic(), model.errors[0].to_diagnostic());
+    assert_eq!(strict.site, model.errors[0].site);
+    let usage = source.rfind("total").unwrap() as u32;
+    assert_eq!(
+        model
+            .symbol_at("VBAProject", "EventSink", usage)
+            .unwrap()
+            .key
+            .as_str(),
+        "vbaproject.eventsink.readtotal.total"
+    );
+}

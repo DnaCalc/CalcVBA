@@ -440,7 +440,6 @@ fn bind_one_seeded(
     imports: &[BundleImport],
 ) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
-    let event_routes = build_event_routes(env, &ids, manifest)?;
     let lower = Lower {
         env,
         manifest,
@@ -458,6 +457,7 @@ fn bind_one_seeded(
             .map(|own| source::OwnTexts::new(env, manifest, own))
             .unwrap_or_default(),
     };
+    let event_routes = build_event_routes(&lower)?;
 
     // Proc decl nodes in the same order `ids.procs` was built (ProcId order). The
     // two are produced by the identical filter; guard against any future drift so
@@ -959,11 +959,8 @@ fn collect_proc_decl_modules(env: &ResolutionEnvironment) -> Vec<&str> {
 /// `C`, a handler proc named `<field>_<event>` in the sink class produces an
 /// `EventRoute{ binding: T, event: index(E), handler }`. This is the table vm2
 /// consults when a `RaiseEvent` fires (`event_routes[(binding, event)]`).
-fn build_event_routes(
-    env: &ResolutionEnvironment,
-    ids: &IdAllocator,
-    manifest: &SymbolProjectManifest,
-) -> Result<Vec<EventRoute>, BindError> {
+fn build_event_routes(lower: &Lower<'_>) -> Result<Vec<EventRoute>, BindError> {
+    let (env, ids, manifest) = (lower.env, lower.ids, lower.manifest);
     let symbols = &env.symbols;
     let module_scope_by_name: HashMap<String, ScopeId> = env
         .modules()
@@ -974,7 +971,10 @@ fn build_event_routes(
         .first()
         .map(|surface| fold_identifier(&surface.project_name));
     let mut routes = Vec::new();
-    for (&field_sym, &binding) in &ids.withevents_binding_of {
+    // Binding tokens are assigned in module and declaration order.
+    let mut bindings: Vec<_> = ids.withevents_binding_of.iter().collect();
+    bindings.sort_unstable_by_key(|(_, binding)| **binding);
+    for (&field_sym, &binding) in bindings {
         let Some(field) = symbols.symbol(field_sym) else {
             continue;
         };
@@ -1001,10 +1001,20 @@ fn build_event_routes(
             // it runs (late-bound member call on an unavailable type), not at load.
             if source_name.contains('.') {
                 // A qualified name (`Project.Class`) that does not resolve is a real error.
-                return Err(BindError::Unresolved {
+                let error = BindError::Unresolved {
                     name: source_name.clone(),
                     context: "WithEvents source type".to_string(),
-                });
+                };
+                if let Some(span) = field.provenance.span {
+                    let module = env
+                        .modules()
+                        .find(|module| module.module_scope == sink_scope)
+                        .map(|module| module.module_name);
+                    lower.sites.enter_module(module);
+                    lower.sites.note_span(span.start, span.end, &error);
+                }
+                lower.tolerate(error)?;
+                lower.sites.enter_module(None);
             }
             continue;
         };

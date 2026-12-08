@@ -413,6 +413,7 @@ impl<'p> Session<'p> {
                 StopReason::Pause => WireStopReason::Pause,
                 StopReason::StopStatement => WireStopReason::Stop,
                 StopReason::Error => WireStopReason::Error,
+                StopReason::Watch => WireStopReason::Breakpoint,
             }
         };
         let reason = if std::mem::take(&mut self.entry_stop) && reason == WireStopReason::Pause {

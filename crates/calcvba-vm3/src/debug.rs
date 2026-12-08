@@ -69,6 +69,19 @@ pub enum StopReason {
     StopStatement,
     /// A run-time error the [`ErrorTrapping`] option breaks on; [`Vm3::debug_error`] has it.
     Error,
+    /// A break watch's condition held ([`Vm3::add_break_watch`]);
+    /// [`Vm3::debug_triggered_watch`] says which.
+    Watch,
+}
+
+/// When a break watch stops: the VBE's Add Watch "Watch Type" options that break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchBreak {
+    /// Break When Value Is True: the expression is true or any nonzero value (not valid for a
+    /// string expression, which never breaks).
+    WhenTrue,
+    /// Break When Value Changes.
+    WhenChanged,
 }
 
 /// The VBE's Error Trapping option (Tools > Options > General), which decides the run-time
@@ -274,6 +287,20 @@ pub(crate) enum FaultRoute {
     Rerun(BlockId),
 }
 
+/// A watch with a procedure context that breaks ([`Vm3::add_break_watch`]).
+struct BreakWatch {
+    id: u64,
+    unit: usize,
+    func: FuncId,
+    kind: WatchBreak,
+    code: FrameCode,
+    /// `code.program` lives here while the watch exists.
+    program: Box<CalcProgram>,
+    value: usize,
+    /// The value at the last evaluation in context.
+    last: Option<Variant>,
+}
+
 pub(crate) struct Debugger<'h> {
     /// `[unit][func]`.
     funcs: Vec<Vec<FuncSites>>,
@@ -297,6 +324,12 @@ pub(crate) struct Debugger<'h> {
     /// A fault left a nested dispatch loop and is on its way to the loop's caller, where it
     /// routes again: not a new error.
     fault_leaving: bool,
+    watches: Vec<BreakWatch>,
+    next_watch: u64,
+    /// The watch whose condition held at this statement entry.
+    watch_hit: Option<u64>,
+    /// The watch the current stop is for.
+    stop_watch: Option<u64>,
 }
 
 impl Debugger<'_> {
@@ -501,6 +534,10 @@ impl<'h> Vm3<'h> {
             error: None,
             skip: None,
             fault_leaving: false,
+            watches: Vec::new(),
+            next_watch: 0,
+            watch_hit: None,
+            stop_watch: None,
         }));
         Ok(DebugPauseHandle(pause))
     }
@@ -636,6 +673,7 @@ impl<'h> Vm3<'h> {
         self.set_debug_mode(step);
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.current = None;
+        debugger.stop_watch = None;
         if let Some(error) = debugger.error.take() {
             match self.continue_after_error(error) {
                 FaultRoute::Deliver(fault) => self.deliver_fault(fault)?,
@@ -663,6 +701,7 @@ impl<'h> Vm3<'h> {
         debugger.current = None;
         debugger.error = None;
         debugger.skip = None;
+        debugger.stop_watch = None;
         self.finish_debug_invocation(invocation);
     }
 
@@ -775,6 +814,7 @@ impl<'h> Vm3<'h> {
         debugger.error = None;
         debugger.skip = None;
         debugger.fault_leaving = false;
+        debugger.stop_watch = None;
         let value = self
             .frames
             .get(base)
@@ -804,6 +844,7 @@ impl<'h> Vm3<'h> {
         let debugger = self.debugger.as_mut().expect("the host's debugger");
         debugger.in_host = false;
         debugger.current = None;
+        debugger.stop_watch = None;
         if resume == DebugResume::Terminate {
             debugger.error = None;
         }
@@ -836,6 +877,7 @@ impl<'h> Vm3<'h> {
         };
         // A statement entry starts afresh: no fault is on its way out of a nested loop.
         debugger.fault_leaving = false;
+        let watch_hit = debugger.watch_hit.take();
         if !debugger.may_stop_at_depth(run_depth) {
             return false;
         }
@@ -856,6 +898,9 @@ impl<'h> Vm3<'h> {
             Some(StopReason::StopStatement)
         } else if debugger.breakpoints.contains(&location) {
             Some(StopReason::Breakpoint)
+        } else if watch_hit.is_some() {
+            debugger.stop_watch = watch_hit;
+            Some(StopReason::Watch)
         } else {
             match &debugger.mode {
                 Mode::Into => Some(StopReason::Step),
@@ -1006,9 +1051,46 @@ impl<'h> Vm3<'h> {
         if !self.live_frame(frame) {
             return Err(malformed("not a frame of the current stop"));
         }
-        let unit = frame.at.unit;
-        let original = self.exec.programs[unit].program;
-        let count = original.funcs.len();
+        self.check_frame_code(frame.at.unit, frame.at.func, &code)?;
+        let FrameCode {
+            program,
+            func,
+            entry,
+            aliases,
+            value,
+        } = code;
+        let program = Box::new(program);
+        // SAFETY: `program` is heap-allocated and outlives every use of the reference:
+        // `run_in_frame` points the unit back at its own program before returning, and nothing
+        // keeps the reference (see `run_in_frame`).
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        let outcome = self.run_in_frame(
+            frame.index,
+            frame.at.unit,
+            swapped,
+            func,
+            entry,
+            &aliases,
+            value,
+        );
+        drop(program);
+        outcome
+    }
+
+    /// Whether `code` was compiled for procedure `func` of unit `unit` as linked now.
+    fn check_frame_code(
+        &self,
+        unit: usize,
+        func: FuncId,
+        code: &FrameCode,
+    ) -> Result<(), Vm3Error> {
+        let linked = self
+            .exec
+            .programs
+            .get(unit)
+            .ok_or_else(|| malformed("unit out of range"))?
+            .program;
+        let count = linked.funcs.len();
         if code.program.funcs.len() != count + 1 || code.func.0 != count {
             return Err(malformed(
                 "the frame code was not compiled for this program",
@@ -1017,49 +1099,61 @@ impl<'h> Vm3<'h> {
         if code.program.funcs[count].blocks.len() <= code.entry.0 {
             return Err(malformed("the frame code's entry is out of range"));
         }
-        let paused_locals = self.frames[frame.index].num_locals;
-        if code
-            .aliases
-            .iter()
-            .any(|&(_, local)| local >= paused_locals)
-        {
+        let locals = linked
+            .funcs
+            .get(func.0)
+            .ok_or_else(|| malformed("function index out of range"))?
+            .locals
+            .len();
+        if code.aliases.iter().any(|&(_, local)| local >= locals) {
             return Err(malformed(
-                "the frame code names a local the frame does not have",
+                "the frame code names a local the procedure does not have",
             ));
         }
-        let program = Box::new(code.program);
-        // SAFETY: `program` is heap-allocated and outlives every use of this reference: unit
-        // `unit` points back at `original` below before `program` drops, and nothing else keeps
-        // the reference. Compiled bytecode is owned (the appended function's entry is removed
-        // again), typed entries are off while debugging, and class descriptors were built at
-        // link time. Every function and table other than the appended one equals `original`'s.
-        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
-        self.exec.programs[unit].program = swapped;
+        Ok(())
+    }
+
+    /// Run `func` of `program` (unit `unit`'s program with that function appended) with its
+    /// variables aliased to frame `paused`'s, from block `entry`. The unit runs `program` only
+    /// meanwhile: compiled bytecode is owned and the appended function's entry is removed
+    /// afterwards, typed entries are off while debugging, and class descriptors were built at
+    /// link time, so no reference to `program` outlives the call.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parts of a FrameCode, borrowed"
+    )]
+    fn run_in_frame(
+        &mut self,
+        paused: usize,
+        unit: usize,
+        program: &'h CalcProgram,
+        func: FuncId,
+        entry: BlockId,
+        aliases: &[(usize, usize)],
+        value: Option<usize>,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        let original = self.exec.programs[unit].program;
+        let count = original.funcs.len();
+        self.exec.programs[unit].program = program;
         self.cache.compiled[unit].push(None);
         self.cache.typed_entries[unit].push(None);
-        let debugger = self.debugger.as_mut().expect("a stop has a debugger");
-        let in_host = std::mem::replace(&mut debugger.in_host, true);
-        let outcome = self.run_frame_code(
-            frame,
-            unit,
-            &code.aliases,
-            code.func,
-            code.entry,
-            code.value,
-        );
-        if let Some(debugger) = self.debugger.as_mut() {
+        let in_host = self
+            .debugger
+            .as_mut()
+            .map(|debugger| std::mem::replace(&mut debugger.in_host, true));
+        let outcome = self.run_frame_code(paused, unit, aliases, func, entry, value);
+        if let (Some(debugger), Some(in_host)) = (self.debugger.as_mut(), in_host) {
             debugger.in_host = in_host;
         }
         self.exec.programs[unit].program = original;
         self.cache.compiled[unit].truncate(count);
         self.cache.typed_entries[unit].truncate(count);
-        drop(program);
         outcome
     }
 
     fn run_frame_code(
         &mut self,
-        frame: &DebugFrame,
+        paused: usize,
         unit: usize,
         aliases: &[(usize, usize)],
         func: FuncId,
@@ -1068,11 +1162,9 @@ impl<'h> Vm3<'h> {
     ) -> Result<Option<Variant>, Vm3Error> {
         let base = self.frames.len();
         let mut input = self.new_frame_in(unit, func)?;
-        let paused = &self.frames[frame.index];
+        let frame = &self.frames[paused];
         for &(local, target) in aliases {
-            let loc = paused
-                .alias_of(target)
-                .unwrap_or(Loc::Local(frame.index, target));
+            let loc = frame.alias_of(target).unwrap_or(Loc::Local(paused, target));
             input.set_alias(local, loc);
         }
         let code = self.get_or_compile(unit, func);
@@ -1102,6 +1194,166 @@ impl<'h> Vm3<'h> {
         outcome.map(|()| value)
     }
 
+    /// Add a watch that breaks: `code` is the watch expression compiled for procedure `func`
+    /// of unit `unit` (`calcvba_bind::frame_code`, `FrameInput::Watch`). After each statement
+    /// it is evaluated in the newest activation of `func`, while `func` has one on the call
+    /// stack, and execution stops at the next statement entry when `kind`'s condition holds.
+    /// An evaluation that fails counts as no value. Returns the watch's id.
+    pub fn add_break_watch(
+        &mut self,
+        unit: usize,
+        func: FuncId,
+        code: FrameCode,
+        kind: WatchBreak,
+    ) -> Result<u64, Vm3Error> {
+        if self.debugger.is_none() {
+            return Err(malformed("debugging is not enabled"));
+        }
+        self.check_frame_code(unit, func, &code)?;
+        let value = code
+            .value
+            .ok_or_else(|| malformed("the frame code is not a watch expression"))?;
+        let mut code = code;
+        let program = Box::new(std::mem::take(&mut code.program));
+        let debugger = self.debugger.as_mut().expect("checked above");
+        debugger.next_watch += 1;
+        let id = debugger.next_watch;
+        debugger.watches.push(BreakWatch {
+            id,
+            unit,
+            func,
+            kind,
+            code,
+            program,
+            value,
+            last: None,
+        });
+        Ok(id)
+    }
+
+    pub fn remove_break_watch(&mut self, id: u64) -> bool {
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        let before = debugger.watches.len();
+        debugger.watches.retain(|watch| watch.id != id);
+        debugger.watches.len() != before
+    }
+
+    /// The break watch the current stop is for.
+    pub fn debug_triggered_watch(&self) -> Option<u64> {
+        let debugger = self.debugger.as_ref()?;
+        debugger.current?;
+        debugger.stop_watch
+    }
+
+    /// Evaluate the break watches at a statement entry of the top frame (its position saved).
+    /// `true` if any watch ran code, so the dispatch loop must reload its frame state.
+    pub(crate) fn debug_watches(&mut self) -> bool {
+        let run_depth = self.run_depth;
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        debugger.watch_hit = None;
+        if debugger.watches.is_empty() || !debugger.may_stop_at_depth(run_depth) {
+            return false;
+        }
+        let mut ran = false;
+        let mut hit = None;
+        for index in 0..debugger.watches.len() {
+            let debugger = self.debugger.as_ref().expect("checked above");
+            let watch = &debugger.watches[index];
+            let (unit, func) = (watch.unit, watch.func);
+            let Some(paused) = self
+                .frames
+                .iter()
+                .rposition(|frame| frame.prog == unit && frame.func == func)
+            else {
+                self.debugger.as_mut().expect("checked above").watches[index].last = None;
+                continue;
+            };
+            ran = true;
+            // SAFETY: the watch's program box stays in the debugger while it runs: watches
+            // change only through the VM's API, which no VBA code reaches, and `run_in_frame`
+            // keeps no reference afterwards.
+            let program: &'h CalcProgram =
+                unsafe { &*std::ptr::from_ref::<CalcProgram>(&*watch.program) };
+            let (appended, entry, aliases, value) = (
+                watch.code.func,
+                watch.code.entry,
+                watch.code.aliases.clone(),
+                watch.value,
+            );
+            let current = self
+                .run_in_frame(
+                    paused,
+                    unit,
+                    program,
+                    appended,
+                    entry,
+                    &aliases,
+                    Some(value),
+                )
+                .ok()
+                .flatten();
+            let host = self.exec.host;
+            let watch = &mut self.debugger.as_mut().expect("checked above").watches[index];
+            let holds = match (watch.kind, &current) {
+                (WatchBreak::WhenTrue, Some(current)) => is_true(current, host),
+                (WatchBreak::WhenChanged, Some(current)) => watch
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| !same_watch_value(last, current)),
+                (_, None) => false,
+            };
+            watch.last = current;
+            if holds && hit.is_none() {
+                hit = Some(watch.id);
+            }
+        }
+        self.debugger.as_mut().expect("checked above").watch_hit = hit;
+        ran
+    }
+}
+
+/// Break When Value Is True: true or any nonzero value, as `CBool` converts it; never for a
+/// string.
+fn is_true(value: &Variant, host: &dyn calcvba_hal::HostServices) -> bool {
+    if value.vtype() == VarType::String {
+        return false;
+    }
+    calcvba_lib::invoke_context_free(
+        calcvba_bundle::native::NativeImplId::CBool,
+        std::slice::from_ref(value),
+        host,
+    )
+    .ok()
+    .and_then(|value| value.as_bool())
+    .unwrap_or(false)
+}
+
+/// Whether two evaluations of a watch gave the same value: UDT values element by element
+/// (each evaluation reads a copy), anything else as `Variant` equality has it.
+fn same_watch_value(a: &Variant, b: &Variant) -> bool {
+    match (a.vba_record_layout(), b.vba_record_layout()) {
+        (Some(left), Some(right)) => {
+            left.fields().len() == right.fields().len()
+                && (0..left.fields().len()).all(|index| {
+                    match (
+                        a.read_record_field_variant(index),
+                        b.read_record_field_variant(index),
+                    ) {
+                        (Ok(x), Ok(y)) => same_watch_value(&x, &y),
+                        _ => false,
+                    }
+                })
+        }
+        (None, None) => a == b,
+        _ => false,
+    }
+}
+
+impl<'h> Vm3<'h> {
     /// Continue with an edited program for linked unit `unit`: `program` and `map` are a
     /// debug compilation of the edited project. Applied only when the edit changes the bodies
     /// of procedures that have no activation on the call stack, and nothing else; those run
@@ -1163,6 +1415,8 @@ impl<'h> Vm3<'h> {
         debugger
             .breakpoints
             .retain(|at| at.unit != unit || !changed.contains(&at.func));
+        // A watch's code holds a copy of the old program: add it again from the new one.
+        debugger.watches.retain(|watch| watch.unit != unit);
         Ok(changed)
     }
 }

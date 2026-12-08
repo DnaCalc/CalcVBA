@@ -151,7 +151,12 @@ with only that procedure's text changed, and the copy is kept only if every
 other function and table is unchanged. `Vm3::debug_execute` appends the copy
 to the unit for the run and aliases its variables to the paused frame's by
 name. The run starts past the prologue and is a separate activation. A watch
-stores `VBA.Array(expression)`, so an object result stays an object.
+stores `VBA.Array(expression)`, so an object result stays an object. A break
+watch (`add_break_watch`) follows the VBE's documented Add Watch options. With
+a procedure context, it is evaluated after each statement in the newest
+activation of its procedure, while that procedure is on the call stack. It
+stops at the next statement entry when the value is true or nonzero (never
+for a string), or when the value has changed.
 
 ### Edit-and-continue
 

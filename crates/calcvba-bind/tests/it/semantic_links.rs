@@ -561,3 +561,51 @@ fn a_one_letter_name_is_the_symbols_name() {
     assert_eq!(name_at("tt =").as_deref(), Some("tt"));
     assert_eq!(name_at("a\r\n").as_deref(), Some("a"));
 }
+
+/// Another environment built from the same manifest gives a symbol, or a
+/// resolved name, the key the analysis gives it.
+#[test]
+fn keys_from_an_environment_match_the_analysis() {
+    let model = analyze();
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![
+            module("Module1", ModuleKind::Procedural, MODULE1),
+            module("Module2", ModuleKind::Procedural, MODULE2),
+            module("Module3", ModuleKind::Procedural, MODULE3),
+            module("Class1", ModuleKind::Class, CLASS1),
+        ],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let env = calcvba_symbol::build_resolution_environment(&manifest, &NullTypeLibs)
+        .expect("environment");
+    let total = env
+        .symbols
+        .symbols()
+        .iter()
+        .find(|s| {
+            s.provenance.module_name.as_deref() == Some("Module1")
+                && env
+                    .symbols
+                    .name(s.name)
+                    .is_some_and(|n| n.folded == "total")
+        })
+        .expect("Total");
+    let key = SymbolKey::of_symbol(&env, total.id);
+    assert_eq!(key.as_str(), "vbaproject.module1.total");
+    assert!(model.symbol(&key).is_some());
+    let helper = env
+        .resolve_qualified(&["Module2", "Helper"])
+        .expect("Module2.Helper");
+    let key = SymbolKey::of_binding(&env, &helper, "Helper").expect("a key");
+    assert_eq!(key.as_str(), "vbaproject.module2.helper");
+    assert!(model.symbol(&key).is_some());
+    let left = env.resolve_qualified(&["VBA", "Left$"]).expect("VBA.Left$");
+    let key = SymbolKey::of_binding(&env, &left, "Left$").expect("a key");
+    assert_eq!(key.as_str(), key_at(&model, "Module1", "Left$", 0));
+}

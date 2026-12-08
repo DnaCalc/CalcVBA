@@ -46,6 +46,25 @@ impl SymbolKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The key [`analyze_program`] gives symbol `id` of `env`. Keys follow
+    /// names, not ids, so any environment built from the same manifest gives
+    /// the same key.
+    pub fn of_symbol(env: &ResolutionEnvironment, id: SymbolId) -> SymbolKey {
+        KeyMaker { env }.symbol(id)
+    }
+
+    /// The key of what resolving `name` (as written) gave: the symbol's key,
+    /// or the path key of a library or type-library member the symbol table
+    /// does not hold (`vba.interaction.msgbox`); `None` when `binding` names
+    /// nothing a key can follow.
+    pub fn of_binding(
+        env: &ResolutionEnvironment,
+        binding: &Binding,
+        name: &str,
+    ) -> Option<SymbolKey> {
+        LinkTarget::of_binding(binding, name).map(|target| KeyMaker { env }.target(&target))
+    }
 }
 
 impl std::fmt::Display for SymbolKey {

@@ -311,6 +311,43 @@ fn a_type_name_two_modules_declare_is_reported_where_it_is_used() {
     );
 }
 
+/// A directive that does not evaluate, a constant out of its type's range
+/// and an Optional default that is no constant are each reported at their
+/// place, in the compiler's order; the analysis goes on past them.
+#[test]
+fn directive_constant_and_default_errors_are_each_reported_with_their_place() {
+    let source = "Option Explicit\r\n\
+#If \"a\" Then\r\n\
+#End If\r\n\
+Const Big As Integer = 70000\r\n\
+Sub S(Optional n As Long = Nowhere)\r\n\
+End Sub\r\n\
+Sub M()\r\n\
+    q = 1\r\n\
+End Sub\r\n";
+    let found = errors(&[("Module1", source)]);
+    let marked: Vec<&str> = found.iter().map(|(_, t, _)| t.as_str()).collect();
+    assert_eq!(
+        marked,
+        ["#If \"a\" Then", "Big", "Nowhere", "q"],
+        "{found:?}"
+    );
+    assert!(found[0].2.contains("conditional compilation"), "{found:?}");
+    assert_eq!(found[3].2, "Variable not defined: q");
+    let compile = bind_program_located(
+        &manifest(&[("Module1", source)]),
+        &NullTypeLibs,
+        Mode::Native,
+    )
+    .expect_err("the module should not compile");
+    assert_eq!(compile.error.to_string(), found[0].2);
+    let site = compile.site.expect("a directive error has a site");
+    assert_eq!(
+        &source[site.span.start as usize..site.span.end as usize],
+        "#If \"a\" Then"
+    );
+}
+
 /// Over every conformance module: a module that compiles analyzes without
 /// errors, and one that does not analyzes to the compile's error, at the same
 /// place, first.

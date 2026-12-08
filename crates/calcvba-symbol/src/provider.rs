@@ -281,6 +281,8 @@ pub struct ModuleCst {
 
 /// A borrowed view of a retained module CST (the `parse.syntax()` red root).
 pub struct ModuleCstRef<'a> {
+    /// The project the module belongs to: the active project or a referenced one.
+    pub project_name: &'a str,
     pub module_name: &'a str,
     pub module_scope: ScopeId,
     pub syntax: SyntaxNode<'a>,
@@ -626,6 +628,7 @@ impl ResolutionEnvironment {
     /// bundle (referenced bodies are devirtualization targets).
     pub fn all_modules(&self) -> impl Iterator<Item = ModuleCstRef<'_>> {
         self.module_csts.iter().map(|m| ModuleCstRef {
+            project_name: &m.project_name,
             module_name: &m.module_name,
             module_scope: m.module_scope,
             syntax: m.parse.syntax(),

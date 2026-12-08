@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use calcvba_bind::bind_program_with_source_map;
+use calcvba_bind::bind_projects_with_source_map;
 use calcvba_debug_agent::{AgentHost, Inbound, Link, ModuleSource, Session};
 use calcvba_debug_wire::{
     Command, ErrorCode, Event, Message, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
@@ -18,7 +18,8 @@ use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map};
 use calcvba_ir::source_map::SourceMap;
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
-    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference,
+    ReferencedProjectManifest, SymbolProjectManifest,
 };
 use calcvba_symbol::provider::TypeLibResolver;
 use calcvba_vm3::Vm3;
@@ -37,29 +38,68 @@ impl TypeLibResolver for NullTypeLibs {
 
 type Modules = &'static [(&'static str, ModuleKind, &'static str)];
 
+/// Linked projects, referenced first: each project references every project before it.
+type Projects = &'static [(&'static str, Modules)];
+
+fn module_units(modules: Modules) -> Vec<ModuleUnit> {
+    modules
+        .iter()
+        .map(|(name, kind, source)| ModuleUnit {
+            module_name: (*name).into(),
+            module_kind: *kind,
+            attributes: ModuleAttributes::named(*name),
+            source: (*source).into(),
+        })
+        .collect()
+}
+
+fn compile_closure(projects: Projects) -> Vec<(CalcProgram, SourceMap)> {
+    let closure: Vec<SymbolProjectManifest> = projects
+        .iter()
+        .enumerate()
+        .map(|(index, (name, modules))| SymbolProjectManifest {
+            project_name: (*name).into(),
+            project_kind: if index + 1 == projects.len() {
+                ProjectKind::Source
+            } else {
+                ProjectKind::Library
+            },
+            modules: module_units(modules),
+            references: projects[..index]
+                .iter()
+                .map(|(name, _)| ProjectReference::Project {
+                    referenced_project_name: (*name).into(),
+                })
+                .collect(),
+            reference_projects: projects[..index]
+                .iter()
+                .map(|(name, modules)| ReferencedProjectManifest {
+                    project_name: (*name).into(),
+                    project_kind: ProjectKind::Library,
+                    modules: module_units(modules),
+                    conditional_constants: BTreeMap::new(),
+                    conditional_compilation_target: None,
+                })
+                .collect(),
+            conditional_constants: BTreeMap::new(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        })
+        .collect();
+    bind_projects_with_source_map(&closure, &NullTypeLibs)
+        .expect("bind")
+        .iter()
+        .map(|core| {
+            let (program, map) =
+                elaborate_with_source_map(core, &ElaborateOptions::default()).expect("elaborate");
+            (program, map.expect("source map"))
+        })
+        .collect()
+}
+
 fn compile(modules: Modules) -> (CalcProgram, SourceMap) {
-    let manifest = SymbolProjectManifest {
-        project_name: "Proj".into(),
-        project_kind: ProjectKind::Source,
-        modules: modules
-            .iter()
-            .map(|(name, kind, source)| ModuleUnit {
-                module_name: (*name).into(),
-                module_kind: *kind,
-                attributes: ModuleAttributes::named(*name),
-                source: (*source).into(),
-            })
-            .collect(),
-        references: Vec::new(),
-        reference_projects: Vec::new(),
-        conditional_constants: BTreeMap::new(),
-        conditional_compilation_target: Default::default(),
-        codepage: None,
-    };
-    let core = bind_program_with_source_map(&manifest, &NullTypeLibs).expect("bind");
-    let (program, map) =
-        elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
-    (program, map.expect("source map"))
+    let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
+    compile_closure(projects).pop().unwrap()
 }
 
 /// The adapter's side of an in-memory link.
@@ -117,9 +157,9 @@ impl Adapter {
     }
 }
 
-fn breakpoints(module: &str, lines: &[u32], revision: Option<String>) -> Command {
+fn breakpoints(module: u64, lines: &[u32], revision: String) -> Command {
     Command::SetBreakpoints {
-        module: module.into(),
+        module,
         revision,
         breakpoints: lines
             .iter()
@@ -147,10 +187,21 @@ fn debug_project<T: Send + 'static>(
     modules: Modules,
     script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
 ) -> (T, RunOutcome) {
-    let (program, map) = compile(modules);
+    let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
+    debug_closure(projects, script)
+}
+
+/// [`debug`] over linked projects: runs `Sub Main` of the last one.
+fn debug_closure<T: Send + 'static>(
+    projects: Projects,
+    script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
+) -> (T, RunOutcome) {
+    let units = compile_closure(projects);
+    let programs: Vec<&CalcProgram> = units.iter().map(|(program, _)| program).collect();
+    let maps: Vec<Option<&SourceMap>> = units.iter().map(|(_, map)| Some(map)).collect();
     let services = NullHostServices::new(HostPolicy::default());
-    let mut vm = Vm3::link(&[&program], &services).unwrap();
-    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let mut vm = Vm3::link(&programs, &services).unwrap();
+    let pause = vm.enable_debugging(&maps).unwrap();
     let (link, requests, replies) = Link::in_memory();
     let mut adapter = Adapter {
         requests,
@@ -159,19 +210,23 @@ fn debug_project<T: Send + 'static>(
         next: 0,
         events: Vec::new(),
     };
-    let sources = modules
+    let sources = projects
         .iter()
-        .map(|(name, _, text)| ModuleSource {
-            unit: 0,
-            name: (*name).into(),
-            path: None,
-            text: (*text).into(),
+        .enumerate()
+        .flat_map(|(unit, (_, modules))| {
+            modules.iter().map(move |(name, _, text)| ModuleSource {
+                unit,
+                name: (*name).into(),
+                path: None,
+                text: (*text).into(),
+            })
         })
         .collect();
+    let program = programs[programs.len() - 1];
     let session = Rc::new(RefCell::new(Session::new(
         Some(link),
-        vec![&program],
-        vec![Some(&map)],
+        programs.clone(),
+        maps,
         sources,
         pause,
     )));
@@ -233,7 +288,7 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
     let (log, outcome) = debug(CALLS, |adapter| {
         let mut log = Vec::new();
         let Ok(Reply::Breakpoints { breakpoints }) =
-            adapter.call(breakpoints("mod1", &[2, 4, 99], Some(revision_text(CALLS))))
+            adapter.call(breakpoints(1, &[2, 4, 99], revision_text(CALLS)))
         else {
             panic!("breakpoints")
         };
@@ -332,11 +387,11 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
 fn breakpoints_against_other_source_text_do_not_bind() {
     let (state, outcome) = debug(CALLS, |adapter| {
         let reply = adapter.call(breakpoints(
-            "Mod1",
+            1,
             &[2],
-            Some(revision_text("Sub Main()\r\nEnd Sub\r\n")),
+            revision_text("Sub Main()\r\nEnd Sub\r\n"),
         ));
-        let unknown = adapter.call(breakpoints("Nowhere", &[1], None));
+        let unknown = adapter.call(breakpoints(9, &[1], revision_text(CALLS)));
         assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
         (reply, unknown)
     });
@@ -353,7 +408,104 @@ fn breakpoints_against_other_source_text_do_not_bind() {
     );
     assert_eq!(
         none[0].message.as_deref(),
-        Some("no compiled module of that name")
+        Some("no compiled module with that id")
+    );
+}
+
+const LIB_MODULE1: &str =
+    "Function Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+const APP_MODULE1: &str =
+    "Sub Main()\r\n    Dim r As Long\r\n    r = Twice(21)\r\n    Debug.Print r\r\nEnd Sub\r\n";
+
+/// cvr1 finding 16: two linked projects each have a `Module1`; a breakpoint names its module
+/// by id and binds in that project only, and the module's revision is required.
+#[test]
+fn a_breakpoint_binds_in_the_project_its_module_id_names() {
+    let projects: Projects = &[
+        (
+            "LibProj",
+            &[("Module1", ModuleKind::Procedural, LIB_MODULE1)],
+        ),
+        (
+            "AppProj",
+            &[("Module1", ModuleKind::Procedural, APP_MODULE1)],
+        ),
+    ];
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Modules { modules }) = adapter.call(Command::Modules) else {
+            panic!("modules")
+        };
+        for module in &modules {
+            log.push(format!(
+                "module {} {}.{}",
+                module.id, module.project, module.name
+            ));
+        }
+        let mut set = |module: u64, line: u32, text: &str| {
+            let Ok(Reply::Breakpoints { breakpoints }) =
+                adapter.call(breakpoints(module, &[line], revision_text(text)))
+            else {
+                panic!("breakpoints")
+            };
+            let state = &breakpoints[0];
+            match &state.range {
+                Some(range) => format!("bp {module}:{line} -> {}:{}", range.module, range.line),
+                None => format!("bp {module}:{line} {:?}", state.message),
+            }
+        };
+        // The other project's text: a module is not named by its name alone.
+        log.push(set(1, 2, APP_MODULE1));
+        log.push(set(1, 2, LIB_MODULE1));
+        log.push(set(2, 3, APP_MODULE1));
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        for _ in 0..2 {
+            let Event::Stopped(stopped) = adapter.event() else {
+                panic!("stopped")
+            };
+            let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+                panic!("stack")
+            };
+            let frames: Vec<String> = frames
+                .iter()
+                .map(|frame| {
+                    let range = frame.range.as_ref().unwrap();
+                    format!("{} {}:{}", frame.name, range.module, range.line)
+                })
+                .collect();
+            let at = stopped.location.unwrap();
+            log.push(format!(
+                "stopped {}:{} [{}]",
+                at.module,
+                at.line,
+                frames.join(", ")
+            ));
+            let Ok(Reply::Source { text }) = adapter.call(Command::Source { module: at.module })
+            else {
+                panic!("source")
+            };
+            log.push(format!(
+                "source {}",
+                text.lines().nth(at.line as usize - 1).unwrap().trim()
+            ));
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "module 1 LibProj.Module1",
+            "module 2 AppProj.Module1",
+            "bp 1:2 Some(\"the module was compiled from different text; recompile to bind\")",
+            "bp 1:2 -> 1:2",
+            "bp 2:3 -> 2:3",
+            "stopped 2:3 [Module1.Main 2:3]",
+            "source r = Twice(21)",
+            "stopped 1:2 [Module1.Twice 1:2, Module1.Main 2:3]",
+            "source Twice = v * 2",
+        ]
     );
 }
 

@@ -3095,12 +3095,45 @@ impl<'a> ProcLower<'a> {
         {
             self.note_binding(member, &binding);
             for end in 1..=qualifiers.len() {
-                if let Some(qualifier) = self.g.env.resolve_qualified(&qualifiers[..end]) {
-                    self.note_binding(qualifiers[end - 1], &qualifier);
+                let prefix = &qualifiers[..end];
+                if let Some(qualifier) = self.g.env.resolve_qualified(prefix) {
+                    self.note_binding(prefix[end - 1], &qualifier);
+                } else if let Some(target) = self.project_qualifier(prefix) {
+                    self.note_link(prefix[end - 1], || target);
                 }
             }
         }
         Some(binding)
+    }
+
+    /// The project, or the module of a project, that a qualifier names when
+    /// it is no value: `Lib` and `Lib.Util` in `Lib.Util.F`.
+    fn project_qualifier(&self, prefix: &[&str]) -> Option<crate::semantic::LinkTarget> {
+        use calcvba_symbol::model::{ScopeKind, SymbolNamespace, fold_identifier};
+        let symbols = &self.g.env.symbols;
+        let project_name = fold_identifier(crate::unbracket_identifier(prefix.first()?));
+        let project = symbols.scopes().iter().find(|scope| {
+            matches!(
+                scope.kind,
+                ScopeKind::Project | ScopeKind::ReferencedProject
+            ) && scope
+                .name
+                .and_then(|name| symbols.name(name))
+                .is_some_and(|name| name.folded == project_name)
+        })?;
+        match prefix {
+            [_] => Some(crate::semantic::LinkTarget::Project(project.id)),
+            [_, module] => symbols
+                .find_in_scope(
+                    project.id,
+                    SymbolNamespace::Module,
+                    crate::unbracket_identifier(module),
+                )
+                .ok()
+                .flatten()
+                .map(crate::semantic::LinkTarget::Symbol),
+            _ => None,
+        }
     }
 
     fn resolve_qualified_scoped_in(&self, parts: &[&str]) -> Option<Binding> {

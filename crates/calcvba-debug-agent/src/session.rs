@@ -705,10 +705,31 @@ impl<'p> Session<'p> {
                 frame,
                 context,
             } if paused => (self.evaluate(vm, &expression, frame, context), Flow::Stay),
+            Command::SetVariable {
+                reference,
+                variable,
+                value,
+            } if paused => (
+                self.set_variable(vm, reference, &variable, &value),
+                Flow::Stay,
+            ),
+            Command::SetExpression {
+                expression,
+                value,
+                frame,
+            } if paused => {
+                let result = self.frame_of(vm, frame).and_then(|frame| {
+                    let target = expression.trim();
+                    self.assign(vm, frame, target, &value, target)
+                });
+                (result, Flow::Stay)
+            }
             Command::StackTrace
             | Command::Scopes { .. }
             | Command::Variables { .. }
-            | Command::Evaluate { .. } => (not_paused(), Flow::Stay),
+            | Command::Evaluate { .. }
+            | Command::SetVariable { .. }
+            | Command::SetExpression { .. } => (not_paused(), Flow::Stay),
             Command::Terminate => {
                 if paused {
                     (Ok(Reply::Done), Flow::Resume(Resume::Terminate))
@@ -1227,56 +1248,58 @@ impl<'p> Session<'p> {
         frame: Option<u64>,
         context: EvaluateContext,
     ) -> Result<Reply, (ErrorCode, String)> {
-        let frame = match frame {
+        let frame = self.frame_of(vm, frame)?;
+        let value = self.evaluate_in(vm, frame, expression.trim(), context)?;
+        Ok(Reply::Evaluate { value })
+    }
+
+    /// The frame a request names, or the top frame.
+    fn frame_of(
+        &self,
+        vm: &Vm3<'_>,
+        frame: Option<u64>,
+    ) -> Result<DebugFrame, (ErrorCode, String)> {
+        match frame {
             Some(id) => match self.lookup(id)? {
-                Handle::Frame(frame) => frame,
-                _ => return Err((ErrorCode::BadRequest, "not a frame id".into())),
+                Handle::Frame(frame) => Ok(frame),
+                _ => Err((ErrorCode::BadRequest, "not a frame id".into())),
             },
-            None => *vm
+            None => vm
                 .debug_frames()
                 .first()
-                .ok_or((ErrorCode::NotPaused, "no frame".to_string()))?,
-        };
-        let text = expression.trim();
-        let found = self
-            .frame_variables(&frame)
-            .into_iter()
-            .chain(self.module_variables(&frame))
-            .find(|variable| variable.name.eq_ignore_ascii_case(text));
-        if let Some(variable) = found {
-            return Ok(Reply::Evaluate {
-                value: self.read(vm, &frame, &variable, Some(text.to_string())),
-            });
+                .copied()
+                .ok_or((ErrorCode::NotPaused, "no frame".to_string())),
         }
+    }
+
+    /// Compile debugger input in `frame` with the host's compiler.
+    fn compile_input(
+        &mut self,
+        frame: &DebugFrame,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
         let (unit, func) = (frame.at.unit, frame.at.func);
         let program = self.programs[unit].clone();
         let Some(map) = self.map(unit) else {
-            return Err((ErrorCode::Unsupported, "the frame has no source".into()));
-        };
-        let Some(compiler) = self.compiler.as_mut() else {
-            return Err((
-                ErrorCode::Unsupported,
-                format!("this host shows variables only; it compiles no expressions: {text}"),
+            return Err(FrameCompileError::Unsupported(
+                "the frame has no source".into(),
             ));
         };
-        let mut compile = |input| compiler.compile_in_frame(unit, &program, &map, func, input);
-        let code = if context == EvaluateContext::Repl {
-            match compile(FrameInput::Immediate(text)) {
-                Err(FrameCompileError::Compile(error)) if !prints(text) => {
-                    compile(FrameInput::Watch(text)).map_err(|_| FrameCompileError::Compile(error))
-                }
-                compiled => compiled,
-            }
-        } else {
-            compile(FrameInput::Watch(text))
-        }
-        .map_err(|error| match error {
-            FrameCompileError::Compile(error) => {
-                (ErrorCode::Evaluation, format!("Compile error: {error}"))
-            }
-            FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
-        })?;
-        let value = vm.debug_execute(&frame, code).map_err(|error| {
+        let Some(compiler) = self.compiler.as_mut() else {
+            return Err(FrameCompileError::Unsupported(
+                "this host shows variables only; it compiles no expressions".into(),
+            ));
+        };
+        compiler.compile_in_frame(unit, &program, &map, func, input)
+    }
+
+    /// Run compiled input in `frame`: a watch's value, or `None` for a statement.
+    fn execute(
+        vm: &mut Vm3<'_>,
+        frame: &DebugFrame,
+        code: FrameCode,
+    ) -> Result<Option<Variant>, (ErrorCode, String)> {
+        vm.debug_execute(frame, code).map_err(|error| {
             let message = match error {
                 Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => {
                     format!("Run-time error '{}': {}", fault.code, fault.message)
@@ -1284,8 +1307,39 @@ impl<'p> Session<'p> {
                 other => other.to_string(),
             };
             (ErrorCode::Evaluation, message)
-        })?;
-        let value = match value {
+        })
+    }
+
+    /// Evaluate `text` in `frame`. A variable name in scope reads its storage; other text goes
+    /// to the host's compiler: a watch or hover as an expression, a repl line as an
+    /// Immediate-window statement (or, when it is no statement, as an expression).
+    fn evaluate_in(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        frame: DebugFrame,
+        text: &str,
+        context: EvaluateContext,
+    ) -> Result<Variable, (ErrorCode, String)> {
+        let found = self
+            .frame_variables(&frame)
+            .into_iter()
+            .chain(self.module_variables(&frame))
+            .find(|variable| variable.name.eq_ignore_ascii_case(text));
+        if let Some(variable) = found {
+            return Ok(self.read(vm, &frame, &variable, Some(text.to_string())));
+        }
+        let code = if context == EvaluateContext::Repl {
+            match self.compile_input(&frame, FrameInput::Immediate(text)) {
+                Err(FrameCompileError::Compile(error)) if !prints(text) => self
+                    .compile_input(&frame, FrameInput::Watch(text))
+                    .map_err(|_| FrameCompileError::Compile(error)),
+                compiled => compiled,
+            }
+        } else {
+            self.compile_input(&frame, FrameInput::Watch(text))
+        }
+        .map_err(compile_error)?;
+        let value = match Self::execute(vm, &frame, code)? {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));
@@ -1312,7 +1366,98 @@ impl<'p> Session<'p> {
                 indexed: None,
             },
         };
-        Ok(Reply::Evaluate { value })
+        Ok(value)
+    }
+
+    /// The Locals window's edit: assign to variable `name` under `reference`.
+    fn set_variable(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        reference: u64,
+        name: &str,
+        value: &str,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let unknown = || (ErrorCode::BadRequest, format!("no variable {name} here"));
+        let (frame, target) = match self.lookup(reference)? {
+            Handle::Locals(frame) => {
+                let variable = self
+                    .frame_variables(&frame)
+                    .into_iter()
+                    .find(|variable| variable.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(unknown)?;
+                (frame, variable.name)
+            }
+            Handle::Module(frame) => {
+                let variable = self
+                    .module_variables(&frame)
+                    .into_iter()
+                    .find(|variable| variable.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(unknown)?;
+                let hidden = self
+                    .frame_variables(&frame)
+                    .iter()
+                    .any(|local| local.name.eq_ignore_ascii_case(name));
+                if hidden {
+                    return Err((
+                        ErrorCode::Unsupported,
+                        format!("a local variable {name} hides this one in the frame"),
+                    ));
+                }
+                (frame, variable.name)
+            }
+            Handle::Children(opened) => {
+                let parent = opened.name.ok_or((
+                    ErrorCode::Unsupported,
+                    "no expression names this value in the frame".to_string(),
+                ))?;
+                let target = if name.starts_with('(') {
+                    format!("{parent}{name}")
+                } else {
+                    format!("{parent}.{name}")
+                };
+                (opened.frame, target)
+            }
+            Handle::Frame(_) => {
+                return Err((ErrorCode::BadRequest, "not a variables reference".into()));
+            }
+        };
+        self.assign(vm, frame, &target, value, name)
+    }
+
+    /// Assign `value` to `target` in `frame` as the Immediate line `target = value` does, and
+    /// show the new value under `name`.
+    fn assign(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        frame: DebugFrame,
+        target: &str,
+        value: &str,
+        name: &str,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let current = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
+        if current.reference != 0 {
+            return Err((
+                ErrorCode::Unsupported,
+                format!("{target} has elements or fields: set those"),
+            ));
+        }
+        let statement = format!("{target} = {}", value.trim());
+        let code = self
+            .compile_input(&frame, FrameInput::Immediate(&statement))
+            .map_err(compile_error)?;
+        Self::execute(vm, &frame, code)?;
+        let mut shown = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
+        shown.name = name.to_string();
+        Ok(Reply::Evaluate { value: shown })
+    }
+}
+
+fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {
+    match error {
+        FrameCompileError::Compile(error) => {
+            (ErrorCode::Evaluation, format!("Compile error: {error}"))
+        }
+        FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
     }
 }
 

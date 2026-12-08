@@ -139,6 +139,22 @@ pub enum Command {
         #[serde(default)]
         context: EvaluateContext,
     },
+    /// Assign `value`, a VBA expression, to `variable` (a name shown under `reference`: an
+    /// edit in the Locals window): `<variable> = <value>` runs as an Immediate line in the
+    /// variable's frame. The reply shows the new value. A value with elements or fields is
+    /// refused.
+    SetVariable {
+        reference: u64,
+        variable: String,
+        value: String,
+    },
+    /// Assign `value` to `expression` in a frame (an edit to a watch), as `SetVariable` does.
+    SetExpression {
+        expression: String,
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u64>,
+    },
     /// Go on with edited module texts (edit and continue). The host compiles the edited project,
     /// and the run takes the new code when only bodies of procedures with no activation
     /// changed. Allowed while stopped, or before `configurationDone`. Breakpoints in changed

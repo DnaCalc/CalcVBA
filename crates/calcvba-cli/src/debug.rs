@@ -3,11 +3,13 @@
 
 use std::path::Path;
 
-use calcvba_debug_agent::ModuleSource;
+use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_agent::standalone::{self, Connection, DebugProgram};
+use calcvba_debug_agent::{DebugCompiler, ModuleSource};
 use calcvba_debug_wire::{Rendezvous, RunOutcome, new_token, rendezvous_path};
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_ir::FuncId;
+use calcvba_ir::source_map::{FrameCode, SourceMap};
+use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
@@ -104,6 +106,57 @@ fn read_module(file: &str) -> Result<(ModuleUnit, ModuleSource), String> {
     ))
 }
 
+/// The standalone host's compiler while debugging: the one project, kept up to date with edits.
+struct Compiler<'e> {
+    engine: &'e Engine,
+    manifest: SymbolProjectManifest,
+}
+
+impl Compiler<'_> {
+    fn with_edits(&self, edits: &[(&str, &str)]) -> SymbolProjectManifest {
+        let mut manifest = self.manifest.clone();
+        for (name, text) in edits {
+            if let Some(module) = manifest
+                .modules
+                .iter_mut()
+                .find(|module| module.module_name.eq_ignore_ascii_case(name))
+            {
+                module.source = (*text).to_string();
+            }
+        }
+        manifest
+    }
+}
+
+impl DebugCompiler for Compiler<'_> {
+    fn compile_in_frame(
+        &mut self,
+        _unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+        func: FuncId,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        self.engine
+            .compile_in_frame(&self.manifest, program, map, func, input)
+    }
+
+    fn compile_edit(
+        &mut self,
+        _unit: usize,
+        edits: &[(&str, &str)],
+        linked: &CalcProgram,
+    ) -> Result<(CalcProgram, SourceMap), String> {
+        self.engine
+            .compile_edit_with_source_map(&self.with_edits(edits), linked)
+            .map_err(|diagnostic| diagnostic.diagnostic().render_human())
+    }
+
+    fn edited(&mut self, _unit: usize, edits: &[(&str, &str)]) {
+        self.manifest = self.with_edits(edits);
+    }
+}
+
 fn run(args: &[String]) -> Result<RunOutcome, String> {
     let args = parse(args)?;
     let mut units = Vec::new();
@@ -194,8 +247,9 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
             entry,
             stop_on_entry: args.stop_on_entry,
             name,
-            compiler: Some(Box::new(|_unit, func, input| {
-                engine.compile_in_frame(&manifest, &program, &map, func, input)
+            compiler: Some(Box::new(Compiler {
+                engine: &engine,
+                manifest: manifest.clone(),
             })),
         },
         &*host,

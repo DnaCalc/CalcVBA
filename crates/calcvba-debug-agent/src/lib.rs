@@ -18,7 +18,7 @@ use std::rc::Rc;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugResume, DebugStop};
 
-pub use session::{FrameCompiler, ModuleSource, Session, module_infos};
+pub use session::{DebugCompiler, ModuleSource, Session, module_infos};
 pub use transport::{Inbound, Link, Listener, Waker, connect};
 
 /// The agent installed as the VM's in-place debug host. The host keeps a second handle to the

@@ -80,12 +80,18 @@ impl Client {
     }
 
     fn request(&mut self, command: &str, arguments: Value) -> Value {
+        let message = self.response(command, arguments);
+        assert_eq!(message["success"], true, "{command}: {message}");
+        message["body"].clone()
+    }
+
+    /// The whole response, failed or not.
+    fn response(&mut self, command: &str, arguments: Value) -> Value {
         let seq = self.send(command, arguments);
         loop {
             let message = self.next();
             if message["type"] == "response" && message["request_seq"] == seq {
-                assert_eq!(message["success"], true, "{command}: {message}");
-                return message["body"].clone();
+                return message;
             }
             self.events.push(message);
         }
@@ -309,6 +315,49 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
     client.request("continue", json!({"threadId": 1}));
     let exited = client.event("exited");
     assert_eq!(exited["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
+/// stopped, and `applyEdits` puts the new code into the run.
+#[test]
+fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
+    let path = demo_file("edit");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "entry");
+    let edit = json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]});
+
+    std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
+    let refused = client.response("applyEdits", edit.clone());
+    assert_eq!(refused["success"], false);
+    assert_eq!(
+        refused["message"],
+        "the edit needs a reset: Main has an activation on the call stack"
+    );
+
+    std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
+    let edited = client.request("applyEdits", edit);
+    assert_eq!(edited["changed"], json!(["Demo.Twice"]));
+    let breakpoints = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(breakpoints["breakpoints"][0]["verified"], true);
+    client.request("continue", json!({"threadId": 1}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "breakpoint");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is\t62\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
     client.event("terminated");
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

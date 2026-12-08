@@ -62,11 +62,17 @@ impl<'a> Lower<'a> {
                 module_option_base(module.syntax),
             );
             let mut pl = self.lower_with(module_info, Vec::new());
+            self.sites.enter_module(Some(module.module_name));
             for node in module.syntax.child_nodes() {
                 if node.kind() == SyntaxKind::DimStmt {
-                    out.extend(pl.bind_dim(node)?);
+                    self.sites.clear();
+                    out.extend(
+                        pl.bind_dim(node)
+                            .inspect_err(|error| self.sites.note_node(node, error))?,
+                    );
                 }
             }
+            self.sites.enter_module(None);
         }
         Ok(out)
     }
@@ -83,15 +89,25 @@ impl<'a> Lower<'a> {
         unavailable: &[Option<String>],
     ) -> Result<Vec<CoreStmt>, BindError> {
         let mut out = Vec::new();
-        for ((info, decl), unavailable) in self.ids.procs.iter().zip(decls).zip(unavailable) {
+        for (index, ((info, decl), unavailable)) in self
+            .ids
+            .procs
+            .iter()
+            .zip(decls)
+            .zip(unavailable)
+            .enumerate()
+        {
             if unavailable.is_some() {
                 continue;
             }
             let Some(block) = decl.body_block() else {
                 continue;
             };
+            self.sites
+                .enter_module(self.proc_modules.get(index).copied());
             let mut pl = self.proc_lower(info);
             walk_static_dims(&mut pl, block, &mut out)?;
+            self.sites.enter_module(None);
         }
         Ok(out)
     }

@@ -17,7 +17,7 @@ mod proc;
 mod stmt;
 mod types;
 
-pub use error::BindError;
+pub use error::{BindError, BindErrorSite, LocatedBindError};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -91,6 +91,24 @@ pub fn bind_program_with_portability(
         &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
     let env = build_resolution_environment(manifest, typelibs)?;
     bind_one(&env, manifest, mode)
+}
+
+/// Bind a whole project as [`bind_program_with_portability`] does, and on failure
+/// report where the binder raised the error: the module and the span of the
+/// innermost statement or expression it was binding.
+pub fn bind_program_located(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+) -> Result<CoreProgram, LocatedBindError> {
+    let manifest =
+        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let env = build_resolution_environment(manifest, typelibs).map_err(BindError::from)?;
+    let sites = ErrorSites::default();
+    bind_one_with_sites(&env, manifest, mode, &sites).map_err(|error| {
+        let site = sites.take(&error);
+        LocatedBindError { error, site }
+    })
 }
 
 /// Compiler-owned procedure identity for hosting. Includes project-private
@@ -281,6 +299,15 @@ fn bind_one(
     manifest: &SymbolProjectManifest,
     mode: Mode,
 ) -> Result<CoreProgram, BindError> {
+    bind_one_with_sites(env, manifest, mode, &ErrorSites::default())
+}
+
+fn bind_one_with_sites(
+    env: &ResolutionEnvironment,
+    manifest: &SymbolProjectManifest,
+    mode: Mode,
+    sites: &ErrorSites,
+) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
     let event_routes = build_event_routes(env, &ids, manifest)?;
     let lower = Lower {
@@ -291,6 +318,8 @@ fn bind_one(
         type_ctx: types::TypeContext::from_target(manifest.conditional_compilation_target),
         imports: RefCell::new(ImportCollector::default()),
         retained_object_names: RefCell::default(),
+        sites,
+        proc_modules: collect_proc_decl_modules(env),
     };
 
     // Proc decl nodes in the same order `ids.procs` was built (ProcId order). The
@@ -333,7 +362,16 @@ fn bind_one(
                 locals: info.locals.clone(),
             }
         } else {
-            lower.bind_proc_body(info, *decl)?
+            sites.enter_module(lower.proc_modules.get(procs.len()).copied());
+            let bound = lower.bind_proc_body(info, *decl).inspect_err(|error| {
+                // An error raised outside any statement (an undefined label found
+                // after the body) is placed on the procedure's name.
+                if let Some(name) = decl.proc_name_token() {
+                    sites.note_span(name.offset, name.offset + name.text.len() as u32, error);
+                }
+            })?;
+            sites.enter_module(None);
+            bound
         };
         procs.push(CoreProc {
             name: info.name.clone(),
@@ -665,6 +703,23 @@ fn collect_proc_decls<'a>(env: &'a ResolutionEnvironment) -> Vec<SyntaxNode<'a>>
         }
     }
     decls
+}
+
+/// The module of each procedure [`collect_proc_decls`] returns, in the same order.
+fn collect_proc_decl_modules(env: &ResolutionEnvironment) -> Vec<&str> {
+    let mut modules = Vec::new();
+    for module in env.modules() {
+        for node in module.syntax.child_nodes() {
+            if matches!(
+                node.kind(),
+                SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
+            ) && node.proc_name_token().is_some()
+            {
+                modules.push(module.module_name);
+            }
+        }
+    }
+    modules
 }
 
 /// Resolve `WithEvents` sinks to event routes: for each `WithEvents` field
@@ -1032,6 +1087,80 @@ struct Lower<'a> {
     type_ctx: types::TypeContext,
     imports: RefCell<ImportCollector>,
     retained_object_names: RefCell<std::collections::BTreeSet<String>>,
+    /// Where the binder raised its error, for [`bind_program_located`].
+    sites: &'a ErrorSites,
+    /// The module of each procedure, in `ids.procs` order.
+    proc_modules: Vec<&'a str>,
+}
+
+/// The place of the error the binder is returning: the module being bound and
+/// the innermost statement or expression whose binding failed. Each statement
+/// or expression clears it on entry and records itself on a failure, unless a
+/// failure inside it already recorded the same error; so the innermost failing
+/// node wins, and an error the binder caught and replaced is not reported at
+/// the place of the one it replaced.
+#[derive(Default)]
+struct ErrorSites {
+    module: RefCell<Option<String>>,
+    recorded: RefCell<Option<(BindErrorSite, String)>>,
+}
+
+impl ErrorSites {
+    fn enter_module(&self, module: Option<&str>) {
+        *self.module.borrow_mut() = module.map(str::to_string);
+    }
+
+    fn clear(&self) {
+        self.recorded.borrow_mut().take();
+    }
+
+    fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
+        let mut start = None;
+        let mut end = 0;
+        let mut visit = |token: calcvba_syntax::SyntaxToken<'_>| {
+            if !token.kind.is_trivia() && token.kind != SyntaxKind::Eof {
+                start.get_or_insert(token.offset);
+                end = token.offset + token.text.len() as u32;
+            }
+        };
+        visit_tokens(node, &mut visit);
+        if let Some(start) = start {
+            self.note_span(start, end, error);
+        }
+    }
+
+    fn note_span(&self, start: u32, end: u32, error: &BindError) {
+        let Some(module) = self.module.borrow().clone() else {
+            return;
+        };
+        let message = error.to_string();
+        let mut recorded = self.recorded.borrow_mut();
+        if recorded.as_ref().is_some_and(|(_, m)| *m == message) {
+            return;
+        }
+        *recorded = Some((
+            BindErrorSite {
+                module,
+                span: calcvba_diagnostics::SourceSpan::new(start, end),
+            },
+            message,
+        ));
+    }
+
+    /// The recorded place, when it belongs to `error`.
+    fn take(&self, error: &BindError) -> Option<BindErrorSite> {
+        let (site, message) = self.recorded.borrow_mut().take()?;
+        (message == error.to_string()).then_some(site)
+    }
+}
+
+fn visit_tokens<'t>(node: SyntaxNode<'t>, f: &mut impl FnMut(calcvba_syntax::SyntaxToken<'t>)) {
+    for child in node.children() {
+        match child {
+            calcvba_syntax::SyntaxElement::Token(token) => f(token),
+            calcvba_syntax::SyntaxElement::Node(node) => visit_tokens(node, f),
+        }
+    }
 }
 
 impl Lower<'_> {

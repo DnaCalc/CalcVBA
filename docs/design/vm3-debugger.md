@@ -90,6 +90,21 @@ resumable call state for the entire chain. For explicit VBA breaks, preserve
 condition so a break decision can use it. Today `Stop` binds away and
 `Debug.Assert` evaluates its arguments for effects. [Statement binding](../../crates/calcvba-bind/src/stmt.rs)
 
+Built so far ([debug runtime](../../crates/calcvba-vm3/src/debug.rs)): each
+frame has an activation id, and Over and Out watch a list of live
+activations. A debug compilation binds `Stop` to an effect-free statement
+whose entry is a stop site. A front end handles stops in one of two ways. An
+in-place `DebugHost` is called at the stop in whatever dispatch loop reached
+it (host entry, event handler, callback, `Class_Initialize`); it answers
+`Step` or `Terminate`, and `Terminate` ends the run as `End` does. Without a
+host, a `debug_call` invocation parks: its loop returns and `debug_resume`
+continues it. A pause request first asks the host's `attention`, so the owner
+thread can apply commands without stopping. Error stops follow the VBE's
+documented Error Trapping options and are taken before the raise. On resume,
+a handled error goes to its handler and an unhandled one runs its statement
+again. Typed scalar entries are switched off while debugging, so every call
+runs in frames.
+
 ### Call stack and locals
 
 Return source-qualified stack frames with opaque identities, the suspended
@@ -107,6 +122,12 @@ through bounded, lazy views. For foreign objects show identity/type metadata
 available from storage. Keep object owners and addresses inside the session.
 Bind all frame and value handles to the session, code revision and current
 pause. Invalidate them on resume, replacement or cancellation.
+
+Today `debug_frames` lists the stopped frames top first, and `debug_local`
+reads one frame's slot through its ByRef alias. Both stop working at the next
+resume. `object_fields` lists a project class instance's fields raw: a field
+never written shows its declared type's zero, as a late-bound read of it
+does.
 
 ### Immediate window
 

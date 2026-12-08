@@ -7,9 +7,8 @@ use std::io::{IsTerminal, Read, Write};
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{self, Ty};
-use crate::commands;
 use crate::envelope::{CommandError, Timings, Transport, envelope};
-use crate::session::Sessions;
+use crate::service::Router;
 
 const HELP: &str = "vbacli: CalcVBA compiler tooling for agents (CalcVBASkills)
 
@@ -20,11 +19,17 @@ usage:
   vbacli describe-command <command-id>
   vbacli quickstart
   vbacli mcp                serve the slim MCP tool set over stdio
+  vbacli service status|stop the warm calcvba-service vbacli uses
   vbacli --version
 
 Every command prints one JSON envelope: {ok, command_id, version, data,
 errors[{code,message}], timings, transport}. Output is compact when stdout
-is not a terminal; --pretty indents it.";
+is not a terminal; --pretty indents it.
+
+Commands run in calcvba-service, which vbacli starts next to itself and
+which keeps the workspace loaded between calls (transport.mode `service`);
+when it cannot start they run in process and transport.fallback says why.
+CALCVBA_SERVICE=off runs them in process.";
 
 /// Run the CLI; returns the process exit code.
 pub fn main(args: Vec<String>) -> i32 {
@@ -48,6 +53,33 @@ pub fn main(args: Vec<String>) -> i32 {
             0
         }
         "mcp" => crate::mcp::serve(std::io::stdin().lock(), out),
+        "service" => {
+            let mut router = Router::from_env("cli");
+            let (id, result) = match rest.first().map(String::as_str) {
+                Some("status") | None => ("service.status", Ok(router.service_status())),
+                Some("stop") => (
+                    "service.stop",
+                    Ok(json!({"stopped": router.stop_service()})),
+                ),
+                Some(other) => (
+                    "service",
+                    Err(CommandError::invalid(format!(
+                        "`service {other}`: use `service status` or `service stop`"
+                    ))),
+                ),
+            };
+            let ok = result.is_ok();
+            let transport = Transport {
+                mode: "cli",
+                workspace: None,
+            };
+            print(
+                &mut out,
+                &envelope(id, result, Timings::default(), &transport),
+                pretty,
+            );
+            if ok { 0 } else { 1 }
+        }
         _ => {
             let (id, input) = match parse(&verb, &rest) {
                 Ok(parsed) => parsed,
@@ -65,8 +97,7 @@ pub fn main(args: Vec<String>) -> i32 {
                     return 1;
                 }
             };
-            let mut sessions = Sessions::default();
-            let envelope = commands::run(&mut sessions, &id, &input, "cli");
+            let envelope = Router::from_env("cli").run(&id, &input);
             print(&mut out, &envelope, pretty);
             if envelope["ok"].as_bool() == Some(true) {
                 0

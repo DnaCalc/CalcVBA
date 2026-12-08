@@ -12,7 +12,8 @@ What it copies from RoslynSkills:
   `edit.*` (rename, transaction) and `query.batch`.
 - One flat envelope: `ok`, `command_id`, `version`, `data`,
   `errors[{code, message, details?}]`, `timings` (`load_ms`, `execute_ms`,
-  `total_ms`) and `transport` (`cli` or `mcp`; workspace `cold`, `warm` or
+  `total_ms`) and `transport` (`service`, `cli` or `mcp`, with `fallback`
+  saying why a call did not run in the service; workspace `cold`, `warm` or
   `reloaded`). Error codes shared with calcvba-service are spelled as
   [its protocol](../../docs/design/calcvba-service-protocol.md) spells them.
 - `--symbol Module.Member` addressing (also `Project.Module.Member`,
@@ -42,10 +43,24 @@ replaced through a temporary file. Type libraries the catalog cannot load
 (Office's own object library among them) are listed as
 `unavailable_libraries`, and errors that may name their members are marked.
 
-The CLI loads the workspace per call (about 0.3 ms for the sample in a
-release build); the MCP server keeps it loaded and reloads it when a file
-changes on disk. Once calcvba-service (dc-jz14k.9) serves these queries,
-both can reach it instead of loading the workspace themselves.
+The CLI and the MCP server run commands in calcvba-service, the warm
+process, the way RoslynSkills' CLI uses its WorkspaceHost daemon
+(`src/service.rs`): each finds the service at this user's endpoint (a Unix
+socket in `$XDG_RUNTIME_DIR/calcvba` or `<temp>/calcvba-<uid>`, mode 0700;
+a named pipe on Windows), named after the `calcvba-service` executable next
+to vbacli, or starts it there, and sends the command as `skills.call` with
+the caller's folder, so relative paths read and show as in process. The
+service keeps each workspace loaded between calls and reloads it when a
+file changes on disk, and exits after 15 minutes without a call
+(`CALCVBA_SERVICE_IDLE_SECONDS`). When it cannot start (no executable,
+`CALCVBA_SERVICE=off`) the command runs in process and `transport.fallback`
+says why; a lost connection during an edit is an `io_error`, not a second
+try. `vbacli service status|stop` shows or stops it (on Windows a running
+service holds its executable, so stop it before rebuilding). On a generated
+60-module project (13,400 lines, release build), `diag.get_diagnostics` took
+714 ms per in-process call and 7 ms on the warm service;
+`nav.find_references` 452 ms and 9 ms.
 
 Tests: `cargo test -p calcvba-skills` (sample project
-`examples/skills/Orders`, copied to a scratch folder for edits).
+`examples/skills/Orders`, copied to a scratch folder for edits); routing
+through a service process: `cargo test -p calcvba-service --test it skills::`.

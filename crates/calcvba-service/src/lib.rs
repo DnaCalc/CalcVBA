@@ -12,5 +12,5 @@ pub mod protocol;
 mod run;
 mod server;
 
-pub use listen::listen;
+pub use listen::{listen, listen_until_idle};
 pub use server::{Client, Reply, Server};

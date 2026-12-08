@@ -105,7 +105,10 @@ the same answers: the `vbacli` command line and a slim stdio MCP server run
 dotted commands (`workspace.*`, `ctx.*`, `nav.*`, `edit.*`, `diag.*`) over
 the language service and return one JSON envelope with coded errors and
 timings. Positions are file lines and columns; a class file's header lines
-are counted, as an agent reads the file.
+are counted, as an agent reads the file. Both run their commands in
+`calcvba-service` (`skills.call`), starting it when none answers, so the
+workspace stays loaded between calls; without a service they run in
+process.
 
 `tools/calcvba-udf` reads bound signatures and generates ordinary VBA XLL shims
 and native export declarations. It uses the existing native builder; Excel's

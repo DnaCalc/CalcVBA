@@ -31,6 +31,10 @@ compile errors the compiler reports.
   the file gets smaller and Office recompiles the project from its source. Office's own object library is not available, so
   an error marked `possible_library_name` (see `unavailable_libraries`) may
   compile in Office: judge an edit by `new_errors`.
+- Calls run in calcvba-service, which vbacli starts next to itself and
+  which keeps the workspace loaded between calls (`transport.mode`
+  `service`); without it they run in process (`transport.fallback` says
+  why). `vbacli service stop` stops it.
 - MCP: `vbacli mcp` serves 11 tools plus `vba_run` over stdio; the server's
   instructions carry a parameter cheat-sheet, so call tools directly.
   Claude Code: `claude mcp add calcvba-skills -- /path/to/vbacli mcp`.

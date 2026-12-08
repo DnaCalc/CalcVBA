@@ -48,6 +48,9 @@ pub struct Server {
     ws: Workspace,
     runner: Runner,
     client: Client,
+    /// The workspaces vbacli's commands (`skills.call`) work on, kept
+    /// loaded between calls.
+    skills: calcvba_skills::Sessions,
 }
 
 /// One client session's settings: what `initialize` set, and the
@@ -83,6 +86,7 @@ impl Server {
             ws,
             runner: Runner::default(),
             client: Client::default(),
+            skills: calcvba_skills::Sessions::default(),
         }
     }
 
@@ -269,6 +273,7 @@ impl Server {
             "type.info" => self.type_info(args),
             "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
+            "skills.call" => self.skills_call(args),
             "compile" => self.compile(args),
             "run" => self.run(args),
             _ => Err(fail(
@@ -331,6 +336,42 @@ impl Server {
             "commands": COMMANDS,
             "events": events,
         }))
+    }
+
+    // ---- vbacli -----------------------------------------------------------
+
+    /// A vbacli command (CalcVBASkills) with its input, answered with
+    /// vbacli's envelope. Relative paths are the client's: read from `cwd`
+    /// and shown against it.
+    fn skills_call(&mut self, args: &Value) -> Outcome {
+        let command = str_arg(args, "command_id")?;
+        let empty = Value::Object(Map::new());
+        let input = args.get("input").unwrap_or(&empty);
+        let folder = match args.get("cwd") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(cwd)) if Path::new(cwd).is_absolute() => Some(Path::new(cwd)),
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`cwd` is an absolute path")),
+        };
+        let skills = &mut self.skills;
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            calcvba_skills::session::in_folder(folder, || {
+                calcvba_skills::run(skills, command, input, "service")
+            })
+        }));
+        ran.map_err(|panic| {
+            // A command that panicked may have left its workspace half
+            // changed: load the workspaces again on the next call.
+            self.skills = calcvba_skills::Sessions::default();
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("a panic");
+            fail(
+                codes::INTERNAL_ERROR,
+                format!("{command} failed: {message}"),
+            )
+        })
     }
 
     // ---- Workspace and modules -----------------------------------------

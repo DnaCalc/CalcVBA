@@ -7,11 +7,16 @@
 //! one at a time in arrival order, so the workspace and any `run` stay on
 //! that thread. After each request every connection gets the events it
 //! asked for.
+//!
+//! With an idle time ([`listen_until_idle`]) the service exits once it has
+//! had no connection and no request for that long: it first stops taking
+//! connections, then serves any that came in meanwhile until they close.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 use crate::server::{Client, Server};
 
@@ -31,13 +36,44 @@ struct Connection {
 }
 
 /// Serve `server` at `endpoint` until a client's `shutdown` is answered.
-pub fn listen(endpoint: &str, mut server: Server) -> io::Result<()> {
-    let (listener, _endpoint) = platform::bind(endpoint)?;
+pub fn listen(endpoint: &str, server: Server) -> io::Result<()> {
+    listen_until_idle(endpoint, server, None)
+}
+
+/// Serve `server` at `endpoint` until a client's `shutdown` is answered or,
+/// with `idle`, until it has had no connection and no request for that long.
+pub fn listen_until_idle(
+    endpoint: &str,
+    mut server: Server,
+    idle: Option<Duration>,
+) -> io::Result<()> {
+    let (listener, endpoint_guard) = platform::bind(endpoint)?;
+    let mut bound = Some(endpoint_guard);
     eprintln!("calcvba-service: listening on {endpoint}");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || accept(listener, tx));
     let mut connections: BTreeMap<u64, Connection> = BTreeMap::new();
-    while let Ok(message) = rx.recv() {
+    loop {
+        let message = match idle {
+            None => match rx.recv() {
+                Ok(message) => message,
+                Err(_) => return Ok(()),
+            },
+            Some(idle) => match rx.recv_timeout(idle) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) if connections.is_empty() => {
+                    // Take no more connections, then serve any that came
+                    // in before that.
+                    bound = None;
+                    match rx.try_recv() {
+                        Ok(message) => message,
+                        Err(_) => return Ok(()),
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            },
+        };
         let (id, line) = match message {
             Message::Connected(id, writer) => {
                 let client = Client::default();
@@ -46,6 +82,9 @@ pub fn listen(endpoint: &str, mut server: Server) -> io::Result<()> {
             }
             Message::Closed(id) => {
                 connections.remove(&id);
+                if bound.is_none() && connections.is_empty() {
+                    return Ok(());
+                }
                 continue;
             }
             Message::Failed(error) => return Err(error),
@@ -82,7 +121,6 @@ pub fn listen(endpoint: &str, mut server: Server) -> io::Result<()> {
             connections.remove(&id);
         }
     }
-    Ok(())
 }
 
 fn write_line(writer: &mut Writer, line: &str) -> io::Result<()> {

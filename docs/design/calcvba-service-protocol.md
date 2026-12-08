@@ -17,8 +17,9 @@ section "Not yet implemented" lists what it does not serve yet.
   of every open project and module (Roslyn's shape). An edit makes a new
   snapshot; queries read one. Every response names the snapshot it read
   (`snapshot`), so a client can tell whether two answers agree.
-- Requests are answered in arrival order, one at a time, on one connection.
-  Compiler work inside a request may run in parallel.
+- Requests are answered in arrival order, one at a time, on one thread,
+  across all connections; `run` executes on that thread. Compiler work
+  inside a request may run in parallel.
 - Positions and ranges name module text; every result position comes with
   its line, column and offset (see Positions).
 
@@ -30,10 +31,17 @@ section "Not yet implemented" lists what it does not serve yet.
   responses on stdout. Logging goes to stderr.
 - `calcvba-service --listen <endpoint>` accepts local connections: a Unix
   domain socket path on Linux and macOS, a named pipe
-  (`\\.\pipe\<name>`) on Windows. Every connection is a session over the
-  same workspace; each must `initialize` first.
-- The process exits after answering `shutdown`, or when stdin closes
-  (stdio mode).
+  (`\\.\pipe\<name>`, or a bare name put under `\\.\pipe\`) on Windows.
+  Every connection is a session over the same workspace with its own
+  `initialize` settings (position encoding, events); each must `initialize`
+  first. An edit on one connection is an event on every connection that
+  asked for events.
+- The socket is made readable and writable by its user only, and a path
+  that exists already is an error (the service removes only the socket it
+  made, when it stops). The pipe refuses remote clients, and a name another
+  process serves is an error.
+- The process exits after answering `shutdown` (on any connection, with
+  `--listen`), or when stdin closes (stdio mode).
 
 ## Messages
 
@@ -380,5 +388,4 @@ an edit; any edit, or the other backend, starts on a fresh session.
 
 Planned for this protocol, not served yet (`unknown_command` today):
 
-- `--listen` (socket and named pipe); stdio only.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).

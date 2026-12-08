@@ -282,8 +282,62 @@ impl<'a> Resolver<'a> {
             SyntaxKind::TypeRef | SyntaxKind::NewExpr | SyntaxKind::ImplementsStmt => {
                 self.resolve_type_name(view, token, parent)
             }
+            SyntaxKind::ArgList => self.resolve_named_argument(view, token, path),
             _ => None,
         }
+    }
+
+    /// The parameter a named argument (`name:=value`) names, when the callee
+    /// is a procedure of the source.
+    fn resolve_named_argument(
+        &self,
+        view: &ModuleView<'a>,
+        token: SyntaxToken<'a>,
+        path: &[SyntaxNode<'a>],
+    ) -> Option<Resolved> {
+        let args = *path.last()?;
+        let named = args.arg_items().into_iter().any(|item| {
+            matches!(item, calcvba_syntax::red::ArgItem::Named { name, .. } if name.offset == token.offset)
+        });
+        if !named || path.len() < 2 {
+            return None;
+        }
+        let call = path[path.len() - 2];
+        let callee = match call.kind() {
+            SyntaxKind::CallStmt => call.call_callee()?,
+            SyntaxKind::IndexExpr | SyntaxKind::CallExpr => call.index_base()?,
+            _ => return None,
+        };
+        let callee_token = match callee.kind() {
+            SyntaxKind::IdentExpr => callee.ident_name_token()?,
+            SyntaxKind::MemberExpr => callee.member_name_token()?,
+            _ => return None,
+        };
+        let mut callee_path = path[..path.len() - 1].to_vec();
+        callee_path.push(callee);
+        let Target::Site { module, range } =
+            self.resolve_name(view, callee_token, &callee_path)?.target
+        else {
+            return None;
+        };
+        let target_view = self.view(module)?;
+        let decl = target_view.root.child_nodes().into_iter().find(|n| {
+            is_proc_decl(n.kind()) && n.proc_name_token().is_some_and(|t| t.offset == range.start)
+        })?;
+        let param = decl
+            .param_list()?
+            .params()
+            .into_iter()
+            .filter_map(param_name)
+            .find(|p| name_text(p).eq_ignore_ascii_case(name_text(&token)))?;
+        Some(Resolved {
+            target: Target::Site {
+                module,
+                range: token_range(param),
+            },
+            kind: NameKind::Parameter,
+            ty: self.declared_type_at(&target_view, param),
+        })
     }
 
     /// A bare name in an expression or statement.

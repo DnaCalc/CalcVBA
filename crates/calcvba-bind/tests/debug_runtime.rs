@@ -593,6 +593,39 @@ fn terminating_from_an_in_place_stop_ends_the_run_as_end_does() {
 }
 
 #[test]
+fn terminating_at_a_stop_in_class_terminate_ends_the_releasing_macro() {
+    // cvr1 finding 4: the drain that runs Class_Terminate must not swallow the end.
+    let class = "Private Sub Class_Terminate()\r\n    mark = mark + 10\r\nEnd Sub\r\n";
+    for module_source in [
+        // Released by a statement.
+        "Public mark As Long\r\nSub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    mark = 1\r\n    Set c = Nothing\r\n    mark = mark + 100\r\n    mark = mark + 1000\r\nEnd Sub\r\n",
+        // Released as its procedure returns.
+        "Public mark As Long\r\nSub Helper()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\nEnd Sub\r\nSub Main()\r\n    mark = 1\r\n    Helper\r\n    mark = mark + 100\r\nEnd Sub\r\n",
+        // Released as a function returns, inside an expression.
+        "Public mark As Long\r\nFunction Helper() As Long\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    Helper = 5\r\nEnd Function\r\nSub Main()\r\n    mark = 1\r\n    mark = mark + Helper() * 100\r\n    mark = mark + 1000\r\nEnd Sub\r\n",
+    ] {
+        let compiled = compile(&[
+            ("Mod1", ModuleKind::Procedural, module_source),
+            ("Class1", ModuleKind::Class, class),
+        ]);
+        let services = NullHostServices::new(HostPolicy::default());
+        let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+        vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+        let (front, log) = host(&compiled, vec![calcvba_vm3::debug::DebugResume::Terminate]);
+        vm.set_debug_host(Some(front)).unwrap();
+        assert!(vm.set_breakpoint(compiled.breakpoint("Class_Terminate", "mark = mark + 10")));
+        vm.run_entry().unwrap();
+        assert_eq!(log.borrow().len(), 1, "{module_source}");
+        assert_eq!(
+            vm.slot(0).and_then(|v| v.as_i32()),
+            Some(1),
+            "{module_source}"
+        );
+        assert!(vm.debug_take_terminated());
+    }
+}
+
+#[test]
 fn an_attention_request_lets_the_host_set_breakpoints_without_stopping() {
     let source = "Public mark As Long\r\nSub Main()\r\n    mark = 1\r\n    mark = 2\r\n    mark = 3\r\nEnd Sub\r\n";
     let compiled = module(source);

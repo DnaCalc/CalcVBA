@@ -316,6 +316,9 @@ pub(crate) struct Debugger<'h> {
     next_pause: u64,
     /// A host ended a run with [`DebugResume::Terminate`] since the last take.
     terminated: bool,
+    /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
+    /// return the end, so the dispatch loop ends the run at its next check.
+    drain_ended: bool,
     trapping: ErrorTrapping,
     error: Option<ErrorStop>,
     /// The next statement entry check of this activation at this block does not stop (the
@@ -531,6 +534,7 @@ impl<'h> Vm3<'h> {
             reason: None,
             next_pause: 0,
             terminated: false,
+            drain_ended: false,
             trapping: ErrorTrapping::Off,
             error: None,
             skip: None,
@@ -830,6 +834,31 @@ impl<'h> Vm3<'h> {
         self.truncate_frames_with_withevents_cleanup(invocation.base);
         self.prune_param_array_aliases_from_depth(invocation.base);
         self.maybe_drain();
+    }
+
+    /// Note that a `Class_Terminate` a drain ran ended the run (it returned
+    /// [`Vm3Error::Halted`]).
+    pub(crate) fn debug_note_drain_end(&mut self) {
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.drain_ended = true;
+        }
+    }
+
+    /// Whether the run ended inside a drained `Class_Terminate` and has not stopped yet.
+    pub(crate) fn debug_drain_ended(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.drain_ended)
+    }
+
+    /// `Err(Halted)` when the run ended inside a drained `Class_Terminate`: called after each
+    /// drain where VBA code would otherwise go on running (cvr1 finding 4).
+    pub(crate) fn debug_end_after_drain(&mut self) -> Result<(), Vm3Error> {
+        let ended = self
+            .debugger
+            .as_mut()
+            .is_some_and(|debugger| std::mem::take(&mut debugger.drain_ended));
+        if ended { Err(Vm3Error::Halted) } else { Ok(()) }
     }
 
     /// Handle a stop the dispatch loop decided on (its frame state already saved). With a

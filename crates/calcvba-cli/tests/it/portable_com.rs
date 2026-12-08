@@ -38,7 +38,7 @@ fn assert_probe(case: &str, source: &str, expected: &str) {
 fn faithful_mode_uses_the_portable_regexp() {
     assert_probe(
         "regexp",
-        include_str!("fixtures/portable-regexp.bas"),
+        include_str!("../fixtures/portable-regexp.bas"),
         "True|False",
     );
 }
@@ -47,7 +47,7 @@ fn faithful_mode_uses_the_portable_regexp() {
 fn faithful_mode_parses_xml_with_independent_document_instances() {
     assert_probe(
         "xml",
-        include_str!("fixtures/portable-xml.bas"),
+        include_str!("../fixtures/portable-xml.bas"),
         "True|False|True|root|hello & world|True|False|True|root|independent",
     );
 }
@@ -56,7 +56,7 @@ fn faithful_mode_parses_xml_with_independent_document_instances() {
 fn faithful_mode_file_system_object_uses_mapped_paths() {
     assert_probe(
         "fso",
-        include_str!("fixtures/portable-fso.bas"),
+        include_str!("../fixtures/portable-fso.bas"),
         "True|True|False|False|False",
     );
 }
@@ -66,7 +66,7 @@ fn browser_report_refuses_dom_document_without_a_com_adapter() {
     let root = std::env::temp_dir().join(format!("calcvba-browser-xml-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let path = root.join("Probe.bas");
-    fs::write(&path, include_str!("fixtures/portable-xml.bas")).unwrap();
+    fs::write(&path, include_str!("../fixtures/portable-xml.bas")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
         .args(["check", "--portability", "--host", "browser"])
         .arg(&path)
@@ -90,7 +90,7 @@ fn browser_report_refuses_dom_document_without_a_com_adapter() {
 fn faithful_file_system_path_helpers_use_windows_text_without_a_file() {
     assert_probe(
         "fso-path-names",
-        include_str!("fixtures/portable-fso-path-names.bas"),
+        include_str!("../fixtures/portable-fso-path-names.bas"),
         "Missing.tar.GZ|GZ|||Leaf.log",
     );
 }
@@ -99,7 +99,7 @@ fn faithful_file_system_path_helpers_use_windows_text_without_a_file() {
 fn faithful_file_system_object_builds_paths_and_copies_moves_deletes_files() {
     assert_probe(
         "fso-files",
-        include_str!("fixtures/portable-fso-files.bas"),
+        include_str!("../fixtures/portable-fso-files.bas"),
         "C:\\Data\\a.txt|C:\\Data\\a.txt|Missing.tar|NoExt|C:\\Data|C:\\||c:\nTrue|False|True|False|53|58",
     );
 }
@@ -108,7 +108,7 @@ fn faithful_file_system_object_builds_paths_and_copies_moves_deletes_files() {
 fn faithful_file_system_object_creates_and_gets_folders_and_files() {
     assert_probe(
         "fso-objects",
-        include_str!("fixtures/portable-fso-objects.bas"),
+        include_str!("../fixtures/portable-fso-objects.bas"),
         "C:\\Data\\Made|Made|True|Data|Folder|Note.txt|8|C:\\Data\\Note.txt|File|58|53|76|False",
     );
 }
@@ -117,7 +117,7 @@ fn faithful_file_system_object_creates_and_gets_folders_and_files() {
 fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
     assert_probe(
         "fso-stream",
-        include_str!("fixtures/portable-fso-stream.bas"),
+        include_str!("../fixtures/portable-fso-stream.bas"),
         "12|True",
     );
 }
@@ -126,7 +126,7 @@ fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",
-        include_str!("fixtures/portable-adodb-stream.bas"),
+        include_str!("../fixtures/portable-adodb-stream.bas"),
         "0|8\n239|187|191\nTrue",
     );
 }
@@ -135,7 +135,7 @@ fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
 fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
     assert_probe(
         "wscript-environment",
-        include_str!("fixtures/portable-wscript-shell.bas"),
+        include_str!("../fixtures/portable-wscript-shell.bas"),
         "True|True\nTrue",
     );
 }
@@ -144,7 +144,7 @@ fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
 fn portable_dom_selects_the_first_matching_element() {
     assert_probe(
         "xml-path",
-        include_str!("fixtures/portable-xml-path.bas"),
+        include_str!("../fixtures/portable-xml-path.bas"),
         "item|first|first|True|True",
     );
 }
@@ -157,14 +157,14 @@ fn faithful_file_system_object_matches_excel_ww33_fso1() {
     // nothing; File and Folder paths and names come back in the disk's case; errors carry VBA's
     // descriptions. The probe's scratch folder is made under the mapped C: root.
     let answers = include_str!(
-        "../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv"
+        "../../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv"
     );
     let expected = answers
         .lines()
         .find_map(|line| line.strip_prefix("fso1\tcompile=ok\t"))
         .unwrap();
     let source =
-        include_str!("../../../conformance/excel-measurements/portable-host-ww33/fso1.bas")
+        include_str!("../../../../conformance/excel-measurements/portable-host-ww33/fso1.bas")
             .replace(
                 "Public Function Main() As String",
                 "Public Function Probe() As String",

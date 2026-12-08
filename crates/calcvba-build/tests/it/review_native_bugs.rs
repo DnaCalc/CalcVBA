@@ -1,6 +1,7 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 //! dc-a7niy: native (AOT) build bugs claimed by the architecture review (dc-qgjfq).
 
+use crate::run_written;
 use calcvba_build::{NativeLibraryBuildOptions, build_native_executable};
 use std::path::PathBuf;
 
@@ -16,9 +17,7 @@ impl Directory {
 
     fn run(&self, source: &str) -> std::process::Output {
         let output = build_native_executable(&self.options(source)).unwrap();
-        std::process::Command::new(output.exe_path)
-            .output()
-            .unwrap()
+        run_written::output(&mut std::process::Command::new(output.exe_path))
     }
 
     fn options(&self, source: &str) -> NativeLibraryBuildOptions {

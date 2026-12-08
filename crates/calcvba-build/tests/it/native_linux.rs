@@ -1,5 +1,6 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
+use crate::run_written;
 use calcvba_build::{NativeLibraryBuildOptions, build_native_executable, build_native_library};
 use std::{path::PathBuf, process::Command};
 
@@ -153,7 +154,7 @@ fn linux_executable_runs_main_and_reports_unhandled_errors() {
     let options = directory.project("Exe", "", source);
     let output = build_native_executable(&options).unwrap();
     assert!(output.exe_path.extension().is_none());
-    let result = Command::new(&output.exe_path).output().unwrap();
+    let result = run_written::output(&mut Command::new(&output.exe_path));
     assert!(result.status.success(), "{result:?}");
     assert_eq!(
         String::from_utf8_lossy(&result.stderr).trim(),
@@ -166,7 +167,7 @@ fn linux_executable_runs_main_and_reports_unhandled_errors() {
     )
     .unwrap();
     let output = build_native_executable(&options).unwrap();
-    let result = Command::new(output.exe_path).output().unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
     assert!(!result.status.success(), "{result:?}");
     assert!(
         String::from_utf8_lossy(&result.stderr).contains("VBA error 13 (LinuxFixture)"),
@@ -190,7 +191,7 @@ End Sub
 "#,
     );
     let output = build_native_executable(&options).unwrap();
-    let result = Command::new(output.exe_path).output().unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
     assert!(result.status.success(), "{result:?}");
     assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), "5");
 }
@@ -207,8 +208,8 @@ fn linux_scalar_exports_match_win64_fixture_through_both_declare_backends() {
     .unwrap();
     declare_parity(
         &output.dll_path,
-        include_str!("support/native_scalar_client.bas"),
-        include_str!("support/native_scalar_expected.txt"),
+        include_str!("../support/native_scalar_client.bas"),
+        include_str!("../support/native_scalar_expected.txt"),
     );
 }
 
@@ -224,7 +225,7 @@ fn linux_numeric_boundary_widths_match_win64_fixture_through_both_declare_backen
     .unwrap();
     // Keep the width cases and their expected values. Replace the Win32
     // allocation and copy calls used by the fixture's returned-BSTR reader.
-    let source = include_str!("support/native_wide_client.bas")
+    let source = include_str!("../support/native_wide_client.bas")
         .replace(
             "Private Declare PtrSafe Function BStrLength Lib \"oleaut32\" Alias \"SysStringLen\" (ByVal text As LongPtr) As Long",
             "Private Function BStrLength(ByVal text As LongPtr) As Long\n             Dim byteCount As Long\n             If text <> 0 Then CopyBytes VarPtr(byteCount), text - 4, 4\n             BStrLength = byteCount \\ 2\nEnd Function",
@@ -237,7 +238,7 @@ fn linux_numeric_boundary_widths_match_win64_fixture_through_both_declare_backen
     declare_parity(
         &output.dll_path,
         &source,
-        include_str!("support/native_wide_expected.txt"),
+        include_str!("../support/native_wide_expected.txt"),
     );
 }
 
@@ -357,7 +358,7 @@ End Sub
 "#,
     );
     let output = build_native_executable(&options).unwrap();
-    let result = Command::new(output.exe_path).output().unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
     assert!(result.status.success(), "{result:?}");
     assert_eq!(
         String::from_utf8_lossy(&result.stderr)
@@ -758,11 +759,11 @@ End Sub
 "#,
     );
     let output = build_native_executable(&options).unwrap();
-    let mut old_image = Command::new(&output.exe_path)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut old_image = run_written::spawn(
+        Command::new(&output.exe_path)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
     let mut stderr = BufReader::new(old_image.stderr.take().unwrap());
     let mut ready = String::new();
     stderr.read_line(&mut ready).unwrap();
@@ -779,7 +780,7 @@ End Sub
     assert!(old_image.wait().unwrap().success());
     assert_eq!(old_result.trim(), "old");
     let rebuilt = rebuilt.unwrap();
-    let new_image = Command::new(rebuilt.exe_path).output().unwrap();
+    let new_image = run_written::output(&mut Command::new(rebuilt.exe_path));
     assert!(new_image.status.success(), "{new_image:?}");
     assert_eq!(String::from_utf8_lossy(&new_image.stderr).trim(), "new");
 }

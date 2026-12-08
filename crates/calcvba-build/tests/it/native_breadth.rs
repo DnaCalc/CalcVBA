@@ -43,7 +43,7 @@ fn evaluate(config: HostConfig, source: &str) -> String {
 #[test]
 fn conformance_bodies_agree_in_vm3_jit_and_aot() {
     let directory = Directory::new();
-    let source = include_str!("../../../examples/native/breadth/Breadth.bas");
+    let source = include_str!("../../../../examples/native/breadth/Breadth.bas");
     // Captured by visible VBE Compile and execution in one owned Excel instance.
     let cases = [
         ("ActivationSuite", "9:True"),

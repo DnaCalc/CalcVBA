@@ -208,7 +208,7 @@ End Sub
 
 /// Excel's answer line for a ww33 probe (`conformance/.../portable-host-ww33/excel-answers.tsv`).
 fn ww33_excel_answer(probe: &str) -> &'static str {
-    include_str!("../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
+    include_str!("../../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
         .lines()
         .find_map(|line| {
             let mut fields = line.splitn(3, '\t');
@@ -269,7 +269,7 @@ fn ucase_lcase_and_text_compare_match_excel_ww33_env2() {
     let expected = ww33_excel_answer("env2");
     for line in run_ww33_probe(
         "env2",
-        include_str!("../../../conformance/excel-measurements/portable-host-ww33/env2.bas"),
+        include_str!("../../../../conformance/excel-measurements/portable-host-ww33/env2.bas"),
     ) {
         assert_eq!(line, expected);
     }

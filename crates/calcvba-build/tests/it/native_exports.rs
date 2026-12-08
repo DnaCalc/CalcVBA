@@ -44,9 +44,9 @@ fn patched_numeric_exports_roundtrip_through_vm3_and_jit_declare() {
     let parsed =
         calcvba_ir::CalcImage::from_bytes(&image.data().unwrap()[..image.size() as usize]).unwrap();
     assert_eq!(parsed.programs.len(), 1);
-    let source = include_str!("support/native_scalar_client.bas")
+    let source = include_str!("../support/native_scalar_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
-    let expected = include_str!("support/native_scalar_expected.txt").trim();
+    let expected = include_str!("../support/native_scalar_expected.txt").trim();
     for config in [
         calcvba_engine::HostConfig::vm3(),
         calcvba_engine::HostConfig::jit(),
@@ -124,12 +124,12 @@ fn every_numeric_boundary_width_matches_both_declare_backends_and_direct_bodies(
         template_path: None,
     })
     .unwrap();
-    let client = include_str!("support/native_wide_client.bas")
+    let client = include_str!("../support/native_wide_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
-    let expected = include_str!("support/native_wide_expected.txt").trim();
+    let expected = include_str!("../support/native_wide_expected.txt").trim();
     let direct = format!(
         "{}\nPublic Sub Main()\nDim observed As String\nobserved=WideSuite()\nEnd Sub\n",
-        include_str!("../../../examples/native/widths/Wide.bas")
+        include_str!("../../../../examples/native/widths/Wide.bas")
     );
     let direct_expected = "255:255:-1:-1:9007199254740994:9007199254740994:81985529216486903:81985529216486903:1.75:1.75:12346:12346:45000.75:45000.75:45106.5";
     for config in [
@@ -284,9 +284,9 @@ fn native_ownership_state_errors_and_arrays_roundtrip_through_both_declare_backe
         template_path: None,
     })
     .unwrap();
-    let source = include_str!("support/native_interop_client.bas")
+    let source = include_str!("../support/native_interop_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
-    let expected = include_str!("support/native_interop_expected.txt").trim();
+    let expected = include_str!("../support/native_interop_expected.txt").trim();
     for config in [
         calcvba_engine::HostConfig::vm3(),
         calcvba_engine::HostConfig::jit(),
@@ -308,7 +308,7 @@ fn native_ownership_state_errors_and_arrays_roundtrip_through_both_declare_backe
 
 #[test]
 fn the_same_owning_bodies_agree_in_native_vm3_and_jit() {
-    let source = include_str!("../../../examples/native/interop/Interop.bas");
+    let source = include_str!("../../../../examples/native/interop/Interop.bas");
     let source = format!(
         "{source}\nPublic Sub Main()\nDim observed As String\nobserved = ValueSuite()\nEnd Sub\n"
     );
@@ -343,7 +343,7 @@ fn ordinary_vba_xll_conversions_use_native_pointers_and_declares() {
         template_path: None,
     })
     .unwrap();
-    let source = include_str!("support/native_xll_client.bas")
+    let source = include_str!("../support/native_xll_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
     for config in [
         calcvba_engine::HostConfig::vm3(),
@@ -374,21 +374,21 @@ fn rich_xloper_values_match_on_native_and_both_vba_backends() {
         template_path: None,
     })
     .unwrap();
-    let caller = include_str!("support/native_xll_rich_client.bas")
+    let caller = include_str!("../support/native_xll_rich_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
     let direct = format!(
         "{}\n{}",
-        include_str!("../../../examples/native/xll/XlValues.bas"),
-        include_str!("support/native_xll_value_probe.bas").replacen("Option Explicit", "", 1)
+        include_str!("../../../../examples/native/xll/XlValues.bas"),
+        include_str!("../support/native_xll_value_probe.bas").replacen("Option Explicit", "", 1)
     );
     for (source, expected) in [
         (
             caller.as_str(),
-            include_str!("support/native_xll_rich_expected.txt").trim(),
+            include_str!("../support/native_xll_rich_expected.txt").trim(),
         ),
         (
             direct.as_str(),
-            include_str!("support/native_xll_value_expected.txt").trim(),
+            include_str!("../support/native_xll_value_expected.txt").trim(),
         ),
     ] {
         for config in [
@@ -421,9 +421,9 @@ fn native_variant_fixed_string_records_and_string_redim_roundtrip() {
         template_path: None,
     })
     .unwrap();
-    let source = include_str!("support/native_record_client.bas")
+    let source = include_str!("../support/native_record_client.bas")
         .replace("__DLL__", output.dll_path.to_str().unwrap());
-    let expected = include_str!("support/native_record_expected.txt").trim();
+    let expected = include_str!("../support/native_record_expected.txt").trim();
     for config in [
         calcvba_engine::HostConfig::vm3(),
         calcvba_engine::HostConfig::jit(),
@@ -440,7 +440,7 @@ fn native_variant_fixed_string_records_and_string_redim_roundtrip() {
                 .any(|v| v.to_string() == expected),
             "{values:?}"
         );
-        let direct = include_str!("../../../examples/native/records/Records.bas").replace(
+        let direct = include_str!("../../../../examples/native/records/Records.bas").replace(
             "Public Sub Main()",
             "Public Sub Main()\n    Dim observed As String\n    observed = FixedFieldSuite()",
         );

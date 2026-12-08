@@ -2,6 +2,7 @@
 //! Sub Main bodies compiled into the Linux PIE template print the same text
 //! that VM3 and the JIT leave in `observed`.
 
+use crate::run_written;
 use calcvba_build::{NativeLibraryBuildOptions, build_native_executable};
 use std::{path::PathBuf, process::Command};
 
@@ -60,7 +61,7 @@ fn agrees(case: &str, declarations: &str, body: &str, expected: &str) {
         template_path: None,
     })
     .unwrap_or_else(|error| panic!("{case}: {error}"));
-    let result = Command::new(&output.exe_path).output().unwrap();
+    let result = run_written::output(&mut Command::new(&output.exe_path));
     assert!(result.status.success(), "{case}: {result:?}");
     assert_eq!(
         String::from_utf8_lossy(&result.stderr).trim(),

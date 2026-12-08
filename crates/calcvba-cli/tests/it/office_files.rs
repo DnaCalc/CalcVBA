@@ -17,6 +17,18 @@ fn inspect_and_folder_write_back_work_in_a_copied_cli() {
     } else {
         "calcvba"
     });
+    // Other tests of this binary fork while a copy made here would be open for writing, and
+    // the exec below then fails with "Text file busy": on Unix another process writes it.
+    #[cfg(unix)]
+    assert!(
+        Command::new("cp")
+            .arg(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .arg(&cli)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(not(unix))]
     std::fs::copy(env!("CARGO_BIN_EXE_calcvba-cli"), &cli).unwrap();
     let input = fixture();
     let inspect = Command::new(&cli)

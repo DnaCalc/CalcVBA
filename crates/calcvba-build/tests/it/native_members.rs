@@ -589,7 +589,7 @@ fn chained_project_receivers_and_inline_cases_agree() {
 #[cfg_attr(not(windows), ignore = "fixture declares kernel32 functions")]
 fn execution_census_integer_array_and_copyout_regressions_agree() {
     let directory = Directory::new();
-    let source = include_str!("support/native_execution_regressions.bas");
+    let source = include_str!("../support/native_execution_regressions.bas");
     std::fs::write(directory.0.join("ExecutionRegressions.bas"), source).unwrap();
     let project = directory.0.join("ExecutionRegressions.basproj");
     let cases = [

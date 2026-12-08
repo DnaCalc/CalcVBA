@@ -206,7 +206,7 @@ DAP client  <-- stdio -->  DAP server; launch/attach;  <-- loopback TCP -->  age
 [wire protocol](../../crates/calcvba-debug-wire/src/lib.rs),
 [adapter](../../crates/calcvba-dap/src/lib.rs),
 [standalone host](../../crates/calcvba-cli/src/debug.rs),
-[end-to-end tests](../../crates/calcvba-cli/tests/debug_adapter.rs)
+[end-to-end tests](../../crates/calcvba-cli/tests/it/debug_adapter.rs)
 
 ### The agent and the stopped thread
 

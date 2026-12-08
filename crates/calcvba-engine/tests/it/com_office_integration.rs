@@ -16,7 +16,7 @@
 //! test is `#[ignore]` — normal `cargo test` skips them. Run the lane explicitly:
 //!
 //! ```text
-//! cargo test -p calcvba-engine --test com_office_integration -- --ignored --test-threads=1
+//! cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_office_integration::
 //! ```
 //!
 //! Each Office test runs invisibly (`Visible = False`, `DisplayAlerts = False`) and

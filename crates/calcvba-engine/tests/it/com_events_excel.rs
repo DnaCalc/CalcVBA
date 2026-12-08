@@ -8,11 +8,10 @@
 //!
 //! Live COM (starts Excel) — every test is `#[ignore]`. Run explicitly:
 //! ```text
-//! cargo test -p calcvba-engine --test com_events_excel -- --ignored --test-threads=1
+//! cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_events_excel::
 //! ```
 #![cfg(target_os = "windows")]
-#[path = "com_matrix_common.rs"]
-mod common;
+use crate::com_matrix_common as common;
 use common::*;
 
 use calcvba_engine::{Engine, HostConfig};

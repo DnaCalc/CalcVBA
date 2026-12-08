@@ -2,7 +2,7 @@
 //!
 //! The live activation modes (running-instance via `GetActiveObject`, file bind via
 //! `CoGetObject`) are covered by the `#[ignore]` live tests in
-//! `calcvba-engine/tests/com_matrix_getobject.rs`. This file pins the DETERMINISTIC behaviour
+//! `calcvba-engine/tests/it/com_matrix_getobject.rs`. This file pins the DETERMINISTIC behaviour
 //! the standard differential harness exercises (`deterministic_runtime` → `native_com_enabled`
 //! is always false): every `GetObject` shape binds and routes, the running-instance and
 //! file-bind modes decline without native COM (raising — never panicking/AV-ing), the invalid

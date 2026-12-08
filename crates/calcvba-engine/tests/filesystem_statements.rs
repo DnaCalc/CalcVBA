@@ -1,3 +1,4 @@
+// Own test binary: it changes the process current directory (ChDrive, set_current_dir).
 //! Filesystem statement intrinsics (`MkDir`/`RmDir`) end to end through the
 //! clean stack under the interactive-dev policy (real host filesystem). `Kill`
 //! is covered by the native-declare/SQLiteForExcel paths; these guard the

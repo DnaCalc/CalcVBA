@@ -8,11 +8,10 @@
 //!
 //! Live COM — every test is `#[ignore]`. Run explicitly:
 //! ```text
-//! cargo test -p calcvba-engine --test com_matrix_objects -- --ignored --test-threads=1
+//! cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_matrix_objects::
 //! ```
 #![cfg(target_os = "windows")]
-#[path = "com_matrix_common.rs"]
-mod common;
+use crate::com_matrix_common as common;
 use common::*;
 
 // ── O1 (P0): Excel back-reference identity ───────────────────────────────────

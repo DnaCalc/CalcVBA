@@ -18,7 +18,7 @@ use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::provider::TypeLibResolver;
 
-use crate::{BindError, bind_program_with_source_map_keeping_imports};
+use crate::{BindError, LocatedBindError, bind_program_with_source_map_keeping_imports};
 
 /// Debugger input for [`compile_in_frame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,11 +29,29 @@ pub enum FrameInput<'a> {
     Watch(&'a str),
 }
 
+/// A compile error in debugger input.
+#[derive(Debug)]
+pub struct InputCompileError {
+    /// The compiler's message, with no module or position in it.
+    pub message: String,
+    /// Byte offset in the input text where the compiler placed the error (an error the input
+    /// leaves to a later line is at the input's end), when the compiler placed it.
+    pub offset: Option<usize>,
+    /// The binder's error, placed in the procedure copy the input was compiled in.
+    pub error: Box<LocatedBindError>,
+}
+
+impl std::fmt::Display for InputCompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Why debugger input did not compile.
 #[derive(Debug)]
 pub enum FrameCompileError {
     /// The input is not valid in the paused procedure (the VBE reports a compile error).
-    Compile(BindError),
+    Compile(InputCompileError),
     /// The input cannot be compiled here (several lines, a procedure without source, input
     /// that needs more than its own procedure to change, ...).
     Unsupported(String),
@@ -57,22 +75,46 @@ fn unsupported(message: impl Into<String>) -> FrameCompileError {
     FrameCompileError::Unsupported(message.into())
 }
 
-/// The statements `input` stands for inside the procedure.
-fn input_statements(input: FrameInput<'_>) -> Result<String, FrameCompileError> {
-    let text = match input {
+/// The statements debugger input stands for inside the procedure.
+struct Statements {
+    text: String,
+    /// `text[at..at + len]` is `input[from..from + len]`, the input's own text; the trimmed input
+    /// starts at `input[start]`.
+    at: usize,
+    start: usize,
+    from: usize,
+    len: usize,
+}
+
+impl Statements {
+    /// The input offset for `offset` in the procedure from where `text` starts. The copy
+    /// differs from the compiled procedure only by the input, so an error anywhere after it is
+    /// the input's: one in the text the input stands for (`Debug.Print`, the watch's
+    /// assignment) is placed at the input's start, one after it at its end.
+    fn input_offset(&self, offset: usize) -> usize {
+        match offset.checked_sub(self.at) {
+            Some(within) => self.from + within.min(self.len),
+            None => self.start,
+        }
+    }
+}
+
+fn input_statements(input: FrameInput<'_>) -> Result<Statements, FrameCompileError> {
+    let raw = match input {
         FrameInput::Immediate(text) | FrameInput::Watch(text) => text,
     };
-    if text.contains(['\r', '\n']) {
+    if raw.contains(['\r', '\n']) {
         return Err(unsupported("debugger input is a single line"));
     }
-    let text = text.trim();
+    let text = raw.trim();
     if text.is_empty() {
         return Err(unsupported("no input"));
     }
-    Ok(match input {
+    let lead = raw.len() - raw.trim_start().len();
+    let (prefix, from, suffix) = match input {
         FrameInput::Immediate(_) => {
-            if let Some(rest) = text.strip_prefix('?') {
-                format!("Debug.Print {rest}")
+            if text.starts_with('?') {
+                ("Debug.Print ".to_string(), 1, "")
             } else if text.len() >= 5
                 && text[..5].eq_ignore_ascii_case("print")
                 && text[5..]
@@ -80,14 +122,53 @@ fn input_statements(input: FrameInput<'_>) -> Result<String, FrameCompileError> 
                     .next()
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_')
             {
-                format!("Debug.Print{}", &text[5..])
+                ("Debug.Print".to_string(), 5, "")
             } else {
-                text.to_string()
+                (String::new(), 0, "")
             }
         }
-        FrameInput::Watch(_) => {
-            format!("Dim {WATCH_VALUE} As Variant: {WATCH_VALUE} = VBA.Array({text})")
+        FrameInput::Watch(_) => (
+            format!("Dim {WATCH_VALUE} As Variant: {WATCH_VALUE} = VBA.Array("),
+            0,
+            ")",
+        ),
+    };
+    let own = &text[from..];
+    Ok(Statements {
+        text: format!("{prefix}{own}{suffix}"),
+        at: prefix.len(),
+        start: lead,
+        from: lead + from,
+        len: own.len(),
+    })
+}
+
+/// `located`, from binding the copy whose input statements start at byte `start` of the
+/// paused procedure's module, as an error in the input.
+fn input_compile_error(
+    located: LocatedBindError,
+    unit_module: &str,
+    start: usize,
+    statements: &Statements,
+) -> FrameCompileError {
+    use calcvba_symbol::SymbolModelError;
+    let message = match &located.error {
+        BindError::Symbol(SymbolModelError::Parse { errors, .. }) if !errors.is_empty() => {
+            errors[0].message.clone()
         }
+        BindError::Parse { message, .. } => message.clone(),
+        error => error.to_string(),
+    };
+    let offset = located
+        .site
+        .as_ref()
+        .filter(|site| site.module.eq_ignore_ascii_case(unit_module))
+        .and_then(|site| (site.span.start as usize).checked_sub(start))
+        .map(|offset| statements.input_offset(offset));
+    FrameCompileError::Compile(InputCompileError {
+        message,
+        offset,
+        error: Box::new(located),
     })
 }
 
@@ -143,11 +224,23 @@ pub fn compile_in_frame(
     };
     let at = source.proc.header.end as usize;
     let mut copy = manifest.clone();
-    copy.modules[unit].source = format!("{}\r\n{statements}\r\n{exit}{}", &text[..at], &text[at..]);
+    copy.modules[unit].source = format!(
+        "{}\r\n{}\r\n{exit}{}",
+        &text[..at],
+        statements.text,
+        &text[at..]
+    );
     // Imports are numbered by first use: keep the linked program's numbering, so a library
     // call only the input makes appends one instead of shifting every later procedure's.
     let core = bind_program_with_source_map_keeping_imports(&copy, typelibs, &linked.imports)
-        .map_err(FrameCompileError::Compile)?;
+        .map_err(|error| {
+            input_compile_error(
+                error,
+                &manifest.modules[unit].module_name,
+                at + 2,
+                &statements,
+            )
+        })?;
     let (mut program, copy_map) = elaborate_with_source_map(&core, options)
         .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
     let copy_map = copy_map.ok_or_else(|| unsupported("no source map for the input"))?;

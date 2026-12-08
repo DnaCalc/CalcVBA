@@ -42,11 +42,12 @@ impl VirtualFileSystem {
             .ok_or_else(|| ErrorKind::NotFound.into())
     }
 
+    /// As POSIX: a missing parent (or none, for an empty path) is ENOENT, a file ENOTDIR.
     fn require_parent(&self, path: &Path) -> io::Result<()> {
-        if path.parent().is_some_and(|parent| self.is_dir(parent)) {
-            Ok(())
-        } else {
-            Err(ErrorKind::NotADirectory.into())
+        match path.parent().map(|parent| self.entry(parent)) {
+            Some(Ok(entry)) if entry.attributes & DIRECTORY != 0 => Ok(()),
+            Some(Ok(_)) => Err(ErrorKind::NotADirectory.into()),
+            _ => Err(ErrorKind::NotFound.into()),
         }
     }
 
@@ -236,6 +237,31 @@ mod tests {
         };
         fs.entries.insert(PathBuf::from("/"), dir(()));
         fs
+    }
+
+    /// The browser's tree reports what a POSIX file system does, since the HAL's error numbers
+    /// follow those: a missing parent (or an empty path) is ENOENT, a file as parent ENOTDIR.
+    /// MkDir maps the first to 76, as Excel answers vba-library P_MkDir.3 (`MkDir Dr & "\p\q"`)
+    /// and P_MkDir.6 (`MkDir ""`).
+    #[test]
+    fn a_missing_parent_is_not_found() {
+        let mut fs = tree();
+        fs.write(Path::new("/f"), b"x", 0.0).unwrap();
+        let kind = |result: io::Result<()>| result.unwrap_err().kind();
+        assert_eq!(kind(fs.mkdir(Path::new("/p/q"), 0.0)), ErrorKind::NotFound);
+        assert_eq!(kind(fs.mkdir(Path::new(""), 0.0)), ErrorKind::NotFound);
+        assert_eq!(
+            kind(fs.write(Path::new("/p/q.txt"), b"x", 0.0)),
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            kind(fs.mkdir(Path::new("/f/q"), 0.0)),
+            ErrorKind::NotADirectory
+        );
+        assert_eq!(
+            kind(fs.rename(Path::new("/f"), Path::new("/p/g"))),
+            ErrorKind::NotFound
+        );
     }
 
     #[test]

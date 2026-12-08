@@ -5497,6 +5497,14 @@ impl<'h> Vm3<'h> {
                 let object = self.operand(value)?;
                 self.set_predeclared_extern_instance(*import, object)?;
             }
+            CalcInst::ExternGlobalGet { dst, import } => {
+                let value = self.read_extern_global(*import)?;
+                self.store(dst, value)?;
+            }
+            CalcInst::ExternGlobalSet { import, value } => {
+                let value = self.operand(value)?;
+                self.write_extern_global(*import, value)?;
+            }
             CalcInst::FieldGet { dst, object, field } => {
                 let recv = self.operand(object)?;
                 let instance = variant_to_object(&recv)?;
@@ -7628,6 +7636,70 @@ impl<'h> Vm3<'h> {
         Ok(Variant::from_object_ref(object))
     }
 
+    /// Resolve a referenced project's `Public` module variable import (a `ModuleVar` token) to
+    /// the owning program index + the global index within it.
+    fn resolve_cross_project_global(&self, import: ImportId) -> Result<(usize, usize), Vm3Error> {
+        let imp = self.cur_program().imports.get(import.0).ok_or_else(|| {
+            Vm3Error::Malformed(format!("module variable names unknown import {}", import.0))
+        })?;
+        let program = self.program_index_by_unit(&imp.unit).ok_or_else(|| {
+            Vm3Error::Malformed(format!("unresolved reference to unit '{}'", imp.unit))
+        })?;
+        let export = self.exec.programs[program]
+            .program
+            .exports
+            .iter()
+            .find(|e| e.token.matches(&imp.token))
+            .ok_or_else(|| {
+                Vm3Error::Malformed(format!(
+                    "unit '{}' has no export matching the module variable import",
+                    imp.unit
+                ))
+            })?;
+        match export.target {
+            calcvba_bundle::ExportTarget::Global(global)
+                if global < self.exec.programs[program].globals.len() =>
+            {
+                Ok((program, global))
+            }
+            _ => Err(Vm3Error::Malformed(
+                "a module variable import resolved to no module variable".into(),
+            )),
+        }
+    }
+
+    /// Read a referenced project's `Public` module variable. An `As New` variable that holds
+    /// Nothing gets its new instance from its own project's class table.
+    fn read_extern_global(&mut self, import: ImportId) -> Result<Variant, Vm3Error> {
+        let (program, global) = self.resolve_cross_project_global(import)?;
+        let loc = Loc::Global(program, global);
+        let value = self.read_loc(loc)?;
+        if self.as_new_slots.is_empty() || !is_nothing(&value) {
+            return Ok(value);
+        }
+        let Some(binding) = self.as_new_slots.get(&loc).cloned() else {
+            return Ok(value);
+        };
+        let object = self.instantiate_as_new_in_bundle(program, binding)?;
+        self.write_loc(loc, object.clone())?;
+        Ok(object)
+    }
+
+    /// Assign a referenced project's `Public` module variable (the value already has its type).
+    fn write_extern_global(
+        &mut self,
+        import: ImportId,
+        mut value: Variant,
+    ) -> Result<(), Vm3Error> {
+        let (program, global) = self.resolve_cross_project_global(import)?;
+        if (value.raw_vt() & 0xF000) == 0x2000
+            && let Some(target) = self.exec.programs[program].globals.get(global)
+        {
+            value.adopt_assignment_target_fixedness(target);
+        }
+        self.write_loc(Loc::Global(program, global), value)
+    }
+
     /// Resolve a cross-project class import (`New`/predeclared of `OtherProj.Class`) to the
     /// referenced program index + the class index within it (by unit name + class export token).
     fn resolve_cross_project_class(&self, import: ImportId) -> Result<(usize, usize), Vm3Error> {
@@ -8914,6 +8986,16 @@ impl<'h> Vm3<'h> {
                     .project_field_cell(*field)
                     .ok_or_else(|| Vm3Error::Fault(Fault::new(13, "type mismatch")))?
             }
+            CalcAddrBase::ExternGlobal(import) => {
+                let (program, global) = self.resolve_cross_project_global(*import)?;
+                self.exec.programs[program]
+                    .globals
+                    .get_mut(global)
+                    .map(|cell| cell as *mut Variant)
+                    .ok_or_else(|| {
+                        Vm3Error::Malformed(format!("global [{program}][{global}] out of range"))
+                    })?
+            }
         })
     }
 
@@ -9806,6 +9888,9 @@ fn inst_kind(inst: &CalcInst) -> &'static str {
         | CalcInst::PredeclaredExtern { .. }
         | CalcInst::PredeclaredSet { .. }
         | CalcInst::PredeclaredExternSet { .. } => "Predeclared",
+        CalcInst::ExternGlobalGet { .. } | CalcInst::ExternGlobalSet { .. } => {
+            "referenced project variable"
+        }
         CalcInst::NewRecord { .. } => "NewRecord",
         CalcInst::FieldGet { .. } | CalcInst::FieldSet { .. } => "object field access",
         CalcInst::RecordGet { .. }

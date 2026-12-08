@@ -237,6 +237,7 @@ impl<'a> Flow<'a> {
             | CalcInst::NewExtern { dst, .. }
             | CalcInst::Predeclared { dst, .. }
             | CalcInst::PredeclaredExtern { dst, .. }
+            | CalcInst::ExternGlobalGet { dst, .. }
             | CalcInst::NewRecord { dst, .. }
             | CalcInst::FieldGet { dst, .. }
             | CalcInst::RecordGet { dst, .. }

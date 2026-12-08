@@ -443,6 +443,11 @@ pub enum ExportToken {
     },
     /// A public coclass, by name. Matched case-insensitively.
     Class { name: String },
+    /// A standard module's `Public` variable: the owning module and the variable name.
+    /// A referencing project reads and writes the variable itself (the Public statement:
+    /// available to all procedures in all modules in all applications unless Option
+    /// Private Module is in effect). Matched case-insensitively.
+    ModuleVar { module: String, member: String },
 }
 
 impl ExportToken {
@@ -464,6 +469,16 @@ impl ExportToken {
             (ExportToken::Class { name: a }, ExportToken::Class { name: b }) => {
                 a.eq_ignore_ascii_case(b)
             }
+            (
+                ExportToken::ModuleVar {
+                    module: m1,
+                    member: n1,
+                },
+                ExportToken::ModuleVar {
+                    module: m2,
+                    member: n2,
+                },
+            ) => m1.eq_ignore_ascii_case(m2) && n1.eq_ignore_ascii_case(n2),
             _ => false,
         }
     }
@@ -476,6 +491,8 @@ pub enum ExportTarget {
     Proc(usize),
     /// A class index into the exporting bundle's `classes`.
     Class(usize),
+    /// A module-global index into the exporting bundle's `globals`.
+    Global(usize),
 }
 
 /// One exported member of a bundle.

@@ -161,7 +161,12 @@ pub enum CalcNativeCallee {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CalcAddrBase {
     Place(CalcPlace),
-    ObjectField { object: CalcOperand, field: i32 },
+    ObjectField {
+        object: CalcOperand,
+        field: i32,
+    },
+    /// The variable a `ModuleVar` import names, in its owning program's globals.
+    ExternGlobal(crate::ids::ImportId),
 }
 
 /// One step of an [`OxInst::AddrOf`](crate::OxInst::AddrOf) path.

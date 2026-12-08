@@ -1057,7 +1057,18 @@ impl<'a> Lowerer<'a> {
         match place {
             coreir::CorePlace::Local(l) => self.locals.get(l.0).map(|local| local.ty.clone()),
             coreir::CorePlace::Global(g) => self.global_tys.get(g.0).cloned(),
+            coreir::CorePlace::GlobalExtern { ty, .. } => Some(self.extern_global_ty(ty)),
             _ => None,
+        }
+    }
+
+    /// The type of a referenced project's `Public` module variable. An object variable
+    /// holds a reference to an object of that project (or a library), so it is untyped
+    /// here: its class table is the other program's, not this one's.
+    fn extern_global_ty(&self, ty: &VarTypeRef) -> CalcTy {
+        match lower_declared_var_type_with_longptr_width(ty, self.resolver, self.long_ptr_width) {
+            CalcTy::Object(_) => CalcTy::Object(ObjClass::Untyped),
+            other => other,
         }
     }
 
@@ -3689,6 +3700,27 @@ impl<'a> Lowerer<'a> {
                 });
                 Ok((CalcOperand::temp(t), ty))
             }
+            coreir::CorePlace::GlobalExtern { import, ty } => {
+                // The value is read into a Variant cell (the other program's global is one);
+                // a scalar or String variable is then assigned to a temp of its own type, so
+                // the read keeps the variable's static type.
+                let ty = self.extern_global_ty(ty);
+                let held = matches!(ty, CalcTy::Variant | CalcTy::Object(_) | CalcTy::Array(..));
+                let cell = self.new_temp(if held { ty.clone() } else { CalcTy::Variant });
+                self.emit(CalcInst::ExternGlobalGet {
+                    dst: CalcPlace::Temp(cell),
+                    import: ImportId(*import),
+                });
+                if held {
+                    return Ok((CalcOperand::temp(cell), ty));
+                }
+                let t = self.new_temp(ty.clone());
+                self.emit(CalcInst::Assign {
+                    dst: CalcPlace::Temp(t),
+                    value: CalcOperand::temp(cell),
+                });
+                Ok((CalcOperand::temp(t), ty))
+            }
         }
     }
 
@@ -3803,6 +3835,12 @@ impl<'a> Lowerer<'a> {
                     value,
                 });
             }
+            coreir::CorePlace::GlobalExtern { import, .. } => {
+                self.emit(CalcInst::ExternGlobalSet {
+                    import: ImportId(*import),
+                    value,
+                });
+            }
         }
         Ok(())
     }
@@ -3885,6 +3923,9 @@ impl<'a> Lowerer<'a> {
                 path.push(CalcAddrStep::Field(*index));
                 Ok((base, path))
             }
+            coreir::CorePlace::GlobalExtern { import, .. } => {
+                Ok((CalcAddrBase::ExternGlobal(ImportId(*import)), Vec::new()))
+            }
             coreir::CorePlace::WithEvents { .. }
             | coreir::CorePlace::Predeclared { .. }
             | coreir::CorePlace::PredeclaredExtern { .. } => {
@@ -3907,6 +3948,7 @@ impl<'a> Lowerer<'a> {
             Some(match place {
                 coreir::CorePlace::Local(l) => Shape::Ty(this.locals.get(l.0)?.ty.clone()),
                 coreir::CorePlace::Global(g) => Shape::Ty(this.global_tys.get(g.0)?.clone()),
+                coreir::CorePlace::GlobalExtern { ty, .. } => Shape::Ty(this.extern_global_ty(ty)),
                 coreir::CorePlace::Index { array, .. } => match shape(this, array)? {
                     Shape::Ty(CalcTy::Array(element, _)) => Shape::Ty(*element),
                     Shape::Ty(CalcTy::Variant) => Shape::Ty(CalcTy::Variant),
@@ -3984,7 +4026,8 @@ impl<'a> Lowerer<'a> {
             | coreir::CorePlace::RecordField { .. }
             | coreir::CorePlace::WithEvents { .. }
             | coreir::CorePlace::Predeclared { .. }
-            | coreir::CorePlace::PredeclaredExtern { .. } => Err(unimpl("compound place")),
+            | coreir::CorePlace::PredeclaredExtern { .. }
+            | coreir::CorePlace::GlobalExtern { .. } => Err(unimpl("compound place")),
         }
     }
 

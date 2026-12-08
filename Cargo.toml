@@ -30,6 +30,7 @@ members = [
     "crates/calcvba-differential",
     "crates/calcvba-host",
     "crates/calcvba-language-service",
+    "tools/calcvba-skills",
     "tools/calcvba-udf",
     "tools/calcvba-excel",
 ]
@@ -94,6 +95,7 @@ thiserror = "2"
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+regex = "1"
 libc = "0.2"
 cranelift-codegen = "0.133.1"
 cranelift-frontend = "0.133.1"

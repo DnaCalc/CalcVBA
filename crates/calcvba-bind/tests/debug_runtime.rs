@@ -1135,3 +1135,92 @@ fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
 }
+
+const WATCH_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    total = total * 2\r\nEnd Sub\r\nSub Main2()\r\n    total = 0\r\n    Bump\r\n    total = total + 1\r\nEnd Sub\r\nSub Bump()\r\n    total = total + 100\r\n    total = total + 100\r\nEnd Sub\r\n";
+
+/// Run `func` with break watch `expression` (in `func`'s context) until it finishes; each
+/// stop's statement, `total` and frame count.
+fn watch_stops(
+    func: &str,
+    expression: &str,
+    kind: calcvba_vm3::debug::WatchBreak,
+) -> Vec<(String, i32, usize)> {
+    let compiled = module(WATCH_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let func = compiled.func(func);
+    let code = calcvba_bind::frame_code::compile_in_frame(
+        &compiled.manifest,
+        &NullTypeLibs,
+        &compiled.program,
+        &compiled.map,
+        func,
+        calcvba_bind::frame_code::FrameInput::Watch(expression),
+        &ElaborateOptions::default(),
+    )
+    .unwrap();
+    let id = vm.add_break_watch(0, func, code, kind).unwrap();
+    let mut outcome = vm
+        .debug_call(0, func, Vec::new(), DebugStep::Continue)
+        .unwrap();
+    let mut stops = Vec::new();
+    while let DebugOutcome::Stopped(stop) = outcome {
+        assert_eq!(stop.reason, StopReason::Watch);
+        assert_eq!(vm.debug_triggered_watch(), Some(id));
+        stops.push((
+            compiled.stop_text(&stop),
+            long(vm.debug_global(0, 0).cloned()),
+            vm.debug_frames().len(),
+        ));
+        outcome = vm.debug_resume(DebugStep::Continue).unwrap();
+    }
+    assert!(vm.debug_triggered_watch().is_none());
+    assert!(vm.remove_break_watch(id));
+    assert!(!vm.remove_break_watch(id));
+    stops
+}
+
+fn stops(list: &[(&str, i32, usize)]) -> Vec<(String, i32, usize)> {
+    list.iter()
+        .map(|(text, total, frames)| (text.to_string(), *total, *frames))
+        .collect()
+}
+
+#[test]
+fn a_watch_breaks_after_each_statement_its_value_is_true_after() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main", "total > 6", WatchBreak::WhenTrue),
+        stops(&[("total = total + i", 10, 1), ("total = total * 2", 15, 1)])
+    );
+    // Not valid for a string: a string never breaks.
+    assert!(watch_stops("Main", "\"1\"", WatchBreak::WhenTrue).is_empty());
+}
+
+#[test]
+fn a_watch_breaks_after_each_statement_that_changes_its_value() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main", "total", WatchBreak::WhenChanged),
+        stops(&[
+            ("total = total + i", 1, 1),
+            ("total = total + i", 3, 1),
+            ("total = total + i", 6, 1),
+            ("total = total + i", 10, 1),
+            ("total = total * 2", 15, 1),
+        ])
+    );
+}
+
+#[test]
+fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main2", "total", WatchBreak::WhenChanged),
+        stops(&[
+            ("total = total + 100", 100, 2),
+            ("total = total + 1", 200, 1)
+        ])
+    );
+}

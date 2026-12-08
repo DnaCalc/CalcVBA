@@ -108,8 +108,6 @@ struct Parser<'a> {
     errors: Vec<ParseError>,
     /// Running byte offset (for error reporting).
     offset: u32,
-    /// Parenthesis nesting depth for expression parsing.
-    paren_depth: u32,
     /// Extra `Next` closures already consumed by a multi-variable `Next i, j`.
     pending_multinext_closures: usize,
     /// Active source-level `For` parser nesting.
@@ -126,7 +124,6 @@ impl<'a> Parser<'a> {
             builder: GreenNodeBuilder::new(),
             errors: Vec::new(),
             offset: 0,
-            paren_depth: 0,
             pending_multinext_closures: 0,
             for_depth: 0,
             options_seen: 0,
@@ -297,31 +294,6 @@ impl<'a> Parser<'a> {
         self.builder.start_node_at(cp, kind);
     }
 
-    /// Bump a LParen token, incrementing paren depth.
-    fn bump_lparen(&mut self) {
-        debug_assert!(self.at(SyntaxKind::LParen));
-        self.bump();
-        self.paren_depth += 1;
-    }
-
-    /// Bump a RParen token, decrementing paren depth.
-    fn bump_rparen(&mut self) {
-        debug_assert!(self.at(SyntaxKind::RParen));
-        self.bump();
-        self.paren_depth = self.paren_depth.saturating_sub(1);
-    }
-
-    /// Eat whitespace and line-continuations; inside parens also eat newlines/comments.
-    fn eat_expr_whitespace(&mut self) {
-        loop {
-            match self.current() {
-                SyntaxKind::Whitespace | SyntaxKind::LineContinuation => self.bump(),
-                SyntaxKind::Newline | SyntaxKind::Comment if self.paren_depth > 0 => self.bump(),
-                _ => break,
-            }
-        }
-    }
-
     fn finish(self) -> (Arc<GreenNode>, Vec<ParseError>) {
         (self.builder.finish(), self.errors)
     }
@@ -434,9 +406,7 @@ impl<'a> Parser<'a> {
                         );
                     }
                 }
-                SyntaxKind::Eof | SyntaxKind::Newline | SyntaxKind::Comment | SyntaxKind::Colon
-                    if depth == 0 =>
-                {
+                SyntaxKind::Eof | SyntaxKind::Newline | SyntaxKind::Comment | SyntaxKind::Colon => {
                     return false;
                 }
                 _ => {}
@@ -456,18 +426,20 @@ impl<'a> Parser<'a> {
             )
     }
 
-    /// True if this token stops expression parsing (at zero paren depth).
-    fn is_expr_stop(&self, kind: SyntaxKind) -> bool {
-        match kind {
-            SyntaxKind::Eof => true,
-            SyntaxKind::Newline | SyntaxKind::Comment if self.paren_depth == 0 => true,
-            SyntaxKind::KwThen
-            | SyntaxKind::KwElse
-            | SyntaxKind::KwTo
-            | SyntaxKind::KwStep
-            | SyntaxKind::Colon => true,
-            _ => false,
-        }
+    /// Expressions end at logical line boundaries. The lexer includes the
+    /// physical newline in a LineContinuation token when VBA joins lines.
+    fn is_expr_stop(kind: SyntaxKind) -> bool {
+        matches!(
+            kind,
+            SyntaxKind::Eof
+                | SyntaxKind::Newline
+                | SyntaxKind::Comment
+                | SyntaxKind::KwThen
+                | SyntaxKind::KwElse
+                | SyntaxKind::KwTo
+                | SyntaxKind::KwStep
+                | SyntaxKind::Colon
+        )
     }
 
     /// True if the current token can start a primary expression.
@@ -500,7 +472,7 @@ impl<'a> Parser<'a> {
 
     /// Parse an expression (public entry point for statements).
     fn parse_expr(&mut self) {
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         self.parse_expr_bp(0);
     }
 
@@ -518,14 +490,14 @@ impl<'a> Parser<'a> {
 
     /// Parse an lvalue expression (only postfix ops — member, index).
     fn parse_lvalue_expr(&mut self) {
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         self.parse_expr_bp(29);
     }
 
     /// Parse the callee of an implicit statement call. A following parenthesized
     /// expression belongs to the argument list (`Foo (x)`), not the callee.
     fn parse_statement_call_callee_expr(&mut self) {
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         self.parse_expr_bp_with_options(29, false);
     }
 
@@ -543,7 +515,7 @@ impl<'a> Parser<'a> {
         if let Some(r_bp) = Self::prefix_binding_power(self.current()) {
             self.start_node(SyntaxKind::UnaryExpr);
             self.bump(); // operator
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
             self.parse_expr_bp(r_bp);
             self.finish_node();
         } else {
@@ -573,10 +545,10 @@ impl<'a> Parser<'a> {
                 }
                 j += 1;
             }
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
 
             let kind = self.current();
-            if self.is_expr_stop(kind) {
+            if Self::is_expr_stop(kind) {
                 break;
             }
 
@@ -598,7 +570,7 @@ impl<'a> Parser<'a> {
                     }
                     self.start_node_at(cp, SyntaxKind::MemberExpr);
                     self.bump(); // . or !
-                    self.eat_expr_whitespace();
+                    self.eat_whitespace();
                     if self.at(SyntaxKind::Ident)
                         || self.at(SyntaxKind::BracketedIdent)
                         || self.current().is_keyword()
@@ -634,7 +606,7 @@ impl<'a> Parser<'a> {
                 }
                 self.start_node_at(cp, SyntaxKind::BinaryExpr);
                 self.bump(); // operator
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 self.parse_expr_bp(r_bp);
                 self.finish_node();
                 continue;
@@ -679,7 +651,7 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwNew => {
                 self.start_node(SyntaxKind::NewExpr);
                 self.bump(); // New
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 // Type name (possibly qualified)
                 if self.at(SyntaxKind::Ident) || self.current().is_keyword() {
                     self.bump();
@@ -696,12 +668,12 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwTypeOf => {
                 self.start_node(SyntaxKind::BinaryExpr);
                 self.bump(); // TypeOf
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 self.parse_expr_bp(15);
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 if self.at(SyntaxKind::KwIs) {
                     self.bump();
-                    self.eat_expr_whitespace();
+                    self.eat_whitespace();
                     self.parse_expr_bp(15);
                 } else {
                     self.error("expected `Is` after `TypeOf` expression".into());
@@ -712,7 +684,7 @@ impl<'a> Parser<'a> {
             SyntaxKind::KwAddressOf => {
                 self.start_node(SyntaxKind::AddressOfExpr);
                 self.bump(); // AddressOf
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 // The operand is a procedure name (possibly `Module.Proc`); parse it
                 // at a high binding power so no trailing operator is consumed.
                 self.parse_expr_bp(15);
@@ -732,7 +704,7 @@ impl<'a> Parser<'a> {
             SyntaxKind::Dot | SyntaxKind::Bang => {
                 self.start_node(SyntaxKind::MemberExpr);
                 self.bump(); // . or !
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 if self.at(SyntaxKind::Ident)
                     || self.at(SyntaxKind::BracketedIdent)
                     || self.current().is_keyword()
@@ -747,14 +719,14 @@ impl<'a> Parser<'a> {
             // Parenthesised expression
             SyntaxKind::LParen => {
                 self.start_node(SyntaxKind::ParenExpr);
-                self.bump_lparen();
-                self.eat_expr_whitespace();
+                self.bump();
+                self.eat_whitespace();
                 if !self.at(SyntaxKind::RParen) {
                     self.parse_expr_bp(0);
                 }
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 if self.at(SyntaxKind::RParen) {
-                    self.bump_rparen();
+                    self.bump();
                 } else {
                     self.error("expected `)`".into());
                 }
@@ -789,10 +761,10 @@ impl<'a> Parser<'a> {
             });
         self.start_node(SyntaxKind::ArgList);
         if self.at(SyntaxKind::LParen) {
-            self.bump_lparen();
+            self.bump();
         }
 
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if !self.at(SyntaxKind::RParen) && !self.at_eof() {
             // First argument
             if !self.at(SyntaxKind::Comma) {
@@ -801,12 +773,12 @@ impl<'a> Parser<'a> {
 
             let mut argument = 0;
             while self.at(SyntaxKind::Comma) || {
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 self.at(SyntaxKind::Comma)
             } {
                 self.bump(); // ,
                 argument += 1;
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 // Support empty argument slots: f(a,,b)
                 if self.at(SyntaxKind::RParen) {
                     self.error("expected argument after `,`".into());
@@ -814,13 +786,13 @@ impl<'a> Parser<'a> {
                 if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::RParen) && !self.at_eof() {
                     self.parse_function_arg(input_function, argument);
                 }
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
             }
         }
 
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if self.at(SyntaxKind::RParen) {
-            self.bump_rparen();
+            self.bump();
         } else {
             self.error("expected `)`".into());
         }
@@ -834,8 +806,8 @@ impl<'a> Parser<'a> {
     /// `Print`-family path (`Debug.Print a; b`), where `;` otherwise ended the
     /// list and silently dropped every following item.
     fn parse_bare_arg_list(&mut self, allow_semicolon: bool) {
-        self.eat_expr_whitespace();
-        if self.is_expr_stop(self.current()) && !self.at_named_arg() {
+        self.eat_whitespace();
+        if Self::is_expr_stop(self.current()) && !self.at_named_arg() {
             return;
         }
         let is_separator =
@@ -853,17 +825,17 @@ impl<'a> Parser<'a> {
         }
 
         loop {
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
             if !is_separator(self) {
                 break;
             }
             self.bump(); // , or ;
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
             let named = self.at_named_arg();
-            if !allow_semicolon && self.is_expr_stop(self.current()) && !named {
+            if !allow_semicolon && Self::is_expr_stop(self.current()) && !named {
                 self.error("expected argument after `,`".into());
             }
-            if (!self.is_expr_stop(self.current()) || named) && !is_separator(self) {
+            if (!Self::is_expr_stop(self.current()) || named) && !is_separator(self) {
                 self.parse_bare_arg();
             }
         }
@@ -896,9 +868,9 @@ impl<'a> Parser<'a> {
         // Check for named argument: Ident := expr
         if (self.at(SyntaxKind::Ident) || self.current().is_keyword()) && self.peek_is_colon_eq() {
             self.bump(); // name
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
             self.bump(); // :=
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
         }
         // Call-site passing-mode override: `ByVal expr` / `ByRef expr` (the
         // CopyMemory/API idiom forcing a value or reference at the call). The
@@ -906,18 +878,18 @@ impl<'a> Parser<'a> {
         // binder honoring it is tracked separately.
         if self.at(SyntaxKind::KwByVal) || self.at(SyntaxKind::KwByRef) {
             self.bump();
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
         }
         if file_number && self.at(SyntaxKind::Hash) {
             self.bump();
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
         }
         self.parse_expr_bp(0);
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if allow_to && self.at(SyntaxKind::KwTo) {
             self.bump(); // To
-            self.eat_expr_whitespace();
-            if !self.is_expr_stop(self.current()) && !self.at(SyntaxKind::Comma) {
+            self.eat_whitespace();
+            if !Self::is_expr_stop(self.current()) && !self.at(SyntaxKind::Comma) {
                 self.parse_expr_bp(0);
             }
         }
@@ -1817,28 +1789,28 @@ impl<'a> Parser<'a> {
     fn parse_array_bounds(&mut self) {
         self.start_node(SyntaxKind::ArrayBounds);
         if self.at(SyntaxKind::LParen) {
-            self.bump_lparen();
+            self.bump();
         }
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if !self.at(SyntaxKind::RParen) && !self.at_eof() {
             if !self.at(SyntaxKind::Comma) {
                 self.parse_bound();
             }
             loop {
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 if !self.at(SyntaxKind::Comma) {
                     break;
                 }
                 self.bump(); // ,
-                self.eat_expr_whitespace();
+                self.eat_whitespace();
                 if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::RParen) && !self.at_eof() {
                     self.parse_bound();
                 }
             }
         }
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if self.at(SyntaxKind::RParen) {
-            self.bump_rparen();
+            self.bump();
         } else {
             self.error("expected `)`".into());
         }
@@ -1848,12 +1820,12 @@ impl<'a> Parser<'a> {
     /// One dimension: `[lower To] upper`.
     fn parse_bound(&mut self) {
         self.start_node(SyntaxKind::Bound);
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         self.parse_expr_bp(0);
-        self.eat_expr_whitespace();
+        self.eat_whitespace();
         if self.at(SyntaxKind::KwTo) {
             self.bump(); // To
-            self.eat_expr_whitespace();
+            self.eat_whitespace();
             self.parse_expr_bp(0);
         }
         self.finish_node();
@@ -2954,7 +2926,7 @@ impl<'a> Parser<'a> {
         loop {
             self.eat_whitespace();
             let kind = self.current();
-            if self.is_expr_stop(kind) {
+            if Self::is_expr_stop(kind) {
                 break;
             }
             if kind == SyntaxKind::Comma || kind == SyntaxKind::Semicolon {
@@ -3863,6 +3835,23 @@ End Property
             has_node_kind(&p.syntax(), SyntaxKind::ErrorNode),
             "expected explicit ErrorNode in recovered tree"
         );
+    }
+
+    #[test]
+    fn parenthesized_expression_stops_at_a_logical_line_end() {
+        let source = "Sub Example()\r\n    result = (2 + 3\r\nEnd Sub\r\n";
+        let parsed = parse(source);
+        assert_eq!(parsed.syntax().text(), source);
+        assert_eq!(parsed.errors().len(), 1, "{:?}", parsed.errors());
+        assert_eq!(
+            parsed.errors()[0].offset,
+            source.find("\r\nEnd Sub").unwrap() as u32
+        );
+        assert_eq!(parsed.errors()[0].message, "expected `)`");
+
+        parse_ok("Sub Example()\r\n    result = (2 + _\r\n        3)\r\nEnd Sub\r\n");
+        let uncontinued = parse("Sub Example()\r\n    result = (2 +\r\n        3)\r\nEnd Sub\r\n");
+        assert!(!uncontinued.errors().is_empty());
     }
 
     #[test]

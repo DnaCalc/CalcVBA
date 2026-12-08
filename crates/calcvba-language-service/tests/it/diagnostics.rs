@@ -62,6 +62,28 @@ fn syntax_errors_are_reported_in_every_module() {
 }
 
 #[test]
+fn editor_reports_each_broken_line_in_one_module() {
+    let source = "Option Explicit\r\n\
+                  Sub First()\r\n    Debug.Print (1 + 2\r\nEnd Sub\r\n\
+                  Sub Second()\r\n    Debug.Print (3 + 4\r\nEnd Sub\r\n\
+                  Sub Third()\r\n    undeclared = 5\r\nEnd Sub\r\n";
+    let (ws, project) = workspace(&[("Module1", source)]);
+    let diagnostics = ws.diagnostics(project);
+    let syntax: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.diagnostic.code.as_str() == "SYN-E-PARSE")
+        .collect();
+    assert_eq!(syntax.len(), 2, "{diagnostics:#?}");
+    assert!(syntax[0].range.unwrap().start < syntax[1].range.unwrap().start);
+    assert_eq!(ws.compile_diagnostics(project), vec![syntax[0].clone()]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.diagnostic.code.as_str() == "BIND-E-VARIABLE-NOT-DEFINED")
+    );
+}
+
+#[test]
 fn a_compile_error_is_the_compiler_diagnostic() {
     let source = "Option Explicit\r\nSub Main()\r\n    total = 1\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("Module1", source)]);

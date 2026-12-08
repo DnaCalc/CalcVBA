@@ -19,8 +19,6 @@ pub(crate) struct ProjectAnalysis {
     pub(crate) env: Result<ResolutionEnvironment, SymbolModelError>,
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
-    /// The compiler's input with the lines that do not parse blanked.
-    repaired: SymbolProjectManifest,
     compile: OnceLock<Option<CompileFailure>>,
     semantic: OnceLock<SemanticModel>,
 }
@@ -36,9 +34,8 @@ pub(crate) struct CompileFailure {
 impl ProjectAnalysis {
     pub(crate) fn build(ws: &Solution, project: ProjectId) -> Self {
         let manifest = ws.compiler_manifest(project);
-        // Editor queries resolve against the environment of the texts with the
-        // lines that do not parse blanked, so a module being edited still
-        // resolves. The compile check uses the texts unchanged.
+        // Environment-based queries need a resolvable tree while editing.
+        // The binder's tolerant analysis recovers from the original text.
         let repaired = repaired_manifest(&manifest);
         let effective = calcvba_symbol::scripting::with_builtin_scripting(
             &repaired,
@@ -64,7 +61,6 @@ impl ProjectAnalysis {
             manifest,
             env,
             env_modules,
-            repaired,
             compile: OnceLock::new(),
             semantic: OnceLock::new(),
         };
@@ -112,13 +108,11 @@ impl ProjectAnalysis {
             .as_ref()
     }
 
-    /// The binder's error-tolerant analysis of the texts with the lines that
-    /// do not parse blanked: every compile error, and what each name binds
-    /// to. When every module parses its first error is the compile error.
+    /// The binder's error-tolerant analysis of the original project text.
     pub(crate) fn semantic(&self, ws: &Solution) -> &SemanticModel {
         self.semantic.get_or_init(|| {
             calcvba_bind::analyze_program(
-                &self.repaired,
+                &self.manifest,
                 ws.typelibs(),
                 ws.portability_mode(self.project),
             )

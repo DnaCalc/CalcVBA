@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use calcvba_bundle::ProcedureKind;
-use calcvba_bundle::coreir::{CoreClass, CoreLocal, CoreParam, CoreProc, CoreStmt};
+use calcvba_bundle::coreir::{CoreClass, CoreLocal, CoreParam, CoreProc, CoreStmt, LocalId};
 use calcvba_symbol::manifest::ModuleKind;
 use calcvba_symbol::model::{ScopeKind, SymbolImpl, SymbolKind, fold_identifier};
 use calcvba_symbol::signature::VarTypeRef;
@@ -31,6 +31,7 @@ impl<'a> Lower<'a> {
             label_order: Vec::new(),
             defined_labels: HashSet::new(),
             label_lines: Vec::new(),
+            source_module: None,
         }
     }
 
@@ -100,8 +101,10 @@ impl<'a> Lower<'a> {
         &'a self,
         info: &'a ProcInfo,
         decl: SyntaxNode<'a>,
+        source_module: Option<u32>,
     ) -> Result<BoundProcBody, BindError> {
         let mut pl = self.proc_lower(info);
+        pl.source_module = source_module;
         let body = match decl.body_block() {
             Some(block) => {
                 // A class's `Class_Initialize` runs once per instance, before any
@@ -121,10 +124,13 @@ impl<'a> Lower<'a> {
             None => Vec::new(),
         };
         pl.validate_label_refs()?;
+        let mut implicit_locals: Vec<LocalId> = pl.implicit_local_of.values().copied().collect();
+        implicit_locals.sort_by_key(|local| local.0);
         Ok(BoundProcBody {
             body,
             label_lines: pl.label_lines,
             locals: pl.locals,
+            implicit_locals,
         })
     }
 
@@ -202,6 +208,8 @@ pub(crate) struct BoundProcBody {
     pub body: Vec<CoreStmt>,
     pub label_lines: Vec<Option<i32>>,
     pub locals: Vec<CoreLocal>,
+    /// Frame slots of variables used without a declaration, in slot order.
+    pub implicit_locals: Vec<LocalId>,
 }
 
 impl<'a> ProcLower<'a> {

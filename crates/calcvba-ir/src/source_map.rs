@@ -1,0 +1,253 @@
+//! Source maps of debug compilations: each source statement's breakable CalcVBA IR location.
+//!
+//! A debug compilation (`calcvba_bind::bind_program_with_source_map`, then
+//! [`crate::elaborate::elaborate_with_source_map`]) records, per function, the statements in
+//! source order with the block that begins each one (its `StmtBoundary`), and the statement
+//! each block belongs to (for an ancestor frame's call site). Compiler-generated code — hidden
+//! initializers, landing pads, the epilogue, prologue allocations — has no statement and is
+//! not breakable. Spans are keyed to the module's exact source revision.
+
+use serde::{Deserialize, Serialize};
+
+pub use calcvba_bundle::source::{
+    ProcSource, SourceModule, SourcePosition, SourceRevision, SourceSlot, SourceSpan,
+    SourceVariable, SourceVariableKind,
+};
+
+use crate::ids::{BlockId, FuncId};
+
+/// One executable source statement and the block whose `StmtBoundary` begins it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceStatement {
+    pub span: SourceSpan,
+    pub entry: BlockId,
+}
+
+/// A function's source facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FuncSource {
+    pub proc: ProcSource,
+    /// Statements in source order.
+    pub statements: Vec<SourceStatement>,
+    /// Parallel to the function's blocks: the statement whose code the block holds.
+    pub block_statement: Vec<Option<u32>>,
+}
+
+impl FuncSource {
+    pub fn module(&self) -> u32 {
+        self.proc.header.module
+    }
+
+    /// The statement whose breakable entry is `block`.
+    pub fn statement_entered_at(&self, block: BlockId) -> Option<u32> {
+        let statement = self.statement_of_block(block)?;
+        (self.statements.get(statement as usize)?.entry == block).then_some(statement)
+    }
+
+    /// The statement whose code `block` holds.
+    pub fn statement_of_block(&self, block: BlockId) -> Option<u32> {
+        self.block_statement.get(block.0).copied().flatten()
+    }
+}
+
+/// A statement of one function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StatementRef {
+    pub func: FuncId,
+    pub statement: u32,
+}
+
+/// A source location resolved to a breakable statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundStatement {
+    pub at: StatementRef,
+    pub span: SourceSpan,
+    pub entry: BlockId,
+    pub start: SourcePosition,
+    pub end: SourcePosition,
+}
+
+/// Why a source location has no breakable statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnboundReason {
+    /// The compilation has no module of that name.
+    UnknownModule,
+    /// The module was compiled from a different source text.
+    RevisionMismatch { compiled: SourceRevision },
+    /// The line is not in the module.
+    LineOutOfRange { lines: u32 },
+    /// Conditional compilation removed the line (an `#If` directive or an inactive branch).
+    InactiveCode,
+    /// The line holds no executable statement (a declaration, comment, label or blank).
+    NoExecutableStatement,
+}
+
+/// Where a source breakpoint request lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceResolution {
+    Bound(BoundStatement),
+    Unbound(UnboundReason),
+}
+
+/// The source map of one compiled program (one project unit).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceMap {
+    pub unit_name: String,
+    pub modules: Vec<SourceModule>,
+    /// Parallel to the program's functions; `None` for compiler-generated ones.
+    pub funcs: Vec<Option<FuncSource>>,
+    /// Module-level variables of standard modules, with their module.
+    pub module_variables: Vec<(u32, SourceVariable)>,
+}
+
+impl SourceMap {
+    /// The module named `name` (VBA names compare without case).
+    pub fn module_index(&self, name: &str) -> Option<u32> {
+        self.modules
+            .iter()
+            .position(|module| module.name.eq_ignore_ascii_case(name))
+            .map(|index| index as u32)
+    }
+
+    pub fn func(&self, func: FuncId) -> Option<&FuncSource> {
+        self.funcs.get(func.0)?.as_ref()
+    }
+
+    pub fn statement(&self, at: StatementRef) -> Option<&SourceStatement> {
+        self.func(at.func)?.statements.get(at.statement as usize)
+    }
+
+    /// The statement whose breakable entry is `block` of `func`.
+    pub fn statement_entered_at(&self, func: FuncId, block: BlockId) -> Option<StatementRef> {
+        let statement = self.func(func)?.statement_entered_at(block)?;
+        Some(StatementRef { func, statement })
+    }
+
+    /// The statement whose code `block` of `func` holds (a call site in an ancestor frame).
+    pub fn statement_of_block(&self, func: FuncId, block: BlockId) -> Option<StatementRef> {
+        let statement = self.func(func)?.statement_of_block(block)?;
+        Some(StatementRef { func, statement })
+    }
+
+    /// Start and end positions of `span`.
+    pub fn positions(&self, span: SourceSpan) -> Option<(SourcePosition, SourcePosition)> {
+        let module = self.modules.get(span.module as usize)?;
+        Some((module.position(span.start), module.position(span.end)))
+    }
+
+    /// Every statement of `module`, in source order.
+    pub fn module_statements(&self, module: u32) -> Vec<StatementRef> {
+        let mut statements: Vec<(u32, StatementRef)> = Vec::new();
+        for (index, func) in self.funcs.iter().enumerate() {
+            let Some(func) = func else { continue };
+            if func.module() != module {
+                continue;
+            }
+            for (statement, entry) in func.statements.iter().enumerate() {
+                statements.push((
+                    entry.span.start,
+                    StatementRef {
+                        func: FuncId(index),
+                        statement: statement as u32,
+                    },
+                ));
+            }
+        }
+        statements.sort_by_key(|(start, _)| *start);
+        statements.into_iter().map(|(_, at)| at).collect()
+    }
+
+    fn bound(&self, at: StatementRef) -> Option<BoundStatement> {
+        let statement = self.statement(at)?;
+        let (start, end) = self.positions(statement.span)?;
+        Some(BoundStatement {
+            at,
+            span: statement.span,
+            entry: statement.entry,
+            start,
+            end,
+        })
+    }
+
+    fn checked_module(&self, module: &str, revision: SourceRevision) -> Result<u32, UnboundReason> {
+        let index = self
+            .module_index(module)
+            .ok_or(UnboundReason::UnknownModule)?;
+        let compiled = self.modules[index as usize].revision;
+        if compiled != revision {
+            return Err(UnboundReason::RevisionMismatch { compiled });
+        }
+        Ok(index)
+    }
+
+    /// Resolve a line breakpoint: the first statement that starts on `line` (1-based), else
+    /// the statement a line continuation carries onto it.
+    pub fn resolve_line(
+        &self,
+        module: &str,
+        revision: SourceRevision,
+        line: u32,
+    ) -> SourceResolution {
+        let index = match self.checked_module(module, revision) {
+            Ok(index) => index,
+            Err(reason) => return SourceResolution::Unbound(reason),
+        };
+        let source = &self.modules[index as usize];
+        if line == 0 || line > source.line_count() {
+            return SourceResolution::Unbound(UnboundReason::LineOutOfRange {
+                lines: source.line_count(),
+            });
+        }
+        let statements = self.module_statements(index);
+        let lines = |at: &StatementRef| {
+            self.statement(*at).map(|statement| {
+                (
+                    source.line_of(statement.span.start),
+                    source.line_of(statement.span.end),
+                )
+            })
+        };
+        let found = statements
+            .iter()
+            .find(|at| lines(at).is_some_and(|(first, _)| first == line))
+            .or_else(|| {
+                statements
+                    .iter()
+                    .rev()
+                    .find(|at| lines(at).is_some_and(|(first, last)| first < line && line <= last))
+            });
+        match found.and_then(|at| self.bound(*at)) {
+            Some(bound) => SourceResolution::Bound(bound),
+            None if source.is_inactive_line(line) => {
+                SourceResolution::Unbound(UnboundReason::InactiveCode)
+            }
+            None => SourceResolution::Unbound(UnboundReason::NoExecutableStatement),
+        }
+    }
+
+    /// Resolve a statement breakpoint: the statement whose span holds byte `offset`, for a
+    /// line with several statements.
+    pub fn resolve_offset(
+        &self,
+        module: &str,
+        revision: SourceRevision,
+        offset: u32,
+    ) -> SourceResolution {
+        let index = match self.checked_module(module, revision) {
+            Ok(index) => index,
+            Err(reason) => return SourceResolution::Unbound(reason),
+        };
+        let source = &self.modules[index as usize];
+        let found = self.module_statements(index).into_iter().rfind(|at| {
+            self.statement(*at)
+                .is_some_and(|s| s.span.start <= offset && offset < s.span.end)
+        });
+        match found.and_then(|at| self.bound(at)) {
+            Some(bound) => SourceResolution::Bound(bound),
+            None if source.is_inactive_line(source.line_of(offset)) => {
+                SourceResolution::Unbound(UnboundReason::InactiveCode)
+            }
+            None => SourceResolution::Unbound(UnboundReason::NoExecutableStatement),
+        }
+    }
+}

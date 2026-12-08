@@ -27,7 +27,19 @@ impl<'a> ProcLower<'a> {
     pub(crate) fn bind_block(&mut self, block: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         let mut out = Vec::new();
         for stmt in block.statements() {
-            out.extend(self.bind_stmt(stmt)?);
+            let bound = self.bind_stmt(stmt)?;
+            if let Some(module) = self.source_module
+                && !bound.is_empty()
+                && stmt.kind() != SyntaxKind::LabelStmt
+                && let Some((start, end)) = crate::source::statement_span(stmt)
+            {
+                out.push(CoreStmt::Source(calcvba_bundle::source::SourceSpan {
+                    module,
+                    start,
+                    end,
+                }));
+            }
+            out.extend(bound);
         }
         Ok(out)
     }

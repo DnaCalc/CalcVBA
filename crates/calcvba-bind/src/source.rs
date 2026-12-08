@@ -1,0 +1,222 @@
+//! Source facts for debug compilations: statement spans, procedure spans and the variables
+//! each procedure can see by name.
+
+use calcvba_bundle::source::{
+    CoreSourceMap, ProcSource, SourceModule, SourceSlot, SourceSpan, SourceVariable,
+    SourceVariableKind,
+};
+use calcvba_symbol::manifest::{ModuleKind, SymbolProjectManifest};
+use calcvba_symbol::model::SymbolKind;
+use calcvba_symbol::provider::ResolutionEnvironment;
+use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
+
+use crate::ids::{IdAllocator, ProcInfo};
+use crate::proc::BoundProcBody;
+
+/// The span of a statement as a debugger shows it: its significant tokens up to the end of
+/// its first line. A block statement (`If … Then`, `For …`, `Select Case …`, `With …`) stops
+/// before its body; a line continuation keeps the statement going.
+pub(crate) fn statement_span(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
+    let mut range = None;
+    header_tokens(node, &mut range);
+    range
+}
+
+/// Extend `range` over `node`'s significant tokens until a body or line end; `true` once
+/// stopped.
+fn header_tokens(node: SyntaxNode<'_>, range: &mut Option<(u32, u32)>) -> bool {
+    for child in node.children() {
+        match child {
+            SyntaxElement::Token(token) => {
+                if token.kind == SyntaxKind::Newline {
+                    return true;
+                }
+                if token.kind.is_trivia() {
+                    continue;
+                }
+                let end = token.offset + token.text.len() as u32;
+                let start = range.map_or(token.offset, |(start, _)| start);
+                *range = Some((start, end));
+            }
+            SyntaxElement::Node(child) => {
+                if matches!(
+                    child.kind(),
+                    SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultCaseClause
+                ) {
+                    return true;
+                }
+                if header_tokens(child, range) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The `End Sub`/`End Function`/`End Property` after a procedure's body.
+fn end_span(decl: SyntaxNode<'_>) -> Option<(u32, u32)> {
+    let mut after_body = false;
+    let mut range: Option<(u32, u32)> = None;
+    for child in decl.children() {
+        match child {
+            SyntaxElement::Node(node) if node.kind() == SyntaxKind::Block => after_body = true,
+            SyntaxElement::Token(token) if after_body && !token.kind.is_trivia() => {
+                let end = token.offset + token.text.len() as u32;
+                let start = range.map_or(token.offset, |(start, _)| start);
+                range = Some((start, end));
+            }
+            _ => {}
+        }
+    }
+    range
+}
+
+pub(crate) fn proc_source(
+    env: &ResolutionEnvironment,
+    ids: &IdAllocator,
+    info: &ProcInfo,
+    decl: SyntaxNode<'_>,
+    module: u32,
+    bound: &BoundProcBody,
+) -> ProcSource {
+    let span = |(start, end): (u32, u32)| SourceSpan { module, start, end };
+    let (start, _) = decl.text_range();
+    let header = statement_span(decl).map_or(
+        SourceSpan {
+            module,
+            start,
+            end: start,
+        },
+        span,
+    );
+    let param_count = info.params.len();
+    let local_name = |local: usize| {
+        local
+            .checked_sub(param_count)
+            .and_then(|index| bound.locals.get(index))
+            .map(|local| local.name.clone())
+            .unwrap_or_default()
+    };
+    let mut variables = Vec::new();
+    for (index, param) in info.params.iter().enumerate() {
+        let (name, kind) = if info.me_local.map(|local| local.0) == Some(index) {
+            ("Me".to_string(), SourceVariableKind::Me)
+        } else {
+            (param.name.clone(), SourceVariableKind::Parameter)
+        };
+        variables.push(SourceVariable {
+            name,
+            kind,
+            slot: SourceSlot::Local(index),
+        });
+    }
+    let mut declared: Vec<usize> = info
+        .local_of
+        .values()
+        .map(|local| local.0)
+        .filter(|&local| local >= param_count && Some(local) != info.return_local.map(|l| l.0))
+        .collect();
+    declared.sort_unstable();
+    declared.dedup();
+    for local in declared {
+        variables.push(SourceVariable {
+            name: local_name(local),
+            kind: SourceVariableKind::Local,
+            slot: SourceSlot::Local(local),
+        });
+    }
+    for local in &bound.implicit_locals {
+        variables.push(SourceVariable {
+            name: local_name(local.0),
+            kind: SourceVariableKind::Implicit,
+            slot: SourceSlot::Local(local.0),
+        });
+    }
+    let symbols = &env.symbols;
+    let mut statics: Vec<(usize, String)> = symbols
+        .symbols_in_scope(info.proc_scope)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|id| {
+            let symbol = symbols.symbol(id)?;
+            if symbol.kind != SymbolKind::StaticLocal {
+                return None;
+            }
+            let global = ids.global_of.get(&id)?;
+            let name = symbols.name(symbol.name)?.first_spelling.clone();
+            Some((global.0, name))
+        })
+        .collect();
+    statics.sort();
+    for (global, name) in statics {
+        variables.push(SourceVariable {
+            name,
+            kind: SourceVariableKind::Static,
+            slot: SourceSlot::Global(global),
+        });
+    }
+    if let Some(result) = info.return_local {
+        variables.push(SourceVariable {
+            name: info.name.clone(),
+            kind: SourceVariableKind::Result,
+            slot: SourceSlot::Local(result.0),
+        });
+    }
+    ProcSource {
+        header,
+        end: end_span(decl).map(span),
+        variables,
+    }
+}
+
+pub(crate) fn program_source_map(
+    env: &ResolutionEnvironment,
+    manifest: &SymbolProjectManifest,
+    ids: &IdAllocator,
+    mut procs: Vec<Option<ProcSource>>,
+    proc_count: usize,
+) -> CoreSourceMap {
+    procs.resize(proc_count, None);
+    let symbols = &env.symbols;
+    let mut modules = Vec::new();
+    let mut module_variables = Vec::new();
+    for (index, module) in env.modules().enumerate() {
+        let active = module.syntax.text();
+        let original = manifest
+            .modules
+            .iter()
+            .find(|unit| unit.module_name == module.module_name)
+            .map_or(active.as_str(), |unit| unit.source.as_str());
+        modules.push(SourceModule::new(module.module_name, original, &active));
+        if module.module_kind != ModuleKind::Procedural {
+            continue;
+        }
+        let mut globals: Vec<(usize, String)> = symbols
+            .symbols_in_scope(module.module_scope)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| {
+                let global = ids.global_of.get(&id)?;
+                let symbol = symbols.symbol(id)?;
+                Some((global.0, symbols.name(symbol.name)?.first_spelling.clone()))
+            })
+            .collect();
+        globals.sort();
+        for (global, name) in globals {
+            module_variables.push((
+                index as u32,
+                SourceVariable {
+                    name,
+                    kind: SourceVariableKind::Module,
+                    slot: SourceSlot::Global(global),
+                },
+            ));
+        }
+    }
+    CoreSourceMap {
+        modules,
+        procs,
+        module_variables,
+    }
+}

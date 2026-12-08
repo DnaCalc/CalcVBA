@@ -34,6 +34,18 @@ with a reason. This gives the editor a placement for the marker and handles
 continued lines, several statements on one line and inactive `#If` branches.
 Resolve pending breakpoints again after a successfully compiled edit.
 
+`calcvba_bind::bind_program_with_source_map` and
+`calcvba_ir::elaborate::elaborate_with_source_map` produce this map
+(`calcvba_ir::source_map`). The binder marks each bound statement list with
+the span of the statement's first line, and elaboration records each
+statement's `StmtBoundary` block and the statement of every block. The
+lowered program equals an ordinary compilation's. Each procedure lists its
+parameters, `Me`, locals, implicit locals, Statics and result variable with
+their slots; standard modules list their variables. Module revisions are
+FNV-1a hashes of the source; lines blanked by conditional compilation are
+reported as inactive. Which lines the VBE stops on beyond statement starts
+(`Sub`, `End Sub`, `Next`, `Loop`, `Case`, `ElseIf`) is still to be observed.
+
 ### Pause, continue and step
 
 VM3's general dispatch loop already retains each frame's next block and

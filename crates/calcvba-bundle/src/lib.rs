@@ -19,6 +19,7 @@ pub mod array_runtime;
 pub mod coreir;
 pub mod isa;
 pub mod native;
+pub mod source;
 pub mod vartype;
 pub mod vba_library;
 

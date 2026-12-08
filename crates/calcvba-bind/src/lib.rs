@@ -14,6 +14,7 @@ mod ids;
 mod place;
 pub mod portability;
 mod proc;
+mod source;
 mod stmt;
 mod types;
 
@@ -169,6 +170,34 @@ fn module_procedures(
     procedures
 }
 
+/// [`bind_program`] for a debug compilation: procedure bodies carry
+/// [`CoreStmt::Source`](calcvba_bundle::coreir::CoreStmt::Source) markers and the program
+/// carries a [`CoreSourceMap`](calcvba_bundle::source::CoreSourceMap). The executable
+/// statements bind exactly as in an ordinary compilation.
+pub fn bind_program_with_source_map(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+) -> Result<CoreProgram, BindError> {
+    let manifest =
+        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let env = build_resolution_environment(manifest, typelibs)?;
+    bind_one_with(&env, manifest, Mode::Native, true)
+}
+
+/// [`bind_projects`] for a debug compilation (see [`bind_program_with_source_map`]).
+pub fn bind_projects_with_source_map(
+    closure_leaf_first: &[SymbolProjectManifest],
+    typelibs: &dyn TypeLibResolver,
+) -> Result<Vec<CoreProgram>, BindError> {
+    bind_project_units_with(
+        closure_leaf_first,
+        typelibs,
+        Mode::Native,
+        true,
+        |core, _, _, _| core,
+    )
+}
+
 /// Bind one source project against already-compiled referenced project
 /// surfaces. The supplied surfaces are the source-less equivalent of
 /// `manifest.reference_projects`: they publish names, callable signatures, and
@@ -251,6 +280,21 @@ fn bind_project_units<T>(
         &SymbolProjectManifest,
     ) -> T,
 ) -> Result<Vec<T>, BindError> {
+    bind_project_units_with(closure_leaf_first, typelibs, mode, false, finish)
+}
+
+fn bind_project_units_with<T>(
+    closure_leaf_first: &[SymbolProjectManifest],
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+    source_map: bool,
+    finish: impl Fn(
+        CoreProgram,
+        &ResolutionEnvironment,
+        &SymbolProjectManifest,
+        &SymbolProjectManifest,
+    ) -> T,
+) -> Result<Vec<T>, BindError> {
     // The closure is already deduped by project FILE (path); two entries sharing a
     // unit NAME are therefore two *different* projects colliding on a name — bind
     // none silently (it would drop a project's bundle entirely, and `Vm::link`
@@ -269,7 +313,7 @@ fn bind_project_units<T>(
             typelibs.dictionary_source(),
         );
         let env = build_resolution_environment(effective, typelibs)?;
-        let core = bind_one(&env, effective, mode)?;
+        let core = bind_one_with(&env, effective, mode, source_map)?;
         programs.push(finish(core, &env, effective, manifest));
     }
     Ok(programs)
@@ -280,6 +324,15 @@ fn bind_one(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,
     mode: Mode,
+) -> Result<CoreProgram, BindError> {
+    bind_one_with(env, manifest, mode, false)
+}
+
+fn bind_one_with(
+    env: &ResolutionEnvironment,
+    manifest: &SymbolProjectManifest,
+    mode: Mode,
+    source_map: bool,
 ) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
     let event_routes = build_event_routes(env, &ids, manifest)?;
@@ -297,6 +350,7 @@ fn bind_one(
     // two are produced by the identical filter; guard against any future drift so
     // a body can never be bound against the wrong frame.
     let decls = collect_proc_decls(env);
+    let decl_modules = collect_proc_decl_modules(env);
     if ids.procs.len() != decls.len() {
         return Err(BindError::Malformed(format!(
             "proc-decl/frame count mismatch: {} frames vs {} decls",
@@ -316,7 +370,15 @@ fn bind_one(
         })
         .collect();
     let mut procs: Vec<CoreProc> = Vec::with_capacity(ids.procs.len());
-    for ((info, decl), unavailable) in ids.procs.iter().zip(&decls).zip(&unavailable) {
+    let mut proc_sources = Vec::new();
+    for (((info, decl), unavailable), &module) in ids
+        .procs
+        .iter()
+        .zip(&decls)
+        .zip(&unavailable)
+        .zip(&decl_modules)
+    {
+        let source_module = (source_map && unavailable.is_none()).then_some(module);
         let bound_body = if let Some(description) = unavailable {
             proc::BoundProcBody {
                 body: vec![CoreStmt::Error(ErrorOp::Raise {
@@ -331,10 +393,21 @@ fn bind_one(
                 })],
                 label_lines: Vec::new(),
                 locals: info.locals.clone(),
+                implicit_locals: Vec::new(),
             }
         } else {
-            lower.bind_proc_body(info, *decl)?
+            lower.bind_proc_body(info, *decl, source_module)?
         };
+        if source_map {
+            proc_sources.push(Some(source::proc_source(
+                env,
+                &ids,
+                info,
+                *decl,
+                module,
+                &bound_body,
+            )));
+        }
         procs.push(CoreProc {
             name: info.name.clone(),
             kind: info.kind,
@@ -513,6 +586,8 @@ fn bind_one(
     }
 
     let external_calls = build_external_calls(env, &record_types);
+    let source_map = source_map
+        .then(|| source::program_source_map(env, manifest, &ids, proc_sources, procs.len()));
     Ok(CoreProgram {
         record_types,
         record_display_names,
@@ -529,6 +604,7 @@ fn bind_one(
         unit_name: manifest.project_name.clone(),
         exports,
         imports,
+        source_map,
     })
 }
 
@@ -651,6 +727,23 @@ fn export_module_members(ids: &IdAllocator, ty: &SurfaceType, out: &mut Vec<Bund
 
 /// Proc decl nodes across all active modules, in `ProcId` order (mirrors the
 /// loop in [`IdAllocator::build`]).
+/// The module index (in `env.modules()` order) of each [`collect_proc_decls`] entry.
+fn collect_proc_decl_modules(env: &ResolutionEnvironment) -> Vec<u32> {
+    let mut modules = Vec::new();
+    for (index, module) in env.modules().enumerate() {
+        for node in module.syntax.child_nodes() {
+            if matches!(
+                node.kind(),
+                SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
+            ) && node.proc_name_token().is_some()
+            {
+                modules.push(index as u32);
+            }
+        }
+    }
+    modules
+}
+
 fn collect_proc_decls<'a>(env: &'a ResolutionEnvironment) -> Vec<SyntaxNode<'a>> {
     let mut decls = Vec::new();
     for module in env.modules() {
@@ -1439,6 +1532,9 @@ struct ProcLower<'a> {
     /// Numeric-line metadata parallel to `label_order`: `Some(n)` for a label
     /// definition whose source token is an integer line number.
     label_lines: Vec<Option<i32>>,
+    /// Debug compilations: the module (source-map index) whose statements this
+    /// procedure binds; each bound statement list then carries `CoreStmt::Source` spans.
+    source_module: Option<u32>,
 }
 
 struct LowerContext {

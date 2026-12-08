@@ -33,6 +33,7 @@ pub mod image;
 pub mod inst;
 pub mod passes;
 pub mod program;
+pub mod source_map;
 pub mod ty;
 pub mod value;
 pub mod verify;

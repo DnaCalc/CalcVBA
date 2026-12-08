@@ -85,6 +85,9 @@ pub struct CoreProgram {
     pub exports: Vec<crate::BundleExport>,
     /// Cross-bundle references this unit makes (resolved at link time).
     pub imports: Vec<crate::BundleImport>,
+    /// Source facts of a debug compilation; its procedure bodies then carry
+    /// [`CoreStmt::Source`] markers. `None` for an ordinary compilation.
+    pub source_map: Option<crate::source::CoreSourceMap>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -896,6 +899,10 @@ pub struct CoreCaseBlock {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreStmt {
+    /// Debug compilations only: the next statement in this list begins the source
+    /// statement at this span. It has no effect of its own; elaboration records the span
+    /// against that statement's breakable entry.
+    Source(crate::source::SourceSpan),
     /// Register an `As New` object slot. The statement itself does not instantiate
     /// or mutate the slot; reads through the VM create an object only when the slot
     /// is currently uninitialized/Nothing.

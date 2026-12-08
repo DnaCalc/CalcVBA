@@ -68,6 +68,7 @@ use crate::program::{
     CalcClass, CalcClassAsNewField, CalcClassField, CalcClassMethod, CalcFunc, CalcGlobal,
     CalcLocal, CalcParamInfo, CalcProgram,
 };
+use crate::source_map::{FuncSource, SourceMap, SourceStatement};
 use crate::ty::{ArrayShape, CalcTy, ClassId, IfaceId, ObjClass, RecordLayoutId};
 use crate::value::{
     ArithOp, CalcAddrBase, CalcAddrStep, CalcArg, CalcCallArg, CalcCoerceTarget, CalcConst,
@@ -125,6 +126,16 @@ impl Default for ElaborateOptions {
 
 /// [`elaborate`] with explicit [`ElaborateOptions`].
 pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Result<CalcProgram> {
+    elaborate_with_source_map(program, options).map(|(program, _)| program)
+}
+
+/// Elaborate a debug compilation: the program, plus its [`SourceMap`] when the binder recorded
+/// one (`calcvba_bind::bind_program_with_source_map`). The program is the same as
+/// [`elaborate_with`] lowers from an ordinary compilation of the same source.
+pub fn elaborate_with_source_map(
+    program: &CoreProgram,
+    options: &ElaborateOptions,
+) -> Result<(CalcProgram, Option<SourceMap>)> {
     let mut resolver = ProgramResolver::new(program);
     resolver.byref_references = options.byref_references;
 
@@ -182,8 +193,9 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
         .collect();
 
     let mut funcs = Vec::with_capacity(program.procs.len());
+    let mut func_sources = Vec::with_capacity(program.procs.len());
     for proc in &program.procs {
-        funcs.push(elaborate_proc(
+        let (func, source) = elaborate_proc(
             proc,
             &resolver,
             &global_tys,
@@ -193,7 +205,9 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
             &class_typed_globals,
             &mut com,
             &program.external_calls,
-        )?);
+        )?;
+        funcs.push(func);
+        func_sources.push(source);
     }
 
     let classes = program
@@ -236,8 +250,28 @@ pub fn elaborate_with(program: &CoreProgram, options: &ElaborateOptions) -> Resu
     };
     retype_compound_byref_temps(&mut ox_program);
     normalize_assigns(&mut ox_program);
-    Ok(ox_program)
+    let source_map = program.source_map.as_ref().map(|core| SourceMap {
+        unit_name: program.unit_name.clone(),
+        modules: core.modules.clone(),
+        funcs: core
+            .procs
+            .iter()
+            .zip(func_sources)
+            .map(|(proc, (statements, block_statement))| {
+                proc.clone().map(|proc| FuncSource {
+                    proc,
+                    statements,
+                    block_statement,
+                })
+            })
+            .collect(),
+        module_variables: core.module_variables.clone(),
+    });
+    Ok((ox_program, source_map))
 }
+
+/// A function's source statements and the statement of each block.
+type FuncStatements = (Vec<SourceStatement>, Vec<Option<u32>>);
 
 /// A compound ByRef argument (`vs(i).Z`, `t.N`) is copied into a temp typed `Variant` (a record
 /// field has no static scalar type at that point). When the callee declares the parameter with a
@@ -740,7 +774,7 @@ fn elaborate_proc(
     class_typed_globals: &[bool],
     com: &mut ComInterner,
     external_calls: &[calcvba_bundle::ExternalCallDescriptor],
-) -> Result<CalcFunc> {
+) -> Result<(CalcFunc, FuncStatements)> {
     let class_typed_locals = proc
         .params
         .iter()
@@ -796,8 +830,11 @@ fn elaborate_proc(
     // Pre-assign a block to every source label so forward references resolve.
     lo.assign_labels(&proc.body)?;
     lo.lower_block(&proc.body)?;
+    let mut block_statement = std::mem::take(&mut lo.block_statement);
+    let statements = std::mem::take(&mut lo.source_statements);
     let func = lo.finish_proc(proc)?;
-    Ok(func)
+    block_statement.resize(func.blocks.len(), None);
+    Ok((func, (statements, block_statement)))
 }
 
 /// Loop context for `Exit Do`/`Exit For` targeting (the break block of the enclosing
@@ -870,6 +907,12 @@ struct Lowerer<'a> {
     class_typed_locals: Vec<bool>,
     class_typed_globals: &'a [bool],
     object_field_types: &'a HashMap<(ClassId, i32), CalcTy>,
+    /// Debug compilations: the source statements lowered so far, in source order.
+    source_statements: Vec<SourceStatement>,
+    /// The source statement whose code is being lowered.
+    cur_statement: Option<u32>,
+    /// Per finished block, the source statement it belongs to.
+    block_statement: Vec<Option<u32>>,
 }
 
 struct LowererInputs<'a> {
@@ -923,7 +966,20 @@ impl<'a> Lowerer<'a> {
             class_typed_locals: inputs.class_typed_locals,
             class_typed_globals: inputs.class_typed_globals,
             object_field_types: inputs.object_field_types,
+            source_statements: Vec::new(),
+            cur_statement: None,
+            block_statement: Vec::new(),
         }
+    }
+
+    fn record_block_statement(&mut self, block: BlockId) {
+        if self.cur_statement.is_none() && self.block_statement.len() <= block.0 {
+            return;
+        }
+        if self.block_statement.len() <= block.0 {
+            self.block_statement.resize(block.0 + 1, None);
+        }
+        self.block_statement[block.0] = self.cur_statement;
     }
 
     // ── Block / temp plumbing ────────────────────────────────────────────────
@@ -1123,6 +1179,7 @@ impl<'a> Lowerer<'a> {
         let fault_target = (instrs.iter().any(|i| i.is_fallible()) || term.is_fallible())
             .then_some(self.cur_fault);
         debug_assert!(self.blocks[self.cur.0].is_none(), "block finalized twice");
+        self.record_block_statement(self.cur);
         self.blocks[self.cur.0] = Some(CalcBlock {
             id: self.cur,
             instrs,
@@ -1137,6 +1194,7 @@ impl<'a> Lowerer<'a> {
     /// (`resume_next`).
     fn build_pad(&mut self, pad: BlockId, resume: BlockId, resume_next: BlockId) {
         debug_assert!(self.blocks[pad.0].is_none(), "pad finalized twice");
+        self.record_block_statement(pad);
         self.blocks[pad.0] = Some(CalcBlock {
             id: pad,
             instrs: Vec::new(),
@@ -1247,19 +1305,41 @@ impl<'a> Lowerer<'a> {
     /// `Resume` target) and landing pad; statements chain into the next's start. After
     /// the call, `cur` is the continuation block following the last statement.
     fn lower_block(&mut self, stmts: &[CoreStmt]) -> Result<()> {
+        // A debug compilation's `Source` markers name the span of the statement after them;
+        // they are not statements, so indices and blocks match an ordinary compilation.
+        let mut spans = Vec::new();
+        let mut pending = None;
+        let mut real: Vec<&CoreStmt> = Vec::with_capacity(stmts.len());
+        for stmt in stmts {
+            if let CoreStmt::Source(span) = stmt {
+                pending = Some(*span);
+            } else {
+                spans.push(pending.take());
+                real.push(stmt);
+            }
+        }
+        let stmts = real.as_slice();
         if stmts.is_empty() {
             return Ok(());
         }
+        let outer_statement = self.cur_statement;
         // Enter the first statement's start block.
-        let first = self.stmt_start_block(&stmts[0]);
+        let first = self.stmt_start_block(stmts[0]);
         self.finish_to(CalcTerminator::Jump(first), first);
         let mut prev_stmt_temp_floor = None;
-        for (i, stmt) in stmts.iter().enumerate() {
+        for (i, &stmt) in stmts.iter().enumerate() {
+            if let Some(span) = spans[i] {
+                self.cur_statement = Some(self.source_statements.len() as u32);
+                self.source_statements.push(SourceStatement {
+                    span,
+                    entry: self.cur,
+                });
+            }
             let stmt_temp_floor = self.next_temp;
             let s_start = self.cur;
             let pad = self.reserve();
             let s_next = match stmts.get(i + 1) {
-                Some(next) => self.stmt_start_block(next),
+                Some(&next) => self.stmt_start_block(next),
                 None => self.reserve(),
             };
             self.cur_fault = pad;
@@ -1272,6 +1352,7 @@ impl<'a> Lowerer<'a> {
             self.build_pad(pad, s_start, s_next);
             prev_stmt_temp_floor = Some(stmt_temp_floor);
         }
+        self.cur_statement = outer_statement;
         Ok(())
     }
 
@@ -1279,6 +1360,9 @@ impl<'a> Lowerer<'a> {
     /// start block, or the enclosing continuation).
     fn lower_stmt(&mut self, stmt: &CoreStmt, s_next: BlockId) -> Result<()> {
         match stmt {
+            CoreStmt::Source(_) => Err(ElaborateError::Malformed(
+                "a source marker outside a statement list".into(),
+            )),
             CoreStmt::AsNew { place, binding } => {
                 let place = self.simple_place(place)?;
                 self.emit(CalcInst::AsNew {

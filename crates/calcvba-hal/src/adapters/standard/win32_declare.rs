@@ -1,10 +1,25 @@
 use super::StandardHostServices;
+use super::win32_time::{SystemTime, ZoneInformation, host_zone, local_now, now_unix_ms, year_of};
 use calcvba_runtime::ansi::{
     DEFAULT_CODEPAGE, active_codepage, decode_codepage, encode_codepage, is_dbcs_lead_byte_for,
     is_supported_codepage,
 };
 use calcvba_runtime::win32_declare::Win32Declare;
 use std::time::Duration;
+
+/// Whether the shim receives the owning host ahead of the VBA arguments.
+pub(super) fn takes_host(entry: Win32Declare) -> bool {
+    matches!(
+        entry,
+        Win32Declare::GetTempPathWide
+            | Win32Declare::GetUserNameWide
+            | Win32Declare::GetComputerNameWide
+            | Win32Declare::MultiByteToWideChar
+            | Win32Declare::WideCharToMultiByte
+            | Win32Declare::SystemTimeToTzSpecificLocalTime
+            | Win32Declare::TzSpecificLocalTimeToSystemTime
+    )
+}
 
 pub(super) fn address(entry: Win32Declare) -> usize {
     let address = match entry {
@@ -23,6 +38,15 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::WideCharToMultiByte => wide_char_to_multi_byte as *const (),
         Win32Declare::MoveMemory => move_memory as *const (),
         Win32Declare::MoveMemoryLongCount => move_memory_long_count as *const (),
+        Win32Declare::GetSystemTime => get_system_time as *const (),
+        Win32Declare::GetLocalTime => get_local_time as *const (),
+        Win32Declare::GetTimeZoneInformation => get_time_zone_information as *const (),
+        Win32Declare::SystemTimeToTzSpecificLocalTime => {
+            system_time_to_tz_specific_local_time as *const ()
+        }
+        Win32Declare::TzSpecificLocalTimeToSystemTime => {
+            tz_specific_local_time_to_system_time as *const ()
+        }
     };
     address.expose_provenance()
 }
@@ -435,4 +459,97 @@ unsafe extern "C" fn move_memory(dest: *mut u8, src: *const u8, bytes: usize) {
 unsafe extern "C" fn move_memory_long_count(dest: *mut u8, src: *const u8, bytes: u32) {
     // SAFETY: the Declare caller supplies readable and writable spans of bytes.
     unsafe { move_memory(dest, src, bytes as usize) };
+}
+
+unsafe extern "C" fn get_system_time(output: *mut u8) {
+    let now = SystemTime::from_unix_ms(now_unix_ms()).unwrap_or_default();
+    // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
+    unsafe { now.write(output) };
+}
+
+unsafe extern "C" fn get_local_time(output: *mut u8) {
+    // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
+    unsafe { local_now().write(output) };
+}
+
+/// The host zone's structure; TIME_ZONE_ID_UNKNOWN (0) without daylight saving time,
+/// otherwise TIME_ZONE_ID_STANDARD (1) or TIME_ZONE_ID_DAYLIGHT (2) for now.
+unsafe extern "C" fn get_time_zone_information(output: *mut u8) -> u32 {
+    let now = now_unix_ms();
+    let information = host_zone().information(year_of(now));
+    // SAFETY: the Declare plan checked the argument is a TIME_ZONE_INFORMATION-sized record.
+    unsafe { information.write(output) };
+    match information.daylight_at_utc(now) {
+        _ if !information.has_daylight() => 0,
+        Ok(true) => 2,
+        _ => 1,
+    }
+}
+
+/// The structure a conversion applies: the caller's, or the host zone's for a null pointer in
+/// the year of the time converted.
+///
+/// # Safety
+/// `information` is null or addresses a TIME_ZONE_INFORMATION.
+unsafe fn zone_for(information: *const u8, time: SystemTime) -> ZoneInformation {
+    if information.is_null() {
+        host_zone().information(i64::from(time.year))
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { ZoneInformation::read(information) }
+    }
+}
+
+/// Writes a converted time, or fails with ERROR_INVALID_PARAMETER (87).
+///
+/// # Safety
+/// `output` addresses a writable SYSTEMTIME.
+unsafe fn converted(
+    host: *const StandardHostServices,
+    result: Option<SystemTime>,
+    output: *mut u8,
+) -> i32 {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    match result {
+        Some(time) => {
+            // SAFETY: guaranteed by the caller.
+            unsafe { time.write(output) };
+            1
+        }
+        None => {
+            // SAFETY: the Declare plan passes the owning host for the duration of this call.
+            unsafe { &*host }
+                .last_dll_error
+                .set(ERROR_INVALID_PARAMETER);
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn system_time_to_tz_specific_local_time(
+    host: *const StandardHostServices,
+    information: *const u8,
+    universal: *const u8,
+    local: *mut u8,
+) -> i32 {
+    // SAFETY: the Declare plan checked each argument's size; the zone may be null.
+    unsafe {
+        let universal = SystemTime::read(universal);
+        let zone = zone_for(information, universal);
+        converted(host, zone.to_local(universal), local)
+    }
+}
+
+unsafe extern "C" fn tz_specific_local_time_to_system_time(
+    host: *const StandardHostServices,
+    information: *const u8,
+    local: *const u8,
+    universal: *mut u8,
+) -> i32 {
+    // SAFETY: the Declare plan checked each argument's size; the zone may be null.
+    unsafe {
+        let local = SystemTime::read(local);
+        let zone = zone_for(information, local);
+        converted(host, zone.to_utc(local), universal)
+    }
 }

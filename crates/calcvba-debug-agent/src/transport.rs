@@ -5,13 +5,13 @@
 
 use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calcvba_debug_wire::{
-    ErrorCode, Event, EventMessage, Hello, Message, PROTOCOL, Reply, Request, Response,
-    read_message, write_message,
+    ErrorCode, Event, EventMessage, Hello, Line, Message, PROTOCOL, Reply, Request, Response,
+    read_line, read_message, write_message,
 };
 
 /// Called by the reader thread after it queues a request (or sees the link close).
@@ -21,6 +21,11 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inbound {
     Request(Request),
+    /// A request this agent cannot read (a newer adapter's command), to refuse.
+    Unknown {
+        id: u64,
+        error: String,
+    },
     /// The adapter went away.
     Closed,
 }
@@ -117,9 +122,20 @@ impl Link {
             .spawn(move || {
                 let mut input = BufReader::new(read_half);
                 loop {
-                    match read_message(&mut input) {
-                        Ok(Some(Message::Request(request))) => {
+                    match read_line(&mut input) {
+                        Ok(Some(Line::Message(Message::Request(request)))) => {
                             if in_tx.send(Inbound::Request(request)).is_err() {
+                                return;
+                            }
+                            waker();
+                        }
+                        // A newer adapter's command: the session refuses it.
+                        Ok(Some(Line::Unreadable {
+                            kind,
+                            id: Some(id),
+                            error,
+                        })) if kind.as_deref() == Some("request") => {
+                            if in_tx.send(Inbound::Unknown { id, error }).is_err() {
                                 return;
                             }
                             waker();
@@ -187,6 +203,11 @@ impl Listener {
 
     /// Accept adapters until one presents the token, then greet it.
     pub fn accept(&self, hello: Hello, waker: Waker) -> io::Result<Link> {
+        self.accept_with(&|| hello.clone(), waker)
+    }
+
+    /// [`Self::accept`], greeting the adapter with what `hello` gives after its handshake.
+    fn accept_with(&self, hello: &dyn Fn() -> Hello, waker: Waker) -> io::Result<Link> {
         loop {
             let (stream, _) = self.listener.accept()?;
             stream.set_nodelay(true)?;
@@ -211,7 +232,7 @@ impl Listener {
                 );
                 continue;
             }
-            write_message(&mut output, &Message::Hello(hello))?;
+            write_message(&mut output, &Message::Hello(hello()))?;
             drop(input);
             stream.set_read_timeout(None)?;
             return Link::start(stream, waker);
@@ -225,11 +246,24 @@ impl Listener {
     /// adopts it ([`crate::Session::adopt_from`]). An adapter can attach to a host that is
     /// already running VBA, detach, and another can attach later.
     pub fn serve(self, hello: Hello, waker: Waker) -> io::Result<Receiver<Link>> {
+        self.serve_shared(Arc::new(Mutex::new(hello)), waker)
+    }
+
+    /// [`Self::serve`], greeting each adapter with `hello` as it is when the adapter attaches.
+    pub fn serve_shared(
+        self,
+        hello: Arc<Mutex<Hello>>,
+        waker: Waker,
+    ) -> io::Result<Receiver<Link>> {
         let (links, incoming) = mpsc::channel();
         std::thread::Builder::new()
             .name("calcvba-debug-listener".into())
             .spawn(move || {
-                while let Ok(link) = self.accept(hello.clone(), Arc::clone(&waker)) {
+                let greeting = || match hello.lock() {
+                    Ok(hello) => hello.clone(),
+                    Err(poisoned) => poisoned.into_inner().clone(),
+                };
+                while let Ok(link) = self.accept_with(&greeting, Arc::clone(&waker)) {
                     if links.send(link).is_err() {
                         return;
                     }

@@ -16,6 +16,9 @@
                                               function and backend; --status rewrites status.tsv;
                                               --bank writes a WitnessSet per set and function for the
                                               rows that differ
+  python -I atlas.py digests <report-dir> [--against <file>]
+                                              one answers digest per set and backend of a CalcVBA
+                                              run, to compare hosts; --against prints the differences
 """
 
 import csv
@@ -306,6 +309,29 @@ PROBE_CELLS = ["empty", "null", "i2:0000", "i2:8000", "i2:ffff", "i4:80000000", 
                "r4:7fc00000", "r8:8000000000000000", "r8:7fefffffffffffff", "r8:0000000000000001",
                "r8:7ff8000000000000", "r8:7ff0000000000000", "cy:8000000000000000", "cy:00000000000186a0",
                "date:c0f2d5a000000000", "bstr:", "bstr:0041d83dde00ffff"]
+
+
+def logic_edges():
+    """The inventory's later additions (dc-759hh.1): Not And Or Xor Eqv Imp over subtype pairs
+    (the result's type, operand rounding to Long, Null's rules, text operands), CLngPtr over ties
+    and the LongLong edges, and IsArray IsEmpty IsError IsNull IsObject IsMissing of every cell."""
+    operands = ["empty", "null", "bool:0000", "bool:ffff", "i2:0000", "i2:ffff", "i2:7fff", "i4:80000000",
+                i8(2 ** 32), "ui1:0f", r8(2.5), r8(-1.5), r8(2147483647.5), r4(1.5), cy(25000), date(2.5),
+                bstr("3"), bstr("True"), bstr("x"), "error:000007d7"]
+    calls = [(op, a + " " + b) for op in ("And", "Or", "Xor", "Eqv", "Imp") for a in operands for b in operands]
+    nots = operands + ["ui1:00", "ui1:ff", "i2:8000", "i4:7fffffff", i8(-1), r8(0.5), r8(-0.5), r8(32767.5),
+                       r8(-2147483648.5), r8(2147483648.0), r8(1e10), r4(2.5), cy(15000), cy(-5000),
+                       bstr("2.5"), bstr("&HFFFF"), bstr("False"), bstr("")]
+    calls += [("Not", c) for c in nots]
+    calls += [("CLngPtr", r8(k + 0.5)) for k in range(-5, 6)]
+    calls += [("CLngPtr", c) for c in (r8w(0x43E0000000000000), r8w(0x43DFFFFFFFFFFFFF), r8w(0xC3E0000000000000),
+                                       r8w(0xC3E0000000000001), r8(2147483648.0), r8(-2147483649.0),
+                                       cy(-(2 ** 63)), cy(25), i8(2 ** 63 - 1), bstr("2.5"), bstr("&H80000000"),
+                                       "bool:ffff", "empty", "null", "error:000007d7")]
+    cells = PROBE_CELLS + ["error:80020004", "error:000001c0", "error:00000000"]
+    for fn in ("IsArray", "IsEmpty", "IsError", "IsNull", "IsObject", "IsMissing"):
+        calls += [(fn, c) for c in cells]
+    return [(f"logic-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
 def probe_cells():
@@ -940,6 +966,9 @@ def cmd_rows():
                "integer parameters at the edges of the type VBE7's type library declares (I2, I4, INT, UI1)")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
+    write_rows("logic-edges", logic_edges(),
+               "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
+               " IsObject IsMissing of every cell")
 
 
 def cmd_score_crt(*names):
@@ -1243,9 +1272,31 @@ def cmd_judge(report_dir, *opts):
             print("bank:", path, len(entry["rows"]), "rows")
 
 
+def cmd_digests(report_dir, *opts):
+    """CalcVBA's answers per set and backend as one digest line each, so two hosts (Linux and
+    Windows) compare with one file; --against <file> prints only the lines that differ from it."""
+    lines = []
+    for name, (rows, _, _) in all_sets().items():
+        for backend in BACKENDS:
+            path = os.path.join(report_dir, f"{name}.{backend}.tsv")
+            if os.path.exists(path):
+                _, ours = read_answers(path)
+                lines.append("\t".join([name, backend, str(len(rows)), answers_digest(rows, ours)]))
+    if "--against" not in opts:
+        print("\n".join(lines))
+        return
+    with open(opts[list(opts).index("--against") + 1], encoding="utf-8") as f:
+        other = {tuple(l.split("\t")[:2]): l for l in f.read().replace("\r", "").split("\n") if l}
+    differ = [l for l in lines if other.get(tuple(l.split("\t")[:2])) not in (None, l)]
+    missing = sorted(set(other) - {tuple(l.split("\t")[:2]) for l in lines})
+    print("\n".join(["differs\t" + l for l in differ] + ["missing\t" + "\t".join(k) for k in missing]))
+    print(f"{len(lines) - len(differ)} of {len(lines)} set/backend digests equal, {len(differ)} differ,"
+          f" {len(missing)} not run here")
+
+
 if __name__ == "__main__":
     commands = {"rows": cmd_rows, "spec": cmd_spec, "save": cmd_save, "judge": cmd_judge,
-                "score-crt": cmd_score_crt}
+                "score-crt": cmd_score_crt, "digests": cmd_digests}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]](*sys.argv[2:])

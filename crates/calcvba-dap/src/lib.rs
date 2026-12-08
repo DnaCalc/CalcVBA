@@ -17,9 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorTrapping, EvaluateContext, Event, Message, ModuleEdit, ModuleInfo, PROTOCOL,
-    Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError, new_token,
-    read_message, revision_text, write_message,
+    Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit,
+    ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
+    Variable, WireError, new_token, read_line, read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -38,6 +38,8 @@ enum Input {
     Dap(Value),
     DapClosed,
     Agent(Message),
+    /// A response a newer agent sent that this adapter cannot read: fail its request.
+    AgentUnreadable(u64, String),
     AgentClosed,
     Output(&'static str, String),
 }
@@ -72,6 +74,10 @@ struct Adapter<W: Write> {
     terminated: bool,
     agent_connected: bool,
     config: AdapterConfig,
+    /// The Error Trapping option the client chose.
+    trapping: ErrorTrapping,
+    /// The run-time error VBA is stopped at.
+    error: Option<ErrorInfo>,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -126,6 +132,8 @@ pub fn serve(
         terminated: false,
         agent_connected: false,
         config,
+        trapping: ErrorTrapping::Off,
+        error: None,
     };
     adapter.run(receiver)
 }
@@ -144,6 +152,14 @@ impl<W: Write> Adapter<W> {
                     return Ok(());
                 }
                 Ok(Input::Agent(message)) => self.agent_message(message)?,
+                Ok(Input::AgentUnreadable(id, error)) => {
+                    if let Some(pending) = self.pending.remove(&id) {
+                        let message = format!(
+                            "the CalcVBA host sent a reply this adapter cannot read (a newer host?): {error}"
+                        );
+                        self.fail(pending.seq, &pending.command, &message)?;
+                    }
+                }
                 Ok(Input::AgentClosed) => {
                     self.agent = None;
                     if self.mode == Some(Mode::Attach) {
@@ -253,6 +269,7 @@ impl<W: Write> Adapter<W> {
     fn resumed(&mut self) {
         self.frames.clear();
         self.references.clear();
+        self.error = None;
     }
 
     fn info(&self, id: u64) -> Option<&ModuleInfo> {
@@ -376,10 +393,17 @@ impl<W: Write> Adapter<W> {
                         "supportsSetVariable": false,
                         "supportsRestartRequest": false,
                         "supportsStepBack": false,
+                        "supportsExceptionInfoRequest": true,
+                        // The VBE's Error Trapping options (Tools > Options > General), worded
+                        // as the Options dialog's documentation words them. They are one
+                        // choice: with several filters set, the widest applies.
                         "exceptionBreakpointFilters": [
-                            {"filter": "all", "label": "Break on All Errors"},
-                            {"filter": "classModule", "label": "Break in Class Module"},
-                            {"filter": "unhandled", "label": "Break on Unhandled Errors"},
+                            {"filter": "all", "label": "Break on All Errors", "default": false,
+                             "description": "Any error causes the project to enter break mode, whether or not an error handler is active and whether or not the code is in a class module."},
+                            {"filter": "classModule", "label": "Break in Class Module", "default": false,
+                             "description": "Any unhandled error produced in a class module causes the project to enter break mode at the line of code in the class module which produced the error."},
+                            {"filter": "unhandled", "label": "Break on Unhandled Errors", "default": true,
+                             "description": "If an error handler is active, the error is trapped without entering break mode. If there is no active error handler, the error causes the project to enter break mode. An unhandled error in a class module, however, causes the project to enter break mode on the line of code that invoked the offending procedure of the class."},
                         ],
                     }),
                 )?;
@@ -467,6 +491,7 @@ impl<W: Write> Adapter<W> {
                 } else {
                     ErrorTrapping::Off
                 };
+                self.trapping = trapping;
                 self.forward(
                     seq,
                     &command,
@@ -477,6 +502,32 @@ impl<W: Write> Adapter<W> {
             "configurationDone" => {
                 self.forward(seq, &command, arguments, Command::ConfigurationDone)?;
             }
+            "exceptionInfo" => match self.error.clone() {
+                Some(error) => {
+                    let mode = if self.trapping == ErrorTrapping::BreakOnAllErrors {
+                        "always"
+                    } else {
+                        "unhandled"
+                    };
+                    self.respond(
+                        seq,
+                        &command,
+                        json!({
+                            "exceptionId": error.number.to_string(),
+                            "description": error.description,
+                            "breakMode": mode,
+                            "details": {
+                                "message": format!(
+                                    "Run-time error '{}':\n\n{}",
+                                    error.number, error.description
+                                ),
+                                "typeName": "Run-time error",
+                            },
+                        }),
+                    )?;
+                }
+                None => self.fail(seq, &command, "VBA is not stopped at a run-time error")?,
+            },
             "threads" => {
                 self.respond(
                     seq,
@@ -502,9 +553,21 @@ impl<W: Write> Adapter<W> {
                     .get("variablesReference")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let number = |name: &str| {
+                    arguments
+                        .get(name)
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                };
+                let (start, count) = (number("start"), number("count").filter(|&n| n > 0));
                 match Self::lookup(&self.references, reference) {
                     Some(reference) => {
-                        self.forward(seq, &command, arguments, Command::Variables { reference })?;
+                        let wire = Command::Variables {
+                            reference,
+                            start,
+                            count,
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
                     }
                     None => self.respond(seq, &command, json!({"variables": []}))?,
                 }
@@ -608,8 +671,21 @@ impl<W: Write> Adapter<W> {
             .name("calcvba-dap-agent".into())
             .spawn(move || {
                 let mut input = BufReader::new(read_half);
-                while let Ok(Some(message)) = read_message(&mut input) {
-                    if inputs.send(Input::Agent(message)).is_err() {
+                loop {
+                    let input = match read_line(&mut input) {
+                        Ok(Some(Line::Message(message))) => Input::Agent(message),
+                        Ok(Some(Line::Unreadable {
+                            kind,
+                            id: Some(id),
+                            error,
+                        })) if kind.as_deref() == Some("response") => {
+                            Input::AgentUnreadable(id, error)
+                        }
+                        // An event a newer agent added.
+                        Ok(Some(Line::Unreadable { .. })) => continue,
+                        Ok(None) | Err(_) => break,
+                    };
+                    if inputs.send(input).is_err() {
                         return;
                     }
                 }
@@ -801,6 +877,21 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    /// A DAP variable's (or evaluate result's) reference, element count and expression.
+    fn children_fields(&mut self, value: &mut Value, variable: &Variable) {
+        value["variablesReference"] = json!(if variable.reference == 0 {
+            0
+        } else {
+            Self::handle_id(&mut self.references, variable.reference)
+        });
+        if let Some(count) = variable.indexed {
+            value["indexedVariables"] = json!(count);
+        }
+        if let Some(expression) = &variable.evaluate_name {
+            value["evaluateName"] = json!(expression);
+        }
+    }
+
     fn reply(&mut self, pending: Pending, reply: Reply) -> io::Result<()> {
         let Pending {
             seq,
@@ -871,24 +962,18 @@ impl<W: Write> Adapter<W> {
                 let list: Vec<Value> = variables
                     .iter()
                     .map(|variable| {
-                        let reference = if variable.reference == 0 {
-                            0
-                        } else {
-                            Self::handle_id(&mut self.references, variable.reference)
-                        };
-                        json!({"name": variable.name, "value": variable.value,
-                            "type": variable.type_name, "variablesReference": reference})
+                        let mut value = json!({"name": variable.name, "value": variable.value,
+                            "type": variable.type_name});
+                        self.children_fields(&mut value, variable);
+                        value
                     })
                     .collect();
                 json!({"variables": list})
             }
-            Reply::Evaluate { value } => {
-                let reference = if value.reference == 0 {
-                    0
-                } else {
-                    Self::handle_id(&mut self.references, value.reference)
-                };
-                json!({"result": value.value, "type": value.type_name, "variablesReference": reference})
+            Reply::Evaluate { value: variable } => {
+                let mut value = json!({"result": variable.value, "type": variable.type_name});
+                self.children_fields(&mut value, &variable);
+                value
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
             Reply::Edited { changed, modules } => {
@@ -929,12 +1014,13 @@ impl<W: Write> Adapter<W> {
                 if !stopped.breakpoints.is_empty() {
                     body["hitBreakpointIds"] = json!(stopped.breakpoints);
                 }
-                if let Some(error) = stopped.error {
+                if let Some(error) = &stopped.error {
                     body["text"] = json!(format!(
                         "Run-time error '{}': {}",
                         error.number, error.description
                     ));
                 }
+                self.error = stopped.error;
                 self.event("stopped", body)
             }
             Event::Continued => {

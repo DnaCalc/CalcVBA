@@ -396,9 +396,9 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
         return Err(LibError::invalid_call("invalid InStr start position"));
     }
     let from = start as usize - 1;
-    if german_collation(mode) {
+    if sharp_s_as_ss(mode) {
         return Ok(vi32(
-            find_units_sharp_s(&hay, &needle, from).map_or(0, |at| at as i32 + 1),
+            find_units_sharp_s(&hay, &needle, from, false).map_or(0, |at| at as i32 + 1),
         ));
     }
     let hay = compare_fold_units(&hay, text);
@@ -408,29 +408,30 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
     ))
 }
 
-/// An explicit German LCID (primary language 0x07: 1031, 2055, 3079, 4103, 5127). Windows'
-/// German collation treats sharp s as `ss`; `vbTextCompare` (the default locale) does not.
-fn german_collation(mode: i32) -> bool {
-    mode > 4 && mode & 0x3FF == 0x07
+/// An explicit LCID (compare above 4) other than Japanese (primary language 0x11). Excel
+/// 16.0.20625 (P_InStr57) searches sharp s as `ss` with LCIDs 1031, 2055, 1033 and 1055, but not
+/// with 1041 or `vbTextCompare`.
+fn sharp_s_as_ss(mode: i32) -> bool {
+    mode > 4 && mode & 0x3FF != 0x11
 }
 
-/// A case-insensitive search where sharp s (and capital sharp s) equals `ss`, the match
-/// starting and ending on whole characters. Excel 16.0.20625: `InStr(1, "Stra" & ChrW(223) &
-/// "e", "STRASSE", 1031)` is 1, as are `InStr(1, "ss", ChrW(223), 1031)` and
-/// `InStr(1, ChrW(223), "SS", 1031)`. Positions are the haystack's own code units.
-fn find_units_sharp_s(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
+/// A case-insensitive search where sharp s (and capital sharp s) is `ss`. A match may start or
+/// end inside a sharp s and is placed at the haystack character it starts in: Excel 16.0.20625
+/// (P_InStr57) finds `"as"` in `"a" & ChrW(223)` at 1, `"sa"` in `ChrW(223) & "a"` at 1 and
+/// `"sss"` in two sharp s at 1. The match starts at or after the haystack character `from`;
+/// `rev` takes the last match.
+fn find_units_sharp_s(hay: &[u16], needle: &[u16], from: usize, rev: bool) -> Option<usize> {
     // The expanded units, and for each the haystack index of the character it came from.
     fn expand(units: &[u16]) -> (Vec<u16>, Vec<usize>) {
         let folded = map_case_units(units, |c| simple_case(c, c.to_lowercase()));
         let mut out = Vec::with_capacity(folded.len());
         let mut origin = Vec::with_capacity(folded.len());
         for (i, &u) in units.iter().enumerate() {
-            let f = folded[i];
             if u == 0xDF || u == 0x1E9E {
                 out.extend([0x73, 0x73]);
                 origin.extend([i, i]);
             } else {
-                out.push(f);
+                out.push(folded[i]);
                 origin.push(i);
             }
         }
@@ -441,14 +442,14 @@ fn find_units_sharp_s(hay: &[u16], needle: &[u16], from: usize) -> Option<usize>
     if needle_x.is_empty() || needle_x.len() > hay_x.len() {
         return None;
     }
-    let boundary = |at: usize| at == 0 || at == hay_x.len() || hay_origin[at] != hay_origin[at - 1];
-    (0..=hay_x.len() - needle_x.len()).find_map(|i| {
-        (hay_origin[i] >= from
-            && boundary(i)
-            && boundary(i + needle_x.len())
-            && hay_x[i..i + needle_x.len()] == *needle_x)
-            .then_some(hay_origin[i])
-    })
+    let found = |&i: &usize| hay_origin[i] >= from && hay_x[i..i + needle_x.len()] == *needle_x;
+    let mut starts = 0..=hay_x.len() - needle_x.len();
+    let at = if rev {
+        starts.rev().find(found)
+    } else {
+        starts.find(found)
+    };
+    at.map(|i| hay_origin[i])
 }
 
 fn instr_compare_mode(args: &[Variant], index: usize) -> LibResult<i32> {
@@ -475,7 +476,8 @@ fn instr_text_compare(mode: i32, rev: bool) -> LibResult<bool> {
 /// `start` is the 3rd arg and `compare` the 4th (the old code ignored `start` and misread
 /// arg 2 as the compare mode).
 fn instr_rev(args: &[Variant]) -> LibResult<Variant> {
-    let text = instr_text_compare(instr_compare_mode(args, 3)?, true)?;
+    let mode = instr_compare_mode(args, 3)?;
+    let text = instr_text_compare(mode, true)?;
     let hay_raw = units_arg(need(args, 0)?)?;
     let needle_raw = units_arg(need(args, 1)?)?;
     let hay = compare_fold_units(&hay_raw, text);
@@ -498,6 +500,12 @@ fn instr_rev(args: &[Variant]) -> LibResult<Variant> {
     };
     if needle.is_empty() {
         return Ok(vi32(region as i32));
+    }
+    if sharp_s_as_ss(mode) {
+        return Ok(vi32(
+            find_units_sharp_s(&hay_raw[..region], &needle_raw, 0, true)
+                .map_or(0, |at| at as i32 + 1),
+        ));
     }
     if needle.len() > region {
         return Ok(vi32(0));
@@ -5293,6 +5301,47 @@ mod tests {
             ),
             5
         );
+    }
+
+    /// Excel 16.0.20625 (P_InStr57): with an explicit LCID other than Japanese, sharp s
+    /// searches as `ss` and a match may start or end inside it; Japanese and
+    /// `vbTextCompare` keep sharp s as one character.
+    #[test]
+    fn instr_lcid_sharp_s_matches_inside_ss() {
+        const COMPARE: [i32; 6] = [1031, 2055, 1033, 1041, 1055, 1];
+        const FOUND: fn(i32) -> [i32; 6] = |at| [at, at, at, 0, at, 0];
+        let rows: &[(&str, &str, [i32; 6], [i32; 6])] = &[
+            ("Stra\u{DF}e", "SS", FOUND(5), FOUND(5)),
+            ("Stra\u{DF}e", "s", [1; 6], [5, 5, 5, 1, 5, 1]),
+            ("Stra\u{DF}e", "sse", FOUND(5), FOUND(5)),
+            ("Stra\u{DF}e", "as", FOUND(4), FOUND(4)),
+            ("strasse", "\u{DF}", FOUND(5), FOUND(5)),
+            ("xssy", "\u{DF}y", FOUND(2), FOUND(2)),
+            ("\u{DF}\u{DF}", "ssss", FOUND(1), FOUND(1)),
+            ("\u{DF}\u{DF}", "sss", FOUND(1), FOUND(1)),
+            ("a\u{DF}", "as", FOUND(1), FOUND(1)),
+            ("\u{DF}a", "sa", FOUND(1), FOUND(1)),
+            ("\u{DF}", "s", FOUND(1), FOUND(1)),
+            ("\u{DF}", "ss", FOUND(1), FOUND(1)),
+            ("s", "\u{DF}", [0; 6], [0; 6]),
+        ];
+        for &(hay, needle, forward, reverse) in rows {
+            for (i, compare) in COMPARE.into_iter().map(Variant::from_i32).enumerate() {
+                let one = Variant::from_i32(1);
+                let args = [one, vs(hay), vs(needle), compare.clone()];
+                assert_eq!(
+                    instr_(&args, false),
+                    forward[i],
+                    "InStr {hay:?} {needle:?} {i}"
+                );
+                let args = [vs(hay), vs(needle), Variant::from_i32(-1), compare];
+                assert_eq!(
+                    instr_(&args, true),
+                    reverse[i],
+                    "InStrRev {hay:?} {needle:?} {i}"
+                );
+            }
+        }
     }
 
     fn isnum(v: Variant) -> bool {

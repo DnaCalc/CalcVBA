@@ -14,15 +14,15 @@ use calcvba_ir::source_map::SourceMap;
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_vm3::{Vm3, Vm3Error};
 
-use crate::AgentHost;
 use crate::session::{DebugCompiler, ModuleSource, Session, module_infos};
-use crate::transport::{Listener, Waker, connect};
+use crate::transport::{Waker, connect};
+use crate::{AgentHost, AttachPoint};
 
 /// How the agent reaches its adapter.
 pub enum Connection {
-    /// Attach: listen on a loopback address and wait for the first adapter with the token.
-    /// `announce` learns the bound address before the wait (to print it or write the
-    /// rendezvous file).
+    /// Attach: listen on a loopback address, write this process's rendezvous file (removed
+    /// when the run ends) and wait for the first adapter with the token. `announce` learns
+    /// the bound address before the wait.
     Listen {
         addr: String,
         token: Option<String>,
@@ -91,25 +91,30 @@ pub fn run(
         state: RunState::Configuring,
         modules: module_infos(&[debug.program], &debug.sources),
     };
-    let (link, incoming) = match connection {
+    let (link, incoming, attach_point) = match connection {
         Connection::Listen {
             addr,
             token,
             announce,
             wait,
         } => {
-            let listener = Listener::bind(addr.as_str(), token)?;
-            announce(listener.local_addr()?);
+            let mut greeting = hello(None);
+            if !wait {
+                greeting.state = RunState::Running;
+            }
+            let mut point = AttachPoint::bind(addr.as_str(), token, greeting)?;
+            announce(point.local_addr());
             if wait {
-                (Some(listener.accept(hello(None), waker)?), None)
+                let link = point.accept(waker)?;
+                (Some(link), None, Some(point))
             } else {
-                let mut running = hello(None);
-                running.state = RunState::Running;
-                (None, Some(listener.serve(running, waker)?))
+                let incoming = point.serve(waker)?;
+                (None, Some(incoming), Some(point))
             }
         }
         Connection::Connect { addr, token } => (
             Some(connect(addr.as_str(), hello(Some(token)), waker)?),
+            None,
             None,
         ),
     };
@@ -149,5 +154,6 @@ pub fn run(
     if let Some(link) = session.into_link() {
         link.finish();
     }
+    drop(attach_point);
     Ok(outcome)
 }

@@ -902,7 +902,7 @@ pub enum CoreStmt {
     /// Debug compilations only: the next statement in this list begins the source
     /// statement at this span. It has no effect of its own; elaboration records the span
     /// against that statement's breakable entry.
-    Source(crate::source::SourceSpan),
+    Source(crate::source::SourceMark),
     /// Register an `As New` object slot. The statement itself does not instantiate
     /// or mutate the slot; reads through the VM create an object only when the slot
     /// is currently uninitialized/Nothing.

@@ -25,23 +25,42 @@ use crate::{LoopContext, ProcLower};
 
 impl<'a> ProcLower<'a> {
     pub(crate) fn bind_block(&mut self, block: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        use calcvba_bundle::source::{SourceMark, SourceSpan, StatementKind};
         let mut out = Vec::new();
         for stmt in block.statements() {
-            let bound = self.bind_stmt(stmt)?;
-            if let Some(module) = self.source_module
-                && !bound.is_empty()
+            let mut bound = self.bind_stmt(stmt)?;
+            let Some(module) = self.source_module else {
+                out.extend(bound);
+                continue;
+            };
+            // A debug compilation keeps `Stop` as an effect-free statement the debugger
+            // breaks on; an ordinary compilation drops it.
+            let kind = if Self::is_stop_statement(stmt) {
+                bound.push(CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)));
+                StatementKind::Stop
+            } else {
+                StatementKind::Statement
+            };
+            if !bound.is_empty()
                 && stmt.kind() != SyntaxKind::LabelStmt
                 && let Some((start, end)) = crate::source::statement_span(stmt)
             {
-                out.push(CoreStmt::Source(calcvba_bundle::source::SourceSpan {
-                    module,
-                    start,
-                    end,
+                out.push(CoreStmt::Source(SourceMark {
+                    span: SourceSpan { module, start, end },
+                    kind,
                 }));
             }
             out.extend(bound);
         }
         Ok(out)
+    }
+
+    fn is_stop_statement(node: SyntaxNode<'_>) -> bool {
+        node.kind() == SyntaxKind::CallStmt
+            && node
+                .call_callee()
+                .and_then(|callee| callee.first_significant_token())
+                .is_some_and(|t| fold_identifier(t.text) == "stop")
     }
 
     fn bind_stmt(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {

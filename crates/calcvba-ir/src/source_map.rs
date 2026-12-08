@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub use calcvba_bundle::source::{
     ProcSource, SourceModule, SourcePosition, SourceRevision, SourceSlot, SourceSpan,
-    SourceVariable, SourceVariableKind,
+    SourceVariable, SourceVariableKind, StatementKind,
 };
 
 use crate::ids::{BlockId, FuncId};
@@ -21,6 +21,8 @@ use crate::ids::{BlockId, FuncId};
 pub struct SourceStatement {
     pub span: SourceSpan,
     pub entry: BlockId,
+    #[serde(default)]
+    pub kind: StatementKind,
 }
 
 /// A function's source facts.

@@ -37,6 +37,23 @@ pub struct SourceSpan {
     pub end: u32,
 }
 
+/// What a debugger does at a source statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum StatementKind {
+    /// An ordinary executable statement.
+    #[default]
+    Statement,
+    /// `Stop`: suspends execution under a debugger and does nothing otherwise.
+    Stop,
+}
+
+/// A debug compilation's marker for the source statement that follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceMark {
+    pub span: SourceSpan,
+    pub kind: StatementKind,
+}
+
 /// A 1-based line and 1-based byte column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourcePosition {

@@ -1311,8 +1311,8 @@ impl<'a> Lowerer<'a> {
         let mut pending = None;
         let mut real: Vec<&CoreStmt> = Vec::with_capacity(stmts.len());
         for stmt in stmts {
-            if let CoreStmt::Source(span) = stmt {
-                pending = Some(*span);
+            if let CoreStmt::Source(mark) = stmt {
+                pending = Some(*mark);
             } else {
                 spans.push(pending.take());
                 real.push(stmt);
@@ -1328,11 +1328,12 @@ impl<'a> Lowerer<'a> {
         self.finish_to(CalcTerminator::Jump(first), first);
         let mut prev_stmt_temp_floor = None;
         for (i, &stmt) in stmts.iter().enumerate() {
-            if let Some(span) = spans[i] {
+            if let Some(mark) = spans[i] {
                 self.cur_statement = Some(self.source_statements.len() as u32);
                 self.source_statements.push(SourceStatement {
-                    span,
+                    span: mark.span,
                     entry: self.cur,
+                    kind: mark.kind,
                 });
             }
             let stmt_temp_floor = self.next_temp;

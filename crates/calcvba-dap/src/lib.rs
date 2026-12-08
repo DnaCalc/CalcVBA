@@ -286,7 +286,7 @@ impl<W: Write> Adapter<W> {
             let name = Path::new(path)
                 .file_name()
                 .map_or_else(|| info.name.clone(), |n| n.to_string_lossy().into_owned());
-            return json!({"name": name, "path": path});
+            return json!({"name": name, "path": path, "origin": info.project});
         }
         let shared = self
             .modules
@@ -297,7 +297,7 @@ impl<W: Write> Adapter<W> {
         } else {
             info.name.clone()
         };
-        json!({"name": name, "sourceReference": id})
+        json!({"name": name, "sourceReference": id, "origin": info.project})
     }
 
     /// The compiled module a DAP source names, and the revision of the text the client's lines
@@ -391,6 +391,7 @@ impl<W: Write> Adapter<W> {
                         "supportsConditionalBreakpoints": false,
                         "supportsHitConditionalBreakpoints": false,
                         "supportsBreakpointLocationsRequest": true,
+                        "supportsLoadedSourcesRequest": true,
                         "supportsSetVariable": true,
                         "supportsSetExpression": true,
                         "supportsRestartRequest": false,
@@ -554,6 +555,14 @@ impl<W: Write> Adapter<W> {
                 }
                 None => self.fail(seq, &command, "VBA is not stopped at a run-time error")?,
             },
+            "loadedSources" => {
+                let sources: Vec<Value> = self
+                    .modules
+                    .iter()
+                    .map(|info| self.source_of(info.id))
+                    .collect();
+                self.respond(seq, &command, json!({"sources": sources}))?;
+            }
             "threads" => {
                 self.respond(
                     seq,
@@ -1049,8 +1058,25 @@ impl<W: Write> Adapter<W> {
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
             Reply::Edited { changed, modules } => {
-                self.modules = modules;
-                json!({"changed": changed})
+                let before = std::mem::replace(&mut self.modules, modules);
+                let changed_sources: Vec<Value> = self
+                    .modules
+                    .iter()
+                    .filter(|info| {
+                        !before
+                            .iter()
+                            .any(|old| old.id == info.id && old.revision == info.revision)
+                    })
+                    .map(|info| self.source_of(info.id))
+                    .collect();
+                self.respond(seq, &command, json!({"changed": changed}))?;
+                for source in changed_sources {
+                    self.event(
+                        "loadedSource",
+                        json!({"reason": "changed", "source": source}),
+                    )?;
+                }
+                return Ok(());
             }
             Reply::Modules { .. } | Reply::Done => {
                 if matches!(command.as_str(), "continue" | "next" | "stepIn" | "stepOut") {

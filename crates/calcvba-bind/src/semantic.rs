@@ -52,23 +52,28 @@ impl std::fmt::Display for SymbolKey {
     }
 }
 
-/// A place in a module's text: the module by the name the compiler scanned it
-/// under, and a byte span.
+/// A place in a module's text: the project the module belongs to (the
+/// analyzed project or one it references), the module by the name the
+/// compiler scanned it under, and a byte span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLocation {
+    pub project: String,
     pub module: String,
     pub span: SourceSpan,
 }
 
 impl SourceLocation {
-    fn contains(&self, module: &str, offset: u32) -> bool {
-        self.module.eq_ignore_ascii_case(module)
-            && self.span.start <= offset
-            && offset <= self.span.end
+    fn is_in(&self, project: &str, module: &str) -> bool {
+        self.project.eq_ignore_ascii_case(project) && self.module.eq_ignore_ascii_case(module)
     }
 
-    fn order(&self) -> (String, u32, u32) {
+    fn contains(&self, project: &str, module: &str, offset: u32) -> bool {
+        self.is_in(project, module) && self.span.start <= offset && offset <= self.span.end
+    }
+
+    fn order(&self) -> (String, String, u32, u32) {
         (
+            fold_identifier(&self.project),
             fold_identifier(&self.module),
             self.span.start,
             self.span.end,
@@ -94,6 +99,9 @@ pub enum SemanticSymbolKind {
     /// A member called by name at run time on an `Object` or `Variant`
     /// value: every such use of one name shares the key `*.name`.
     LateBound,
+    /// A project, named as the qualifier of one of its members (`Lib` in
+    /// `Lib.Util.F`).
+    Project,
 }
 
 /// A symbol of the project or of what it references.
@@ -135,7 +143,9 @@ pub struct SemanticModel {
     /// projects' modules), then every other symbol a name binds to.
     pub symbols: Vec<SemanticSymbol>,
     /// Every name the binder bound, in module and text order. Declarations
-    /// are not references.
+    /// are not references. A referenced project's procedure bodies are not
+    /// bound here (its own analysis binds them); its declarations are among
+    /// the symbols.
     pub references: Vec<SymbolReference>,
     /// The type of every expression the binder bound, in module and text
     /// order.
@@ -149,21 +159,21 @@ impl SemanticModel {
         self.by_key.get(key).map(|&index| &self.symbols[index])
     }
 
-    /// The symbol named at `offset` of `module`: the symbol a bound name
-    /// there refers to, or the symbol declared there. An offset at either end
-    /// of a name is on it.
-    pub fn symbol_at(&self, module: &str, offset: u32) -> Option<&SemanticSymbol> {
+    /// The symbol named at `offset` of `project`'s `module`: the symbol a
+    /// bound name there refers to, or the symbol declared there. An offset at
+    /// either end of a name is on it.
+    pub fn symbol_at(&self, project: &str, module: &str, offset: u32) -> Option<&SemanticSymbol> {
         let reference = self
             .references
             .iter()
-            .find(|r| r.location.contains(module, offset));
+            .find(|r| r.location.contains(project, module, offset));
         if let Some(reference) = reference {
             return self.symbol(&reference.symbol);
         }
         self.symbols.iter().find(|s| {
             s.declaration
                 .as_ref()
-                .is_some_and(|d| d.contains(module, offset) && d.span.start < d.span.end)
+                .is_some_and(|d| d.contains(project, module, offset) && d.span.start < d.span.end)
                 && s.kind != SemanticSymbolKind::ImplicitVariable
         })
     }
@@ -176,12 +186,19 @@ impl SemanticModel {
         self.references.iter().filter(move |r| r.symbol == *key)
     }
 
-    /// The type of the expression spanning exactly `start..end` in `module`.
-    pub fn expression_type(&self, module: &str, start: u32, end: u32) -> Option<&VarTypeRef> {
+    /// The type of the expression spanning exactly `start..end` in
+    /// `project`'s `module`.
+    pub fn expression_type(
+        &self,
+        project: &str,
+        module: &str,
+        start: u32,
+        end: u32,
+    ) -> Option<&VarTypeRef> {
         self.expression_types
             .iter()
             .find(|t| {
-                t.location.module.eq_ignore_ascii_case(module)
+                t.location.is_in(project, module)
                     && t.location.span.start == start
                     && t.location.span.end == end
             })
@@ -210,7 +227,7 @@ pub fn analyze_program(
                 errors: vec![symbol_model_error(error)],
                 ..SemanticModel::default()
             };
-            model.map_positions(&maps);
+            model.map_positions(&manifest.project_name, &maps);
             return model;
         }
     };
@@ -221,7 +238,7 @@ pub fn analyze_program(
         collector.push(LocatedBindError { error, site });
     }
     let mut model = collector.finish(&env);
-    model.map_positions(&maps);
+    model.map_positions(&manifest.project_name, &maps);
     model.retarget_rewritten(manifest, &env, &maps);
     model
 }
@@ -270,6 +287,8 @@ pub(crate) enum LinkTarget {
     External(String),
     /// A member called by name at run time; the name as written.
     LateBound(String),
+    /// The project whose scope this is.
+    Project(ScopeId),
 }
 
 impl LinkTarget {
@@ -390,12 +409,17 @@ impl Collector {
         };
         let keys = KeyMaker { env };
 
-        // Declared symbols: everything the scanner recorded with a source place.
+        // Declared symbols: everything the scanner recorded with a source
+        // place, in the module whose scope holds it.
+        let modules: HashMap<ScopeId, (&str, &str)> = env
+            .all_modules()
+            .map(|cst| (cst.module_scope, (cst.project_name, cst.module_name)))
+            .collect();
         for symbol in env.symbols.symbols() {
-            let (Some(module), Some(span)) = (
-                symbol.provenance.module_name.as_ref(),
-                symbol.provenance.span,
-            ) else {
+            let Some(span) = symbol.provenance.span else {
+                continue;
+            };
+            let Some((project, module)) = keys.module_of(symbol.scope, &modules) else {
                 continue;
             };
             model.add_symbol(SemanticSymbol {
@@ -403,7 +427,8 @@ impl Collector {
                 name: keys.symbol_name(symbol.id),
                 kind: SemanticSymbolKind::Declared(symbol.kind),
                 declaration: Some(SourceLocation {
-                    module: module.clone(),
+                    project: project.to_string(),
+                    module: module.to_string(),
                     span: SourceSpan::new(span.start, span.end),
                 }),
                 ty: keys.symbol_type(symbol.id),
@@ -428,7 +453,7 @@ impl Collector {
                     continue;
                 };
                 let Some(owner) = model
-                    .declared_at(cst.module_name, name.offset)
+                    .declared_at(cst.project_name, cst.module_name, name.offset)
                     .map(|s| s.key.clone())
                 else {
                     continue;
@@ -444,6 +469,7 @@ impl Collector {
                         name: written.to_string(),
                         kind: SemanticSymbolKind::Declared(SymbolKind::Parameter),
                         declaration: Some(SourceLocation {
+                            project: cst.project_name.to_string(),
                             module: cst.module_name.to_string(),
                             span: SourceSpan::new(start, end),
                         }),
@@ -479,7 +505,9 @@ impl Collector {
                     .find(|s| {
                         s.kind == SemanticSymbolKind::Declared(SymbolKind::Type)
                             && s.declaration.as_ref().is_some_and(|d| {
-                                d.module == cst.module_name && d.span.start == type_token.offset
+                                d.project == cst.project_name
+                                    && d.module == cst.module_name
+                                    && d.span.start == type_token.offset
                             })
                     })
                     .map(|s| s.key.clone())
@@ -497,6 +525,7 @@ impl Collector {
                         name: written.to_string(),
                         kind: SemanticSymbolKind::UdtField,
                         declaration: Some(SourceLocation {
+                            project: cst.project_name.to_string(),
                             module: cst.module_name.to_string(),
                             span: SourceSpan::new(start, end),
                         }),
@@ -529,7 +558,8 @@ impl Collector {
         links.sort_by_key(|((module, offset), _)| (*module, *offset));
         for ((module, offset), (link, len)) in links {
             let location = SourceLocation {
-                module: index.modules[module].clone(),
+                project: index.modules[module].0.clone(),
+                module: index.modules[module].1.clone(),
                 span: SourceSpan::new(offset, offset + len),
             };
             let name = index.text(module, offset, len);
@@ -553,6 +583,7 @@ impl Collector {
                     ),
                     LinkTarget::External(_) => (SemanticSymbolKind::External, None),
                     LinkTarget::LateBound(_) => (SemanticSymbolKind::LateBound, None),
+                    LinkTarget::Project(_) => (SemanticSymbolKind::Project, None),
                 };
                 let declared_here =
                     link.declaration || matches!(link.target, LinkTarget::Implicit { .. });
@@ -560,6 +591,7 @@ impl Collector {
                     key: key.clone(),
                     name: match &link.target {
                         LinkTarget::Symbol(id) => keys.symbol_name(*id),
+                        LinkTarget::Project(scope) => keys.scope_name(*scope),
                         _ => crate::unbracket_identifier(&name).to_string(),
                     },
                     kind,
@@ -591,7 +623,8 @@ impl Collector {
             .into_iter()
             .map(|((module, start, end), ty)| ExpressionType {
                 location: SourceLocation {
-                    module: index.modules[module].clone(),
+                    project: index.modules[module].0.clone(),
+                    module: index.modules[module].1.clone(),
                     span: SourceSpan::new(start, end),
                 },
                 ty,
@@ -599,7 +632,7 @@ impl Collector {
             .collect();
         // A declaration the binder resolves (a `Dim`'s own name, to find its
         // slot) is the declaration, not a use.
-        let declarations: std::collections::HashSet<(String, u32, u32)> = model
+        let declarations: std::collections::HashSet<(String, String, u32, u32)> = model
             .symbols
             .iter()
             .filter(|s| s.kind != SemanticSymbolKind::ImplicitVariable)
@@ -619,12 +652,12 @@ impl Collector {
 }
 
 impl SemanticModel {
-    /// The symbol declared at `offset` of `module`.
-    fn declared_at(&self, module: &str, offset: u32) -> Option<&SemanticSymbol> {
+    /// The symbol declared at `offset` of `project`'s `module`.
+    fn declared_at(&self, project: &str, module: &str, offset: u32) -> Option<&SemanticSymbol> {
         self.symbols.iter().find(|s| {
-            s.declaration
-                .as_ref()
-                .is_some_and(|d| d.module == module && d.span.start == offset)
+            s.declaration.as_ref().is_some_and(|d| {
+                d.project == project && d.module == module && d.span.start == offset
+            })
         })
     }
 
@@ -820,7 +853,8 @@ fn last_significant_token(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
 /// Every token of every module the environment holds, by the address of its
 /// text.
 struct TokenIndex<'e> {
-    modules: Vec<String>,
+    /// Each module's project and name.
+    modules: Vec<(String, String)>,
     roots: Vec<SyntaxNode<'e>>,
     /// (text start address, text length, module, offset), by address.
     tokens: Vec<(usize, u32, usize, u32)>,
@@ -834,7 +868,9 @@ impl<'e> TokenIndex<'e> {
             tokens: Vec::new(),
         };
         for (module, cst) in env.all_modules().enumerate() {
-            index.modules.push(cst.module_name.to_string());
+            index
+                .modules
+                .push((cst.project_name.to_string(), cst.module_name.to_string()));
             index.roots.push(cst.syntax);
             collect_tokens(cst.syntax, module, &mut index.tokens);
         }
@@ -883,6 +919,22 @@ struct KeyMaker<'e> {
 }
 
 impl KeyMaker<'_> {
+    /// The project and module of the module scope that holds `scope`.
+    fn module_of<'m>(
+        &self,
+        scope: ScopeId,
+        modules: &HashMap<ScopeId, (&'m str, &'m str)>,
+    ) -> Option<(&'m str, &'m str)> {
+        let mut current = Some(scope);
+        while let Some(id) = current {
+            if let Some(&found) = modules.get(&id) {
+                return Some(found);
+            }
+            current = self.env.symbols.scope(id).ok()?.parent;
+        }
+        None
+    }
+
     fn scope_path(&self, scope: ScopeId) -> Vec<String> {
         let mut path = Vec::new();
         let mut current = Some(scope);
@@ -908,6 +960,18 @@ impl KeyMaker<'_> {
             path.push(name.folded.clone());
         }
         SymbolKey(path.join("."))
+    }
+
+    /// A scope's name as first written.
+    fn scope_name(&self, scope: ScopeId) -> String {
+        let symbols = &self.env.symbols;
+        symbols
+            .scope(scope)
+            .ok()
+            .and_then(|s| s.name)
+            .and_then(|n| symbols.name(n))
+            .map(|n| n.first_spelling.clone())
+            .unwrap_or_default()
     }
 
     fn symbol_name(&self, id: SymbolId) -> String {
@@ -966,6 +1030,7 @@ impl KeyMaker<'_> {
             }
             LinkTarget::External(path) => SymbolKey(fold_identifier(path)),
             LinkTarget::LateBound(name) => SymbolKey(format!("*.{}", fold_identifier(name))),
+            LinkTarget::Project(scope) => SymbolKey(self.scope_path(*scope).join(".")),
         }
     }
 }
@@ -1128,9 +1193,16 @@ pub(crate) fn text_maps(
     maps
 }
 
-/// `location` in the module's own text; `None` in a module the compiler
-/// added.
-fn map_location(maps: &HashMap<String, Option<TextMap>>, location: &mut SourceLocation) -> bool {
+/// `location` in the module's own text; `false` in a module the compiler
+/// added. Only `project`'s own modules are rewritten.
+fn map_location(
+    project: &str,
+    maps: &HashMap<String, Option<TextMap>>,
+    location: &mut SourceLocation,
+) -> bool {
+    if !location.project.eq_ignore_ascii_case(project) {
+        return true;
+    }
     match maps.get(&fold_identifier(&location.module)) {
         None => true,
         Some(None) => false,
@@ -1194,6 +1266,14 @@ impl SemanticModel {
                 kept.push(reference);
                 continue;
             }
+            if !reference
+                .location
+                .project
+                .eq_ignore_ascii_case(&original.project_name)
+            {
+                kept.push(reference);
+                continue;
+            }
             let Some(module) = original.modules.iter().find(|m| {
                 m.module_name
                     .eq_ignore_ascii_case(&reference.location.module)
@@ -1205,6 +1285,7 @@ impl SemanticModel {
                 continue;
             };
             let at = |start: usize, len: usize| SourceLocation {
+                project: reference.location.project.clone(),
                 module: reference.location.module.clone(),
                 span: SourceSpan::new(span.start + start as u32, span.start + (start + len) as u32),
             };
@@ -1274,7 +1355,7 @@ impl SemanticModel {
     }
 
     /// Move every position into the modules' own texts.
-    fn map_positions(&mut self, maps: &HashMap<String, Option<TextMap>>) {
+    fn map_positions(&mut self, project: &str, maps: &HashMap<String, Option<TextMap>>) {
         if maps.is_empty() {
             return;
         }
@@ -1285,14 +1366,14 @@ impl SemanticModel {
         }
         for symbol in &mut self.symbols {
             if let Some(declaration) = &mut symbol.declaration
-                && !map_location(maps, declaration)
+                && !map_location(project, maps, declaration)
             {
                 symbol.declaration = None;
             }
         }
         self.references
-            .retain_mut(|reference| map_location(maps, &mut reference.location));
+            .retain_mut(|reference| map_location(project, maps, &mut reference.location));
         self.expression_types
-            .retain_mut(|record| map_location(maps, &mut record.location));
+            .retain_mut(|record| map_location(project, maps, &mut record.location));
     }
 }

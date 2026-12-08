@@ -120,7 +120,7 @@ fn at(module: &str, needle: &str, n: usize) -> u32 {
 fn key_at(model: &SemanticModel, module: &str, needle: &str, n: usize) -> String {
     let offset = at(module, needle, n) + 1;
     model
-        .symbol_at(module, offset)
+        .symbol_at("VBAProject", module, offset)
         .unwrap_or_else(|| panic!("no symbol at {needle} #{n} in {module}: {model:#?}"))
         .key
         .to_string()
@@ -295,12 +295,22 @@ fn expressions_carry_their_bound_types() {
     let model = analyze();
     let start = at("Module1", "n * factor", 0);
     assert_eq!(
-        model.expression_type("Module1", start, start + "n * factor".len() as u32),
+        model.expression_type(
+            "VBAProject",
+            "Module1",
+            start,
+            start + "n * factor".len() as u32
+        ),
         Some(&VarTypeRef::Builtin(BuiltinType::Double))
     );
     let start = at("Module1", "Total + c.Value", 0);
     assert_eq!(
-        model.expression_type("Module1", start, start + "Total + c.Value".len() as u32),
+        model.expression_type(
+            "VBAProject",
+            "Module1",
+            start,
+            start + "Total + c.Value".len() as u32
+        ),
         Some(&VarTypeRef::Builtin(BuiltinType::Long))
     );
 }
@@ -343,4 +353,120 @@ fn types_enums_and_their_members_link_to_their_declarations() {
         Some(("Module3", at("Module3", "X", 0)))
     );
     assert_eq!(uses(&model, field).len(), 2);
+}
+
+const APP_UTIL: &str = "Public Function F() As Long\r\n\
+    F = 1\r\n\
+End Function\r\n";
+
+const APP_MAIN: &str = "Sub Main()\r\n\
+    Dim r As Long\r\n\
+    r = Util.F + Lib.Util.F\r\n\
+    Dim root As Node\r\n\
+    Set root = New Node\r\n\
+    With root\r\n\
+        With .Child\r\n\
+            .Name = \"x\"\r\n\
+        End With\r\n\
+    End With\r\n\
+End Sub\r\n";
+
+const APP_NODE: &str = "Public Child As Node\r\n\
+Public Name As String\r\n";
+
+const LIB_UTIL: &str = "Public Function F() As Long\r\n\
+    F = 2\r\n\
+End Function\r\n";
+
+fn analyze_two_projects() -> SemanticModel {
+    let manifest = SymbolProjectManifest {
+        project_name: "App".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![
+            module("Util", ModuleKind::Procedural, APP_UTIL),
+            module("Main", ModuleKind::Procedural, APP_MAIN),
+            module("Node", ModuleKind::Class, APP_NODE),
+        ],
+        references: vec![calcvba_symbol::manifest::ProjectReference::Project {
+            referenced_project_name: "Lib".into(),
+        }],
+        reference_projects: vec![calcvba_symbol::manifest::ReferencedProjectManifest {
+            project_name: "Lib".into(),
+            project_kind: ProjectKind::Library,
+            modules: vec![module("Util", ModuleKind::Procedural, LIB_UTIL)],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: None,
+        }],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    model
+}
+
+#[test]
+fn a_location_names_its_project_so_same_named_modules_stay_apart() {
+    let model = analyze_two_projects();
+    let f = APP_UTIL.find("F()").unwrap() as u32 + 1;
+    let app_f = model.symbol_at("App", "Util", f).expect("App's F");
+    assert_eq!(app_f.key.as_str(), "app.util.f");
+    let lib_f = model.symbol_at("Lib", "Util", f).expect("Lib's F");
+    assert_eq!(lib_f.key.as_str(), "lib.util.f");
+    let declaration = lib_f.declaration.as_ref().expect("declared");
+    assert_eq!(
+        (declaration.project.as_str(), declaration.module.as_str()),
+        ("Lib", "Util")
+    );
+    let uses: Vec<(String, String, String)> = model
+        .references_to(&lib_f.key)
+        .map(|r| {
+            let source = if r.location.project == "Lib" {
+                LIB_UTIL
+            } else {
+                APP_MAIN
+            };
+            (
+                r.location.project.clone(),
+                r.location.module.clone(),
+                source[r.location.span.start as usize..r.location.span.end as usize].to_string(),
+            )
+        })
+        .collect();
+    // A referenced project's bodies bind in its own analysis, not in App's.
+    assert_eq!(
+        uses,
+        [("App".to_string(), "Main".to_string(), "F".to_string())]
+    );
+    let qualified = APP_MAIN.find("Lib.Util.F").unwrap() as u32;
+    let at = |delta: u32| {
+        model
+            .symbol_at("App", "Main", qualified + delta)
+            .map(|s| s.key.to_string())
+    };
+    assert_eq!(at(1).as_deref(), Some("lib"));
+    assert_eq!(at(5).as_deref(), Some("lib.util"));
+    assert_eq!(at(9).as_deref(), Some("lib.util.f"));
+    let plain = APP_MAIN.find("Util.F").unwrap() as u32;
+    assert_eq!(
+        model
+            .symbol_at("App", "Main", plain + 5)
+            .map(|s| s.key.as_str()),
+        Some("app.util.f")
+    );
+}
+
+#[test]
+fn members_of_nested_with_blocks_link_to_the_class_members() {
+    let model = analyze_two_projects();
+    let key = |needle: &str| {
+        let offset = APP_MAIN.find(needle).unwrap() as u32 + 1;
+        model
+            .symbol_at("App", "Main", offset)
+            .map(|s| s.key.to_string())
+    };
+    assert_eq!(key("root\r\n").as_deref(), Some("app.main.main.root"));
+    assert_eq!(key(".Child").as_deref(), Some("app.node.child"));
+    assert_eq!(key(".Name").as_deref(), Some("app.node.name"));
 }

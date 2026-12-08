@@ -72,7 +72,10 @@ fn unanswered(model: &SemanticModel, manifest: &SymbolProjectManifest) -> Vec<St
         let mut tokens = Vec::new();
         names(parse.syntax(), &mut tokens);
         for token in tokens {
-            if model.symbol_at(&module.module_name, token.offset).is_none() {
+            if model
+                .symbol_at(&manifest.project_name, &module.module_name, token.offset)
+                .is_none()
+            {
                 let line_start = module.source[..token.offset as usize]
                     .rfind('\n')
                     .map_or(0, |i| i + 1);

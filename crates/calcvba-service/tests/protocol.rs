@@ -473,3 +473,82 @@ fn diagnostics_list_every_compile_error_and_compile_the_first() {
     assert_eq!(compiled["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(compiled["diagnostics"][0], listed["diagnostics"][0]);
 }
+
+// cvr1 finding 15: the tree keeps directives and inactive code; the
+// compiler's view is asked for by name.
+#[test]
+fn syntax_tree_is_the_document_and_the_compiler_view_on_request() {
+    const CONDITIONAL: &str = "#Const FAST = 1\r
+#If FAST Then\r
+Public Function Speed() As Long\r
+    Speed = 2\r
+End Function\r
+#Else\r
+Public Function Speed() As Long\r
+    Speed = 1\r
+End Function\r
+#End If\r
+";
+    let mut session = Session::started();
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Speeds", "kind": "standard", "text": CONDITIONAL}),
+    );
+    fn walk(node: &Value, text: &mut String, kinds: &mut Vec<(String, String)>) {
+        if let Some(t) = node.get("text").and_then(Value::as_str) {
+            text.push_str(t);
+            kinds.push((node["kind"].as_str().unwrap().to_string(), t.to_string()));
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, text, kinds);
+        }
+    }
+    let tree = session.ok("syntax.tree", json!({"module": "Speeds", "trivia": true}));
+    let (mut text, mut kinds) = (String::new(), Vec::new());
+    walk(&tree["root"], &mut text, &mut kinds);
+    assert_eq!(text, CONDITIONAL);
+    let of = |kind: &str| -> Vec<String> {
+        kinds
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, t)| t.clone())
+            .collect()
+    };
+    assert_eq!(
+        of("Directive"),
+        ["#Const FAST = 1", "#If FAST Then", "#Else", "#End If"]
+    );
+    assert_eq!(
+        of("InactiveText"),
+        [
+            "Public Function Speed() As Long",
+            "Speed = 1",
+            "End Function"
+        ]
+    );
+    // Without trivia the directives and inactive lines are still there.
+    let bare = session.ok("syntax.tree", json!({"module": "Speeds"}));
+    let (mut text, mut kinds) = (String::new(), Vec::new());
+    walk(&bare["root"], &mut text, &mut kinds);
+    assert!(kinds.iter().any(|(k, _)| k == "Directive"));
+    assert!(kinds.iter().any(|(k, _)| k == "InactiveText"));
+
+    // The compiler's view: the text the parser saw, excluded lines blanked.
+    let compiler = session.ok(
+        "syntax.tree",
+        json!({"module": "Speeds", "trivia": true, "view": "compiler"}),
+    );
+    let (mut seen, mut kinds) = (String::new(), Vec::new());
+    walk(&compiler["root"], &mut seen, &mut kinds);
+    assert_eq!(seen.len(), CONDITIONAL.len());
+    assert!(!seen.contains("#If"));
+    assert!(!kinds.iter().any(|(k, _)| k == "Directive"));
+    let excluded = compiler["excluded"].as_array().unwrap();
+    assert_eq!(excluded.len(), 7);
+    assert_eq!(excluded[0]["kind"], json!("directive"));
+    assert_eq!(excluded[4]["kind"], json!("inactive"));
+    assert_eq!(excluded[0]["range"]["start"]["line"], json!(1));
+
+    let error = session.error("syntax.tree", json!({"module": "Speeds", "view": "raw"}));
+    assert_eq!(error["code"], json!("invalid_args"));
+}

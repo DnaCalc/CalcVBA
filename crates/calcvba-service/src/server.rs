@@ -5,9 +5,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use calcvba_language_service::{
-    Diagnostic, DiagnosticSeverity, Location, ModuleId, ModuleKind, NameKind, ProjectId,
-    RenameError, Solution, Symbol, TextEdit, TextRange, Workspace, WorkspaceDiagnostic,
-    WorkspaceError,
+    Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind, Location,
+    ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit, TextRange,
+    Workspace, WorkspaceDiagnostic, WorkspaceError,
 };
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -360,10 +360,75 @@ impl Server {
     fn syntax_tree(&self, args: &Value) -> Outcome {
         let module = self.module_arg(args)?;
         let trivia = args.get("trivia").and_then(Value::as_bool).unwrap_or(false);
-        let parse = self.ws.module_parse(module).ok_or_else(unknown_module)?;
         let index = self.ws.line_index(module).ok_or_else(unknown_module)?;
-        let root = parse.parse.syntax();
-        Ok(json!({"root": self.node_json(&index, root, trivia)}))
+        match args
+            .get("view")
+            .and_then(Value::as_str)
+            .unwrap_or("document")
+        {
+            "document" => {
+                let root = self.ws.document_tree(module).ok_or_else(unknown_module)?;
+                let text = self.ws.module_text(module).ok_or_else(unknown_module)?;
+                Ok(json!({"root": self.document_json(&index, text, &root, trivia)}))
+            }
+            "compiler" => {
+                let parse = self.ws.module_parse(module).ok_or_else(unknown_module)?;
+                let excluded: Vec<Value> = parse
+                    .excluded
+                    .iter()
+                    .map(|line| {
+                        json!({
+                            "range": range_json(&index, self.encoding, line.range),
+                            "kind": match line.kind {
+                                ExcludedKind::Directive => "directive",
+                                ExcludedKind::Inactive => "inactive",
+                            },
+                        })
+                    })
+                    .collect();
+                let root = parse.parse.syntax();
+                Ok(json!({
+                    "root": self.node_json(&index, root, trivia),
+                    "excluded": excluded,
+                }))
+            }
+            other => Err(fail(
+                codes::INVALID_ARGS,
+                format!("`view` is `document` or `compiler`, not `{other}`"),
+            )),
+        }
+    }
+
+    fn document_json(
+        &self,
+        index: &calcvba_language_service::LineIndex,
+        text: &str,
+        node: &DocumentNode,
+        trivia: bool,
+    ) -> Value {
+        let mut children = Vec::new();
+        for child in &node.children {
+            match child {
+                DocumentElement::Node(child) => {
+                    children.push(self.document_json(index, text, child, trivia))
+                }
+                DocumentElement::Token(token) => {
+                    if !trivia && token.kind.is_trivia() {
+                        continue;
+                    }
+                    children.push(json!({
+                        "kind": token.kind.name(),
+                        "text": text.get(token.range.start as usize..token.range.end as usize),
+                        "range": range_json(index, self.encoding, token.range),
+                    }));
+                }
+            }
+        }
+        json!({
+            "kind": format!("{:?}", node.kind),
+            "range": range_json(index, self.encoding, node.range),
+            "children": children,
+        })
     }
 
     fn node_json(

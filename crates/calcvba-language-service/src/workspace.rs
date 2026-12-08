@@ -115,15 +115,69 @@ pub(crate) struct ModuleState {
     pub(crate) parse: OnceLock<Arc<ModuleParse>>,
 }
 
-/// One module's parse, as the compiler parses it: conditional compilation
-/// first (inactive lines become spaces, so offsets stay those of the text),
-/// then the lossless parser. A directive error leaves the raw text parsed.
+/// One module's parse, as the compiler parses it (the compiler's view):
+/// conditional compilation first (directive lines and inactive code become
+/// spaces, so offsets stay those of the text), then the lossless parser. A
+/// directive error leaves the raw text parsed. [`Solution::document_tree`]
+/// puts the excluded lines back for a tree of the module's own text.
 pub struct ModuleParse {
     pub parse: Parse,
     /// The text the parser saw.
     pub source: String,
     /// The conditional-compilation error, when the directives are unbalanced.
     pub directive_error: Option<String>,
+    /// The lines conditional compilation left out of `source`, in text order.
+    pub excluded: Vec<ExcludedLine>,
+}
+
+/// A line of a module's text that conditional compilation leaves out of the
+/// compiler's view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcludedLine {
+    /// The line's text, from its first non-blank character to its line break.
+    pub range: crate::text::TextRange,
+    pub kind: ExcludedKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludedKind {
+    /// A `#Const`, `#If`, `#ElseIf`, `#Else` or `#End If` line, or a line it
+    /// continues onto.
+    Directive,
+    /// Code in a branch that is not compiled.
+    Inactive,
+}
+
+/// The lines of `text` that `source` (its preprocessed form) blanks.
+fn excluded_lines(text: &str, source: &str) -> Vec<ExcludedLine> {
+    let mut out: Vec<ExcludedLine> = Vec::new();
+    let mut start = 0usize;
+    let mut continues_directive = false;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\r', '\n']);
+        let lead = content.len() - content.trim_start().len();
+        let seen = source.get(start..start + content.len()).unwrap_or("");
+        let blanked = !content.trim().is_empty() && seen.trim().is_empty();
+        if blanked {
+            let directive = continues_directive || content.trim_start().starts_with('#');
+            out.push(ExcludedLine {
+                range: crate::text::TextRange::new(
+                    (start + lead) as u32,
+                    (start + content.len()) as u32,
+                ),
+                kind: if directive {
+                    ExcludedKind::Directive
+                } else {
+                    ExcludedKind::Inactive
+                },
+            });
+            continues_directive = directive && content.trim_end().ends_with(" _");
+        } else {
+            continues_directive = false;
+        }
+        start += line.len();
+    }
+    out
 }
 
 /// An immutable snapshot of the open projects and their modules.
@@ -488,6 +542,7 @@ impl Solution {
                         };
                     Arc::new(ModuleParse {
                         parse: calcvba_syntax::parse(&source),
+                        excluded: excluded_lines(&state.text, &source),
                         source,
                         directive_error,
                     })

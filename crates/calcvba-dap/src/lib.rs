@@ -17,8 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, Event, Message, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome,
-    SourceBreakpoint, StopReason, WireError, new_token, read_message, revision_text, write_message,
+    Command, ErrorTrapping, Event, Message, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request,
+    RunOutcome, SourceBreakpoint, StopReason, WireError, new_token, read_message, revision_text,
+    write_message,
 };
 use serde_json::{Value, json};
 
@@ -348,7 +349,11 @@ impl<W: Write> Adapter<W> {
                         "supportsSetVariable": false,
                         "supportsRestartRequest": false,
                         "supportsStepBack": false,
-                        "exceptionBreakpointFilters": [],
+                        "exceptionBreakpointFilters": [
+                            {"filter": "all", "label": "Break on All Errors"},
+                            {"filter": "classModule", "label": "Break in Class Module"},
+                            {"filter": "unhandled", "label": "Break on Unhandled Errors"},
+                        ],
                     }),
                 )?;
             }
@@ -411,7 +416,26 @@ impl<W: Write> Adapter<W> {
                 }
             }
             "setExceptionBreakpoints" => {
-                self.respond(seq, &command, json!({"breakpoints": []}))?;
+                let filters: Vec<&str> = arguments
+                    .get("filters")
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let trapping = if filters.contains(&"all") {
+                    ErrorTrapping::BreakOnAllErrors
+                } else if filters.contains(&"classModule") {
+                    ErrorTrapping::BreakInClassModule
+                } else if filters.contains(&"unhandled") {
+                    ErrorTrapping::BreakOnUnhandledErrors
+                } else {
+                    ErrorTrapping::Off
+                };
+                self.forward(
+                    seq,
+                    &command,
+                    arguments,
+                    Command::SetErrorTrapping { trapping },
+                )?;
             }
             "configurationDone" => {
                 self.forward(seq, &command, arguments, Command::ConfigurationDone)?;

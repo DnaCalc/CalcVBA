@@ -12,13 +12,14 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [127.0.0.1:port] | --connect 127.0.0.1:port)\n       calcvba-cli dap";
+const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli dap";
 
 struct Args {
     files: Vec<String>,
     entry: Option<String>,
     stop_on_entry: bool,
     listen: Option<String>,
+    no_wait: bool,
     connect: Option<String>,
 }
 
@@ -28,6 +29,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         entry: None,
         stop_on_entry: false,
         listen: None,
+        no_wait: false,
         connect: None,
     };
     let mut iter = args.iter().peekable();
@@ -35,6 +37,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--entry" => parsed.entry = Some(iter.next().ok_or(USAGE)?.clone()),
             "--stop-on-entry" => parsed.stop_on_entry = true,
+            "--no-wait" => parsed.no_wait = true,
             "--connect" => parsed.connect = Some(iter.next().ok_or(USAGE)?.clone()),
             "--listen" => {
                 parsed.listen = Some(match iter.peek() {
@@ -155,9 +158,12 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
         (Some(addr), _) => {
             let token = std::env::var("CALCVBA_DEBUG_TOKEN").unwrap_or_else(|_| new_token());
             let program_name = name.clone();
+            let wait = !args.no_wait;
+            let verb = if wait { "waits for" } else { "runs, open to" };
             Connection::Listen {
                 addr: addr.clone(),
                 token: Some(token.clone()),
+                wait,
                 announce: Box::new(move |bound| {
                     let rendezvous = Rendezvous {
                         pid,
@@ -168,7 +174,7 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
                     if let Err(error) = rendezvous.write() {
                         eprintln!("calcvba-cli debug: cannot write the rendezvous file: {error}");
                     }
-                    eprintln!("calcvba-cli debug: process {pid} waits for a debugger on {bound}");
+                    eprintln!("calcvba-cli debug: process {pid} {verb} a debugger on {bound}");
                 }),
             }
         }

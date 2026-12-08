@@ -91,6 +91,9 @@ pub enum SemanticSymbolKind {
     /// A member reached through a library or type library the compiler does
     /// not hold as a symbol.
     External,
+    /// A member called by name at run time on an `Object` or `Variant`
+    /// value: every such use of one name shares the key `*.name`.
+    LateBound,
 }
 
 /// A symbol of the project or of what it references.
@@ -197,24 +200,30 @@ pub fn analyze_program(
     typelibs: &dyn TypeLibResolver,
     mode: Mode,
 ) -> SemanticModel {
-    let manifest =
-        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = match build_resolution_environment(manifest, typelibs) {
+    let effective =
+        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let maps = text_maps(manifest, &effective);
+    let env = match build_resolution_environment(&effective, typelibs) {
         Ok(env) => env,
         Err(error) => {
-            return SemanticModel {
+            let mut model = SemanticModel {
                 errors: vec![symbol_model_error(error)],
                 ..SemanticModel::default()
             };
+            model.map_positions(&maps);
+            return model;
         }
     };
     let sites = ErrorSites::default();
     let collector = Collector::default();
-    if let Err(error) = bind_one_with(&env, manifest, mode, &sites, false, Some(&collector)) {
+    if let Err(error) = bind_one_with(&env, &effective, mode, &sites, false, Some(&collector)) {
         let site = sites.take(&error);
         collector.push(LocatedBindError { error, site });
     }
-    collector.finish(&env)
+    let mut model = collector.finish(&env);
+    model.map_positions(&maps);
+    model.retarget_rewritten(manifest, &env, &maps);
+    model
 }
 
 /// A symbol-model error, placed at its first parse error when it has one.
@@ -259,6 +268,8 @@ pub(crate) enum LinkTarget {
     },
     /// A member the symbol table does not hold, by its unfolded path.
     External(String),
+    /// A member called by name at run time; the name as written.
+    LateBound(String),
 }
 
 impl LinkTarget {
@@ -301,6 +312,8 @@ struct Link {
     address: usize,
     target: LinkTarget,
     declaration: bool,
+    /// Applies only to a token nothing else links (a late-bound call).
+    weak: bool,
 }
 
 /// An expression's type, by the address of its first token's text.
@@ -331,6 +344,18 @@ impl Collector {
             address: name.as_ptr() as usize,
             target,
             declaration: false,
+            weak: false,
+        });
+    }
+
+    /// Record that the name whose text is `name` is called late-bound, unless
+    /// the binder links that token to a symbol.
+    pub(crate) fn link_late_bound(&self, name: &str) {
+        self.links.borrow_mut().push(Link {
+            address: name.as_ptr() as usize,
+            target: LinkTarget::LateBound(crate::unbracket_identifier(name).to_string()),
+            declaration: false,
+            weak: true,
         });
     }
 
@@ -340,6 +365,7 @@ impl Collector {
             address: token.text.as_ptr() as usize,
             target,
             declaration: true,
+            weak: false,
         });
     }
 
@@ -382,6 +408,60 @@ impl Collector {
                 }),
                 ty: keys.symbol_type(symbol.id),
             });
+        }
+
+        // Parameters of Declare and Event declarations, which the scanner
+        // does not declare, under their declaration's key.
+        for cst in env.all_modules() {
+            for node in cst.syntax.child_nodes() {
+                let after = match node.kind() {
+                    calcvba_syntax::SyntaxKind::DeclareStmt => &[
+                        calcvba_syntax::SyntaxKind::KwSub,
+                        calcvba_syntax::SyntaxKind::KwFunction,
+                    ][..],
+                    calcvba_syntax::SyntaxKind::EventDecl => {
+                        &[calcvba_syntax::SyntaxKind::KwEvent][..]
+                    }
+                    _ => continue,
+                };
+                let Some(name) = name_after(node, after) else {
+                    continue;
+                };
+                let Some(owner) = model
+                    .declared_at(cst.module_name, name.offset)
+                    .map(|s| s.key.clone())
+                else {
+                    continue;
+                };
+                for param in node.param_list().map(|l| l.params()).unwrap_or_default() {
+                    let Some(token) = name_after(param, &[]) else {
+                        continue;
+                    };
+                    let written = crate::unbracket_identifier(token.text);
+                    let (start, end) = token.range();
+                    model.add_symbol(SemanticSymbol {
+                        key: SymbolKey(format!("{owner}.{}", fold_identifier(written))),
+                        name: written.to_string(),
+                        kind: SemanticSymbolKind::Declared(SymbolKind::Parameter),
+                        declaration: Some(SourceLocation {
+                            module: cst.module_name.to_string(),
+                            span: SourceSpan::new(start, end),
+                        }),
+                        ty: Some(
+                            param
+                                .child_node(calcvba_syntax::SyntaxKind::TypeRef)
+                                .map_or(VarTypeRef::Variant, |t| {
+                                    calcvba_symbol::scanner::type_ref_node(t)
+                                }),
+                        ),
+                    });
+                }
+            }
+        }
+
+        // A property's other accessors name it too.
+        for cst in env.all_modules() {
+            link_property_accessors(env, cst.module_name, cst.syntax, &self);
         }
 
         // Fields of user-defined types, under their Type's key.
@@ -440,6 +520,9 @@ impl Collector {
             let Some((module, offset, len)) = index.locate(link.address) else {
                 continue;
             };
+            if link.weak && by_token.contains_key(&(module, offset)) {
+                continue;
+            }
             by_token.insert((module, offset), (link, len));
         }
         let mut links: Vec<_> = by_token.into_iter().collect();
@@ -469,6 +552,7 @@ impl Collector {
                         env.udt_field(udt, field).map(|(_, ty)| ty.clone()),
                     ),
                     LinkTarget::External(_) => (SemanticSymbolKind::External, None),
+                    LinkTarget::LateBound(_) => (SemanticSymbolKind::LateBound, None),
                 };
                 let declared_here =
                     link.declaration || matches!(link.target, LinkTarget::Implicit { .. });
@@ -535,6 +619,15 @@ impl Collector {
 }
 
 impl SemanticModel {
+    /// The symbol declared at `offset` of `module`.
+    fn declared_at(&self, module: &str, offset: u32) -> Option<&SemanticSymbol> {
+        self.symbols.iter().find(|s| {
+            s.declaration
+                .as_ref()
+                .is_some_and(|d| d.module == module && d.span.start == offset)
+        })
+    }
+
     fn add_symbol(&mut self, symbol: SemanticSymbol) {
         if self.by_key.contains_key(&symbol.key) {
             return;
@@ -570,16 +663,14 @@ fn link_type_names(
 ) {
     use calcvba_syntax::SyntaxKind;
     for child in node.child_nodes() {
-        if matches!(child.kind(), SyntaxKind::TypeRef | SyntaxKind::NewExpr) {
-            let names: Vec<SyntaxToken<'_>> = child
-                .child_tokens()
-                .into_iter()
-                .filter(|t| {
-                    matches!(t.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent)
-                        || (t.kind.is_keyword()
-                            && !matches!(t.kind, SyntaxKind::KwNew | SyntaxKind::KwAs))
-                })
-                .collect();
+        let type_node = match child.kind() {
+            SyntaxKind::TypeRef | SyntaxKind::NewExpr => Some(child),
+            SyntaxKind::BinaryExpr if child.is_typeof() => child.typeof_type(),
+            _ => None,
+        };
+        if let Some(type_node) = type_node {
+            let mut names: Vec<SyntaxToken<'_>> = Vec::new();
+            collect_type_name_tokens(type_node, &mut names);
             for end in 1..=names.len() {
                 let parts: Vec<&str> = names[..end]
                     .iter()
@@ -593,30 +684,112 @@ fn link_type_names(
                 } else {
                     env.resolve_qualified(&parts)
                 };
-                let Some(binding) = binding else {
-                    continue;
-                };
-                let names_a_type = binding
+                let names_a_type = |binding: &Binding| match binding
                     .symbol
                     .and_then(|id| env.symbols.symbol(id))
-                    .is_some_and(|symbol| {
-                        matches!(
-                            symbol.kind,
-                            SymbolKind::Class
-                                | SymbolKind::Module
-                                | SymbolKind::Type
-                                | SymbolKind::Enum
-                                | SymbolKind::Project
-                        )
-                    });
-                if names_a_type
-                    && let Some(target) = LinkTarget::of_binding(&binding, names[end - 1].text)
                 {
-                    collector.link(names[end - 1].text, target);
+                    Some(symbol) => matches!(
+                        symbol.kind,
+                        SymbolKind::Class
+                            | SymbolKind::Module
+                            | SymbolKind::Type
+                            | SymbolKind::Enum
+                            | SymbolKind::Project
+                    ),
+                    None => matches!(binding.route, DispatchRoute::ComObjectRoot { .. }),
+                };
+                let name = names[end - 1].text;
+                let target = match binding.filter(names_a_type) {
+                    Some(binding) => LinkTarget::of_binding(&binding, name),
+                    // A class of a library (`Collection`) or a creatable
+                    // type-library coclass, as `New` finds it.
+                    None if end == names.len() => {
+                        let written = parts.join(".");
+                        env.resolve_extern_coclass(&written)
+                            .map(|(unit, class)| LinkTarget::External(format!("{unit}.{class}")))
+                            .or_else(|| {
+                                env.resolve_coclass(&written)
+                                    .map(|_| LinkTarget::External(written.clone()))
+                            })
+                    }
+                    None => None,
+                };
+                if let Some(target) = target {
+                    collector.link(name, target);
                 }
             }
         }
         link_type_names(env, scope, child, collector);
+    }
+}
+
+/// The first name token directly under `node` after any of `after` (or
+/// after nothing when `after` is empty).
+fn name_after<'a>(
+    node: SyntaxNode<'a>,
+    after: &[calcvba_syntax::SyntaxKind],
+) -> Option<SyntaxToken<'a>> {
+    let mut seen = after.is_empty();
+    node.child_tokens().into_iter().find(|t| {
+        if after.contains(&t.kind) {
+            seen = true;
+            return false;
+        }
+        seen && matches!(
+            t.kind,
+            calcvba_syntax::SyntaxKind::Ident | calcvba_syntax::SyntaxKind::BracketedIdent
+        )
+    })
+}
+
+/// Link the name of each `Property Get/Let/Set` in `module` to its property
+/// (the scanner declares the property at its first accessor).
+fn link_property_accessors(
+    env: &ResolutionEnvironment,
+    module: &str,
+    root: SyntaxNode<'_>,
+    collector: &Collector,
+) {
+    for node in root.children_of(calcvba_syntax::SyntaxKind::PropertyDecl) {
+        let Some(name) = node.proc_name_token() else {
+            continue;
+        };
+        let folded = fold_identifier(crate::unbracket_identifier(name.text));
+        let property = env.symbols.symbols().iter().find(|symbol| {
+            symbol.kind == SymbolKind::Property
+                && symbol
+                    .provenance
+                    .module_name
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(module))
+                && env
+                    .symbols
+                    .name(symbol.name)
+                    .is_some_and(|n| n.folded == folded)
+        });
+        if let Some(property) = property
+            && property.provenance.span.map(|s| s.start) != Some(name.offset)
+        {
+            collector.link(name.text, LinkTarget::Symbol(property.id));
+        }
+    }
+}
+
+/// The names of a type written in `As`, `New` or `TypeOf … Is`, in order.
+fn collect_type_name_tokens<'a>(node: SyntaxNode<'a>, out: &mut Vec<SyntaxToken<'a>>) {
+    use calcvba_syntax::SyntaxKind;
+    for child in node.children() {
+        match child {
+            SyntaxElement::Token(t)
+                if matches!(t.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent)
+                    || (t.kind.is_keyword()
+                        && !matches!(t.kind, SyntaxKind::KwNew | SyntaxKind::KwAs)) =>
+            {
+                out.push(t)
+            }
+            SyntaxElement::Node(child) => collect_type_name_tokens(child, out),
+            SyntaxElement::Token(_) => {}
+        }
     }
 }
 
@@ -792,6 +965,334 @@ impl KeyMaker<'_> {
                 SymbolKey(format!("{udt}.{field}"))
             }
             LinkTarget::External(path) => SymbolKey(fold_identifier(path)),
+            LinkTarget::LateBound(name) => SymbolKey(format!("*.{}", fold_identifier(name))),
         }
+    }
+}
+
+/// Maps positions in the text the compiler bound back to the module's own
+/// text. The compiler binds some modules rewritten (built-in
+/// `Scripting.Dictionary` uses); each rewrite replaces text within a line,
+/// so the lines correspond and each changed line is aligned on its common
+/// bytes. A position inside replaced text maps to the text it replaced.
+pub(crate) struct TextMap {
+    lines: Vec<LineMap>,
+}
+
+/// A bound line's start, the module line's start, and for a changed line the
+/// module offset of each bound byte that was kept.
+type LineMap = (u32, u32, Option<Vec<Option<u32>>>);
+
+impl TextMap {
+    /// The map from `bound` back to `own`, or `None` when they are the same
+    /// text or their lines do not correspond.
+    pub(crate) fn between(own: &str, bound: &str) -> Option<Self> {
+        if own == bound {
+            return None;
+        }
+        let own_lines: Vec<&str> = own.split_inclusive('\n').collect();
+        let bound_lines: Vec<&str> = bound.split_inclusive('\n').collect();
+        if own_lines.len() != bound_lines.len() {
+            return None;
+        }
+        let (mut own_start, mut bound_start) = (0u32, 0u32);
+        let mut lines = Vec::with_capacity(bound_lines.len());
+        for (o, b) in own_lines.iter().zip(&bound_lines) {
+            let kept = (o != b).then(|| align(o.as_bytes(), b.as_bytes(), own_start));
+            lines.push((bound_start, own_start, kept));
+            own_start += o.len() as u32;
+            bound_start += b.len() as u32;
+        }
+        Some(Self { lines })
+    }
+
+    fn line(&self, offset: u32) -> &LineMap {
+        let at = self.lines.partition_point(|(start, _, _)| *start <= offset);
+        &self.lines[at.saturating_sub(1)]
+    }
+
+    /// The module position of the bound span `start..end`.
+    pub(crate) fn span(&self, start: u32, end: u32) -> (u32, u32) {
+        let (bound_start, own_start, kept) = self.line(start);
+        let Some(kept) = kept else {
+            let delta = |x: u32| x - bound_start + own_start;
+            return (delta(start), delta(end));
+        };
+        let local = |x: u32| (x - bound_start) as usize;
+        // A start inside replaced text maps to the start of what it replaced:
+        // just after the last kept byte before it.
+        let from = kept[..local(start).min(kept.len())]
+            .iter()
+            .rev()
+            .find_map(|k| k.map(|k| k + 1))
+            .unwrap_or(*own_start);
+        let from = match kept.get(local(start)) {
+            Some(Some(k)) => *k,
+            _ => from,
+        };
+        // An end inside replaced text maps to the end of what it replaced:
+        // the next kept byte after it.
+        let to = if end > start {
+            match kept.get(local(end) - 1) {
+                Some(Some(k)) => k + 1,
+                _ => kept[local(end).min(kept.len())..]
+                    .iter()
+                    .find_map(|k| *k)
+                    .unwrap_or(from),
+            }
+        } else {
+            from
+        };
+        (from, to.max(from))
+    }
+}
+
+/// For each byte of `bound`, the module offset of the `own` byte it was kept
+/// as: the longest common subsequence of the two lines (they differ only
+/// where the rewrite replaced text). Lines too long to align keep only their
+/// common prefix and suffix.
+fn align(own: &[u8], bound: &[u8], own_start: u32) -> Vec<Option<u32>> {
+    let mut kept = vec![None; bound.len()];
+    let prefix = own.iter().zip(bound).take_while(|(a, b)| a == b).count();
+    let suffix = own[prefix..]
+        .iter()
+        .rev()
+        .zip(bound[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    for (i, slot) in kept.iter_mut().enumerate().take(prefix) {
+        *slot = Some(own_start + i as u32);
+    }
+    for i in 0..suffix {
+        kept[bound.len() - 1 - i] = Some(own_start + (own.len() - 1 - i) as u32);
+    }
+    let o = &own[prefix..own.len() - suffix];
+    let b = &bound[prefix..bound.len() - suffix];
+    if o.is_empty() || b.is_empty() || o.len() * b.len() > 1 << 20 {
+        return kept;
+    }
+    // lcs[i][j]: the common subsequence length of o[i..] and b[j..].
+    let width = b.len() + 1;
+    let mut lcs = vec![0u16; (o.len() + 1) * width];
+    for i in (0..o.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * width + j] = if o[i] == b[j] {
+                lcs[(i + 1) * width + j + 1] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < o.len() && j < b.len() {
+        if o[i] == b[j] && lcs[i * width + j] == lcs[(i + 1) * width + j + 1] + 1 {
+            kept[prefix + j] = Some(own_start + (prefix + i) as u32);
+            i += 1;
+            j += 1;
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
+/// The text maps of `effective`'s modules that the compiler bound rewritten
+/// from `original`'s, by folded module name; a module `effective` added maps
+/// to `None`.
+pub(crate) fn text_maps(
+    original: &SymbolProjectManifest,
+    effective: &SymbolProjectManifest,
+) -> HashMap<String, Option<TextMap>> {
+    let mut maps = HashMap::new();
+    if std::ptr::eq(original, effective) {
+        return maps;
+    }
+    for module in &effective.modules {
+        let own = original
+            .modules
+            .iter()
+            .find(|m| m.module_name.eq_ignore_ascii_case(&module.module_name));
+        match own {
+            Some(own) => {
+                if let Some(map) = TextMap::between(&own.source, &module.source) {
+                    maps.insert(fold_identifier(&module.module_name), Some(map));
+                }
+            }
+            None => {
+                maps.insert(fold_identifier(&module.module_name), None);
+            }
+        }
+    }
+    maps
+}
+
+/// `location` in the module's own text; `None` in a module the compiler
+/// added.
+fn map_location(maps: &HashMap<String, Option<TextMap>>, location: &mut SourceLocation) -> bool {
+    match maps.get(&fold_identifier(&location.module)) {
+        None => true,
+        Some(None) => false,
+        Some(Some(map)) => {
+            let (start, end) = map.span(location.span.start, location.span.end);
+            location.span = SourceSpan::new(start, end);
+            true
+        }
+    }
+}
+
+/// An error site in the module's own text.
+pub(crate) fn map_site(maps: &HashMap<String, Option<TextMap>>, site: &mut BindErrorSite) {
+    if let Some(Some(map)) = maps.get(&fold_identifier(&site.module)) {
+        let (start, end) = map.span(site.span.start, site.span.end);
+        site.span = SourceSpan::new(start, end);
+    }
+}
+
+impl SemanticModel {
+    /// Point the names a rewrite replaced at what the module's own text
+    /// says: the compiler binds a built-in `Scripting.Dictionary` through
+    /// classes it adds, which the module's text never names.
+    fn retarget_rewritten(
+        &mut self,
+        original: &SymbolProjectManifest,
+        env: &ResolutionEnvironment,
+        maps: &HashMap<String, Option<TextMap>>,
+    ) {
+        let added: Vec<String> = maps
+            .iter()
+            .filter(|(_, map)| map.is_none())
+            .map(|(module, _)| module.clone())
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        let in_added = |key: &SymbolKey| {
+            key.as_str()
+                .split('.')
+                .nth(1)
+                .is_some_and(|module| added.iter().any(|m| m == module))
+        };
+        let create_object = env
+            .symbols
+            .symbols()
+            .iter()
+            .find(|s| {
+                s.provenance.module_name.is_none()
+                    && env
+                        .symbols
+                        .name(s.name)
+                        .is_some_and(|n| n.folded == "createobject")
+            })
+            .map(|s| s.id);
+        let keys = KeyMaker { env };
+        let mut replaced = Vec::new();
+        let mut kept = Vec::new();
+        for reference in std::mem::take(&mut self.references) {
+            if !in_added(&reference.symbol) {
+                kept.push(reference);
+                continue;
+            }
+            let Some(module) = original.modules.iter().find(|m| {
+                m.module_name
+                    .eq_ignore_ascii_case(&reference.location.module)
+            }) else {
+                continue;
+            };
+            let span = reference.location.span;
+            let Some(text) = module.source.get(span.start as usize..span.end as usize) else {
+                continue;
+            };
+            let at = |start: usize, len: usize| SourceLocation {
+                module: reference.location.module.clone(),
+                span: SourceSpan::new(span.start + start as u32, span.start + (start + len) as u32),
+            };
+            if let Some(pos) = text.to_ascii_lowercase().find("createobject") {
+                // `CreateObject("Scripting.Dictionary")`: the library function.
+                let target = create_object.map_or_else(
+                    || {
+                        (
+                            SymbolKey("vba.createobject".into()),
+                            "CreateObject".into(),
+                            None,
+                        )
+                    },
+                    |id| (keys.symbol(id), keys.symbol_name(id), Some(id)),
+                );
+                replaced.push((at(pos, "createobject".len()), target));
+            } else if let Some(member) = reference.symbol.as_str().split('.').nth(2) {
+                // A member of the added class: the Dictionary's member.
+                replaced.push((
+                    reference.location.clone(),
+                    (
+                        SymbolKey(format!("scripting.dictionary.{member}")),
+                        text.trim_matches(['[', ']']).to_string(),
+                        None,
+                    ),
+                ));
+            } else {
+                // `Scripting.Dictionary`, or `Dictionary` with the reference.
+                let mut offset = 0;
+                for part in text.split('.') {
+                    let name = part.trim_matches(['[', ']']);
+                    let key = if name.eq_ignore_ascii_case("scripting") {
+                        "scripting"
+                    } else {
+                        "scripting.dictionary"
+                    };
+                    replaced.push((
+                        at(offset, part.len()),
+                        (SymbolKey(key.into()), name.to_string(), None),
+                    ));
+                    offset += part.len() + 1;
+                }
+            }
+        }
+        for (location, (key, name, id)) in replaced {
+            if kept.iter().any(|r| r.location == location) {
+                continue;
+            }
+            self.add_symbol(SemanticSymbol {
+                key: key.clone(),
+                name,
+                kind: id
+                    .and_then(|id| env.symbols.symbol(id))
+                    .map_or(SemanticSymbolKind::External, |s| {
+                        SemanticSymbolKind::Declared(s.kind)
+                    }),
+                declaration: None,
+                ty: None,
+            });
+            kept.push(SymbolReference {
+                location,
+                symbol: key,
+            });
+        }
+        kept.sort_by_key(|reference| reference.location.order());
+        self.references = kept;
+    }
+
+    /// Move every position into the modules' own texts.
+    fn map_positions(&mut self, maps: &HashMap<String, Option<TextMap>>) {
+        if maps.is_empty() {
+            return;
+        }
+        for error in &mut self.errors {
+            if let Some(site) = &mut error.site {
+                map_site(maps, site);
+            }
+        }
+        for symbol in &mut self.symbols {
+            if let Some(declaration) = &mut symbol.declaration
+                && !map_location(maps, declaration)
+            {
+                symbol.declaration = None;
+            }
+        }
+        self.references
+            .retain_mut(|reference| map_location(maps, &mut reference.location));
+        self.expression_types
+            .retain_mut(|record| map_location(maps, &mut record.location));
     }
 }

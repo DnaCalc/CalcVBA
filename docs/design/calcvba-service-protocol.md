@@ -71,9 +71,9 @@ snake_case keys):
 - `errors`: `[{"code": "...", "message": "...", "details": {...}}]`;
   `details` is optional.
 - `timings`: `execute_ms` (the command itself) and `total_ms` (from reading
-  the request line to writing the response), in milliseconds. Commands that
-  analyse a project add `analysis_ms` when the snapshot's analysis was built
-  by this request.
+  the request line to making the response), in milliseconds. A query that
+  is the first on a new snapshot includes building that snapshot's project
+  analysis.
 
 A malformed line gets a response with `id: null`, `ok: false` and code
 `invalid_request`.
@@ -189,6 +189,13 @@ member of a referenced type library).
 
 ## Command catalogue
 
+`initialize` lists exactly these commands. A session on a sample project
+(`crates/calcvba-service/tests/process.rs`, examples/native/classes, debug
+build, 2026-12-08): initialize 0.03 ms, workspace.open 0.7, diagnostics 9.6
+(the snapshot's first analysis and compile), symbol.at 0.2, symbol.references
+0.9, edit.rename with apply 10.8 (the rename is checked by compiling the
+renamed copy), compile 6.1; 36 ms from process start to exit.
+
 ### Session
 
 | command | args | data |
@@ -203,7 +210,6 @@ member of a referenced type library).
 |---|---|---|
 | `workspace.open` | `path`: a `.basproj` or `.vbp` | `{projects: [ProjectInfo]}`, the requested project last |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
-| `workspace.close` | `project` | `{}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text` | `ModuleInfo` |
@@ -227,12 +233,17 @@ member of a referenced type library).
 | `outline` | `module` | `{items: [OutlineItem]}` |
 
 - `Node` is `{kind, range, children: [Node | Token]}`; `Token` is
-  `{kind, text, range}`. With `trivia: true` whitespace, line continuations
-  and comments are included, and the tokens' texts concatenate to the
-  module text (the tree is lossless).
+  `{kind, text, range}`. With `trivia: true` whitespace, line breaks, line
+  continuations and comments are included, and the tokens' texts
+  concatenate to the text the parser saw: the module text, with the lines
+  conditional compilation leaves out blanked to spaces (the tree is
+  lossless; offsets are the module text's).
 - `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
-  `number`, `date`, `operator`, `punctuation`, `preprocessor`) refined for
-  identifiers to the resolved symbol's kind (as in Symbols).
+  `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
+  directive line, `inactive` for a line conditional compilation leaves out),
+  or for a name the kind of the symbol it resolves to (as in Symbols);
+  `identifier` is a name that resolves to nothing. Spans are in text order;
+  whitespace is not classified.
 - `OutlineItem` is `{name, kind, range, selection_range, children}`.
 
 ### Diagnostics
@@ -288,6 +299,7 @@ project parses (the VBE's Debug > Compile stops at the first). `message` and
 Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
+- `workspace.close`.
 - `workspace.open` of Office files (`.xlsm`, `.xlam`, `.xls`, `.docm`)
   through `calcvba-ovba`.
 - `type.info`, `type.members`, `signature.help`.

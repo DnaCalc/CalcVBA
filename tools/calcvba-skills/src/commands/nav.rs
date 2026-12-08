@@ -363,3 +363,135 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
     }
     Ok(data)
 }
+
+pub fn completions(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let module = session.find_module(args.str("file_path").unwrap_or_default())?;
+    let (Some(line), Some(column)) = (args.int("line"), args.int("column")) else {
+        return Err(CommandError::invalid(
+            "give `line` and `column` of the caret",
+        ));
+    };
+    let offset = session.module_offset(module, line, column)?;
+    let prefix = args.str("prefix").map(str::to_ascii_lowercase);
+    let max = args.int("max_results").unwrap_or(100).max(1) as usize;
+    let items: Vec<Value> = session
+        .ws
+        .completions(module, offset)
+        .into_iter()
+        .filter(|item| {
+            prefix
+                .as_ref()
+                .is_none_or(|p| item.label.to_ascii_lowercase().starts_with(p))
+        })
+        .map(|item| json!({"label": item.label, "kind": name_kind(item.kind)}))
+        .collect();
+    Ok(json!({
+        "total": items.len(),
+        "truncated": items.len() > max,
+        "items": items.into_iter().take(max).collect::<Vec<_>>(),
+    }))
+}
+
+/// The source declaration a navigation anchor names.
+fn anchor_decls(session: &Session, anchor: &Anchor) -> Result<Vec<Decl>, CommandError> {
+    if !anchor.decls.is_empty() {
+        return Ok(anchor.decls.clone());
+    }
+    session
+        .ws
+        .definition(anchor.module, anchor.offsets[0])
+        .and_then(|d| decl_at(session, &d))
+        .map(|d| vec![d])
+        .ok_or_else(|| {
+            CommandError::new(
+                code::SYMBOL_NOT_FOUND,
+                "no source declaration for the name at this position",
+            )
+        })
+}
+
+/// The members whose code uses `decls`, with the call sites, to `depth`.
+fn incoming(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String>) -> Vec<Value> {
+    let anchor = Anchor {
+        module: decls[0].module,
+        offsets: decls.iter().map(|d| d.selection.start).collect(),
+        decls: decls.to_vec(),
+    };
+    let mut callers: Vec<(Decl, Vec<Value>)> = Vec::new();
+    for reference in references_of(session, &anchor, false) {
+        let Some(caller) = symbols::enclosing(session, reference.module, reference.range.start)
+            .filter(|d| d.kind != "module")
+        else {
+            continue;
+        };
+        let (line, column) = session.file_position(reference.module, reference.range.start);
+        let site =
+            json!({"file": session.file_display(reference.module), "line": line, "column": column});
+        match callers
+            .iter_mut()
+            .find(|(d, _)| d.symbol(session) == caller.symbol(session))
+        {
+            Some((_, sites)) => sites.push(site),
+            None => callers.push((caller, vec![site])),
+        }
+    }
+    callers
+        .into_iter()
+        .map(|(caller, sites)| {
+            let symbol = caller.symbol(session);
+            let mut entry = json!({"symbol": symbol, "kind": caller.kind, "sites": sites});
+            if depth > 1 && !seen.contains(&symbol) {
+                seen.push(symbol.clone());
+                entry["callers"] = json!(incoming(session, &[caller], depth - 1, seen));
+            }
+            entry
+        })
+        .collect()
+}
+
+/// What `decls` call, to `depth`.
+fn outgoing(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String>) -> Vec<Value> {
+    let mut names: Vec<String> = Vec::new();
+    for decl in decls {
+        for name in calls_of(session, decl) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let mut entry = json!({"symbol": name});
+            let target = (!name.starts_with("VBA."))
+                .then(|| symbols::resolve(session, &name).ok())
+                .flatten();
+            if let Some(target) = target {
+                entry["kind"] = json!(target[0].kind);
+                if depth > 1 && !seen.contains(&name) && target[0].is_procedure() {
+                    seen.push(name.clone());
+                    entry["calls"] = json!(outgoing(session, &target, depth - 1, seen));
+                }
+            } else {
+                entry["external"] = json!(true);
+            }
+            entry
+        })
+        .collect()
+}
+
+pub fn call_hierarchy(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let anchor = anchor(session, args)?;
+    let decls = anchor_decls(session, &anchor)?;
+    let depth = args.int("max_depth").unwrap_or(1).clamp(1, 4) as u32;
+    let direction = args.str("direction").unwrap_or("both");
+    let symbol = decls[0].symbol(session);
+    let mut data = json!({"symbol": symbol, "kind": decls[0].kind});
+    if direction != "outgoing" {
+        data["incoming"] = json!(incoming(session, &decls, depth, &mut vec![symbol.clone()]));
+    }
+    if direction != "incoming" {
+        data["outgoing"] = json!(outgoing(session, &decls, depth, &mut vec![symbol.clone()]));
+    }
+    Ok(data)
+}

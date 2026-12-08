@@ -184,3 +184,183 @@ Debug > Compile command in an owned Excel session to compare stop locations,
 visible values, Immediate effects and accepted edits.
 Runtime work belongs to the VM3 epic `dc-17aqo`. Shared view work belongs to
 `dc-etcxb`, with Formula Explorer hosting under `dc-0f1k`.
+
+## Debugger process architecture
+
+The code being debugged is the code executing in its host process: standalone
+CalcVBA, DNA Calc, and later Excel through the XLL. Three processes take part,
+and VBA runs only in the host.
+
+```text
+IDE (DNA Kode, VS Code)   calcvba-dap (adapter)            host process
+DAP client  <-- stdio -->  DAP server; launch/attach;  <-- loopback TCP -->  agent reader/writer threads
+            DAP            ids, sources, host output       wire protocol      (bytes only)
+                                                                                 | queue + attention flag
+                                                                                 v
+                                                                          owner VBA thread:
+                                                                          VM3 + agent Session
+                                                                          (DebugHost::attention/stopped)
+```
+
+[Agent](../../crates/calcvba-debug-agent/src/session.rs),
+[wire protocol](../../crates/calcvba-debug-wire/src/lib.rs),
+[adapter](../../crates/calcvba-dap/src/lib.rs),
+[standalone host](../../crates/calcvba-cli/src/debug.rs),
+[end-to-end tests](../../crates/calcvba-cli/tests/debug_adapter.rs)
+
+### The agent and the stopped thread
+
+The host links the agent. It selects `BackendPolicy::Debugging` (VM3 with
+typed entries off), compiles with a source map, calls `enable_debugging` and
+installs the agent's `Session` as VM3's in-place `DebugHost`. A stop happens
+inside whatever dispatch loop reached it: a host entry, a UDF called by a
+recalculation, an event handler, a callback or `Class_Terminate`. VM3 calls
+`stopped` there, after the statement boundary's cleanup and before the
+statement's effects. The agent sends `stopped` and runs a nested command loop
+on the owner thread. It answers stack, scopes, variables and evaluate from
+raw frame reads until a continue, step or terminate. No native frame unwinds
+and a UDF does not return, so this is the VBE's break mode during a
+recalculation: the calculation that called the UDF waits on the stack below
+the stop. Reads never run VBA: they run no default members and create no
+`As New` objects. Frame ids and variable references carry the pause id, and
+an id from an earlier pause is refused as stale.
+
+The transport threads never touch VBA state. The reader queues each request
+and calls the host's waker. That waker sets VM3's `DebugPauseHandle`, an
+atomic flag read at statement entries. A host with a message loop also posts
+a wake-up, so an idle owner thread drains the queue. While VBA runs,
+`attention` applies breakpoint changes and turns a pause or terminate request
+into a stop. A host that is between calls lets its idle handler call
+`Session::attention`.
+
+A host with a UI thread must keep that thread alive while stopped. It pumps
+its messages between the agent's waits (`Link::recv_timeout`) and refuses to
+start new VBA on the stopped session: no recalculation into it, no new macro
+and no VBA event handler. DNA Calc queues that work on the session lease.
+Excel's own behaviour while the VBE is in break mode during a recalculation
+(repainting, Esc, other workbooks) is still to be observed in the visible VBE.
+
+### Transport and handshake
+
+The transport is loopback TCP with one adapter per connection and one JSON
+object per line. The connecting side speaks first.
+
+- **Launch.** The adapter listens on an ephemeral port. It starts the host
+  with `--connect 127.0.0.1:<port>` and a fresh 128-bit token in
+  `CALCVBA_DEBUG_TOKEN`, not on the command line. It accepts only a hello
+  that carries that token.
+- **Attach.** The host listens with `--listen`, writes
+  `<temp>/calcvba-debug/<pid>.json` with the port and token (mode 0600 on
+  Unix), waits for the first adapter that presents the token, and removes the
+  file when it exits. The adapter attaches by process id through that file,
+  or by port and token.
+
+Agents accept loopback addresses only. Named pipes and Unix domain sockets
+can replace TCP later with the same framing, for operating-system access
+control.
+
+### Why an adapter process and a wire protocol of our own
+
+- The adapter outlives the host. It reports the launched process's exit code,
+  output and crash as DAP `exited`/`terminated`; an agent that spoke DAP from
+  inside the host could not report its own death.
+- DAP details stay out of the host process:
+  - sequence numbers;
+  - the 31-bit ids DAP clients expect;
+  - source paths, and source references for modules without a file (workbook
+    modules);
+  - launch arguments and the host's stdout/stderr;
+  - client quirks. DNA Kode's client counts `Content-Length` in UTF-16 units,
+    so the adapter reads leniently and writes ASCII-only JSON.
+- The wire protocol is the agent's Rust API in JSON:
+  - opaque handles per pause;
+  - breakpoints keyed to the compiled source revision (a file that differs on
+    disk binds nothing and says why);
+  - error codes.
+
+  DNA Calc's own VBA views can use the same agent without DAP.
+- This is netcoredbg's split for .NET. The runtime has an in-process debugger
+  half, the two halves talk over a private channel, and a debugger process
+  speaks DAP to the IDE. debugpy and V8's inspector with js-debug have the
+  same shape. In V8 the embedder runs a nested message loop on the paused
+  thread, as the agent does here.
+
+### Alternatives considered
+
+1. **The agent speaks DAP and the IDE connects to the host directly** (a DAP
+   "debugServer"). Not now, for the reasons above. The adapter is a library
+   (`calcvba_dap::serve`), so a host can still embed it if a direct DAP socket
+   is ever wanted.
+2. **Return-stop only.** VM3 returns a `Stopped` outcome (`debug_call`,
+   `debug_resume`) and the host's own loop resumes it. This stays for DNA
+   Calc's sliced scheduler. It is not the main path: it cannot stop inside a
+   nested dispatch loop, and a UDF must return synchronously.
+3. **Inspection off the owner thread**, as ICorDebug's helper thread reads a
+   suspended thread, or as the transport thread reading VM state. Rejected:
+   VBA values belong to the single VBA thread (`Rc`, not `Send`). Reading on
+   the stopped thread itself is simpler and keeps every callback on that
+   thread.
+4. **Running the debuggee in a separate CalcVBA process** and forwarding the
+   host's object model. Rejected: the code debugged must be the code the host
+   executes, and object-model calls, ByRef arguments and callbacks would cross
+   processes.
+5. **The IDE inside the host process.** OxIde linked the engine into its
+   Tauri app. Rejected: the host is DNA Calc or Excel, so an IDE fault or a
+   blocked IDE thread would take the host down, and DNA Kode is a .NET
+   process.
+6. **The adapter inside `calcvba-service`** (`dc-jz14k.9`). Possible later,
+   since the adapter is a library. Today `calcvba-cli dap` runs it, and DNA
+   Kode starts it as it starts `netcoredbg --interpreter=vscode`.
+7. **Other transports.** The host's stdio belongs to the program. Shared
+   memory gains nothing at these message sizes. Named pipes come later (see
+   above).
+
+### Hosts
+
+- **Standalone CalcVBA (built).**
+  `calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)`
+  compiles the modules with a source map
+  (`Engine::compile_with_source_map`). The process's main thread owns the VM,
+  runs `Sub Main` or the entry, streams `Debug.Print` as output events and
+  exits after the run. `calcvba-cli dap` is the adapter.
+- **DNA Calc.** The session selects `Debugging` when the user turns debugging
+  on. The host then enables debugging on the session's VM, installs the agent
+  and listens. A recalculation calling a UDF, or a macro run, stops in place
+  on the owner thread. The formula result is published only after the
+  invocation returns. Competing VBA work queues on the session lease, and the
+  UI keeps painting through the host's pump.
+- **Excel through the XLL (later).** The owner thread is Excel's calculation
+  thread. A UDF stop is a nested loop inside the XLL call. It pumps Windows
+  messages and refuses re-entrant calls into the stopped session.
+
+### DAP mapping
+
+| DAP | Wire / agent |
+| --- | --- |
+| `initialize` | Adapter capabilities: configuration done, terminate, evaluate for hovers |
+| `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
+| `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello |
+| `setBreakpoints {source}` | `setBreakpoints {module, revision, lines}`, resolved by the source map |
+| `configurationDone` | `configurationDone`; the host's run starts |
+| `threads` | One thread, `VBA`, answered by the adapter |
+| `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
+| `evaluate` | A variable name in the frame's scope (expressions: `dc-jz14k.3`) |
+| `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
+| `terminate`, `disconnect` | `Terminate` ends the run as `End` does; detach clears breakpoints and lets the host run on |
+| `source {sourceReference}` | The module text the host compiled |
+| Events | `stopped` (entry, breakpoint, step, pause, Stop statement, error); `output` (`Debug.Print`); `exited`/`terminated` from the host process or the closed connection |
+
+### Measured
+
+These are the end-to-end tests on dna-gcp1 (Linux x64), debug build, median
+of 50. A round trip goes IDE → adapter → agent → adapter → IDE over stdio
+pipes and loopback TCP.
+
+| Measurement | Time |
+| --- | --- |
+| `threads` (adapter only) | 0.21 ms |
+| `stackTrace` | 0.63 ms |
+| `variables` | 0.56 ms |
+| `stepOut` to `stopped` | 0.35 ms |
+| Host listening after start | 6 ms |
+| Attach | 1 ms |

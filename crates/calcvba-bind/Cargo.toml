@@ -18,6 +18,7 @@ calcvba-ir.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+calcvba-project.workspace = true
 calcvba-vm3.workspace = true
 calcvba-hal.workspace = true
 calcvba-com = { workspace = true, features = ["fixture-typelibs"] }

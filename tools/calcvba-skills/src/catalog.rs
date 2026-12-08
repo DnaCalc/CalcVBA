@@ -237,6 +237,10 @@ fn build() -> Vec<Command> {
                     "Only diagnostics located in this module (name or file).",
                 )
                 .alias(&["file_path", "file"]),
+                b(
+                    "all",
+                    "Every compile error the binder finds, not only the first that Debug > Compile shows (default false).",
+                ),
                 i("max_diagnostics", "Maximum diagnostics (default 50)."),
             ]),
             positional: &[&[], &["module"]],
@@ -271,6 +275,24 @@ fn build() -> Vec<Command> {
             example: "vbacli nav.find_references Pricing.LinePrice",
         },
         Command {
+            id: "nav.call_hierarchy",
+            summary: "Who uses a declaration (incoming: the members whose code names it, with sites) and what a procedure calls (outgoing), to max_depth levels.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        s("direction", "incoming, outgoing or both (default both).")
+                            .one_of(&["incoming", "outgoing", "both"]),
+                        i("max_depth", "Levels to follow, 1-4 (default 1)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.call_hierarchy Pricing.LinePrice --direction incoming --max-depth 3",
+        },
+        Command {
             id: "ctx.symbol_context",
             summary: "One call: a declaration's source, its references and the members using it, what it calls, and its module's diagnostics.",
             mutates: false,
@@ -289,6 +311,36 @@ fn build() -> Vec<Command> {
             ),
             positional: &[&["symbol"], &["file_path", "line", "column"]],
             example: "vbacli ctx.symbol_context Order.AddLine",
+        },
+        Command {
+            id: "ctx.completions",
+            summary: "The names the compiler accepts at a caret: after `x.` the members of x's type (project classes, VBA library, type libraries), after As/New the types, else every name in scope.",
+            mutates: false,
+            params: with_workspace(vec![
+                s("file_path", "Module file or module name.").req().alias(&["file", "module"]),
+                i("line", "1-based file line of the caret.").req(),
+                i("column", "1-based column of the caret (after the `.` for members).").req(),
+                s("prefix", "Only names starting with this (case-insensitive)."),
+                i("max_results", "Maximum names (default 100)."),
+            ]),
+            positional: &[&["file_path", "line", "column"]],
+            example: "vbacli ctx.completions Main.bas 8 11",
+        },
+        Command {
+            id: "query.batch",
+            summary: "Several read-only commands on the same workspace in one call; each result has its own ok, data or errors, and execute_ms.",
+            mutates: false,
+            params: with_workspace(vec![
+                Param::new(
+                    "queries",
+                    Ty::ObjList,
+                    "[{command_id, input}] of read-only commands; input omits workspace_path.",
+                )
+                .req(),
+                b("continue_on_error", "Run the rest after a failed query (default true)."),
+            ]),
+            positional: &[&[]],
+            example: "vbacli query.batch --input '{\"queries\":[{\"command_id\":\"ctx.outline\",\"input\":{\"module\":\"Main\"}},{\"command_id\":\"diag.get_diagnostics\"}]}'",
         },
         Command {
             id: "edit.rename_symbol",

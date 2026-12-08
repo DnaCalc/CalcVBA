@@ -100,6 +100,10 @@ pub enum Command {
         revision: Option<String>,
         breakpoints: Vec<SourceBreakpoint>,
     },
+    /// Which run-time errors stop, as the VBE's Error Trapping option.
+    SetErrorTrapping {
+        trapping: ErrorTrapping,
+    },
     /// The adapter has sent its breakpoints: a waiting entry may run.
     ConfigurationDone,
     Pause,
@@ -123,6 +127,16 @@ pub enum Command {
     Terminate,
     /// Clear breakpoints and let the host run on without a debugger.
     Disconnect,
+}
+
+/// The VBE's Error Trapping options (Tools > Options > General), and `Off` for no error stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorTrapping {
+    Off,
+    BreakOnAllErrors,
+    BreakInClassModule,
+    BreakOnUnhandledErrors,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

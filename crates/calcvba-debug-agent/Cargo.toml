@@ -18,6 +18,8 @@ calcvba-bind.workspace = true
 [dev-dependencies]
 calcvba-symbol.workspace = true
 calcvba-com.workspace = true
+calcvba-dap.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

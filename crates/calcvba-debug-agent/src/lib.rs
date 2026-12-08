@@ -7,6 +7,7 @@
 //! (`calcvba-dap`) is a separate process that speaks the Debug Adapter Protocol to the IDE.
 //! See `docs/design/vm3-debugger.md`, "Debugger process architecture".
 
+pub mod attach;
 pub mod session;
 pub mod standalone;
 pub mod transport;
@@ -18,6 +19,7 @@ use std::rc::Rc;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugResume, DebugStop};
 
+pub use attach::AttachPoint;
 pub use session::{DebugCompiler, ModuleSource, Session, module_infos};
 pub use transport::{Inbound, Link, Listener, Waker, connect};
 

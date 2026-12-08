@@ -6,7 +6,7 @@ use std::path::Path;
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_agent::standalone::{self, Connection, DebugProgram};
 use calcvba_debug_agent::{DebugCompiler, ModuleSource};
-use calcvba_debug_wire::{Rendezvous, RunOutcome, new_token, rendezvous_path};
+use calcvba_debug_wire::RunOutcome;
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_ir::{CalcProgram, FuncId};
@@ -209,24 +209,13 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
     let name = args.files.join(" ");
     let connection = match (&args.listen, &args.connect) {
         (Some(addr), _) => {
-            let token = std::env::var("CALCVBA_DEBUG_TOKEN").unwrap_or_else(|_| new_token());
-            let program_name = name.clone();
             let wait = !args.no_wait;
             let verb = if wait { "waits for" } else { "runs, open to" };
             Connection::Listen {
                 addr: addr.clone(),
-                token: Some(token.clone()),
+                token: std::env::var("CALCVBA_DEBUG_TOKEN").ok(),
                 wait,
                 announce: Box::new(move |bound| {
-                    let rendezvous = Rendezvous {
-                        pid,
-                        port: bound.port(),
-                        token,
-                        program: program_name,
-                    };
-                    if let Err(error) = rendezvous.write() {
-                        eprintln!("calcvba-cli debug: cannot write the rendezvous file: {error}");
-                    }
                     eprintln!("calcvba-cli debug: process {pid} {verb} a debugger on {bound}");
                 }),
             }
@@ -255,7 +244,6 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
         &*host,
         connection,
     );
-    let _ = std::fs::remove_file(rendezvous_path(pid));
     outcome.map_err(|error| error.to_string())
 }
 

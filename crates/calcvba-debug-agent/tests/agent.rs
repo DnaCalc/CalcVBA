@@ -1054,3 +1054,203 @@ fn a_silent_connection_does_not_hold_up_the_next_adapter() {
         Some(Message::Hello(_))
     ));
 }
+
+/// The IDE's side of an adapter (`calcvba_dap::serve`) running in this process over pipes.
+struct Ide {
+    to_adapter: std::io::PipeWriter,
+    messages: Receiver<serde_json::Value>,
+    seq: i64,
+    events: Vec<serde_json::Value>,
+}
+
+impl Ide {
+    fn start() -> Self {
+        use calcvba_dap::framing::read_dap;
+        let (adapter_in, to_adapter) = std::io::pipe().unwrap();
+        let (from_adapter, adapter_out) = std::io::pipe().unwrap();
+        std::thread::spawn(move || {
+            let config = calcvba_dap::AdapterConfig {
+                host: "calcvba-cli".into(),
+                host_args: Vec::new(),
+            };
+            calcvba_dap::serve(adapter_in, adapter_out, config).unwrap();
+        });
+        let (tx, messages) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut input = std::io::BufReader::new(from_adapter);
+            while let Ok(Some(message)) = read_dap(&mut input) {
+                if tx.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            to_adapter,
+            messages,
+            seq: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// The whole response to a request, failed or not.
+    fn response(&mut self, command: &str, arguments: serde_json::Value) -> serde_json::Value {
+        self.seq += 1;
+        let request = serde_json::json!({
+            "seq": self.seq, "type": "request", "command": command, "arguments": arguments,
+        });
+        calcvba_dap::framing::write_dap(&mut self.to_adapter, &request).unwrap();
+        loop {
+            let message = self.next();
+            if message["type"] == "response" && message["request_seq"] == self.seq {
+                return message;
+            }
+            self.events.push(message);
+        }
+    }
+
+    fn request(&mut self, command: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let message = self.response(command, arguments);
+        assert_eq!(message["success"], true, "{command}: {message}");
+        message["body"].clone()
+    }
+
+    fn next(&mut self) -> serde_json::Value {
+        self.messages
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a message from the adapter")
+    }
+
+    fn event(&mut self, name: &str) -> serde_json::Value {
+        if let Some(index) = self.events.iter().position(|e| e["event"] == name) {
+            return self.events.remove(index)["body"].clone();
+        }
+        loop {
+            let message = self.next();
+            if message["type"] == "event" && message["event"] == name {
+                return message["body"].clone();
+            }
+            self.events.push(message);
+        }
+    }
+}
+
+/// DNA Calc's shape (dah1): the host's owning thread idles in its own task loop between calls.
+/// An IDE attaches by process id through the rendezvous file while no VBA runs; the waker posts
+/// to the loop, which lets the session answer; a later call stops at the breakpoint and the
+/// host's pump runs while it is stopped.
+#[test]
+fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
+    use calcvba_debug_agent::{AttachPoint, Waker, module_infos};
+    use calcvba_debug_wire::{Hello, PROTOCOL, RunState, rendezvous_path};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    enum Task {
+        Attention,
+        Run,
+        Quit,
+    }
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, CALLS)];
+    let (program, map) = compile(modules);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let (tasks, queue) = std::sync::mpsc::channel::<Task>();
+    let waker: Waker = {
+        let pause = pause.clone();
+        let tasks = tasks.clone();
+        Arc::new(move || {
+            pause.request();
+            let _ = tasks.send(Task::Attention);
+        })
+    };
+    let sources = vec![ModuleSource {
+        unit: 0,
+        name: "Mod1".into(),
+        path: None,
+        text: CALLS.into(),
+    }];
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "idle-host".into(),
+        program: "Book1.xlsm".into(),
+        token: None,
+        state: RunState::Idle,
+        modules: module_infos(&[&program], &sources),
+    };
+    let (point, incoming) = AttachPoint::open(hello, waker).unwrap();
+    assert!(rendezvous_path(std::process::id()).exists());
+    let mut session = Session::new(None, vec![&program], vec![Some(&map)], sources, pause);
+    session.adopt_from(incoming);
+    let pumped = Rc::new(Cell::new(0u32));
+    {
+        let pumped = Rc::clone(&pumped);
+        session.set_pump(
+            Box::new(move || pumped.set(pumped.get() + 1)),
+            Duration::from_millis(2),
+        );
+    }
+    let session = Rc::new(RefCell::new(session));
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    let (ran, runs) = std::sync::mpsc::channel::<()>();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        // A workbook module has no file: the IDE gets its text by source reference.
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"sourceReference": 1}, "breakpoints": [{"line": 2}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+        ide.request("configurationDone", json!({}));
+        tasks.send(Task::Run).unwrap();
+        let stopped = ide.event("stopped");
+        assert_eq!(stopped["reason"], "breakpoint");
+        let stack = ide.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        assert_eq!(top["name"], "Mod1.Twice");
+        assert_eq!(top["line"], 2);
+        assert_eq!(top["source"], json!({"name": "Mod1", "sourceReference": 1}));
+        let text = ide.request("source", json!({"sourceReference": 1}));
+        assert_eq!(text["content"], CALLS);
+        std::thread::sleep(Duration::from_millis(30));
+        ide.request("continue", json!({"threadId": 1}));
+        runs.recv_timeout(Duration::from_secs(20)).unwrap();
+        // Detached, the next call runs through without stopping.
+        ide.request("disconnect", json!({}));
+        tasks.send(Task::Run).unwrap();
+        runs.recv_timeout(Duration::from_secs(20)).unwrap();
+        tasks.send(Task::Quit).unwrap();
+    });
+    let main = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|func| func.name.eq_ignore_ascii_case("Main"))
+            .unwrap(),
+    );
+    let mut runs_done = 0;
+    for task in queue {
+        match task {
+            Task::Attention => {
+                session.borrow_mut().attention(&mut vm);
+            }
+            Task::Run => {
+                vm.invoke_function_values(main, Vec::new()).unwrap();
+                runs_done += 1;
+                ran.send(()).unwrap();
+            }
+            Task::Quit => break,
+        }
+    }
+    ide.join().unwrap();
+    assert_eq!(runs_done, 2);
+    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+    drop(point);
+    assert!(!rendezvous_path(std::process::id()).exists());
+}

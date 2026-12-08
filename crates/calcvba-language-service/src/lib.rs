@@ -9,6 +9,7 @@
 //! lines and UTF-16 columns.
 
 mod analysis;
+pub mod classify;
 pub mod completion;
 pub mod diagnostics;
 pub mod navigate;
@@ -20,6 +21,7 @@ mod syntax;
 pub mod text;
 pub mod workspace;
 
+pub use classify::{Classification, ClassifiedSpan};
 pub use completion::CompletionItem;
 pub use diagnostics::WorkspaceDiagnostic;
 pub use navigate::{Hover, Location, NameKind};

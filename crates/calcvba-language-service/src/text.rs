@@ -61,19 +61,26 @@ pub struct LineRange {
 pub struct LineIndex {
     text: String,
     line_starts: Vec<u32>,
+    /// Each line's start in UTF-16 code units.
+    utf16_line_starts: Vec<u32>,
 }
 
 impl LineIndex {
     pub fn new(text: &str) -> Self {
         let mut line_starts = vec![0];
-        for (i, b) in text.bytes().enumerate() {
-            if b == b'\n' {
+        let mut utf16_line_starts = vec![0];
+        let mut units = 0u32;
+        for (i, ch) in text.char_indices() {
+            units += ch.len_utf16() as u32;
+            if ch == '\n' {
                 line_starts.push(i as u32 + 1);
+                utf16_line_starts.push(units);
             }
         }
         Self {
             text: text.to_string(),
             line_starts,
+            utf16_line_starts,
         }
     }
 
@@ -138,6 +145,42 @@ impl LineIndex {
         range.end
     }
 
+    /// Byte offset → offset in UTF-16 code units from the start of the text
+    /// (line breaks count, `\r\n` as two). An offset inside a multi-byte
+    /// character rounds down.
+    pub fn utf16_offset(&self, offset: u32) -> u32 {
+        let offset = (offset as usize).min(self.text.len());
+        let line = self.line_of(offset as u32) as usize;
+        let start = self.line_starts[line] as usize;
+        let mut units = self.utf16_line_starts[line];
+        for (i, ch) in self.text[start..].char_indices() {
+            if start + i + ch.len_utf8() > offset {
+                break;
+            }
+            units += ch.len_utf16() as u32;
+        }
+        units
+    }
+
+    /// Offset in UTF-16 code units → byte offset. Past the end clamps to the
+    /// end; inside a surrogate pair rounds down to the character.
+    pub fn offset_of_utf16(&self, units: u32) -> u32 {
+        let line = match self.utf16_line_starts.binary_search(&units) {
+            Ok(line) => line,
+            Err(next) => next - 1,
+        };
+        let start = self.line_starts[line] as usize;
+        let mut at = self.utf16_line_starts[line];
+        for (i, ch) in self.text[start..].char_indices() {
+            let next = at + ch.len_utf16() as u32;
+            if next > units {
+                return (start + i) as u32;
+            }
+            at = next;
+        }
+        self.text.len() as u32
+    }
+
     pub fn line_range_of(&self, range: TextRange) -> LineRange {
         LineRange {
             start: self.position(range.start),
@@ -163,6 +206,24 @@ mod tests {
         assert_eq!(index.offset(Position::new(1, 2)), 11);
         assert_eq!(index.offset(Position::new(0, 99)), 7);
         assert_eq!(index.position(8), Position::new(0, 7));
+    }
+
+    #[test]
+    fn utf16_offsets_count_line_breaks_and_surrogate_pairs() {
+        let text = "a\r\né𝄞x\r\nz";
+        let index = LineIndex::new(text);
+        let x = text.find('x').unwrap() as u32;
+        let z = text.find('z').unwrap() as u32;
+        // a CR LF é (1) 𝄞 (2) → x at 3 + 3 = 6; then x CR LF → z at 9.
+        assert_eq!(index.utf16_offset(x), 6);
+        assert_eq!(index.utf16_offset(z), 9);
+        assert_eq!(index.offset_of_utf16(6), x);
+        assert_eq!(index.offset_of_utf16(9), z);
+        assert_eq!(index.offset_of_utf16(99), text.len() as u32);
+        // Inside the surrogate pair rounds down to the character.
+        let clef = text.find('𝄞').unwrap() as u32;
+        assert_eq!(index.offset_of_utf16(5), clef);
+        assert_eq!(index.utf16_offset(clef + 1), 4);
     }
 
     #[test]

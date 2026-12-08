@@ -73,7 +73,10 @@ impl Solution {
 
 /// Decide the request from the text of the line before `offset`.
 fn request_at(text: &str, offset: usize) -> Option<Request> {
-    let offset = offset.min(text.len());
+    // An offset past the text or inside a character is stale: nothing.
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
     let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
     let line = &text[line_start..offset];
     // A string or a comment.

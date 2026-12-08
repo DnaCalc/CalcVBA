@@ -47,6 +47,12 @@ pub enum WorkspaceError {
     DuplicateProject(String),
     DuplicateModule(String),
     UnknownModule,
+    /// A text range that is reversed, runs past the end of the module's
+    /// text, or splits a character.
+    InvalidRange {
+        start: u32,
+        end: u32,
+    },
     Load(String),
     /// The workspace moved on from the snapshot a change was made against.
     StaleSnapshot {
@@ -65,6 +71,10 @@ impl std::fmt::Display for WorkspaceError {
                 write!(f, "the project already has a module named `{name}`")
             }
             WorkspaceError::UnknownModule => f.write_str("unknown module"),
+            WorkspaceError::InvalidRange { start, end } => write!(
+                f,
+                "the range {start}..{end} is not a range of the module's text on character boundaries"
+            ),
             WorkspaceError::Load(message) => f.write_str(message),
             WorkspaceError::StaleSnapshot { expected, current } => write!(
                 f,
@@ -253,6 +263,14 @@ impl Solution {
         if self.project_by_name(&manifest.project_name).is_some() {
             return Err(WorkspaceError::DuplicateProject(manifest.project_name));
         }
+        // Check every module before the project becomes visible, so a
+        // manifest that fails leaves the solution as it was.
+        let mut names = std::collections::HashSet::new();
+        for unit in &manifest.modules {
+            if !names.insert(fold_identifier(&unit.module_name)) {
+                return Err(WorkspaceError::DuplicateModule(unit.module_name.clone()));
+            }
+        }
         let id = ProjectId(self.projects.len() as u32);
         let units = std::mem::take(&mut manifest.modules);
         self.projects.push(Arc::new(ProjectState {
@@ -367,12 +385,12 @@ impl Solution {
         version: i32,
     ) -> Result<(), WorkspaceError> {
         let mut text = self.module_state(module)?.text.clone();
-        let start = (range.start as usize).min(text.len());
-        let end = (range.end as usize).clamp(start, text.len());
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            return Err(WorkspaceError::Load(format!(
-                "the range {start}..{end} does not fall on character boundaries"
-            )));
+        let (start, end) = (range.start as usize, range.end as usize);
+        if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(WorkspaceError::InvalidRange {
+                start: range.start,
+                end: range.end,
+            });
         }
         text.replace_range(start..end, replacement);
         self.set_module_text(module, &text, version)

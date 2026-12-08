@@ -248,3 +248,38 @@ fn a_batch_runs_read_only_queries_on_one_workspace() {
     assert_eq!(results[2]["errors"][0]["code"], "invalid_args");
     assert_eq!(results[3]["data"]["error_count"], 0);
 }
+
+#[test]
+fn call_hierarchy_follows_callers_and_callees() {
+    let mut sessions = Sessions::default();
+    let up = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.call_hierarchy",
+        json!({"symbol": "Pricing.LinePrice", "direction": "incoming", "max_depth": 3}),
+    ));
+    // LinePrice <- Pricing.LinePrice (its own result) and Order.AddLine <- Main.Main.
+    let incoming = up["incoming"].as_array().unwrap();
+    let add_line = incoming
+        .iter()
+        .find(|c| c["symbol"] == "Order.AddLine")
+        .unwrap();
+    assert_eq!(add_line["sites"][0]["line"], 16);
+    assert_eq!(add_line["callers"][0]["symbol"], "Main.Main");
+    assert_eq!(add_line["callers"][0]["sites"].as_array().unwrap().len(), 3);
+    assert!(up.get("outgoing").is_none());
+    let down = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.call_hierarchy",
+        json!({"symbol": "Main.Main", "direction": "outgoing", "max_depth": 2}),
+    ));
+    let outgoing = down["outgoing"].as_array().unwrap();
+    let names: Vec<_> = outgoing
+        .iter()
+        .map(|c| c["symbol"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Order.AddLine", "Main.FormatTotal"]);
+    assert_eq!(outgoing[0]["calls"][0]["symbol"], "Pricing.LinePrice");
+    assert_eq!(outgoing[1]["calls"][0]["external"], true);
+}

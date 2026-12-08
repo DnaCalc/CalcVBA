@@ -72,6 +72,12 @@ Understand a member (1 call: source, references, callers, callees, module errors
 vbacli ctx.symbol_context Order.AddLine
 ```
 
+Callers and callees, several levels:
+
+```bash
+vbacli nav.call_hierarchy Pricing.LinePrice --direction incoming --max-depth 3
+```
+
 Rename (preview, then apply; 2 calls):
 
 ```bash

@@ -104,6 +104,7 @@ fn execute(id: &str, session: &mut Session, args: &Args) -> Result<Value, Comman
         "edit.rename_symbol" => edit::rename_symbol(session, args),
         "edit.transaction" => edit::transaction(session, args),
         "ctx.completions" => nav::completions(session, args),
+        "nav.call_hierarchy" => nav::call_hierarchy(session, args),
         "query.batch" => batch(session, args),
         _ => Err(CommandError::new(
             code::UNKNOWN_COMMAND,

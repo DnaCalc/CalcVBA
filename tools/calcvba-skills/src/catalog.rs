@@ -275,6 +275,24 @@ fn build() -> Vec<Command> {
             example: "vbacli nav.find_references Pricing.LinePrice",
         },
         Command {
+            id: "nav.call_hierarchy",
+            summary: "Who uses a declaration (incoming: the members whose code names it, with sites) and what a procedure calls (outgoing), to max_depth levels.",
+            mutates: false,
+            params: with_workspace(
+                [
+                    symbol_anchor(),
+                    vec![
+                        s("direction", "incoming, outgoing or both (default both).")
+                            .one_of(&["incoming", "outgoing", "both"]),
+                        i("max_depth", "Levels to follow, 1-4 (default 1)."),
+                    ],
+                ]
+                .concat(),
+            ),
+            positional: &[&["symbol"], &["file_path", "line", "column"]],
+            example: "vbacli nav.call_hierarchy Pricing.LinePrice --direction incoming --max-depth 3",
+        },
+        Command {
             id: "ctx.symbol_context",
             summary: "One call: a declaration's source, its references and the members using it, what it calls, and its module's diagnostics.",
             mutates: false,

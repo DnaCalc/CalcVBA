@@ -139,7 +139,7 @@ pub struct ScanErrors {
 
 impl ScanErrors {
     /// Record `error` at `range` and go on, or stop with it.
-    fn reject(
+    pub(crate) fn reject(
         &mut self,
         error: SymbolModelError,
         range: Option<(u32, u32)>,

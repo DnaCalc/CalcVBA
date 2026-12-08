@@ -16,6 +16,9 @@
                                               function and backend; --status rewrites status.tsv;
                                               --bank writes a WitnessSet per set and function for the
                                               rows that differ
+  python -I atlas.py digests <report-dir> [--against <file>]
+                                              one answers digest per set and backend of a CalcVBA
+                                              run, to compare hosts; --against prints the differences
 """
 
 import csv
@@ -1269,9 +1272,31 @@ def cmd_judge(report_dir, *opts):
             print("bank:", path, len(entry["rows"]), "rows")
 
 
+def cmd_digests(report_dir, *opts):
+    """CalcVBA's answers per set and backend as one digest line each, so two hosts (Linux and
+    Windows) compare with one file; --against <file> prints only the lines that differ from it."""
+    lines = []
+    for name, (rows, _, _) in all_sets().items():
+        for backend in BACKENDS:
+            path = os.path.join(report_dir, f"{name}.{backend}.tsv")
+            if os.path.exists(path):
+                _, ours = read_answers(path)
+                lines.append("\t".join([name, backend, str(len(rows)), answers_digest(rows, ours)]))
+    if "--against" not in opts:
+        print("\n".join(lines))
+        return
+    with open(opts[list(opts).index("--against") + 1], encoding="utf-8") as f:
+        other = {tuple(l.split("\t")[:2]): l for l in f.read().replace("\r", "").split("\n") if l}
+    differ = [l for l in lines if other.get(tuple(l.split("\t")[:2])) not in (None, l)]
+    missing = sorted(set(other) - {tuple(l.split("\t")[:2]) for l in lines})
+    print("\n".join(["differs\t" + l for l in differ] + ["missing\t" + "\t".join(k) for k in missing]))
+    print(f"{len(lines) - len(differ)} of {len(lines)} set/backend digests equal, {len(differ)} differ,"
+          f" {len(missing)} not run here")
+
+
 if __name__ == "__main__":
     commands = {"rows": cmd_rows, "spec": cmd_spec, "save": cmd_save, "judge": cmd_judge,
-                "score-crt": cmd_score_crt}
+                "score-crt": cmd_score_crt, "digests": cmd_digests}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]](*sys.argv[2:])

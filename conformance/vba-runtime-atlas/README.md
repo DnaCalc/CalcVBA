@@ -88,6 +88,10 @@ Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Exce
 `expected_bits` and CalcVBA's as `calc_func` (each backend's when VM3 and the JIT disagree).
 Only differing rows are written.
 
+CalcVBA must answer the same on every host. `atlas.py digests <dir>` prints one answers digest per
+set and backend of such a report directory; `--against <file>` compares it with another host's
+digests and prints only the sets that differ.
+
 In Excel (Windows, with the DnaCalc clone beside this one):
 
     py -3 -I conformance\vba-runtime-atlas\atlas.py spec temp\vba-atlas\<run>

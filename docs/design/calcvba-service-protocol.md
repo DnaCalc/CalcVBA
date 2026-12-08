@@ -161,7 +161,7 @@ member of a referenced type library).
 
 ```json
 {
-  "symbol_id": "function:VBAProject.Module1.Twice",
+  "symbol_id": "function:vbaproject.module1.twice",
   "name": "Twice",
   "kind": "function",
   "container": "VBAProject.Module1",
@@ -171,14 +171,26 @@ member of a referenced type library).
 }
 ```
 
-- `symbol_id` is `<kind>:<qualified name>`. The qualified name is the
-  project, module, procedure and member names that contain the declaration,
-  as declared (`variable:VBAProject.Module1.Main.total`,
-  `field:VBAProject.Module1.Pair.a`,
-  `enum_member:VBAProject.Module1.Colour.Red`). A library member is
-  `<kind>:<library>.<name>` (`library_function:VBA.MsgBox`). The id is
-  stable across edits and sessions while the declaration keeps its name,
-  kind and place, and is matched case-insensitively.
+- `symbol_id` is `<kind>:<key>`. The key is the compiler's own identity
+  for the symbol (`calcvba_bind::SymbolKey`): its declaration path, folded
+  to lower case, with segments separated by `.`. For a source declaration
+  that is the project, module, procedure and `Type` that contain it, then
+  its name (`variable:vbaproject.module1.main.total`,
+  `field:vbaproject.module1.pair.a`); an `Enum` member is a module-level
+  name (`enum_member:vbaproject.module1.red`), a property accessor's
+  parameter sits under `<property> get|let|set`
+  (`parameter:vbaproject.counter.value let.v`) and a label's last segment
+  ends in `:`. A library member is keyed by its library path
+  (`library_function:vba.interaction.msgbox`), a member called late-bound
+  on an `Object` or `Variant` by `*.<name>`. The id does not depend on
+  where the declaration is in the text: it is stable across edits and
+  sessions while the declaration keeps its name and container. It is
+  matched case-insensitively, and the `<kind>:` prefix may be left out
+  (it is not checked, so an id still finds a `Sub` made a `Function`).
+  Every name answers from the binder's error-tolerant semantic model, so
+  a name refers to exactly what the compiler binds it to.
+- `container` is the containing path as declared
+  (`VBAProject.Module1.Main`), for display.
 - `kind` is one of `project`, `module`, `class`, `sub`, `function`,
   `property`, `event`, `declare`, `type`, `enum`, `enum_member`, `field`,
   `variable`, `parameter`, `const`, `label`, `library_function`,

@@ -2,13 +2,16 @@
 //!
 //! Shaped like Roslyn: a [`Workspace`] holds the current [`Solution`], an
 //! immutable snapshot of the open projects (in the compiler's own input
-//! shape) and their modules. Every query answers from the compiler's parse,
-//! resolution environment and binder over a snapshot's module texts, so the
-//! language service sees exactly what the compiler compiles. Positions are
-//! byte offsets into a module's text; [`LineIndex`] converts them to editor
-//! lines and UTF-16 columns.
+//! shape) and their modules. Every query answers from the compiler over a
+//! snapshot's module texts: diagnostics from the binder (every error of its
+//! error-tolerant analysis, the first exactly as a compile gives it), and
+//! names from its semantic model, which links each name to the symbol the
+//! compiler binds it to under a stable key. Positions are byte offsets into
+//! a module's text; [`LineIndex`] converts them to editor lines and UTF-16
+//! columns.
 
 mod analysis;
+mod bound;
 pub mod classify;
 pub mod completion;
 pub mod diagnostics;

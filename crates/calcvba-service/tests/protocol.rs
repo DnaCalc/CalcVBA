@@ -185,7 +185,7 @@ fn positions_count_utf16_units_by_default_and_bytes_on_request() {
     );
     assert_eq!(
         data["symbol"]["symbol_id"],
-        json!("variable:VBAProject.Module1.Main.total")
+        json!("variable:vbaproject.module1.main.total")
     );
     assert_eq!(data["range"]["start"]["line"], position["line"]);
     assert_eq!(data["range"]["start"]["column"], position["column"]);
@@ -231,7 +231,7 @@ fn symbols_references_and_hover() {
     let symbol = &data["symbol"];
     assert_eq!(
         symbol["symbol_id"],
-        json!("function:VBAProject.Module1.Twice")
+        json!("function:vbaproject.module1.twice")
     );
     assert_eq!(symbol["kind"], json!("function"));
     assert_eq!(symbol["type"], json!("Long"));
@@ -263,7 +263,7 @@ fn symbols_references_and_hover() {
     let found = session.ok("symbol.find", json!({"name": "bump"}));
     assert_eq!(
         found["symbols"][0]["symbol_id"],
-        json!("sub:VBAProject.Counter.Bump")
+        json!("sub:vbaproject.counter.bump")
     );
     let declared = session.ok("symbol.declared", json!({"module": "Counter"}));
     let ids: Vec<&str> = declared["symbols"]
@@ -275,9 +275,9 @@ fn symbols_references_and_hover() {
     assert_eq!(
         ids,
         [
-            "field:VBAProject.Counter.n",
-            "sub:VBAProject.Counter.Bump",
-            "parameter:VBAProject.Counter.Bump.by"
+            "field:vbaproject.counter.n",
+            "sub:vbaproject.counter.bump",
+            "parameter:vbaproject.counter.bump.by"
         ]
     );
     let definition = session.ok(

@@ -1,21 +1,25 @@
 //! Symbols: what names refer to, with ids that stay the same across edits.
 //!
-//! A symbol's id is `<kind>:<qualified name>`: the project, module, procedure
-//! and `Type`/`Enum` names that contain the declaration, then its own name,
-//! as declared (`variable:VBAProject.Module1.Main.total`). A library member
-//! is `<kind>:<library>.<name>` (`library_function:VBA.MsgBox`), or
-//! `<kind>:<type>.<member>` for a member of an object type
-//! (`library_function:TestDispatch.Ping`). Ids are compared
+//! A symbol is the binder's: each name is linked to the symbol the compiler
+//! binds it to. A symbol's id is its kind and the
+//! binder's key, the folded declaration path: the project, module,
+//! procedure and `Type`/`Enum` that contain the declaration, then its own
+//! name (`variable:vbaproject.module1.main.total`). A library member is
+//! keyed by its library or type and its name (`library_function:vba.msgbox`),
+//! a member called late-bound by `*.` and its name. The id does not depend
+//! on where the declaration is in the text, so it survives edits that keep
+//! the declaration's name and container. Ids are compared
 //! case-insensitively.
 
+use calcvba_bind::SemanticSymbol;
+use calcvba_symbol::model::fold_identifier;
 use calcvba_symbol::signature::VarTypeRef;
-use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use calcvba_syntax::SyntaxKind;
 
+use crate::bound::{key_of_id, symbol_id};
 use crate::navigate::{Location, NameKind};
-use crate::resolve::{
-    ExternalName, Resolved, Resolver, Target, is_name, is_proc_decl, walk_with_path,
-};
-use crate::syntax::{name_text, token_range};
+use crate::resolve::{Resolver, is_name, is_proc_decl, walk_with_path};
+use crate::syntax::name_text;
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
 
@@ -102,14 +106,8 @@ const ALL_KINDS: &[NameKind] = &[
 impl Solution {
     /// The name at `offset` (its range) and the symbol it refers to.
     pub fn symbol_at(&self, module: ModuleId, offset: u32) -> Option<(TextRange, Symbol)> {
-        let project = self.module_project(module)?;
-        let analysis = self.analysis(project);
-        let resolver = Resolver::new(self, &analysis)?;
-        let view = resolver.view(module)?;
-        let (token, path) = resolver.name_at(&view, offset)?;
-        let resolved = resolver.resolve_name(&view, token, &path)?;
-        let symbol = self.symbol_of(&resolver, &resolved)?;
-        Some((token_range(token), symbol))
+        let bound = self.bound_at(module, offset)?;
+        Some((bound.range, self.symbol_of(&bound.symbol)))
     }
 
     /// Every declaration in `module`, in text order: its procedures,
@@ -121,37 +119,24 @@ impl Solution {
             return Vec::new();
         };
         let analysis = self.analysis(project);
-        let Some(resolver) = Resolver::new(self, &analysis) else {
+        let Some(scanned) = analysis.scanned_name(module) else {
             return Vec::new();
         };
-        let Some(view) = resolver.view(module) else {
-            return Vec::new();
-        };
-        let mut names: Vec<(SyntaxToken<'_>, Vec<SyntaxNode<'_>>)> = Vec::new();
-        walk_with_path(view.root, &mut Vec::new(), &mut |token, path| {
-            if is_name(token) && token.kind != SyntaxKind::KwMe {
-                names.push((token, path.to_vec()));
-            }
-        });
-        let mut out: Vec<Symbol> = Vec::new();
-        for (token, path) in names {
-            let Some(resolved) = resolver.resolve_name(&view, token, &path) else {
-                continue;
-            };
-            let declared_here = matches!(
-                resolved.target,
-                Target::Site { module: m, range } if m == module && range == token_range(token)
-            );
-            if !declared_here {
-                continue;
-            }
-            if let Some(symbol) = self.symbol_of(&resolver, &resolved)
-                && !out.iter().any(|s| s.id.eq_ignore_ascii_case(&symbol.id))
-            {
-                out.push(symbol);
-            }
-        }
-        out
+        let project_name = self.project_name(project);
+        let mut declared: Vec<_> = analysis
+            .semantic(self)
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.declaration.as_ref().is_some_and(|d| {
+                    d.project.eq_ignore_ascii_case(project_name)
+                        && d.module.eq_ignore_ascii_case(scanned)
+                        && d.span.start < d.span.end
+                })
+            })
+            .collect();
+        declared.sort_by_key(|s| s.declaration.as_ref().map(|d| d.span.start));
+        declared.into_iter().map(|s| self.symbol_of(s)).collect()
     }
 
     /// The declarations named `name` in every open project, in project and
@@ -180,48 +165,76 @@ impl Solution {
         out
     }
 
-    /// The symbol with id `id` in this snapshot. A library member's symbol is
-    /// made from its id.
+    /// The symbol with id `id` in this snapshot. An id is the symbol's kind
+    /// and its key (`function:vbaproject.module1.twice`), compared
+    /// case-insensitively; the kind may be left out. A library member no
+    /// name binds to here is made from its id.
     pub fn symbol_by_id(&self, id: &str) -> Option<Symbol> {
-        let (kind, qualified) = id.split_once(':')?;
-        let kind = NameKind::parse(kind)?;
-        if matches!(
+        let key = key_of_id(id);
+        if let Some((_, symbol)) = self.bound_symbol(&key) {
+            return Some(self.symbol_of(&symbol));
+        }
+        let mut parts = key.split('.');
+        let first = parts.next()?;
+        if let Some(project) = self.project_by_name(first) {
+            let Some(module_name) = parts.next() else {
+                return Some(self.project_symbol(project));
+            };
+            if parts.next().is_none() {
+                let module = self.modules(project).into_iter().find(|m| {
+                    self.scanned_module_name(*m)
+                        .eq_ignore_ascii_case(module_name)
+                })?;
+                return self.module_symbol(module);
+            }
+            return None;
+        }
+        let kind = id.split_once(':').and_then(|(k, _)| NameKind::parse(k))?;
+        matches!(
             kind,
             NameKind::LibraryFunction | NameKind::LibraryObject | NameKind::LibraryConst
-        ) {
-            return Some(external_symbol(kind, &ExternalName(qualified.to_string())));
-        }
-        let mut parts = qualified.split('.');
-        let project = self.project_by_name(parts.next()?)?;
-        let Some(module_name) = parts.next() else {
-            return (kind == NameKind::Project).then(|| self.project_symbol(project));
-        };
-        let module = self.module_by_name(project, module_name)?;
-        if parts.next().is_none() && matches!(kind, NameKind::Module | NameKind::Class) {
-            return self.module_symbol(module);
-        }
-        self.declared_symbols(module)
-            .into_iter()
-            .find(|s| s.id.eq_ignore_ascii_case(id))
+        )
+        .then(|| {
+            let qualified = id.split_once(':').map_or(id, |(_, q)| q);
+            let (container, name) = match qualified.rsplit_once('.') {
+                Some((container, name)) => (Some(container.to_string()), name.to_string()),
+                None => (None, qualified.to_string()),
+            };
+            Symbol {
+                id: format!("{}:{key}", kind.as_str()),
+                name,
+                kind,
+                container,
+                declaration: None,
+                type_name: None,
+                declaration_text: None,
+            }
+        })
     }
 
     /// Every use of `symbol` in the workspace, in module and text order; with
     /// `include_declaration`, its declaration too.
     pub fn symbol_references(&self, symbol: &Symbol, include_declaration: bool) -> Vec<Location> {
-        let target = match symbol.declaration {
-            Some(Location { module, range }) => Target::Site { module, range },
-            None => {
-                let qualified = symbol.id.split_once(':').map_or("", |(_, q)| q);
-                Target::External(ExternalName(qualified.to_string()))
-            }
+        let key = key_of_id(&symbol.id);
+        let mut out = match self.bound_symbol(&key) {
+            Some((_, bound)) => self.bound_references(&bound.key),
+            None => Vec::new(),
         };
-        self.references_to(&symbol.name, &target, include_declaration)
+        if let Some(declaration) = symbol.declaration {
+            out.retain(|l| *l != declaration);
+            if include_declaration && !declaration.range.is_empty() {
+                out.push(declaration);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     fn project_symbol(&self, project: crate::workspace::ProjectId) -> Symbol {
         let name = self.project_name(project).to_string();
         Symbol {
-            id: format!("project:{name}"),
+            id: format!("project:{}", fold_identifier(&name)),
             name,
             kind: NameKind::Project,
             container: None,
@@ -233,45 +246,61 @@ impl Solution {
 
     fn module_symbol(&self, module: ModuleId) -> Option<Symbol> {
         let project = self.module_project(module)?;
-        let analysis = self.analysis(project);
-        let resolver = Resolver::new(self, &analysis)?;
-        let resolved = Resolved {
-            target: Target::Site {
-                module,
-                range: TextRange::new(0, 0),
-            },
-            kind: match self.module_kind(module)? {
-                calcvba_symbol::manifest::ModuleKind::Procedural => NameKind::Module,
-                _ => NameKind::Class,
-            },
-            ty: None,
+        let kind = match self.module_kind(module)? {
+            calcvba_symbol::manifest::ModuleKind::Procedural => NameKind::Module,
+            _ => NameKind::Class,
         };
-        self.symbol_of(&resolver, &resolved)
+        let name = self.scanned_module_name(module);
+        let range = TextRange::new(0, 0);
+        Some(Symbol {
+            id: format!(
+                "{}:{}.{}",
+                kind.as_str(),
+                fold_identifier(self.project_name(project)),
+                fold_identifier(&name)
+            ),
+            name,
+            kind,
+            container: Some(self.project_name(project).to_string()),
+            declaration: Some(Location { module, range }),
+            type_name: None,
+            declaration_text: self.declaration_text(module, range),
+        })
     }
 
-    /// The symbol a resolved name refers to.
-    pub(crate) fn symbol_of(&self, resolver: &Resolver<'_>, resolved: &Resolved) -> Option<Symbol> {
-        let (module, range) = match &resolved.target {
-            Target::Site { module, range } => (*module, *range),
-            Target::External(name) => return Some(external_symbol(resolved.kind, name)),
-        };
-        let project = self.module_project(module)?;
-        let module_name = self.module_name(module)?;
-        let (container, name) = if range.is_empty() {
-            (
-                self.project_name(project).to_string(),
-                module_name.to_string(),
-            )
-        } else {
-            let (containers, name) = self.site_names(module, range)?;
-            let mut container = format!("{}.{}", self.project_name(project), module_name);
-            for part in containers {
-                container.push('.');
-                container.push_str(&part);
+    /// The language service's view of a symbol of the binder's model.
+    pub(crate) fn symbol_of(&self, symbol: &SemanticSymbol) -> Symbol {
+        let kind = self.bound_kind(symbol);
+        let declaration = self.bound_declaration(symbol);
+        if let Some(Location { module, range }) = declaration
+            && range.is_empty()
+            && let Some(module_symbol) = self.module_symbol(module)
+        {
+            return module_symbol;
+        }
+        let container = match declaration {
+            Some(Location { module, range }) => {
+                self.site_names(module, range).and_then(|(containers, _)| {
+                    let project = self.module_project(module)?;
+                    let mut container = format!(
+                        "{}.{}",
+                        self.project_name(project),
+                        self.scanned_module_name(module)
+                    );
+                    for part in containers {
+                        container.push('.');
+                        container.push_str(&part);
+                    }
+                    Some(container)
+                })
             }
-            (container, name)
+            None => symbol
+                .key
+                .as_str()
+                .rsplit_once('.')
+                .map(|(container, _)| container.to_string()),
         };
-        let type_name = match resolved.kind {
+        let type_name = match kind {
             NameKind::Project
             | NameKind::Module
             | NameKind::Class
@@ -280,22 +309,33 @@ impl Solution {
             | NameKind::Label
             | NameKind::Sub
             | NameKind::Event => None,
-            _ => Some(
-                resolved
-                    .ty
-                    .as_ref()
-                    .map_or_else(|| "Variant".to_string(), |ty| type_text(resolver, ty)),
-            ),
+            _ if declaration.is_none() => None,
+            _ => Some(symbol.ty.as_ref().map_or_else(
+                || "Variant".to_string(),
+                |ty| self.type_text(declaration.map(|d| d.module), ty),
+            )),
         };
-        Some(Symbol {
-            id: format!("{}:{container}.{name}", resolved.kind.as_str()),
-            name,
-            kind: resolved.kind,
-            container: Some(container),
-            declaration: Some(Location { module, range }),
+        Symbol {
+            id: symbol_id(kind, &symbol.key),
+            name: symbol.name.clone(),
+            kind,
+            container,
+            declaration,
             type_name,
-            declaration_text: self.declaration_text(module, range),
-        })
+            declaration_text: declaration.and_then(|d| self.declaration_text(d.module, d.range)),
+        }
+    }
+
+    /// `ty` as VBA writes it, with class and Type names spelled as declared
+    /// in the project of `module`.
+    fn type_text(&self, module: Option<ModuleId>, ty: &VarTypeRef) -> String {
+        let analysis = module
+            .and_then(|m| self.module_project(m))
+            .map(|project| self.analysis(project));
+        match analysis.as_deref().and_then(|a| Resolver::new(self, a)) {
+            Some(resolver) => type_text(&resolver, ty),
+            None => plain_type_text(ty),
+        }
     }
 
     /// The names of the procedure and `Type`/`Enum` block around the name
@@ -329,22 +369,6 @@ impl Solution {
     }
 }
 
-fn external_symbol(kind: NameKind, name: &ExternalName) -> Symbol {
-    let (container, short) = match name.0.rsplit_once('.') {
-        Some((container, short)) => (Some(container.to_string()), short.to_string()),
-        None => (None, name.0.clone()),
-    };
-    Symbol {
-        id: format!("{}:{}", kind.as_str(), name.0),
-        name: short,
-        kind,
-        container,
-        declaration: None,
-        type_name: None,
-        declaration_text: None,
-    }
-}
-
 /// A type as VBA writes it.
 pub(crate) fn type_text(resolver: &Resolver<'_>, ty: &VarTypeRef) -> String {
     match ty {
@@ -353,6 +377,18 @@ pub(crate) fn type_text(resolver: &Resolver<'_>, ty: &VarTypeRef) -> String {
         VarTypeRef::Variant => "Variant".to_string(),
         VarTypeRef::Array(element) => format!("{}()", type_text(resolver, element)),
         VarTypeRef::FixedArray { element, .. } => format!("{}()", type_text(resolver, element)),
+        VarTypeRef::FixedString(length) => format!("String * {length}"),
+    }
+}
+
+/// A type as VBA writes it, names as the code wrote them.
+fn plain_type_text(ty: &VarTypeRef) -> String {
+    match ty {
+        VarTypeRef::Builtin(builtin) => format!("{builtin:?}"),
+        VarTypeRef::Object(name) | VarTypeRef::Udt(name) => name.clone(),
+        VarTypeRef::Variant => "Variant".to_string(),
+        VarTypeRef::Array(element) => format!("{}()", plain_type_text(element)),
+        VarTypeRef::FixedArray { element, .. } => format!("{}()", plain_type_text(element)),
         VarTypeRef::FixedString(length) => format!("String * {length}"),
     }
 }

@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use calcvba_symbol::model::fold_identifier;
 
 use crate::navigate::Location;
-use crate::resolve::Target;
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
 
@@ -49,27 +48,19 @@ impl std::fmt::Display for RenameError {
 impl std::error::Error for RenameError {}
 
 impl Solution {
-    /// The range of the renamable name at `offset`.
+    /// The range of the renamable name at `offset`: a name of a declaration
+    /// in the workspace's source.
     pub fn prepare_rename(&self, module: ModuleId, offset: u32) -> Result<Location, RenameError> {
-        let (_, resolved) = self
-            .resolve_at(module, offset)
+        let bound = self
+            .bound_at(module, offset)
             .ok_or(RenameError::NotRenamable)?;
-        match resolved.target {
-            Target::Site { range, .. } if !range.is_empty() => {}
-            _ => return Err(RenameError::NotRenamable),
+        match self.bound_declaration(&bound.symbol) {
+            Some(declaration) if !declaration.range.is_empty() => Ok(Location {
+                module,
+                range: bound.range,
+            }),
+            _ => Err(RenameError::NotRenamable),
         }
-        let parse = self.module_parse(module).ok_or(RenameError::NotRenamable)?;
-        let mut found = None;
-        crate::syntax::visit_tokens(parse.parse.syntax(), &mut |token| {
-            let range = crate::syntax::token_range(token);
-            if found.is_none() && crate::resolve::is_name(token) && range.touches(offset) {
-                found = Some(range);
-            }
-        });
-        Ok(Location {
-            module,
-            range: found.ok_or(RenameError::NotRenamable)?,
-        })
     }
 
     /// The edits that rename the declaration at `offset`, and all its uses,
@@ -81,13 +72,14 @@ impl Solution {
         new_name: &str,
     ) -> Result<Vec<TextEdit>, RenameError> {
         validate_identifier(new_name)?;
-        let (old_name, resolved) = self
-            .resolve_at(module, offset)
+        let bound = self
+            .bound_at(module, offset)
             .ok_or(RenameError::NotRenamable)?;
-        let Target::Site {
+        let old_name = bound.symbol.name.clone();
+        let Some(Location {
             module: decl_module,
             range: decl_range,
-        } = resolved.target
+        }) = self.bound_declaration(&bound.symbol)
         else {
             return Err(RenameError::NotRenamable);
         };
@@ -191,12 +183,27 @@ impl Solution {
             };
             return Err(RenameError::Conflict(reason));
         }
+        // No project may gain a compile error.
         for project in self.projects() {
-            if self.compiles(project) && !fork.compiles(project) {
-                let message = fork
-                    .diagnostics(project)
-                    .first()
-                    .map(|d| d.diagnostic.message.clone())
+            let before: Vec<String> = self
+                .diagnostics(project)
+                .into_iter()
+                .map(|d| d.diagnostic.message)
+                .collect();
+            let after = fork.diagnostics(project);
+            if after.len() > before.len() {
+                let mut known = before;
+                let message = after
+                    .iter()
+                    .map(|d| &d.diagnostic.message)
+                    .find(|m| match known.iter().position(|k| k == *m) {
+                        Some(at) => {
+                            known.remove(at);
+                            false
+                        }
+                        None => true,
+                    })
+                    .cloned()
                     .unwrap_or_default();
                 return Err(RenameError::Conflict(format!(
                     "project {} would no longer compile: {message}",
@@ -205,10 +212,6 @@ impl Solution {
             }
         }
         Ok(())
-    }
-
-    fn compiles(&self, project: crate::workspace::ProjectId) -> bool {
-        self.diagnostics(project).is_empty()
     }
 }
 

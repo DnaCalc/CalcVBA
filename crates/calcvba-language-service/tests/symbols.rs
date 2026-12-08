@@ -87,32 +87,32 @@ fn id_at(ws: &Workspace, module: ModuleId, text: &str, needle: &str, n: usize) -
 fn ids_name_the_declaration_and_its_containers() {
     let (ws, _, m1, m2) = fixture();
     let cases = [
-        ("total = Twice", 0, "variable:VBAProject.Module1.Main.total"),
-        ("Twice(Limit)", 0, "function:VBAProject.Module1.Twice"),
-        ("Limit)", 0, "const:VBAProject.Module1.Limit"),
-        ("x * 2", 0, "parameter:VBAProject.Module1.Twice.x"),
-        ("a = total", 0, "field:VBAProject.Module1.Pair.a"),
+        ("total = Twice", 0, "variable:vbaproject.module1.main.total"),
+        ("Twice(Limit)", 0, "function:vbaproject.module1.twice"),
+        ("Limit)", 0, "const:vbaproject.module1.limit"),
+        ("x * 2", 0, "parameter:vbaproject.module1.twice.x"),
+        ("a = total", 0, "field:vbaproject.module1.pair.a"),
         (
             "Green\r\n    With",
             0,
-            "enum_member:VBAProject.Module1.Colour.Green",
+            "enum_member:vbaproject.module1.green",
         ),
-        ("Colour.Green", 0, "enum:VBAProject.Module1.Colour"),
-        ("Value = c", 0, "property:VBAProject.Counter.Value"),
-        ("Bump 3", 0, "sub:VBAProject.Counter.Bump"),
-        ("Counter\r\n    Set", 0, "class:VBAProject.Counter"),
-        ("Module2.Helper", 0, "module:VBAProject.Module2"),
-        ("Helper\r\n    GoTo", 0, "sub:VBAProject.Module2.Helper"),
-        ("done\r\ndone:", 0, "label:VBAProject.Module1.Main.done"),
-        ("MsgBox", 0, "library_function:VBA.MsgBox"),
-        ("Pair\r\n    Dim c", 0, "type:VBAProject.Module1.Pair"),
+        ("Colour.Green", 0, "enum:vbaproject.module1.colour"),
+        ("Value = c", 0, "property:vbaproject.counter.value"),
+        ("Bump 3", 0, "sub:vbaproject.counter.bump"),
+        ("Counter\r\n    Set", 0, "class:vbaproject.counter"),
+        ("Module2.Helper", 0, "module:vbaproject.module2"),
+        ("Helper\r\n    GoTo", 0, "sub:vbaproject.module2.helper"),
+        ("done\r\ndone:", 0, "label:vbaproject.module1.main.done:"),
+        ("MsgBox", 0, "library_function:vba.interaction.msgbox"),
+        ("Pair\r\n    Dim c", 0, "type:vbaproject.module1.pair"),
     ];
     for (needle, n, id) in cases {
         assert_eq!(id_at(&ws, m1, MODULE1, needle, n), id, "at {needle:?}");
     }
     assert_eq!(
         id_at(&ws, m2, MODULE2, "total =", 0),
-        "variable:VBAProject.Module2.Helper.total"
+        "variable:vbaproject.module2.helper.total"
     );
 }
 
@@ -143,7 +143,8 @@ fn symbol_details() {
 
     let (_, msgbox) = ws.symbol_at(m1, find(MODULE1, "MsgBox", 0).start).unwrap();
     assert_eq!(msgbox.declaration, None);
-    assert_eq!(msgbox.container.as_deref(), Some("VBA"));
+    // The library's own path, folded, as the binder keys it.
+    assert_eq!(msgbox.container.as_deref(), Some("vba.interaction"));
     assert_eq!(msgbox.name, "MsgBox");
 }
 
@@ -168,20 +169,20 @@ fn declared_symbols_in_text_order() {
     let (ws, _, m1, _) = fixture();
     let ids: Vec<String> = ws.declared_symbols(m1).into_iter().map(|s| s.id).collect();
     let expected = [
-        "const:VBAProject.Module1.Limit",
-        "type:VBAProject.Module1.Pair",
-        "field:VBAProject.Module1.Pair.a",
-        "field:VBAProject.Module1.Pair.b",
-        "enum:VBAProject.Module1.Colour",
-        "enum_member:VBAProject.Module1.Colour.Red",
-        "enum_member:VBAProject.Module1.Colour.Green",
-        "function:VBAProject.Module1.Twice",
-        "parameter:VBAProject.Module1.Twice.x",
-        "sub:VBAProject.Module1.Main",
-        "variable:VBAProject.Module1.Main.total",
-        "variable:VBAProject.Module1.Main.p",
-        "variable:VBAProject.Module1.Main.c",
-        "label:VBAProject.Module1.Main.done",
+        "const:vbaproject.module1.limit",
+        "type:vbaproject.module1.pair",
+        "field:vbaproject.module1.pair.a",
+        "field:vbaproject.module1.pair.b",
+        "enum:vbaproject.module1.colour",
+        "enum_member:vbaproject.module1.red",
+        "enum_member:vbaproject.module1.green",
+        "function:vbaproject.module1.twice",
+        "parameter:vbaproject.module1.twice.x",
+        "sub:vbaproject.module1.main",
+        "variable:vbaproject.module1.main.total",
+        "variable:vbaproject.module1.main.p",
+        "variable:vbaproject.module1.main.c",
+        "label:vbaproject.module1.main.done:",
     ];
     assert_eq!(ids, expected);
 }
@@ -201,7 +202,7 @@ fn a_property_with_get_and_let_is_one_symbol() {
         "{ids:?}"
     );
     assert!(
-        ids.contains(&"parameter:VBAProject.Counter.Value.v".to_string()),
+        ids.contains(&"parameter:vbaproject.counter.value let.v".to_string()),
         "{ids:?}"
     );
 }
@@ -213,8 +214,8 @@ fn find_by_name_across_modules() {
     assert_eq!(
         ids,
         [
-            "variable:VBAProject.Module1.Main.total",
-            "variable:VBAProject.Module2.Helper.total"
+            "variable:vbaproject.module1.main.total",
+            "variable:vbaproject.module2.helper.total"
         ]
     );
     let modules: Vec<String> = ws
@@ -222,7 +223,7 @@ fn find_by_name_across_modules() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(modules, ["class:VBAProject.Counter"]);
+    assert_eq!(modules, ["class:vbaproject.counter"]);
 }
 
 #[test]
@@ -236,7 +237,9 @@ fn references_by_symbol_id() {
     assert_eq!(by_id, by_position);
     assert_eq!(by_id.len(), 4, "{by_id:?}");
 
-    let msgbox = ws.symbol_by_id("library_function:VBA.MsgBox").unwrap();
+    let msgbox = ws
+        .symbol_by_id("library_function:VBA.Interaction.MsgBox")
+        .unwrap();
     let uses = ws.symbol_references(&msgbox, true);
     assert_eq!(uses.len(), 1);
     assert_eq!(text_of(&ws, uses[0].module, uses[0].range), "MsgBox");

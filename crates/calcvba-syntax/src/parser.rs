@@ -2543,9 +2543,11 @@ impl<'a> Parser<'a> {
     fn parse_call_stmt_generic(&mut self) {
         self.start_node(SyntaxKind::CallStmt);
         self.eat_trivia();
-        // Debug.Print, Stop, etc.
+        // Debug.Print, Stop, etc. The callee ends where the bare argument list
+        // starts, as in any call statement: `Debug.Print .Name` inside `With`
+        // prints the With member.
         if self.is_expr_start() {
-            self.parse_expr();
+            self.parse_statement_call_callee_expr();
         }
         // Bare argument list (e.g. Debug.Print x, y). `;` is a valid item
         // separator here (Debug.Print a; b); it used to drop everything after it.
@@ -4199,6 +4201,13 @@ End Property
         let mut lists = Vec::new();
         arg_lists(&p.syntax(), &mut lists);
         assert_eq!(lists, [".pass"]);
+        // `Debug.Print` too.
+        let src = "Sub T()\n    With x\n        Debug.Print .Name; .Age\n    End With\nEnd Sub\n";
+        let p = parse(src);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        let mut lists = Vec::new();
+        arg_lists(&p.syntax(), &mut lists);
+        assert_eq!(lists, [".Name; .Age"]);
     }
 
     /// dc-f9ua5: declarations joined by `:` in the declarations section (corpus 3fbf7778).

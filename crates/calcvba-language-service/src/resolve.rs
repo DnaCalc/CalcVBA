@@ -607,7 +607,11 @@ fn external_kind(route: &calcvba_symbol::DispatchRoute) -> NameKind {
     }
 }
 
-fn find_in_scope_any(env: &ResolutionEnvironment, scope: ScopeId, name: &str) -> Option<SymbolId> {
+pub(crate) fn find_in_scope_any(
+    env: &ResolutionEnvironment,
+    scope: ScopeId,
+    name: &str,
+) -> Option<SymbolId> {
     [
         SymbolNamespace::Local,
         SymbolNamespace::Procedure,

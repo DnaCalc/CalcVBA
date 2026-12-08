@@ -3,26 +3,28 @@
 //! VM. Every method here runs on that thread.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_wire::{
-    BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, Event, Frame,
-    ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope, SourceBreakpoint,
-    StopReason as WireStopReason, Stopped, Variable, revision_text,
+    BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, EvaluateContext,
+    Event, Frame, ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope,
+    SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable, revision_text,
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
-use calcvba_ir::CalcProgram;
 use calcvba_ir::source_map::{
-    SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
+    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
 };
+use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_runtime::{VarType, Variant};
-use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
     ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
 };
+use calcvba_vm3::{Vm3, Vm3Error};
 
 use crate::transport::{EventSender, Inbound, Link};
 use crate::values;
@@ -76,15 +78,29 @@ enum Step {
     Element(usize),
 }
 
+/// Where a value with children is read from.
+#[derive(Debug, Clone)]
+enum Root {
+    /// A variable's storage, read afresh at each request.
+    Slot(SourceSlot),
+    /// The result of an evaluated expression.
+    Value(Rc<Variant>),
+}
+
+/// Compiles an Immediate line or a watch expression in procedure `FuncId` of linked unit
+/// `usize` while VBA is stopped there. The host provides it: it holds the project manifests.
+pub type FrameCompiler<'p> =
+    Box<dyn FnMut(usize, FuncId, FrameInput<'_>) -> Result<FrameCode, FrameCompileError> + 'p>;
+
 #[derive(Debug, Clone)]
 enum Handle {
     Frame(DebugFrame),
     Locals(DebugFrame),
     Module(DebugFrame),
-    /// The children of a value: a variable's storage, then fields and elements.
+    /// The children of a value: its root, then fields and elements.
     Children {
         frame: DebugFrame,
-        slot: SourceSlot,
+        root: Root,
         path: Vec<Step>,
         declared: String,
     },
@@ -181,6 +197,8 @@ pub struct Session<'p> {
     output: Arc<Mutex<Option<EventSender>>>,
     /// The host's message pump, run between waits while VBA is stopped.
     pump: Option<(Box<dyn FnMut() + 'p>, Duration)>,
+    /// Compiles watches and Immediate lines; without it only variable names evaluate.
+    compiler: Option<FrameCompiler<'p>>,
     programs: Vec<&'p CalcProgram>,
     maps: Vec<Option<&'p SourceMap>>,
     sources: Vec<ModuleSource>,
@@ -252,6 +270,7 @@ impl<'p> Session<'p> {
             incoming: None,
             output,
             pump: None,
+            compiler: None,
             programs,
             maps,
             sources,
@@ -278,6 +297,11 @@ impl<'p> Session<'p> {
     /// UI thread keeps it alive there (and must not start new VBA on this session from it).
     pub fn set_pump(&mut self, pump: Box<dyn FnMut() + 'p>, interval: Duration) {
         self.pump = Some((pump, interval));
+    }
+
+    /// Evaluate watches, hovers and Immediate lines with `compiler`.
+    pub fn set_frame_compiler(&mut self, compiler: FrameCompiler<'p>) {
+        self.compiler = Some(compiler);
     }
 
     /// An output tap for the owning thread that sends `Debug.Print` text to the current
@@ -562,9 +586,11 @@ impl<'p> Session<'p> {
             Command::Variables { reference } if paused => {
                 (self.variables(vm, reference), Flow::Stay)
             }
-            Command::Evaluate { expression, frame } if paused => {
-                (self.evaluate(vm, &expression, frame), Flow::Stay)
-            }
+            Command::Evaluate {
+                expression,
+                frame,
+                context,
+            } if paused => (self.evaluate(vm, &expression, frame, context), Flow::Stay),
             Command::StackTrace
             | Command::Scopes { .. }
             | Command::Variables { .. }
@@ -842,14 +868,14 @@ impl<'p> Session<'p> {
         }
     }
 
-    /// Show `value`; a value with children gets a reference that walks `path` from `slot`.
+    /// Show `value`; a value with children gets a reference that walks `path` from `root`.
     fn show(
         &mut self,
         name: String,
         value: Option<&Variant>,
         declared: String,
         frame: &DebugFrame,
-        slot: SourceSlot,
+        root: &Root,
         path: Vec<Step>,
     ) -> Variable {
         let Some(value) = value else {
@@ -860,14 +886,18 @@ impl<'p> Session<'p> {
                 reference: 0,
             };
         };
-        let (mut text, type_name) = values::describe(value, &declared);
+        let (mut text, mut type_name) = values::describe(value, &declared);
         if let Some(fields) = fields(value, &self.maps) {
+            // Without a declaration (an evaluated value) the instance's class names the type.
+            if declared.is_empty() {
+                type_name.clone_from(&fields.type_name);
+            }
             text = fields.type_name;
         }
         let reference = if has_children(value, &self.maps) {
             self.handle(Handle::Children {
                 frame: *frame,
-                slot,
+                root: root.clone(),
                 path,
                 declared: declared.clone(),
             })
@@ -890,7 +920,7 @@ impl<'p> Session<'p> {
             value,
             declared,
             frame,
-            variable.slot,
+            &Root::Slot(variable.slot),
             Vec::new(),
         )
     }
@@ -901,10 +931,10 @@ impl<'p> Session<'p> {
             Handle::Module(frame) => (frame, self.module_variables(&frame)),
             Handle::Children {
                 frame,
-                slot,
+                root,
                 path,
                 declared,
-            } => return Ok(self.children(vm, frame, slot, path, &declared)),
+            } => return Ok(self.children(vm, frame, &root, path, &declared)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
@@ -921,11 +951,15 @@ impl<'p> Session<'p> {
         &mut self,
         vm: &Vm3<'_>,
         frame: DebugFrame,
-        slot: SourceSlot,
+        from: &Root,
         path: Vec<Step>,
         declared: &str,
     ) -> Reply {
-        let Some(root) = Self::stored(vm, &frame, slot) else {
+        let root = match from {
+            Root::Slot(slot) => Self::stored(vm, &frame, *slot),
+            Root::Value(value) => Some(&**value),
+        };
+        let Some(root) = root else {
             return Reply::Variables {
                 variables: Vec::new(),
             };
@@ -947,18 +981,21 @@ impl<'p> Session<'p> {
             .map(|(name, next, item, item_declared)| {
                 let mut item_path = path.clone();
                 item_path.push(next);
-                self.show(name, Some(&item), item_declared, &frame, slot, item_path)
+                self.show(name, Some(&item), item_declared, &frame, from, item_path)
             })
             .collect();
         Reply::Variables { variables }
     }
 
-    /// A bare name in the frame's scope. Other expressions need the Immediate evaluator.
+    /// Evaluate `expression` in a frame. A variable name in scope reads its storage; other text
+    /// goes to the host's compiler: a watch or hover as an expression, a repl line as an
+    /// Immediate-window statement (or, when it is no statement, as an expression).
     fn evaluate(
         &mut self,
-        vm: &Vm3<'_>,
+        vm: &mut Vm3<'_>,
         expression: &str,
         frame: Option<u64>,
+        context: EvaluateContext,
     ) -> Result<Reply, (ErrorCode, String)> {
         let frame = match frame {
             Some(id) => match self.lookup(id)? {
@@ -970,23 +1007,80 @@ impl<'p> Session<'p> {
                 .first()
                 .ok_or((ErrorCode::NotPaused, "no frame".to_string()))?,
         };
-        let name = expression.trim();
+        let text = expression.trim();
         let found = self
             .frame_variables(&frame)
             .into_iter()
             .chain(self.module_variables(&frame))
-            .find(|variable| variable.name.eq_ignore_ascii_case(name));
-        match found {
-            Some(variable) => Ok(Reply::Evaluate {
+            .find(|variable| variable.name.eq_ignore_ascii_case(text));
+        if let Some(variable) = found {
+            return Ok(Reply::Evaluate {
                 value: self.read(vm, &frame, &variable),
-            }),
-            None => Err((
-                ErrorCode::Unsupported,
-                format!(
-                    "only a variable name in scope can be shown yet; expressions need the \
-                     Immediate evaluator (dc-jz14k.3): {name}"
-                ),
-            )),
+            });
         }
+        let Some(compiler) = self.compiler.as_mut() else {
+            return Err((
+                ErrorCode::Unsupported,
+                format!("this host shows variables only; it compiles no expressions: {text}"),
+            ));
+        };
+        let (unit, func) = (frame.at.unit, frame.at.func);
+        let code = if context == EvaluateContext::Repl {
+            match compiler(unit, func, FrameInput::Immediate(text)) {
+                Err(FrameCompileError::Compile(error)) if !prints(text) => {
+                    compiler(unit, func, FrameInput::Watch(text))
+                        .map_err(|_| FrameCompileError::Compile(error))
+                }
+                compiled => compiled,
+            }
+        } else {
+            compiler(unit, func, FrameInput::Watch(text))
+        }
+        .map_err(|error| match error {
+            FrameCompileError::Compile(error) => {
+                (ErrorCode::Evaluation, format!("Compile error: {error}"))
+            }
+            FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
+        })?;
+        let value = vm.debug_execute(&frame, code).map_err(|error| {
+            let message = match error {
+                Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => {
+                    format!("Run-time error '{}': {}", fault.code, fault.message)
+                }
+                other => other.to_string(),
+            };
+            (ErrorCode::Evaluation, message)
+        })?;
+        let value = match value {
+            Some(value) => {
+                let value = Rc::new(value);
+                let root = Root::Value(Rc::clone(&value));
+                self.show(
+                    text.to_string(),
+                    Some(&value),
+                    String::new(),
+                    &frame,
+                    &root,
+                    Vec::new(),
+                )
+            }
+            // A statement: what it prints arrives as Immediate output.
+            None => Variable {
+                name: text.to_string(),
+                value: String::new(),
+                type_name: String::new(),
+                reference: 0,
+            },
+        };
+        Ok(Reply::Evaluate { value })
     }
+}
+
+/// Whether an Immediate line prints (`?` or `Print`) rather than runs a statement.
+fn prints(line: &str) -> bool {
+    line.starts_with('?')
+        || line
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("print"))
 }

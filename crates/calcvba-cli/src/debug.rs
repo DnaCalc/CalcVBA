@@ -194,6 +194,9 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
             entry,
             stop_on_entry: args.stop_on_entry,
             name,
+            compiler: Some(Box::new(|_unit, func, input| {
+                engine.compile_in_frame(&manifest, &program, &map, func, input)
+            })),
         },
         &*host,
         connection,

@@ -129,6 +129,8 @@ pub enum Command {
         expression: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<u64>,
+        #[serde(default)]
+        context: EvaluateContext,
     },
     /// End the VBA run (the VBE's Reset).
     Terminate,
@@ -213,6 +215,20 @@ pub enum Reply {
     Evaluate { value: Variable },
 }
 
+/// Where evaluated text comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvaluateContext {
+    /// A watch: an expression whose value is shown.
+    #[default]
+    Watch,
+    /// A data tip over the source: an expression, as a watch.
+    Hover,
+    /// The Immediate window: a statement, or `?`/`Print` and a print list; text that is no
+    /// statement is read as an expression.
+    Repl,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireError {
@@ -232,6 +248,8 @@ pub enum ErrorCode {
     UnknownModule,
     /// Valid, but this agent or runtime does not do it yet.
     Unsupported,
+    /// The expression or statement does not compile in the frame, or raised a run-time error.
+    Evaluation,
     /// The token in the handshake did not match.
     Unauthorized,
 }

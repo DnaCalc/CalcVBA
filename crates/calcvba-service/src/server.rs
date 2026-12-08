@@ -930,6 +930,9 @@ fn workspace_failure(error: WorkspaceError) -> Failure {
         WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
         WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
+        WorkspaceError::InvalidRange { .. } => {
+            fail(codes::POSITION_OUT_OF_RANGE, error.to_string())
+        }
         WorkspaceError::Load(_) => fail(codes::LOAD_FAILED, error.to_string()),
         WorkspaceError::StaleSnapshot { expected, current } => stale(expected, current),
     }

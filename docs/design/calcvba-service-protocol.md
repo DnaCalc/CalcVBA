@@ -89,7 +89,7 @@ A malformed line gets a response with `id: null`, `ok: false` and code
 | `invalid_args` | a required argument is missing or has the wrong type |
 | `project_not_found` | no open project has that name |
 | `module_not_found` | no module has that name, or the name is ambiguous |
-| `position_out_of_range` | the position is past the end of the module |
+| `position_out_of_range` | the position is past the end of the module, or an edit range is reversed or splits a character |
 | `symbol_not_found` | nothing resolves at the position, or the symbol id is unknown |
 | `stale_snapshot` | `if_snapshot` names a snapshot the workspace has moved on from |
 | `load_failed` | the project file could not be read or loaded |

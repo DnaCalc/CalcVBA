@@ -22,6 +22,10 @@ pub enum Win32Declare {
     GetTimeZoneInformation,
     SystemTimeToTzSpecificLocalTime,
     TzSpecificLocalTimeToSystemTime,
+    ZeroMemory,
+    ZeroMemoryLongCount,
+    StringLengthAnsi,
+    CoCreateGuid,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -34,6 +38,8 @@ pub struct RecordParam {
     pub nullable: bool,
 }
 
+/// `GUID`: Data1, Data2, Data3, Data4[8].
+pub const GUID_BYTES: usize = 16;
 /// `SYSTEMTIME`: eight `WORD`s.
 pub const SYSTEMTIME_BYTES: usize = 16;
 /// `TIME_ZONE_INFORMATION`: Bias, StandardName[32], StandardDate, StandardBias, DaylightName[32],
@@ -74,6 +80,11 @@ impl Win32Declare {
             Self::SystemTimeToTzSpecificLocalTime | Self::TzSpecificLocalTimeToSystemTime => {
                 &CONVERSION
             }
+            Self::CoCreateGuid => &[RecordParam {
+                index: 0,
+                bytes: GUID_BYTES,
+                nullable: false,
+            }],
             _ => &[],
         }
     }
@@ -90,6 +101,14 @@ impl Win32Declare {
             return match (entry, params, result) {
                 ("GetUserNameW", [("LongPtr", false), ("Long", true)], Some("Long")) => {
                     Some(Self::GetUserNameWide)
+                }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("ole32") || library.eq_ignore_ascii_case("ole32.dll") {
+            return match (entry, params, result) {
+                ("CoCreateGuid", [("Any" | "Byte", true) | ("LongPtr", false)], Some("Long")) => {
+                    Some(Self::CoCreateGuid)
                 }
                 _ => None,
             };
@@ -163,6 +182,15 @@ impl Win32Declare {
                 }
             }
             ("lstrlenW", [("LongPtr", false)], Some("Long")) => Some(Self::StringLengthWide),
+            ("lstrlenA" | "lstrlen", [("String" | "LongPtr", false)], Some("Long")) => {
+                Some(Self::StringLengthAnsi)
+            }
+            ("RtlZeroMemory", [dest, ("LongPtr", false)], None) if pointer(*dest) => {
+                Some(Self::ZeroMemory)
+            }
+            ("RtlZeroMemory", [dest, ("Long", false)], None) if pointer(*dest) => {
+                Some(Self::ZeroMemoryLongCount)
+            }
             ("GetTempPathW", [("Long", false), ("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetTempPathWide)
             }

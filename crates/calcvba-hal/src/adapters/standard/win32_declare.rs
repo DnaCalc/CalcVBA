@@ -47,6 +47,10 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::TzSpecificLocalTimeToSystemTime => {
             tz_specific_local_time_to_system_time as *const ()
         }
+        Win32Declare::ZeroMemory => zero_memory as *const (),
+        Win32Declare::ZeroMemoryLongCount => zero_memory_long_count as *const (),
+        Win32Declare::StringLengthAnsi => string_length_ansi as *const (),
+        Win32Declare::CoCreateGuid => co_create_guid as *const (),
     };
     address.expose_provenance()
 }
@@ -123,6 +127,14 @@ unsafe extern "C" fn string_length_wide(text: *const u16) -> i32 {
         len += 1;
     }
     len as i32
+}
+
+unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {
+    if text.is_null() {
+        return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated byte string.
+    unsafe { std::ffi::CStr::from_ptr(text) }.count_bytes() as i32
 }
 
 unsafe extern "C" fn get_temp_path_wide(
@@ -551,5 +563,61 @@ unsafe extern "C" fn tz_specific_local_time_to_system_time(
         let local = SystemTime::read(local);
         let zone = zone_for(information, local);
         converted(host, zone.to_utc(local), universal)
+    }
+}
+
+unsafe extern "C" fn zero_memory(dest: *mut u8, bytes: usize) {
+    if bytes != 0 {
+        // SAFETY: the Declare caller supplies a writable span of bytes.
+        unsafe { std::ptr::write_bytes(dest, 0, bytes) };
+    }
+}
+
+unsafe extern "C" fn zero_memory_long_count(dest: *mut u8, bytes: u32) {
+    // SAFETY: the Declare caller supplies a writable span of bytes.
+    unsafe { zero_memory(dest, bytes as usize) };
+}
+
+/// `CoCreateGuid`: a random (version 4, RFC 4122 variant) GUID, `S_OK`.
+unsafe extern "C" fn co_create_guid(guid: *mut u8) -> i32 {
+    const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+    let mut bytes = [0u8; calcvba_runtime::win32_declare::GUID_BYTES];
+    if !random_bytes(&mut bytes) {
+        return E_FAIL;
+    }
+    // Data3 is a little-endian WORD whose top nibble is the version; Data4[0]'s top bits the
+    // variant.
+    bytes[7] = (bytes[7] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    // SAFETY: the Declare plan checked the argument is a GUID-sized record or the caller's buffer.
+    unsafe { guid.cast::<[u8; 16]>().write_unaligned(bytes) };
+    0
+}
+
+fn random_bytes(buffer: &mut [u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            // SAFETY: the pointer and length describe the unfilled tail of `buffer`.
+            let read = unsafe {
+                libc::getrandom(
+                    buffer[filled..].as_mut_ptr().cast(),
+                    buffer.len() - filled,
+                    0,
+                )
+            };
+            if read <= 0 {
+                return false;
+            }
+            filled += read as usize;
+        }
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the pointer and length describe `buffer`.
+        unsafe { libc::arc4random_buf(buffer.as_mut_ptr().cast(), buffer.len()) };
+        true
     }
 }

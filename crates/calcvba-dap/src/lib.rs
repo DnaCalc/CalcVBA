@@ -17,9 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorTrapping, Event, Message, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request,
-    RunOutcome, SourceBreakpoint, StopReason, WireError, new_token, read_message, revision_text,
-    write_message,
+    Command, ErrorTrapping, EvaluateContext, Event, Message, ModuleInfo, PROTOCOL, Rendezvous,
+    Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError, new_token, read_message,
+    revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -479,11 +479,20 @@ impl<W: Write> Adapter<W> {
                     .get("frameId")
                     .and_then(Value::as_u64)
                     .and_then(|id| Self::lookup(&self.frames, id));
+                let context = match str_arg(&arguments, "context") {
+                    Some("repl") => EvaluateContext::Repl,
+                    Some("hover") => EvaluateContext::Hover,
+                    _ => EvaluateContext::Watch,
+                };
                 self.forward(
                     seq,
                     &command,
                     arguments,
-                    Command::Evaluate { expression, frame },
+                    Command::Evaluate {
+                        expression,
+                        frame,
+                        context,
+                    },
                 )?;
             }
             "source" => {

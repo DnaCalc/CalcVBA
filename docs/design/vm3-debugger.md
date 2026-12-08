@@ -347,7 +347,7 @@ control.
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
 | `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
-| `evaluate` | A variable name in the frame's scope (expressions: `dc-jz14k.3`) |
+| `evaluate {context}` | A variable name reads its storage. Other text goes to the host's frame compiler (`compile_in_frame`, then `debug_execute`): `watch` and `hover` as an expression; `repl` as an Immediate line (a statement, or `?` and a print list), or as an expression when it is no statement. Object and record results expand |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
 | `terminate`, `disconnect` | `Terminate` ends the run as `End` does; detach clears breakpoints and lets the host run on |
 | `source {sourceReference}` | The module text the host compiled; the reference is the module id |

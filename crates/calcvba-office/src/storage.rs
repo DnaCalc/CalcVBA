@@ -352,17 +352,24 @@ fn check_storage_size(cfb: &ReadCompound<'_>, root: &str, limit: usize) -> Resul
     Ok(())
 }
 
-/// Lone CR line breaks become CRLF; CRLF and LF are left as they are.
+/// Every line break becomes CRLF. CRLF, LF CR (Mac-era PROJECT streams), a lone CR (Mac-era
+/// module source) and a lone LF each count as one break.
 fn crlf_lines(text: String) -> String {
-    if !text.contains('\r') || !text.split("\r\n").any(|part| part.contains('\r')) {
+    if !text.contains(['\r', '\n']) {
         return text;
     }
     let mut out = String::with_capacity(text.len() + text.len() / 32);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        out.push(c);
-        if c == '\r' && chars.peek() != Some(&'\n') {
-            out.push('\n');
+        match c {
+            '\r' | '\n' => {
+                let pair = if c == '\r' { '\n' } else { '\r' };
+                if chars.peek() == Some(&pair) {
+                    chars.next();
+                }
+                out.push_str("\r\n");
+            }
+            c => out.push(c),
         }
     }
     out
@@ -384,22 +391,24 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
         properties,
         references,
         mut modules,
+        ansi_names,
     } = directory::read(&dir, limits.modules)?;
-    let project_stream = decode(
+    // Mac-era PROJECT streams separate lines with LF CR (dc-ienkc).
+    let project_stream = crlf_lines(decode(
         &read_stream(
             &cfb,
             &format!("{project_path}/PROJECT"),
             limits.project_bytes,
         )?,
         properties.codepage,
-    )?;
+    )?);
     check_protection(&project_stream)?;
     let classes = declared_classes(&project_stream)?;
     // The dir's HelpFile is the project's (directory::read takes it as Excel does). Excel opens a
     // project whose PROJECT HelpFile line disagrees with the dir and reports the dir's path
     // (dc-711ye, Excel 16.0.20625, 2026-12-08), so PROJECT's line is not compared.
     let mut total = 0usize;
-    for module in &mut modules {
+    for (module, ansi_name) in modules.iter_mut().zip(&ansi_names) {
         if !crate::valid_name(&module.stream_name) {
             return Err(invalid("module stream name"));
         }
@@ -424,12 +433,15 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
                 let (name, version) = value
                     .split_once('/')
                     .ok_or_else(|| invalid("PROJECT document"))?;
-                if name == module.name {
+                // PROJECT names a module in MBCS. When the dir's Unicode name differs from its
+                // MBCS name (a CP-1251 ЭтаКнига in a project declared 1252, corpus 96f97327),
+                // the MBCS name read the same way is the match (dc-ienkc).
+                if name == module.name || name == ansi_name {
                     module.kind = ModuleKind::Document;
                     module.document_version = Some(version.into());
                 }
             } else if let Some(value) = line.strip_prefix("BaseClass=")
-                && value == module.name
+                && (value == module.name || value == ansi_name)
             {
                 module.kind = ModuleKind::Form;
             }

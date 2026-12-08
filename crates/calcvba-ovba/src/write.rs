@@ -200,6 +200,7 @@ fn encode_directory(modules: &[SourceModule<'_>]) -> Result<Vec<u8>, WriteError>
         .iter()
         .map(|module| directory::Module {
             name: module.name.into(),
+            ansi_name: String::new(),
             stream_name: module.name.into(),
             procedural: module.kind == SourceModuleKind::Standard,
             description: String::new(),

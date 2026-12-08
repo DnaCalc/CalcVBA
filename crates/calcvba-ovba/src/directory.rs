@@ -38,6 +38,9 @@ fn invalid(message: impl fmt::Display) -> Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub name: String,
+    /// The MBCS MODULENAME as read in the project's code page. PROJECT names modules in MBCS,
+    /// so this is the name its lines use when the Unicode name differs. Ignored by write.
+    pub ansi_name: String,
     pub stream_name: String,
     /// True for a standard module. PROJECT distinguishes classes, forms and documents.
     pub procedural: bool,
@@ -366,7 +369,8 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
     r.short(0x13)?; // project cookie
     let mut modules = Vec::with_capacity(count);
     for _ in 0..count {
-        let mut name = r.text(0x19)?;
+        let ansi_name = r.text(0x19)?;
+        let mut name = ansi_name.clone();
         if r.peek()? == 0x47 {
             let unicode = r.unicode(0x47)?;
             if !unicode.is_empty() {
@@ -395,6 +399,7 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
         r.fixed(0x2b, 0)?;
         modules.push(Module {
             name,
+            ansi_name,
             stream_name,
             procedural,
             description,

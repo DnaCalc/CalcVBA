@@ -79,3 +79,33 @@ fn help_file_is_helpfile2_read_as_utf16_as_excel_reports() {
 fn code_page_0_reads_as_1252() {
     assert_eq!(read("codepage-0").project.properties.codepage, 1252);
 }
+
+fn kind(file: &OfficeFile, name: &str) -> calcvba_office::ModuleKind {
+    file.project
+        .modules
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .kind
+}
+
+/// dc-ienkc: a Mac-era PROJECT stream separates its lines with LF CR. Excel reads ThisWorkbook
+/// and Sheet1 of this fixture as document modules (VBComponent.Type 100) and runs Module1.
+#[test]
+fn lf_cr_project_lines_still_name_the_documents() {
+    let file = read("project-lfcr");
+    assert_eq!(
+        kind(&file, "ThisWorkbook"),
+        calcvba_office::ModuleKind::Document
+    );
+    assert_eq!(kind(&file, "Sheet1"), calcvba_office::ModuleKind::Document);
+}
+
+/// dc-ienkc: PROJECT names a document in MBCS. Corpus 96f97327 declares code page 1252 but
+/// stores ЭтаКнига as CP-1251 bytes in both its dir MBCS name and PROJECT, with the Unicode
+/// name in the dir; this fixture repeats that for Sheet1 (Лист1).
+#[test]
+fn a_document_is_matched_by_its_mbcs_name() {
+    let file = read("document-cp1251");
+    assert_eq!(kind(&file, "Лист1"), calcvba_office::ModuleKind::Document);
+}

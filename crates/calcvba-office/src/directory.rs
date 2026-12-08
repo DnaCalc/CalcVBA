@@ -7,11 +7,15 @@ pub(crate) struct ParsedDirectory {
     pub properties: ProjectProperties,
     pub references: Vec<Reference>,
     pub modules: Vec<Module>,
+    /// Each module's MBCS name, in modules order.
+    pub ansi_names: Vec<String>,
 }
 
 pub(crate) fn read(bytes: &[u8], module_limit: usize) -> Result<ParsedDirectory> {
     let dir = directory::read(bytes, module_limit)?;
+    let ansi_names = dir.modules.iter().map(|m| m.ansi_name.clone()).collect();
     Ok(ParsedDirectory {
+        ansi_names,
         properties: dir.properties,
         references: dir
             .references
@@ -93,6 +97,7 @@ pub(crate) fn write(
         .iter()
         .map(|module| directory::Module {
             name: module.name.clone(),
+            ansi_name: String::new(),
             stream_name: module.stream_name.clone(),
             procedural: module.kind == ModuleKind::Standard,
             description: module.description.clone(),

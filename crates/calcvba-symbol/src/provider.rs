@@ -47,7 +47,7 @@ impl ResolutionContext {
 
 /// A non-source scope filler. Each provider owns one link of the chain and is
 /// queried by the environment; adding a source is adding one of these.
-pub trait Provider {
+pub trait Provider: Send + Sync {
     fn source_event_metadata(
         &self,
         _recv: &VarTypeRef,
@@ -2005,4 +2005,15 @@ pub fn build_resolution_environment_with_project_surfaces(
         external_project_names,
         unavailable_type_libraries,
     })
+}
+
+#[cfg(test)]
+mod thread_safety {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    /// Editor services share one environment between threads.
+    #[test]
+    fn resolution_environment_is_send_and_sync() {
+        assert_send_sync::<super::ResolutionEnvironment>();
+    }
 }

@@ -1,7 +1,7 @@
 //! One project's analysis: the compiler's resolution environment and its
 //! compile result, built from the workspace's current texts.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use calcvba_bind::{BindError, LocatedBindError};
 use calcvba_symbol::cond_comp;
@@ -9,7 +9,7 @@ use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::{ResolutionEnvironment, SymbolModelError};
 
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 pub(crate) struct ProjectAnalysis {
     pub(crate) project: ProjectId,
@@ -19,7 +19,7 @@ pub(crate) struct ProjectAnalysis {
     pub(crate) env: Result<ResolutionEnvironment, SymbolModelError>,
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
-    compile: OnceCell<Option<CompileFailure>>,
+    compile: OnceLock<Option<CompileFailure>>,
 }
 
 /// The compiler's first compile error for a project, and where it is.
@@ -31,7 +31,7 @@ pub(crate) struct CompileFailure {
 }
 
 impl ProjectAnalysis {
-    pub(crate) fn build(ws: &Workspace, project: ProjectId) -> Self {
+    pub(crate) fn build(ws: &Solution, project: ProjectId) -> Self {
         let manifest = ws.compiler_manifest(project);
         // Editor queries resolve against the environment of the texts with the
         // lines that do not parse blanked, so a module being edited still
@@ -61,13 +61,13 @@ impl ProjectAnalysis {
             manifest,
             env,
             env_modules,
-            compile: OnceCell::new(),
+            compile: OnceLock::new(),
         };
         analysis.map_referenced_modules(ws);
         analysis
     }
 
-    fn map_referenced_modules(&mut self, ws: &Workspace) {
+    fn map_referenced_modules(&mut self, ws: &Solution) {
         let Ok(env) = &self.env else {
             return;
         };
@@ -88,7 +88,7 @@ impl ProjectAnalysis {
 
     /// The compiler's compile result for the current texts: the same binding
     /// the host does when it loads the project, with the error's place.
-    pub(crate) fn compile(&self, ws: &Workspace) -> Option<&CompileFailure> {
+    pub(crate) fn compile(&self, ws: &Solution) -> Option<&CompileFailure> {
         self.compile
             .get_or_init(|| {
                 let error = calcvba_bind::bind_program_located(
@@ -109,7 +109,7 @@ impl ProjectAnalysis {
 
     fn locate(
         &self,
-        ws: &Workspace,
+        ws: &Solution,
         located: &LocatedBindError,
     ) -> (Option<ModuleId>, Option<TextRange>) {
         if let Some(site) = &located.site {
@@ -136,7 +136,7 @@ impl ProjectAnalysis {
     }
 
     /// The workspace module the compiler scanned under `name` (its VB_Name).
-    pub(crate) fn module_named(&self, ws: &Workspace, name: &str) -> Option<ModuleId> {
+    pub(crate) fn module_named(&self, ws: &Solution, name: &str) -> Option<ModuleId> {
         let by_scan = self.env.as_ref().ok().and_then(|env| {
             env.all_modules()
                 .zip(&self.env_modules)

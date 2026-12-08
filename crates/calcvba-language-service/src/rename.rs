@@ -14,7 +14,7 @@ use calcvba_symbol::model::fold_identifier;
 use crate::navigate::Location;
 use crate::resolve::Target;
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Workspace};
+use crate::workspace::{ModuleId, Solution};
 
 /// A replacement of `range` in `module` by `new_text`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,7 +48,7 @@ impl std::fmt::Display for RenameError {
 
 impl std::error::Error for RenameError {}
 
-impl Workspace {
+impl Solution {
     /// The range of the renamable name at `offset`.
     pub fn prepare_rename(&self, module: ModuleId, offset: u32) -> Result<Location, RenameError> {
         let (_, resolved) = self
@@ -131,9 +131,9 @@ impl Workspace {
         decl_range: TextRange,
         new_name: &str,
     ) -> Result<(), RenameError> {
-        let fork = self.fork_with_edits(edits);
+        let fork = self.with_edits(edits);
         for module in edits.iter().map(|e| e.module) {
-            let parsed = |ws: &Workspace| {
+            let parsed = |ws: &Solution| {
                 ws.module_parse(module)
                     .map(|p| p.parse.errors().first().map(|e| e.message.clone()))
             };
@@ -213,7 +213,7 @@ impl Workspace {
 }
 
 /// The texts of the modules `edits` change, with the edits applied.
-pub(crate) fn apply_edits(ws: &Workspace, edits: &[TextEdit]) -> BTreeMap<ModuleId, String> {
+pub(crate) fn apply_edits(ws: &Solution, edits: &[TextEdit]) -> BTreeMap<ModuleId, String> {
     let mut by_module: BTreeMap<ModuleId, Vec<&TextEdit>> = BTreeMap::new();
     for edit in edits {
         by_module.entry(edit.module).or_default().push(edit);

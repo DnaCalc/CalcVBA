@@ -96,6 +96,13 @@ compile diagnostics are the binder's errors for the same project input.
 The [VM3 debugger design](design/vm3-debugger.md) describes the source and
 runtime hooks needed by DNA Calc and Formula Explorer.
 
+`tools/calcvba-skills` (CalcVBASkills, modelled on RoslynSkills) gives agents
+the same answers: the `vbacli` command line and a slim stdio MCP server run
+dotted commands (`workspace.*`, `ctx.*`, `nav.*`, `edit.*`, `diag.*`) over
+the language service and return one JSON envelope with coded errors and
+timings. Positions are file lines and columns; a class file's header lines
+are counted, as an agent reads the file.
+
 `tools/calcvba-udf` reads bound signatures and generates ordinary VBA XLL shims
 and native export declarations. It uses the existing native builder; Excel's
 registration and value conversion remain VBA source outside the compiler.

@@ -20,7 +20,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use crate::analysis::ProjectAnalysis;
 use crate::syntax::{name_text, token_range, visit_tokens};
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, Workspace};
+use crate::workspace::{ModuleId, Solution};
 
 /// What a name refers to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -28,9 +28,88 @@ pub(crate) enum Target {
     /// A source declaration: its module and the range of the declared name.
     /// A module itself is declared at the empty range at its start.
     Site { module: ModuleId, range: TextRange },
-    /// A library member, by its folded name.
-    External(String),
+    /// A library member, by its qualified name.
+    External(ExternalName),
 }
+
+/// A library member's qualified name as the library spells it (`VBA.MsgBox`,
+/// `TestDispatch.Ping`); compared case-insensitively.
+#[derive(Debug, Clone)]
+pub(crate) struct ExternalName(pub(crate) String);
+
+impl PartialEq for ExternalName {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for ExternalName {}
+
+impl std::hash::Hash for ExternalName {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fold_identifier(&self.0).hash(state);
+    }
+}
+
+impl ExternalName {
+    /// A name the VBA library or a type library resolves bare: `VBA.` and
+    /// the library's spelling for the VBA library's own names.
+    pub(crate) fn bare(name: &str) -> Self {
+        match vba_library_spelling(name) {
+            Some(spelled) => Self(format!("VBA.{spelled}")),
+            None => Self(name.to_string()),
+        }
+    }
+
+    /// `member` of an object of type `type_name`.
+    pub(crate) fn member(type_name: &str, member: &str) -> Self {
+        let member = VBA_LIBRARY_MEMBERS
+            .iter()
+            .find(|m| m.eq_ignore_ascii_case(member))
+            .copied()
+            .unwrap_or(member);
+        Self(format!("{type_name}.{member}"))
+    }
+}
+
+/// The VBA library's spelling of one of its function, object or class names.
+pub(crate) fn vba_library_spelling(name: &str) -> Option<&'static str> {
+    use calcvba_symbol::catalog::{ALL_INTRINSICS, intrinsic_entry};
+    ALL_INTRINSICS
+        .iter()
+        .flat_map(|id| intrinsic_entry(*id).names.iter().copied())
+        .chain(["Debug", "Err", "Collection"])
+        .find(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Member names of the VBA library's objects, as the Object Browser spells them.
+pub(crate) const VBA_LIBRARY_MEMBERS: &[&str] = &[
+    "Add",
+    "Assert",
+    "Clear",
+    "Count",
+    "Description",
+    "Execute",
+    "FirstIndex",
+    "Global",
+    "HelpContext",
+    "HelpFile",
+    "IgnoreCase",
+    "Item",
+    "LastDllError",
+    "Length",
+    "MultiLine",
+    "Number",
+    "Pattern",
+    "Print",
+    "Raise",
+    "Remove",
+    "Replace",
+    "Source",
+    "SubMatches",
+    "Test",
+    "Value",
+];
 
 /// A resolved name: its target, what kind of thing it is, and its type.
 #[derive(Debug, Clone)]
@@ -84,7 +163,7 @@ pub(crate) struct ModuleView<'a> {
 }
 
 pub(crate) struct Resolver<'a> {
-    pub(crate) ws: &'a Workspace,
+    pub(crate) ws: &'a Solution,
     pub(crate) analysis: &'a ProjectAnalysis,
     pub(crate) env: &'a ResolutionEnvironment,
     /// (folded scanned module name, declared-name offset) → symbol.
@@ -92,7 +171,7 @@ pub(crate) struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    pub(crate) fn new(ws: &'a Workspace, analysis: &'a ProjectAnalysis) -> Option<Self> {
+    pub(crate) fn new(ws: &'a Solution, analysis: &'a ProjectAnalysis) -> Option<Self> {
         let env = analysis.env.as_ref().ok()?;
         let mut declared = HashMap::new();
         for symbol in env.symbols.symbols() {
@@ -365,7 +444,7 @@ impl<'a> Resolver<'a> {
                 return Some(self.resolved_symbol(symbol, name));
             }
             return Some(Resolved {
-                target: Target::External(fold_identifier(name)),
+                target: Target::External(ExternalName::bare(name)),
                 kind: external_kind(&binding.route),
                 ty: None,
             });
@@ -391,7 +470,7 @@ impl<'a> Resolver<'a> {
         Resolved {
             target: self
                 .symbol_target(symbol)
-                .unwrap_or_else(|| Target::External(fold_identifier(name))),
+                .unwrap_or_else(|| Target::External(ExternalName::bare(name))),
             kind: self.kind_of(symbol),
             ty: self.type_of_symbol(symbol),
         }
@@ -546,7 +625,7 @@ impl<'a> Resolver<'a> {
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
                     None => Resolved {
-                        target: Target::External(fold_identifier(name)),
+                        target: Target::External(ExternalName::bare(name)),
                         kind: external_kind(&binding.route),
                         ty: None,
                     },
@@ -566,7 +645,7 @@ impl<'a> Resolver<'a> {
             Receiver::Value(VarTypeRef::Object(type_name)) if self.env.is_udt(type_name) => {
                 self.udt_field(type_name, name)
             }
-            Receiver::Value(ty @ VarTypeRef::Object(_)) => {
+            Receiver::Value(ty @ VarTypeRef::Object(type_name)) => {
                 // A read finds a Get or a method; a write-only property is
                 // found by its Let or Set.
                 let binding = [
@@ -578,11 +657,22 @@ impl<'a> Resolver<'a> {
                 .find_map(|want| self.env.resolve_member_from_scope(scope, ty, name, want))?;
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
-                    None => Resolved {
-                        target: Target::External(fold_identifier(name)),
-                        kind: external_kind(&binding.route),
-                        ty: None,
-                    },
+                    None => {
+                        let member = match &binding.route {
+                            calcvba_symbol::DispatchRoute::ComMember { member_name, .. } => {
+                                member_name.as_str()
+                            }
+                            _ => name,
+                        };
+                        Resolved {
+                            target: Target::External(ExternalName::member(
+                                &self.type_display(type_name),
+                                member,
+                            )),
+                            kind: external_kind(&binding.route),
+                            ty: None,
+                        }
+                    }
                 })
             }
             Receiver::Value(_) => None,
@@ -670,12 +760,34 @@ impl<'a> Resolver<'a> {
         }
         if self.env.is_known_object_type(name) || self.env.resolve_coclass(name).is_some() {
             return Some(Resolved {
-                target: Target::External(folded),
+                target: Target::External(ExternalName::bare(name)),
                 kind: NameKind::LibraryObject,
                 ty: Some(VarTypeRef::Object(name.to_string())),
             });
         }
         None
+    }
+
+    /// A type name as declared: a class's or Type's own spelling, the VBA
+    /// library's for its classes, else as the code wrote it.
+    pub(crate) fn type_display(&self, type_name: &str) -> String {
+        if let Some(view) = self
+            .views()
+            .into_iter()
+            .find(|v| v.name.eq_ignore_ascii_case(type_name))
+        {
+            return view.name.to_string();
+        }
+        if let Some(display) = self.env.udt_display_name(type_name) {
+            return display.to_string();
+        }
+        if let Some(spelled) = vba_library_spelling(type_name) {
+            return spelled.to_string();
+        }
+        if let Some(interface) = self.env.object_interface(type_name) {
+            return interface.name;
+        }
+        type_name.to_string()
     }
 
     pub(crate) fn declared_symbol(&self, module: &str, offset: u32) -> Option<SymbolId> {

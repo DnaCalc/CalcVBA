@@ -20,7 +20,10 @@ mod stmt;
 mod types;
 
 pub use error::{BindError, BindErrorSite, LocatedBindError};
-pub use semantic::{SemanticModel, analyze_program};
+pub use semantic::{
+    ExpressionType, SemanticModel, SemanticSymbol, SemanticSymbolKind, SourceLocation, SymbolKey,
+    SymbolReference, analyze_program,
+};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1839,13 +1842,50 @@ impl<'a> ProcLower<'a> {
 
     fn resolve(&self, name: &str) -> Option<Binding> {
         // Declarations are scanned without their brackets (`[_opMin]` declares `_opMin`).
-        self.g
+        let binding = self
+            .g
             .env
             .resolve(
                 &ResolutionContext::at(self.info.proc_scope),
                 unbracket_identifier(name),
             )
-            .or_else(|| self.resolve_document_host_member(unbracket_identifier(name)))
+            .or_else(|| self.resolve_document_host_member(unbracket_identifier(name)));
+        if let Some(binding) = &binding {
+            self.note_binding(name, binding);
+        }
+        binding
+    }
+
+    /// In an analysis, record that the name written `name` binds to
+    /// `binding` (see [`semantic`]).
+    pub(crate) fn note_binding(&self, name: &str, binding: &Binding) {
+        if let Some(collector) = self.g.collector
+            && let Some(target) = semantic::LinkTarget::of_binding(binding, name)
+        {
+            collector.link(name, target);
+        }
+    }
+
+    /// The index and type of field `field` (as written) of the UDT `udt`; in
+    /// an analysis, linked to the field.
+    pub(crate) fn udt_field_of(&self, udt: &str, field: &str) -> Option<(usize, VarTypeRef)> {
+        let (index, ty) = self
+            .g
+            .env
+            .udt_field(udt, unbracket_identifier(field))
+            .map(|(i, t)| (i, t.clone()))?;
+        self.note_link(field, || semantic::LinkTarget::UdtField {
+            udt: udt.to_string(),
+            field: fold_identifier(unbracket_identifier(field)),
+        });
+        Some((index, ty))
+    }
+
+    /// In an analysis, record that the name written `name` binds to `target`.
+    pub(crate) fn note_link(&self, name: &str, target: impl FnOnce() -> semantic::LinkTarget) {
+        if let Some(collector) = self.g.collector {
+            collector.link(name, target());
+        }
     }
 
     /// In a document module (`ThisWorkbook`, a sheet) a bare name that neither the project nor
@@ -1895,7 +1935,13 @@ impl<'a> ProcLower<'a> {
         {
             return bare;
         }
-        self.resolve(&format!("{name}{}", suffix.text)).or(bare)
+        match self.resolve(&format!("{name}{}", suffix.text)) {
+            Some(suffixed) => {
+                self.note_binding(name, &suffixed);
+                Some(suffixed)
+            }
+            None => bare,
+        }
     }
 
     /// Does `binding`'s referent legitimately carry a type-declaration suffix
@@ -1937,12 +1983,16 @@ impl<'a> ProcLower<'a> {
         want: Option<calcvba_bundle::ProjectMemberKind>,
     ) -> Option<Binding> {
         // `c.[Foo]` is the member `Foo` (the brackets only escape the name).
-        self.g.env.resolve_member_from_scope(
+        let binding = self.g.env.resolve_member_from_scope(
             self.info.proc_scope,
             recv,
             unbracket_identifier(name),
             want,
-        )
+        );
+        if let Some(binding) = &binding {
+            self.note_binding(name, binding);
+        }
+        binding
     }
 
     fn resolve_default_member(&self, recv: &VarTypeRef) -> Option<Binding> {
@@ -2034,6 +2084,10 @@ impl<'a> ProcLower<'a> {
             });
         }
         let folded = fold_identifier(&display);
+        self.note_link(name, || semantic::LinkTarget::Implicit {
+            scope: self.info.proc_scope,
+            name: folded.clone(),
+        });
         if let Some(&local) = self.implicit_local_of.get(&folded) {
             let offset = local.0.checked_sub(self.info.param_count).ok_or_else(|| {
                 BindError::Malformed(format!(
@@ -2072,6 +2126,9 @@ impl<'a> ProcLower<'a> {
         if self.info.return_local.is_some()
             && fold_identifier(name) == fold_identifier(&self.info.name)
         {
+            self.note_link(name, || {
+                semantic::LinkTarget::Procedure(self.info.proc_scope)
+            });
             self.info.return_local
         } else {
             None
@@ -2085,6 +2142,10 @@ impl<'a> ProcLower<'a> {
         self.label_ref_spans
             .entry(id)
             .or_insert_with(|| token.range());
+        self.note_link(token.text, || semantic::LinkTarget::Label {
+            scope: self.info.proc_scope,
+            name: fold_identifier(token.text),
+        });
         id
     }
 

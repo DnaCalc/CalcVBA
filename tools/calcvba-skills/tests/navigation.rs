@@ -1,0 +1,195 @@
+//! Symbols, references and symbol context from the compiler's resolution.
+
+mod common;
+
+use calcvba_skills::Sessions;
+use common::*;
+use serde_json::{Value, json};
+
+fn sites(data: &Value) -> Vec<String> {
+    data["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            format!(
+                "{}:{}:{}",
+                r["module"].as_str().unwrap(),
+                r["line"],
+                r["column"]
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn references_by_symbol_cross_modules_and_name_the_member_using_them() {
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "Pricing.LinePrice"}),
+    ));
+    assert_eq!(data["symbol"], "Pricing.LinePrice");
+    assert_eq!(sites(&data), ["Pricing:9:5", "Order:16:19"]);
+    assert_eq!(data["references"][1]["in"], "Order.AddLine");
+    assert_eq!(
+        data["references"][1]["text"],
+        "mNet = mNet + LinePrice(quantity, unitPrice)"
+    );
+    let with_declaration = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "VatRate", "include_declaration": true}),
+    ));
+    assert_eq!(sites(&with_declaration), ["Pricing:4:14", "Pricing:14:26"]);
+}
+
+#[test]
+fn references_of_a_member_go_through_the_receiver_type() {
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "Order.AddLine"}),
+    ));
+    assert_eq!(sites(&data), ["Main:8:11", "Main:9:11", "Main:13:12"]);
+    // A text search for AddLine also finds the declaration; references do not.
+}
+
+#[test]
+fn references_of_locals_parameters_and_classes() {
+    let mut sessions = Sessions::default();
+    let local = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "Main.Main.second"}),
+    ));
+    assert_eq!(sites(&local), ["Main:13:5", "Main:14:47"]);
+    let parameter = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "Order.AddLine.quantity"}),
+    ));
+    assert_eq!(sites(&parameter), ["Order:16:29"]);
+    let class = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"symbol": "Order"}),
+    ));
+    assert_eq!(sites(&class), ["Main:6:18", "Main:7:21", "Main:12:23"]);
+}
+
+#[test]
+fn references_from_a_position_match_references_by_symbol() {
+    let mut sessions = Sessions::default();
+    let order = sample().join("Order.cls");
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_references",
+        json!({"file_path": order.to_string_lossy(), "line": 16, "column": 22}),
+    ));
+    assert_eq!(data["symbol"], "Pricing.LinePrice");
+    assert_eq!(sites(&data), ["Pricing:9:5", "Order:16:19"]);
+}
+
+#[test]
+fn find_symbol_names_the_declaration_or_the_library_member() {
+    let mut sessions = Sessions::default();
+    let main = sample().join("Main.bas").to_string_lossy().to_string();
+    let local = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_symbol",
+        json!({"file_path": main, "line": 10, "column": 49}),
+    ));
+    assert_eq!(local["symbol"], "Main.Main.first");
+    assert_eq!(local["kind"], "variable");
+    assert_eq!(local["declaration"], "Dim first As Order");
+    assert_eq!(local["definition"]["line"], 6);
+    let class = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_symbol",
+        json!({"file_path": main, "line": 6, "column": 20}),
+    ));
+    assert_eq!(class["symbol"], "Order");
+    assert_eq!(class["kind"], "class");
+    let library = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.find_symbol",
+        json!({"file_path": main, "line": 18, "column": 20}),
+    ));
+    assert_eq!(library["kind"], "library_function");
+    assert_eq!(library["external"], true);
+    let nothing = run(
+        &mut sessions,
+        &sample(),
+        "nav.find_symbol",
+        json!({"file_path": main, "line": 19, "column": 2}),
+    );
+    assert_eq!(error_code(&nothing), "no_symbol_at_position");
+}
+
+#[test]
+fn symbol_context_gathers_source_references_calls_and_diagnostics() {
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "ctx.symbol_context",
+        json!({"symbol": "Order.AddLine"}),
+    ));
+    assert_eq!(data["kind"], "sub");
+    assert_eq!(data["definitions"][0]["line"], 15);
+    assert_eq!(data["definitions"][0]["end_line"], 18);
+    assert_eq!(data["reference_count"], 3);
+    assert_eq!(data["used_in"], json!(["Main.Main"]));
+    assert_eq!(data["calls"], json!(["Pricing.LinePrice"]));
+    assert_eq!(data["module_diagnostics"]["error_count"], 0);
+    let main = ok(run(
+        &mut sessions,
+        &sample(),
+        "ctx.symbol_context",
+        json!({"symbol": "Main.Main", "max_definition_lines": 2}),
+    ));
+    assert_eq!(main["calls"], json!(["Main.FormatTotal", "Order.AddLine"]));
+    assert_eq!(main["definitions"][0]["truncated"], true);
+    assert_eq!(
+        main["definitions"][0]["text"],
+        "Public Sub Main()\n    Dim first As Order"
+    );
+}
+
+#[test]
+fn property_references_cover_every_accessor() {
+    let dir = scratch("property-refs");
+    std::fs::write(
+        dir.join("Counter.cls"),
+        "Attribute VB_Name = \"Counter\"\nOption Explicit\nPrivate n As Long\nPublic Property Get Value() As Long\n    Value = n\nEnd Property\nPublic Property Let Value(ByVal v As Long)\n    n = v\nEnd Property\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\nSub Main()\n    Dim c As New Counter\n    c.Value = 3\n    Debug.Print c.Value\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "nav.find_references",
+        json!({"symbol": "Counter.Value"}),
+    ));
+    let found = sites(&data);
+    assert!(found.contains(&"Module1:4:7".to_string()), "{found:?}");
+    assert!(found.contains(&"Module1:5:19".to_string()), "{found:?}");
+}

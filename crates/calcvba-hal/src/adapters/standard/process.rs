@@ -414,10 +414,12 @@ impl ProcessEnvHal for StandardHostServices {
 
     fn shell_variant(&self, command: Variant, _window_style: Variant) -> HalResult<Variant> {
         let capability = CapabilityId::ProcessEnv;
-        if self.wasi_native() {
+        if self.wasi_native()
+            || self.runtime_class() == crate::model::HalRuntimeClass::WasmBrowserSandbox
+        {
             // Windows-faithful: the emulated machine has no programs but the mapped ones, so any
-            // other command is a missing program (53, as on Linux and in Excel). WASI cannot start
-            // a mapped one.
+            // other command is a missing program (53, as on Linux and in Excel). WASI and the
+            // browser worker cannot start a mapped one.
             let mapped = command.as_bstr().is_some_and(|text| {
                 self.policy
                     .windows_shell_commands

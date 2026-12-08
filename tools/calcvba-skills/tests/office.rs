@@ -87,6 +87,17 @@ fn names_in_an_xlsm_navigate_by_paths_inside_it() {
         json!({"file_path": api, "start_line": 13, "end_line": 13}),
     ));
     assert_eq!(window["text"], "13:     RunProbe = \"ok\"");
+    // A module's path inside the file names the file as a workspace too.
+    let outline = ok(run(
+        &mut sessions,
+        Path::new(&api),
+        "ctx.outline",
+        json!({"module": "Api"}),
+    ));
+    assert_eq!(
+        outline["modules"][0]["members"][0]["symbol"],
+        "Api.RunProbe"
+    );
 }
 
 #[test]

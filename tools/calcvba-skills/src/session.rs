@@ -52,12 +52,25 @@ impl Target {
                 })?,
             },
         };
-        let path = raw.canonicalize().map_err(|_| {
-            CommandError::new(
-                code::WORKSPACE_NOT_FOUND,
-                format!("workspace path `{}` does not exist", raw.display()),
-            )
-        })?;
+        let path = match raw.canonicalize() {
+            Ok(path) => path,
+            // A module inside an Office file (`Book.xlsm/Module1.bas`): the file.
+            Err(_) => match raw.parent().and_then(|p| p.canonicalize().ok()) {
+                Some(container)
+                    if container.is_file()
+                        && extension(&container)
+                            .is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str())) =>
+                {
+                    container
+                }
+                _ => {
+                    return Err(CommandError::new(
+                        code::WORKSPACE_NOT_FOUND,
+                        format!("workspace path `{}` does not exist", raw.display()),
+                    ));
+                }
+            },
+        };
         if path.is_file() {
             return match extension(&path).as_deref() {
                 Some("basproj" | "vbp") => Ok(Target::ProjectFile(path)),

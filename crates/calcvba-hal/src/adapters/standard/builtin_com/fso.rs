@@ -90,10 +90,9 @@ pub(super) fn path_text(
             match path.iter().rposition(|&unit| is_separator(unit)) {
                 None => Vec::new(),
                 Some(index) => {
+                    // "C:\" itself has no separator left: it is caught by the `None` arm.
                     let parent = &path[..index];
-                    if has_drive(&path) && path.len() == 3 {
-                        Vec::new()
-                    } else if parent.len() == 2 && has_drive(parent) {
+                    if parent.len() == 2 && has_drive(parent) {
                         let mut root = parent.to_vec();
                         root.push(BACKSLASH);
                         root

@@ -1,5 +1,5 @@
 """Rebuilds known-differences.txt from the output of
-cargo test -p calcvba-differential --test spec_pass_excel -- --nocapture  (or a saved log):
+cargo test -p calcvba-differential --test it -- --nocapture spec_pass_excel::  (or a saved log):
 every line VM3 or the JIT answers differently from Excel, unprefixed when both differ.
 
 python -I make_known_differences.py <test-output.log>

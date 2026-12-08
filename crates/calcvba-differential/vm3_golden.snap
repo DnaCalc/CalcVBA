@@ -701,3 +701,5 @@ examples/native/xll/PlainXll.bas	err(bind: Sub or Function not defined: XlNumber
 examples/native/xll/XlValues.bas	ok[Raw { tag: 3, bytes: [0, 0, 0, 0, 0, 0, 0, 0], reserved: [0, 0, 0] }] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
 examples/reflection_wrapper/business_calc/BusinessCalc.bas	err(VBA error 6) raised=true err=FinalErr { number: 6, source: "VBAProject", description: "Overflow", last_dll_error: 0 }
 examples/reflection_wrapper/engineering_math/EngineeringMath.bas	ok[] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+examples/skills/Orders/Main.bas	err(bind: unsupported construct: New order (only project classes are creatable)) raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }
+examples/skills/Orders/Pricing.bas	ok[] raised=false err=FinalErr { number: 0, source: "", description: "", last_dll_error: 0 }

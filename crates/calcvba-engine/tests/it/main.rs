@@ -1,0 +1,54 @@
+//! The crate's integration tests, one module per former file under `tests/`, linked as
+//! one binary. Add a new test file here and list it below:
+//! `cargo test -p calcvba-engine --test it <module>::`.
+
+mod array_descriptor_features;
+mod array_storage_order;
+mod as_new_byref_lazy;
+mod byref_array_locks;
+mod byref_element_references;
+mod byref_variant_references;
+mod clean_path_closure;
+mod com_events_excel;
+mod com_matrix_adversary;
+mod com_matrix_collections;
+mod com_matrix_common;
+mod com_matrix_errors;
+mod com_matrix_events;
+mod com_matrix_getobject;
+mod com_matrix_methods;
+mod com_matrix_objects;
+mod com_matrix_properties;
+mod com_matrix_types;
+mod com_matrix_vm3;
+mod com_office_integration;
+mod conditional_compilation;
+mod debug_and_console_print;
+mod declare_cells;
+mod declare_cells_unix;
+mod default_instances;
+mod execute_image;
+mod for_each_locks;
+mod host_project_callbacks_public_api;
+mod host_project_excel_vbide_callbacks;
+mod jit_m4_com_projection;
+mod member_dispatch_by_slot_dispid;
+mod native_declare_lane;
+mod native_declare_lane_vm3;
+mod native_declare_string_marshalling_end_to_end;
+mod object_identity;
+mod object_identity_portable;
+mod package_session_events;
+mod process_statements;
+mod real_addresses;
+mod redim_keeps_descriptor;
+mod riff_external_corpus;
+mod riff_wasabi_load_shapes;
+mod sample_library_shapes;
+mod stack_depth_parity;
+mod terminate_at_exit;
+mod vba_web_com_lanes;
+mod vba_web_external_corpus;
+mod vba_web_load_shapes;
+mod vm3_for_each_cleanup;
+mod vm3_session;

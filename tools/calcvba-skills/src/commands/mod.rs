@@ -6,6 +6,7 @@ mod diag;
 mod edit;
 mod info;
 mod nav;
+mod rename;
 
 use std::time::Instant;
 
@@ -101,7 +102,7 @@ fn execute(id: &str, session: &mut Session, args: &Args) -> Result<Value, Comman
         "nav.find_symbol" => nav::find_symbol(session, args),
         "nav.find_references" => nav::find_references(session, args),
         "ctx.symbol_context" => nav::symbol_context(session, args),
-        "edit.rename_symbol" => edit::rename_symbol(session, args),
+        "edit.rename_symbol" => rename::rename_symbol(session, args),
         "edit.transaction" => edit::transaction(session, args),
         "ctx.completions" => nav::completions(session, args),
         "nav.call_hierarchy" => nav::call_hierarchy(session, args),

@@ -1,4 +1,5 @@
-//! Edits: rename, and SHA-256-checked text transactions over module files.
+//! Edits: SHA-256-checked text transactions over module files (rename is in
+//! `rename.rs`).
 //! Every edit is made in memory first and checked by the compiler; with
 //! `apply` the files are written together (each through a temporary file
 //! renamed over it, restored if a later write fails), otherwise nothing is
@@ -7,20 +8,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use calcvba_language_service::{
-    DiagnosticSeverity, LineIndex, ModuleId, Position, RenameError, TextEdit,
-};
+use calcvba_language_service::{DiagnosticSeverity, LineIndex, ModuleId, Position};
 use serde_json::{Map, Value, json};
 
 use super::Args;
 use super::diag;
-use super::nav;
 use crate::envelope::{CommandError, code};
 use crate::session::{Session, display_path};
 use crate::sha256::sha256_hex;
 use crate::symbols::{self, Decl};
 
-fn not_editable(session: &Session, module: ModuleId) -> CommandError {
+pub(super) fn not_editable(session: &Session, module: ModuleId) -> CommandError {
     CommandError::new(
         code::NOT_EDITABLE,
         format!(
@@ -30,102 +28,9 @@ fn not_editable(session: &Session, module: ModuleId) -> CommandError {
     )
 }
 
-fn rename_error(error: RenameError) -> CommandError {
-    let (reason, message) = match &error {
-        RenameError::NotRenamable => ("not_renamable", error.to_string()),
-        RenameError::InvalidName(m) => ("invalid_name", m.clone()),
-        RenameError::Conflict(m) if m.contains("no longer compile") => {
-            ("breaks_compile", m.clone())
-        }
-        RenameError::Conflict(m) => ("conflict", m.clone()),
-    };
-    CommandError::new(code::RENAME_REFUSED, message).with_details(json!({ "reason": reason }))
-}
-
-pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
-    let new_name = args.str("new_name").unwrap_or_default().to_string();
-    let anchor = nav::anchor(session, args)?;
-    let mut edits: Vec<TextEdit> = Vec::new();
-    for offset in &anchor.offsets {
-        let found = session
-            .ws
-            .rename(anchor.module, *offset, &new_name)
-            .map_err(rename_error)?;
-        for edit in found {
-            if !edits.contains(&edit) {
-                edits.push(edit);
-            }
-        }
-    }
-    edits.sort();
-    let old_name = edits
-        .first()
-        .and_then(|e| {
-            session
-                .ws
-                .module_text(e.module)
-                .and_then(|t| t.get(e.range.start as usize..e.range.end as usize))
-        })
-        .unwrap_or_default()
-        .to_string();
-    let symbol = anchor.decls.first().map(|d| d.symbol(session));
-    let mut by_module: BTreeMap<ModuleId, Vec<&TextEdit>> = BTreeMap::new();
-    for edit in &edits {
-        by_module.entry(edit.module).or_default().push(edit);
-    }
-    let mut new_texts = BTreeMap::new();
-    let mut changes = Vec::new();
-    for (module, module_edits) in by_module {
-        let file = session
-            .file(module)
-            .ok_or_else(|| not_editable(session, module))?;
-        let mut text = file.text.clone();
-        let mut sites = Vec::new();
-        for edit in &module_edits {
-            let mut site = session.location(module, edit.range);
-            if let Some(fields) = site.as_object_mut() {
-                fields.remove("module");
-                fields.remove("file");
-            }
-            site["text"] = json!(session.line_text_at(module, edit.range.start).trim());
-            sites.push(site);
-        }
-        for edit in module_edits.iter().rev() {
-            let (Some(start), Some(end)) = (
-                session.file_offset(module, edit.range.start),
-                session.file_offset(module, edit.range.end),
-            ) else {
-                return Err(not_editable(session, module));
-            };
-            text.replace_range(start..end, &edit.new_text);
-        }
-        // A rename keeps line numbers: show each edited line as it becomes.
-        let lines: Vec<&str> = text.lines().collect();
-        for site in &mut sites {
-            let line = site["line"].as_u64().unwrap_or(1) as usize;
-            site["after"] = json!(lines.get(line - 1).map(|l| l.trim()).unwrap_or(""));
-        }
-        changes.push(json!({
-            "module": session.qualified_module(module),
-            "file": session.file_display(module),
-            "edits": sites,
-        }));
-        new_texts.insert(module, text);
-    }
-    let apply = args.flag("apply", false);
-    let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
-    let mut outcome = commit(session, new_texts, apply, true, max)?;
-    outcome["symbol"] = json!(symbol);
-    outcome["old_name"] = json!(old_name);
-    outcome["new_name"] = json!(new_name);
-    outcome["edit_count"] = json!(edits.len());
-    outcome["changes"] = json!(changes);
-    Ok(outcome)
-}
-
 /// Make `new_texts` the modules' file texts, compile, and write the files
 /// when `apply`; otherwise put the old texts back.
-fn commit(
+pub(super) fn commit(
     session: &mut Session,
     new_texts: BTreeMap<ModuleId, String>,
     apply: bool,
@@ -196,7 +101,7 @@ fn commit(
 /// code and message (positions move with the edit). Both lists are every
 /// error the binder finds, so an error already in the project does not hide
 /// one the edit adds further on.
-fn introduced(before: &[diag::Found], after: &[diag::Found]) -> Vec<Value> {
+pub(super) fn introduced(before: &[diag::Found], after: &[diag::Found]) -> Vec<Value> {
     let key = |d: &diag::Found| (d.json["code"].clone(), d.json["message"].clone());
     let mut remaining: Vec<_> = before
         .iter()

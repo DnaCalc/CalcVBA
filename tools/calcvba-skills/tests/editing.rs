@@ -8,7 +8,7 @@ use std::path::Path;
 use calcvba_skills::Sessions;
 use calcvba_skills::sha256::sha256_hex;
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn read(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name)).unwrap()
@@ -160,11 +160,11 @@ fn a_rename_in_a_crlf_file_keeps_its_line_breaks() {
         &mut sessions,
         &dir,
         "edit.rename_symbol",
-        json!({"symbol": "Twice", "new_name": "Double", "apply": true}),
+        json!({"symbol": "Twice", "new_name": "Doubled", "apply": true}),
     ));
     assert_eq!(
         read(&dir, "Module1.bas"),
-        "Attribute VB_Name = \"Module1\"\r\nFunction Double(ByVal x As Long) As Long\r\n    Double = x * 2\r\nEnd Function\r\nSub Main()\r\n    Debug.Print Double(2)\r\nEnd Sub\r\n"
+        "Attribute VB_Name = \"Module1\"\r\nFunction Doubled(ByVal x As Long) As Long\r\n    Doubled = x * 2\r\nEnd Function\r\nSub Main()\r\n    Debug.Print Doubled(2)\r\nEnd Sub\r\n"
     );
 }
 
@@ -362,4 +362,91 @@ fn an_edit_reports_the_errors_it_adds_even_past_an_existing_one() {
         clean["changes"][1]["edits"][0]["after"],
         "mNet = mNet + LineAmount(quantity, unitPrice)"
     );
+}
+
+#[test]
+fn rename_a_for_loop_counter_with_its_declaration() {
+    let dir = scratch("rename-for-counter");
+    std::fs::write(
+        dir.join("Loops.bas"),
+        "Attribute VB_Name = \"Loops\"\nSub Count()\n    Dim i As Long\n    For i = 1 To 3\n        Debug.Print i\n    Next i\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.rename_symbol",
+        json!({"symbol": "Loops.Count.i", "new_name": "n", "apply": true}),
+    ));
+    assert_eq!(data["edit_count"], 4, "{data:#}");
+    assert_eq!(
+        read(&dir, "Loops.bas"),
+        "Attribute VB_Name = \"Loops\"\nSub Count()\n    Dim n As Long\n    For n = 1 To 3\n        Debug.Print n\n    Next n\nEnd Sub\n"
+    );
+}
+
+#[test]
+fn rename_refuses_to_change_what_other_names_bind_to() {
+    let dir = scratch("rename-capture");
+    let module1 = "Attribute VB_Name = \"Module1\"\nOption Explicit\nPrivate total As Long\nSub Main()\n    Dim count As Long\n    count = 2\n    total = total + count\nEnd Sub\n";
+    let module2 = "Attribute VB_Name = \"Module2\"\nSub Other()\n    a = 1\n    b = 2\n    Debug.Print a + b\nEnd Sub\n";
+    std::fs::write(dir.join("Module1.bas"), module1).unwrap();
+    std::fs::write(dir.join("Module2.bas"), module2).unwrap();
+    let mut sessions = Sessions::default();
+    let module2_path = dir.join("Module2.bas").to_string_lossy().to_string();
+    let mut refusal = |anchor: Value, new_name: &str| {
+        let mut input = anchor;
+        input["new_name"] = json!(new_name);
+        input["apply"] = json!(true);
+        let envelope = run(&mut sessions, &dir, "edit.rename_symbol", input);
+        assert_eq!(error_code(&envelope), "rename_refused", "{envelope:#}");
+        let error = &envelope["errors"][0];
+        (
+            error["details"]["reason"].as_str().unwrap().to_string(),
+            error["message"].as_str().unwrap().to_string(),
+        )
+    };
+    // The local would hide the module's `total` in `total = total + count`.
+    let count = json!({"symbol": "Module1.Main.count"});
+    let (reason, message) = refusal(count.clone(), "total");
+    assert_eq!(reason, "conflict");
+    assert!(message.contains("Module1:7:"), "{message}");
+    // A keyword does not parse as a name.
+    assert_eq!(refusal(count, "Next").0, "invalid_name");
+    // Two implicit variables would become one.
+    let a = json!({"file_path": module2_path, "line": 3, "column": 5});
+    let (reason, message) = refusal(a, "b");
+    assert_eq!(reason, "conflict");
+    assert!(message.contains("already declared"), "{message}");
+    assert_eq!(read(&dir, "Module1.bas"), module1);
+    assert_eq!(read(&dir, "Module2.bas"), module2);
+}
+
+#[test]
+fn rename_lists_late_bound_calls_it_leaves_alone() {
+    let dir = scratch("rename-late-bound");
+    std::fs::write(
+        dir.join("Counter.cls"),
+        "Attribute VB_Name = \"Counter\"\nOption Explicit\nPublic Count As Long\nPublic Sub Bump()\n    Count = Count + 1\nEnd Sub\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\nOption Explicit\nSub Main()\n    Dim c As New Counter\n    c.Bump\n    Dim o As Object\n    Set o = c\n    o.Bump\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.rename_symbol",
+        json!({"symbol": "Counter.Bump", "new_name": "Increment"}),
+    ));
+    assert_eq!(data["edit_count"], 2, "{data:#}");
+    assert_eq!(data["applied"], false);
+    let late = data["late_bound_uses"].as_array().unwrap();
+    assert_eq!(late.len(), 1, "{data:#}");
+    assert_eq!(late[0]["line"], 8);
+    assert_eq!(late[0]["text"], "o.Bump");
 }

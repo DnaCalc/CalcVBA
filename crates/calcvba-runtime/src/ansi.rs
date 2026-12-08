@@ -475,6 +475,7 @@ mod cp1252 {
     /// Windows' best-fit mappings for code page 1252 beyond the table above: every BMP character
     /// that `WideCharToMultiByte(1252, 0, ...)` writes as a byte other than `?` (read on Windows 11,
     /// 2026-12-08, codex-runs/bestfit1252-wctomb.txt). Sorted by code unit.
+    #[rustfmt::skip]
     pub(super) const BEST_FIT: [(u16, u8); 235] = [
         (0x0100, 0x41), (0x0103, 0x61), (0x0105, 0x61), (0x0106, 0x43), (0x0108, 0x43), (0x010B, 0x63),
         (0x010F, 0x64), (0x0111, 0x64), (0x0113, 0x65), (0x0115, 0x65), (0x011C, 0x47), (0x011D, 0x67),
@@ -570,7 +571,11 @@ mod tests {
         assert_eq!(cp1252::encode("\u{0100}abc"), b"Aabc");
         assert_eq!(cp1252::encode("\u{0130}\u{3000}\u{FF5E}"), b"I ~");
         assert_eq!(cp1252::encode("\u{4E00}"), b"?");
-        assert!(cp1252::BEST_FIT.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(
+            cp1252::BEST_FIT
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0)
+        );
     }
 
     #[test]

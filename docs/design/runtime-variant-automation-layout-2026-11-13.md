@@ -773,7 +773,7 @@ both use one `Variant` type, and the generic JIT stores no Variant offsets of it
    13 and 17 on the Declare path (1 and 3 went with the real addresses of step 7). Not done here: the shared per-parameter interop plan (VM3 and the
    JIT still build their own `interop_plan`); Unix ByRef and defect 16 (Unix keeps the value
    marshaller, as do Windows targets other than x64); the `as_str` library sites of defect 17.
-   Tests: `calcvba-engine/tests/declare_cells.rs` and `real_addresses.rs` (`STRPTR_NULL=0`).
+   Tests: `calcvba-engine/tests/it/declare_cells.rs` and `real_addresses.rs` (`STRPTR_NULL=0`).
    *As built 2026-11-20 (off Windows).* The same marshaller runs wherever native code loads
    (`cfg(not(target_arch = "wasm32"))`): `PreparedNativeCall` is a libffi CIF with the platform's
    `Declare` convention (Win64, `stdcall` on 32-bit Windows, the C ABI elsewhere), libraries are
@@ -841,7 +841,7 @@ errors; the standard-module `Type`-to-Variant compile error.
   32-bit and wasm32, size 16 and `BRECORD` at 8 and 12.
 
 The existing COM, Declare, native-export and comhost suites stay green at every step:
-`calcvba-engine/tests/com_matrix_*.rs`, `native_declare_*`, `calcvba-build/tests/native_exports.rs`,
+`calcvba-engine/tests/it/com_matrix_*.rs`, `native_declare_*`, `calcvba-build/tests/native_exports.rs`,
 `wrapped_com_server_smoke.rs`, `calcvba-host/tests/typed_*`, `scripts/run-com-*.ps1`.
 
 ## 10. Risks

@@ -2,7 +2,6 @@
 
 use calcvba_diagnostics::DiagnosticPhase;
 use calcvba_language_service::{Diagnostic, DiagnosticSeverity, ModuleId, ProjectId, TextRange};
-use calcvba_symbol::CatalogTypeLibResolver;
 use serde_json::{Value, json};
 
 use super::Args;
@@ -82,11 +81,7 @@ pub(crate) fn collect_all(session: &Session) -> Vec<Found> {
             }
             continue;
         }
-        let model = calcvba_bind::analyze_program(
-            &session.ws.compiler_manifest(*project),
-            &CatalogTypeLibResolver,
-            session.ws.portability_mode(*project),
-        );
+        let model = session.model(*project);
         for error in &model.errors {
             let (module, range) = match &error.site {
                 Some(site) => {

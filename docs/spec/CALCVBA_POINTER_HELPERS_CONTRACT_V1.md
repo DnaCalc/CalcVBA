@@ -4,7 +4,7 @@
 storage, the BSTR it holds, or the interface pointer it holds. Writes through those addresses
 (`CopyMemory`, a native callee) reach the variable, and later reads see them, on VM3 and the
 JIT alike. The Excel x64 facts are in `docs/design/runtime-variant-automation-layout-2026-11-13.md`
-(section 2 and step 7), and `crates/calcvba-engine/tests/real_addresses.rs` checks them on
+(section 2 and step 7), and `crates/calcvba-engine/tests/it/real_addresses.rs` checks them on
 both backends.
 
 | Operand | `VarPtr` | `StrPtr` |

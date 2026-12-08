@@ -1,3 +1,4 @@
+// Own test binary: it sets the process current directory to the workspace root.
 //! Real-world acceptance test: the SQLiteForExcel VBA project driving the real
 //! `sqlite3.dll` through `Declare Lib` on the clean stack (closure → bind →
 //! OxIR → VM3 → HAL native FFI). The bounded demo opens an in-memory

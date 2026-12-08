@@ -1,3 +1,4 @@
+// Own test binary: its VBA runs ChDir, which changes the process current directory.
 //! Safe-mode capability policy, one row per gated operation, on VM3 and the JIT.
 //!
 //! Each program runs under `PolicyHost::safe` over the standard host with a temporary

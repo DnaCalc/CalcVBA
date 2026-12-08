@@ -21,7 +21,7 @@ use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    ErrorTrapping, StopReason, object_fields,
+    ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
 };
 
 use crate::transport::{EventSender, Inbound, Link};
@@ -37,11 +37,18 @@ pub struct ModuleSource {
     pub text: String,
 }
 
-/// The modules as the adapter sees them in the handshake.
-pub fn module_infos(sources: &[ModuleSource]) -> Vec<ModuleInfo> {
+/// The modules as the adapter sees them in the handshake. A module's id is its position in
+/// `sources` plus one; `programs` are the linked units, which name the projects.
+pub fn module_infos(programs: &[&CalcProgram], sources: &[ModuleSource]) -> Vec<ModuleInfo> {
     sources
         .iter()
-        .map(|source| ModuleInfo {
+        .zip(1..)
+        .map(|(source, id)| ModuleInfo {
+            id,
+            project: programs
+                .get(source.unit)
+                .map(|program| program.unit_name.clone())
+                .unwrap_or_default(),
             name: source.name.clone(),
             path: source.path.clone(),
             revision: revision_text(&source.text),
@@ -63,7 +70,7 @@ struct Placed {
 /// One step from a stored value to one of its children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// A project class instance's field, in the class's field order.
+    /// A project class instance's or a record's field, in declaration order.
     Field(usize),
     /// An array element by its storage index.
     Element(usize),
@@ -86,12 +93,22 @@ enum Handle {
 /// Most children one value shows (array elements past this are not listed).
 const MAX_CHILDREN: usize = 1000;
 
-fn step(value: &Variant, step: Step) -> Option<Variant> {
+/// The named fields of a project class instance or of a record (`Type`). A record's element
+/// names come from the source map of the unit that declares the type.
+fn fields(value: &Variant, maps: &[Option<&SourceMap>]) -> Option<ObjectFields> {
+    object_fields(value).or_else(|| {
+        maps.iter()
+            .flatten()
+            .find_map(|map| record_fields(value, map))
+    })
+}
+
+fn step(value: &Variant, step: Step, maps: &[Option<&SourceMap>]) -> Option<Variant> {
     if value.vtype() == VarType::ByRef {
-        return self::step(&value.clone(), step);
+        return self::step(&value.clone(), step, maps);
     }
     match step {
-        Step::Field(index) => object_fields(value)?
+        Step::Field(index) => fields(value, maps)?
             .fields
             .into_iter()
             .nth(index)
@@ -112,11 +129,15 @@ fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: 
 }
 
 /// The children of `value`: name, step, stored value and declared type ("" when unknown).
-fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, String)> {
+fn children(
+    value: &Variant,
+    declared: &str,
+    maps: &[Option<&SourceMap>],
+) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared);
+        return children(&value.clone(), declared, maps);
     }
-    if let Some(fields) = object_fields(value) {
+    if let Some(fields) = fields(value, maps) {
         return fields
             .fields
             .into_iter()
@@ -143,11 +164,11 @@ fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, Stri
     Vec::new()
 }
 
-fn has_children(value: &Variant) -> bool {
+fn has_children(value: &Variant, maps: &[Option<&SourceMap>]) -> bool {
     if value.vtype() == VarType::ByRef {
-        return has_children(&value.clone());
+        return has_children(&value.clone(), maps);
     }
-    object_fields(value).is_some_and(|fields| !fields.fields.is_empty())
+    fields(value, maps).is_some_and(|fields| !fields.fields.is_empty())
         || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
 }
 
@@ -164,7 +185,8 @@ pub struct Session<'p> {
     maps: Vec<Option<&'p SourceMap>>,
     sources: Vec<ModuleSource>,
     pause: DebugPauseHandle,
-    breakpoints: HashMap<String, Vec<Placed>>,
+    /// Placed breakpoints by module id.
+    breakpoints: HashMap<u64, Vec<Placed>>,
     next_breakpoint: u64,
     configured: bool,
     entry_stop: bool,
@@ -180,11 +202,21 @@ enum Flow {
     Resume(Resume),
 }
 
-fn location_of(map: &SourceMap, span: SourceSpan) -> Option<Range> {
+/// The range of `span` in unit `unit`, naming the module by its id in `sources`.
+fn location_of(
+    sources: &[ModuleSource],
+    unit: usize,
+    map: &SourceMap,
+    span: SourceSpan,
+) -> Option<Range> {
     let module = map.modules.get(span.module as usize)?;
+    let id = (1..)
+        .zip(sources)
+        .find(|(_, source)| source.unit == unit && source.name.eq_ignore_ascii_case(&module.name))?
+        .0;
     let (start, end) = map.positions(span)?;
     Some(Range {
-        module: module.name.clone(),
+        module: id,
         line: start.line,
         column: start.column,
         end_line: end.line,
@@ -194,7 +226,7 @@ fn location_of(map: &SourceMap, span: SourceSpan) -> Option<Range> {
 
 fn unbound_message(reason: UnboundReason) -> String {
     match reason {
-        UnboundReason::UnknownModule => "no compiled module of that name".into(),
+        UnboundReason::UnknownModule => "no compiled module with that id".into(),
         UnboundReason::RevisionMismatch { .. } => {
             "the module was compiled from different text; recompile to bind".into()
         }
@@ -411,7 +443,12 @@ impl<'p> Session<'p> {
             .flatten()
             .and_then(|map| {
                 let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
-                location_of(map, map.statement(statement)?.span)
+                location_of(
+                    &self.sources,
+                    stop.at.unit,
+                    map,
+                    map.statement(statement)?.span,
+                )
             });
         self.event(Event::Stopped(Stopped {
             reason,
@@ -461,14 +498,12 @@ impl<'p> Session<'p> {
         let (result, flow) = match command {
             Command::Modules => (
                 Ok(Reply::Modules {
-                    modules: module_infos(&self.sources),
+                    modules: module_infos(&self.programs, &self.sources),
                 }),
                 Flow::Stay,
             ),
             Command::Source { module } => (
-                self.sources
-                    .iter()
-                    .find(|source| source.name.eq_ignore_ascii_case(&module))
+                self.source(module)
                     .map(|source| Reply::Source {
                         text: source.text.clone(),
                     })
@@ -481,7 +516,7 @@ impl<'p> Session<'p> {
                 breakpoints,
             } => (
                 Ok(Reply::Breakpoints {
-                    breakpoints: self.set_breakpoints(vm, &module, revision, &breakpoints),
+                    breakpoints: self.set_breakpoints(vm, module, &revision, &breakpoints),
                 }),
                 Flow::Stay,
             ),
@@ -555,12 +590,11 @@ impl<'p> Session<'p> {
     fn set_breakpoints(
         &mut self,
         vm: &mut Vm3<'_>,
-        module: &str,
-        revision: Option<String>,
+        module: u64,
+        revision: &str,
         requested: &[SourceBreakpoint],
     ) -> Vec<BreakpointState> {
-        let key = module.to_ascii_lowercase();
-        for placed in self.breakpoints.remove(&key).unwrap_or_default() {
+        for placed in self.breakpoints.remove(&module).unwrap_or_default() {
             if let Some(at) = placed.at {
                 let still_used = self
                     .breakpoints
@@ -572,10 +606,10 @@ impl<'p> Session<'p> {
                 }
             }
         }
-        let target = self.maps.iter().enumerate().find_map(|(unit, map)| {
-            let map = (*map)?;
-            let index = map.module_index(module)?;
-            Some((unit, map, index))
+        let target = self.source(module).and_then(|source| {
+            let map = self.map(source.unit)?;
+            let index = map.module_index(&source.name)?;
+            Some((source.unit, map, index))
         });
         let mut placed = Vec::new();
         let mut states = Vec::new();
@@ -587,10 +621,8 @@ impl<'p> Session<'p> {
                 Some((_, map, index)) => {
                     let compiled = map.modules[index as usize].revision;
                     let compiled_text = format!("{:016x}:{}", compiled.hash, compiled.len);
-                    if revision
-                        .as_ref()
-                        .is_some_and(|given| *given != compiled_text)
-                    {
+                    let name = &map.modules[index as usize].name;
+                    if revision != compiled_text {
                         SourceResolution::Unbound(UnboundReason::RevisionMismatch { compiled })
                     } else {
                         match breakpoint.column {
@@ -601,13 +633,9 @@ impl<'p> Session<'p> {
                                     .get(breakpoint.line.saturating_sub(1) as usize)
                                     .copied()
                                     .unwrap_or(u32::MAX);
-                                map.resolve_offset(
-                                    module,
-                                    compiled,
-                                    start.saturating_add(column - 1),
-                                )
+                                map.resolve_offset(name, compiled, start.saturating_add(column - 1))
                             }
-                            _ => map.resolve_line(module, compiled, breakpoint.line),
+                            _ => map.resolve_line(name, compiled, breakpoint.line),
                         }
                     }
                 }
@@ -625,7 +653,7 @@ impl<'p> Session<'p> {
                             BreakpointState {
                                 id,
                                 verified: true,
-                                range: location_of(map, bound.span),
+                                range: location_of(&self.sources, unit, map, bound.span),
                                 message: None,
                             },
                         )
@@ -674,7 +702,7 @@ impl<'p> Session<'p> {
             placed.push(Placed { id, at });
             states.push(state);
         }
-        self.breakpoints.insert(key, placed);
+        self.breakpoints.insert(module, placed);
         states
     }
 
@@ -701,6 +729,12 @@ impl<'p> Session<'p> {
 
     fn map(&self, unit: usize) -> Option<&'p SourceMap> {
         self.maps.get(unit).copied().flatten()
+    }
+
+    /// The module with [`ModuleInfo::id`] `id`.
+    fn source(&self, id: u64) -> Option<&ModuleSource> {
+        let index = usize::try_from(id.checked_sub(1)?).ok()?;
+        self.sources.get(index)
     }
 
     fn frame_name(&self, frame: &DebugFrame) -> String {
@@ -731,7 +765,12 @@ impl<'p> Session<'p> {
                 } else {
                     map.statement_of_block(frame.at.func, frame.at.block)
                 }?;
-                location_of(map, map.statement(statement)?.span)
+                location_of(
+                    &self.sources,
+                    frame.at.unit,
+                    map,
+                    map.statement(statement)?.span,
+                )
             });
             let name = self.frame_name(frame);
             let id = self.handle(Handle::Frame(*frame));
@@ -821,10 +860,10 @@ impl<'p> Session<'p> {
             };
         };
         let (mut text, type_name) = values::describe(value, &declared);
-        if let Some(fields) = object_fields(value) {
-            text = fields.type_name.clone();
+        if let Some(fields) = fields(value, &self.maps) {
+            text = fields.type_name;
         }
-        let reference = if has_children(value) {
+        let reference = if has_children(value, &self.maps) {
             self.handle(Handle::Children {
                 frame: *frame,
                 slot,
@@ -892,7 +931,7 @@ impl<'p> Session<'p> {
         };
         let mut owned: Option<Variant> = None;
         for &next in &path {
-            match step(owned.as_ref().unwrap_or(root), next) {
+            match step(owned.as_ref().unwrap_or(root), next, &self.maps) {
                 Some(value) => owned = Some(value),
                 None => {
                     return Reply::Variables {
@@ -902,7 +941,7 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared)
+        let variables = children(value, declared, &self.maps)
             .into_iter()
             .map(|(name, next, item, item_declared)| {
                 let mut item_path = path.clone();

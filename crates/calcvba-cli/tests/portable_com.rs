@@ -148,3 +148,57 @@ fn portable_dom_selects_the_first_matching_element() {
         "item|first|first|True|True",
     );
 }
+
+#[test]
+fn faithful_file_system_object_matches_excel_ww33_fso1() {
+    // Excel 16.0.20625 (ww33, portable-host-ww33/fso1.bas): BuildPath joins with one separator
+    // and keeps a path alone for an empty name; GetBaseName and GetParentFolderName read past a
+    // trailing separator; CopyFile onto itself leaves the file; DeleteFile of a folder does
+    // nothing; File and Folder paths and names come back in the disk's case; errors carry VBA's
+    // descriptions. The probe's scratch folder is made under the mapped C: root.
+    let answers = include_str!(
+        "../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv"
+    );
+    let expected = answers
+        .lines()
+        .find_map(|line| line.strip_prefix("fso1\tcompile=ok\t"))
+        .unwrap();
+    let source =
+        include_str!("../../../conformance/excel-measurements/portable-host-ww33/fso1.bas")
+            .replace(
+                "Public Function Main() As String",
+                "Public Function Probe() As String",
+            )
+            .replace("    Main = out", "    Probe = out");
+    for backend in ["vm3", "jit"] {
+        let root = std::env::temp_dir().join(format!(
+            "calcvba-ww33-fso1-{backend}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("Work/DnaCalc/codex-runs/ww33/scratch/fso")).unwrap();
+        let path = root.join("Probe.bas");
+        fs::write(
+            &path,
+            format!("{source}\r\nPublic Sub Main()\r\n    Debug.Print Probe()\r\nEnd Sub\r\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+            ])
+            .arg(&path)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(stderr.trim_end(), expected, "{backend}");
+    }
+}

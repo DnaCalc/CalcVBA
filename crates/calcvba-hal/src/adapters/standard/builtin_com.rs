@@ -332,11 +332,13 @@ fn com_file_error(
         io::ErrorKind::PermissionDenied => 70,
         _ => 75,
     };
+    // The number's VBA description, as Excel's FileSystemObject gives it (ww33 fso1:
+    // "File not found", "File already exists"), not the OS's text.
     HalError::adapter_fault(
         host.profile,
         CapabilityId::FileSystemIo,
         operation,
-        error.to_string(),
+        calcvba_runtime::default_error_message(code),
     )
     .with_host_error_code(code)
 }

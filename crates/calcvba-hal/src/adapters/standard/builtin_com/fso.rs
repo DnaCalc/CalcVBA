@@ -26,6 +26,15 @@ fn has_drive(path: &[u16]) -> bool {
         if u8::try_from(*drive).is_ok_and(|letter| letter.is_ascii_alphabetic()))
 }
 
+/// `path` without the separators it ends with (`C:\Data\` reads as `C:\Data`, `C:\` as `C:`).
+fn without_trailing_separators(path: &[u16]) -> &[u16] {
+    let end = path
+        .iter()
+        .rposition(|&unit| !is_separator(unit))
+        .map_or(0, |index| index + 1);
+    &path[..end]
+}
+
 fn text(host: &StandardHostServices, value: Option<&Variant>) -> HalResult<Vec<u16>> {
     let value = value.ok_or_else(|| fault(host, 449))?;
     Ok(variant_to_vba_string(value)
@@ -44,16 +53,29 @@ pub(super) fn path_text(
             let [path, name] = ordered_arguments(host, args, ["path", "name"])?;
             let mut path = text(host, path)?;
             let name = text(host, name)?;
-            if !path.is_empty() && !path.last().copied().is_some_and(is_separator) {
-                path.push(BACKSLASH);
+            // One separator between the two, none added for an empty name (ww33 fso1 BP1-BP6).
+            if path.is_empty() || name.is_empty() {
+                path.extend(name);
+                return Ok(Some(Variant::from_utf16_units(&path)));
             }
-            path.extend(name);
+            match (
+                path.last().copied().is_some_and(is_separator),
+                name.first().copied().is_some_and(is_separator),
+            ) {
+                (true, true) => path.extend(&name[1..]),
+                (false, false) => {
+                    path.push(BACKSLASH);
+                    path.extend(name);
+                }
+                _ => path.extend(name),
+            }
             path
         }
         "getbasename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
-            let name = windows_file_name(&path);
+            // GetBaseName("C:\Data\") is "Data" (ww33 fso1 GB2).
+            let name = windows_file_name(without_trailing_separators(&path));
             let end = name
                 .iter()
                 .rposition(|&unit| unit == DOT)
@@ -63,6 +85,8 @@ pub(super) fn path_text(
         "getparentfoldername" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
+            // GetParentFolderName("C:\Data\") is "C:\" (ww33 fso1 GP2).
+            let path = without_trailing_separators(&path);
             match path.iter().rposition(|&unit| is_separator(unit)) {
                 None => Vec::new(),
                 Some(index) => {
@@ -139,6 +163,16 @@ pub(super) fn file_operation(
                     io::ErrorKind::AlreadyExists.into(),
                 ));
             }
+            // Excel copies a file onto itself without an error and leaves it as it was (ww33
+            // fso1 CopySelf, Size 5 afterwards); fs::copy would empty it first.
+            if copy
+                && matches!(
+                    (fs::canonicalize(&from), fs::canonicalize(&to)),
+                    (Ok(from), Ok(to)) if from == to
+                )
+            {
+                return Ok(Some(Variant::empty()));
+            }
             let done = if copy {
                 fs::copy(&from, &to).map(|_| ())
             } else {
@@ -156,8 +190,10 @@ pub(super) fn file_operation(
             let [spec, _force] = ordered_arguments(host, args, ["filespec", "force"])?;
             let path = com_file_path(host, spec, op, true)?;
             let result = if file {
+                // DeleteFile of a folder deletes nothing and raises nothing (ww33 fso1
+                // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
                 if path.is_dir() {
-                    return Err(fault(host, 53));
+                    return Ok(Some(Variant::empty()));
                 }
                 fs::remove_file(&path)
             } else if path.is_dir() {
@@ -210,6 +246,14 @@ pub(super) fn entry(
         "getfolder" if !path.is_dir() => return Err(fault(host, 76)),
         "getfile" if !path.is_file() => return Err(fault(host, 53)),
         _ => {}
+    }
+    // Path and Name read as the disk spells them (ww33 fso1: GetFile of the lower-cased path
+    // gives C:\Work\...\Note.txt).
+    #[cfg(not(windows))]
+    if host.uses_windows_paths()
+        && let Some(disk) = host.windows_path_for_host(&path)
+    {
+        shown = disk.encode_utf16().collect();
     }
     BuiltinObject::Entry {
         folder,

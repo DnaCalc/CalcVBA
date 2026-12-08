@@ -159,19 +159,123 @@ fn an_undefined_label_is_marked_at_each_label_it_names() {
     );
 }
 
+const BROKEN1: &str = "Option Explicit\r\n\
+Sub A()\r\n\
+    x = (1 +\r\n\
+End Sub\r\n\
+Sub B()\r\n\
+    y = 2\r\n\
+End Sub\r\n";
+
+const BROKEN2: &str = "Option Explicit\r\n\
+Sub C()\r\n\
+    Dim n As Long\r\n\
+    n = (2 *\r\n\
+    n = n + 1\r\n\
+End Sub\r\n";
+
+/// A module that does not parse still binds as far as its tree recovered:
+/// each parse error is reported at its place, in module order, then the
+/// other errors; a line that does not parse reports nothing else.
 #[test]
-fn a_symbol_model_error_is_reported_alone() {
-    let model = analyze_program(
-        &manifest(&[("Module1", "Sub Main()\r\n    x = (1 +\r\nEnd Sub\r\n")]),
+fn syntax_errors_in_several_modules_are_each_reported_and_the_rest_binds() {
+    let manifest = manifest(&[("Module1", BROKEN1), ("Module2", BROKEN2)]);
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    let found: Vec<(String, u32, String)> = model
+        .errors
+        .iter()
+        .map(|located| {
+            let site = located.site.as_ref().expect("every error has a site");
+            (
+                site.module.clone(),
+                site.span.start,
+                located.error.to_string(),
+            )
+        })
+        .collect();
+    let line_of = |source: &str, needle: &str| source.find(needle).unwrap() as u32;
+    let parse_errors: Vec<(&str, u32)> = found
+        .iter()
+        .filter(|(_, _, e)| e.contains("syntax parse failed"))
+        .map(|(m, at, _)| (m.as_str(), *at))
+        .collect();
+    assert!(
+        parse_errors.len() >= 2,
+        "a parse error in each module: {found:?}"
+    );
+    assert_eq!(parse_errors[0].0, "Module1");
+    assert!(
+        parse_errors[0].1 >= line_of(BROKEN1, "x = (1 +"),
+        "{found:?}"
+    );
+    assert_eq!(parse_errors.last().unwrap().0, "Module2");
+    let others: Vec<(&str, &str)> = found
+        .iter()
+        .filter(|(_, _, e)| !e.contains("syntax parse failed"))
+        .map(|(m, _, e)| (m.as_str(), e.as_str()))
+        .collect();
+    assert_eq!(others, [("Module1", "Variable not defined: y")]);
+    // The first is the compile's error, at the same place.
+    let compile = bind_program_located(&manifest, &NullTypeLibs, Mode::Native)
+        .expect_err("the project should not compile");
+    assert_eq!(model.errors[0].error.to_string(), compile.error.to_string());
+    assert_eq!(model.errors[0].site, compile.site);
+    // Names in a module that does not parse still answer.
+    let n = BROKEN2.find("n = n").unwrap() as u32;
+    assert_eq!(
+        model
+            .symbol_at("VBAProject", "Module2", n)
+            .map(|s| s.key.to_string())
+            .as_deref(),
+        Some("vbaproject.module2.c.n")
+    );
+}
+
+const DUPLICATES: &str = "Option Explicit\r\n\
+Sub A()\r\n\
+    Dim x As Long\r\n\
+    Dim x As String\r\n\
+    q = 1\r\n\
+End Sub\r\n\
+Sub B()\r\n\
+End Sub\r\n\
+Sub B()\r\n\
+End Sub\r\n";
+
+/// A rejected declaration is reported at the declaration, and the analysis
+/// goes on past it; the compile marks the same place.
+#[test]
+fn each_rejected_declaration_is_reported_with_its_place() {
+    let found = errors(&[("Module1", DUPLICATES)]);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(_, t, e)| (t.as_str(), e.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Dim x As String",
+                "symbol model error: duplicate symbol `x` in Local namespace"
+            ),
+            (
+                "B",
+                "symbol model error: duplicate symbol `B` in Procedure namespace"
+            ),
+            ("q", "Variable not defined: q"),
+        ]
+    );
+    let compile = bind_program_located(
+        &manifest(&[("Module1", DUPLICATES)]),
         &NullTypeLibs,
         Mode::Native,
+    )
+    .expect_err("the module should not compile");
+    let site = compile.site.expect("a declaration error has a site");
+    assert_eq!(
+        &DUPLICATES[site.span.start as usize..site.span.end as usize],
+        "Dim x As String"
     );
-    assert_eq!(model.errors.len(), 1, "{:?}", model.errors);
-    let site = model.errors[0]
-        .site
-        .as_ref()
-        .expect("a parse error has a site");
-    assert_eq!(site.module, "Module1");
 }
 
 /// Over every conformance module: a module that compiles analyzes without
@@ -219,6 +323,65 @@ fn the_analysis_agrees_with_the_compile_on_the_conformance_modules() {
     }
     eprintln!("{compiled} conformance modules compiled, {failed} did not");
     assert!(compiled > 400, "{compiled} compiled, {failed} failed");
+}
+
+/// Every conformance module with its middle line cut in half (most then do
+/// not parse): the analysis of the recovered tree finishes, and its first
+/// error is the compile's, at the same place.
+#[test]
+fn a_broken_line_in_any_conformance_module_analyzes_to_the_compile_error_first() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/tests");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .expect("conformance tests")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "bas"))
+        .collect();
+    paths.sort();
+    let mut broken = 0;
+    for path in &paths {
+        let source = std::fs::read_to_string(path).expect("module text");
+        let lines: Vec<&str> = source.split_inclusive('\n').collect();
+        let middle = lines.len() / 2;
+        let mut cut = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index == middle {
+                let text = line.trim_end();
+                let mut half = text.len() / 2;
+                while !text.is_char_boundary(half) {
+                    half -= 1;
+                }
+                cut.push_str(&text[..half]);
+                cut.push_str(&line[text.len()..]);
+            } else {
+                cut.push_str(line);
+            }
+        }
+        let manifest = manifest(&[("Module1", cut.as_str())]);
+        let compile = bind_program_located(&manifest, &NullTypeLibs, Mode::Native);
+        let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+        match compile {
+            Ok(_) => assert!(
+                model.errors.is_empty(),
+                "{}: {:?}",
+                path.display(),
+                model.errors
+            ),
+            Err(error) => {
+                broken += 1;
+                let first = model
+                    .errors
+                    .first()
+                    .unwrap_or_else(|| panic!("{}: the analysis found no error", path.display()));
+                assert_eq!(
+                    (first.error.to_string(), &first.site),
+                    (error.error.to_string(), &error.site),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(broken > 200, "{broken} broken");
 }
 
 /// The compiler binds a module that creates a Scripting.Dictionary with its

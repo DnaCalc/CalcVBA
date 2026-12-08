@@ -1655,6 +1655,49 @@ pub fn build_resolution_environment(
     build_resolution_environment_with_project_surfaces(manifest, typelibs, &[])
 }
 
+/// A symbol-model error and where it was found: the module (as the manifest
+/// names it) and the byte range of the declaration or text it rejects, when
+/// it has them. A parse error's range is its first error's offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedSymbolError {
+    pub error: SymbolModelError,
+    pub module: Option<String>,
+    pub span: Option<(u32, u32)>,
+}
+
+impl From<SymbolModelError> for Box<LocatedSymbolError> {
+    fn from(error: SymbolModelError) -> Self {
+        Box::new(LocatedSymbolError {
+            error,
+            module: None,
+            span: None,
+        })
+    }
+}
+
+/// [`build_resolution_environment`], saying where each error is.
+///
+/// Without `collect` the build stops at the first error, as the compiler
+/// does, and returns it alone. With `collect` a module that does not parse
+/// is scanned as far as its tree recovered, and a declaration the scanner
+/// rejects is left out, so every such error is listed in the order the
+/// compiler meets them; an error the build cannot get past ends the list
+/// and returns no environment.
+pub fn build_resolution_environment_located(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    collect: bool,
+) -> (Option<ResolutionEnvironment>, Vec<LocatedSymbolError>) {
+    let mut errors = Vec::new();
+    match build_environment(manifest, typelibs, &[], collect, &mut errors) {
+        Ok(env) => (Some(env), errors),
+        Err(error) => {
+            errors.push(*error);
+            (None, errors)
+        }
+    }
+}
+
 /// Stand up the full resolution environment, plus already-compiled referenced
 /// project surfaces. This is the source-less reference path: the active project
 /// still binds from source, while each supplied surface contributes the same
@@ -1664,6 +1707,85 @@ pub fn build_resolution_environment_with_project_surfaces(
     typelibs: &dyn TypeLibResolver,
     external_project_surfaces: &[ProjectExportSurface],
 ) -> Result<ResolutionEnvironment, SymbolModelError> {
+    build_environment(
+        manifest,
+        typelibs,
+        external_project_surfaces,
+        false,
+        &mut Vec::new(),
+    )
+    .map_err(|located| located.error)
+}
+
+/// A module's parse error, placed at its first error.
+fn parse_error(module: &str, source: String, parse: &Parse) -> LocatedSymbolError {
+    let errors = parse.errors().to_vec();
+    let span = errors.first().map(|first| (first.offset, first.offset));
+    LocatedSymbolError {
+        error: SymbolModelError::Parse {
+            module: module.to_string(),
+            source_text: source,
+            errors,
+        },
+        module: Some(module.to_string()),
+        span,
+    }
+}
+
+/// Scan one module; with `collect`, its rejected declarations go to `errors`.
+#[allow(clippy::too_many_arguments)]
+fn scan_located(
+    symbols: &mut SymbolTable,
+    signatures: &mut SignatureTable,
+    next_descriptor_id: &mut u32,
+    module: &crate::manifest::ModuleUnit,
+    syntax: SyntaxNode<'_>,
+    scope: ScopeId,
+    target: cond_comp::ConditionalCompilationTarget,
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<ModuleScan, Box<LocatedSymbolError>> {
+    let mut found = scanner::ScanErrors {
+        collect,
+        ..scanner::ScanErrors::default()
+    };
+    let scan = scanner::scan_module_with(
+        symbols,
+        signatures,
+        next_descriptor_id,
+        module,
+        syntax,
+        scope,
+        target,
+        &mut found,
+    )
+    .map_err(|error| {
+        Box::new(LocatedSymbolError {
+            error,
+            module: Some(module.module_name.clone()),
+            span: found.failed_at,
+        })
+    })?;
+    errors.extend(
+        found
+            .errors
+            .into_iter()
+            .map(|(error, span)| LocatedSymbolError {
+                error,
+                module: Some(module.module_name.clone()),
+                span,
+            }),
+    );
+    Ok(scan)
+}
+
+fn build_environment(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    external_project_surfaces: &[ProjectExportSurface],
+    collect: bool,
+    errors: &mut Vec<LocatedSymbolError>,
+) -> Result<ResolutionEnvironment, Box<LocatedSymbolError>> {
     let mut symbols = SymbolTable::new();
     let mut signatures = SignatureTable::new();
 
@@ -1690,13 +1812,13 @@ pub fn build_resolution_environment_with_project_surfaces(
             cond_comp::preprocess(&module.source, &active_cc).map_err(SymbolModelError::Syntax)?;
         let parse = calcvba_syntax::parse(&source);
         if !parse.errors().is_empty() {
-            return Err(SymbolModelError::Parse {
-                module: module.module_name.clone(),
-                source_text: source,
-                errors: parse.errors().to_vec(),
-            });
+            let error = parse_error(&module.module_name, source, &parse);
+            if !collect {
+                return Err(Box::new(error));
+            }
+            errors.push(error);
         }
-        let scan = scanner::scan_module(
+        let scan = scan_located(
             &mut symbols,
             &mut signatures,
             &mut next_descriptor_id,
@@ -1704,6 +1826,8 @@ pub fn build_resolution_environment_with_project_surfaces(
             parse.syntax(),
             project_scope,
             active_target,
+            collect,
+            errors,
         )?;
         type_index.add_module(
             &symbols,
@@ -1753,13 +1877,13 @@ pub fn build_resolution_environment_with_project_surfaces(
                 .map_err(SymbolModelError::Syntax)?;
             let parse = calcvba_syntax::parse(&source);
             if !parse.errors().is_empty() {
-                return Err(SymbolModelError::Parse {
-                    module: module.module_name.clone(),
-                    source_text: source,
-                    errors: parse.errors().to_vec(),
-                });
+                let error = parse_error(&module.module_name, source, &parse);
+                if !collect {
+                    return Err(Box::new(error));
+                }
+                errors.push(error);
             }
-            let scan = scanner::scan_module(
+            let scan = scan_located(
                 &mut symbols,
                 &mut signatures,
                 &mut next_descriptor_id,
@@ -1767,6 +1891,8 @@ pub fn build_resolution_environment_with_project_surfaces(
                 parse.syntax(),
                 scope,
                 referenced_target,
+                collect,
+                errors,
             )?;
             type_index.add_module(
                 &symbols,

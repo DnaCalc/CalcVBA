@@ -169,7 +169,7 @@ fn debug_project<T: Send + 'static>(
         })
         .collect();
     let session = Rc::new(RefCell::new(Session::new(
-        link,
+        Some(link),
         vec![&program],
         vec![Some(&map)],
         sources,
@@ -508,4 +508,74 @@ fn an_unhandled_error_stops_at_its_statement_when_error_trapping_asks() {
     });
     assert_eq!(log, "Error line 4 error 11 Division by zero");
     assert_eq!(outcome, RunOutcome::Terminated);
+}
+
+#[test]
+fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
+    use std::cell::Cell;
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, LOOP)];
+    let (program, map) = compile(modules);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let (links, incoming) = std::sync::mpsc::channel();
+    let pumped = Rc::new(Cell::new(0u32));
+    let mut session = Session::new(
+        None,
+        vec![&program],
+        vec![Some(&map)],
+        Vec::new(),
+        pause.clone(),
+    );
+    session.adopt_from(incoming);
+    {
+        let pumped = Rc::clone(&pumped);
+        session.set_pump(
+            Box::new(move || pumped.set(pumped.get() + 1)),
+            Duration::from_millis(2),
+        );
+    }
+    let session = Rc::new(RefCell::new(session));
+    let driver = std::thread::spawn(move || {
+        // The loop runs with no adapter; then one attaches, as the listener thread would.
+        std::thread::sleep(Duration::from_millis(20));
+        let (link, requests, replies) = Link::in_memory();
+        links.send(link).unwrap();
+        pause.request();
+        let mut adapter = Adapter {
+            requests,
+            replies,
+            pause,
+            next: 0,
+            events: Vec::new(),
+        };
+        assert_eq!(adapter.call(Command::Pause), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Pause);
+        // Stay stopped long enough for the host's pump to run.
+        std::thread::sleep(Duration::from_millis(50));
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "i".into(),
+            frame: None,
+        }) else {
+            panic!("evaluate")
+        };
+        assert!(value.value.parse::<i64>().unwrap() > 0);
+        assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+    });
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    let main = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|func| func.name.eq_ignore_ascii_case("Main"))
+            .unwrap(),
+    );
+    let _ = vm.invoke_function_values(main, Vec::new());
+    assert!(vm.debug_take_terminated());
+    driver.join().unwrap();
+    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
 }

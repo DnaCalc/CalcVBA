@@ -3,12 +3,16 @@
 //! VM. Every method here runs on that thread.
 
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use calcvba_debug_wire::{
     BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, Event, Frame,
-    ModuleInfo, Range, Reply, Request, RunOutcome, Scope, SourceBreakpoint,
+    ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope, SourceBreakpoint,
     StopReason as WireStopReason, Stopped, Variable, revision_text,
 };
+use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::CalcProgram;
 use calcvba_ir::source_map::{
     SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
@@ -20,7 +24,7 @@ use calcvba_vm3::debug::{
     ErrorTrapping, StopReason, object_fields,
 };
 
-use crate::transport::{Inbound, Link};
+use crate::transport::{EventSender, Inbound, Link};
 use crate::values;
 
 /// One module the host compiled, with the text it compiled.
@@ -149,7 +153,13 @@ fn has_children(value: &Variant) -> bool {
 
 /// The agent on the owning VBA thread.
 pub struct Session<'p> {
-    link: Link,
+    link: Option<Link>,
+    /// Links a background listener accepted, adopted at the next attention.
+    incoming: Option<Receiver<Link>>,
+    /// Where `Debug.Print` output goes: the current link's events.
+    output: Arc<Mutex<Option<EventSender>>>,
+    /// The host's message pump, run between waits while VBA is stopped.
+    pump: Option<(Box<dyn FnMut() + 'p>, Duration)>,
     programs: Vec<&'p CalcProgram>,
     maps: Vec<Option<&'p SourceMap>>,
     sources: Vec<ModuleSource>,
@@ -160,7 +170,6 @@ pub struct Session<'p> {
     entry_stop: bool,
     pause_requested: bool,
     terminate_requested: bool,
-    detached: bool,
     stopped: Option<DebugStop>,
     handles: Vec<Handle>,
 }
@@ -196,15 +205,21 @@ fn unbound_message(reason: UnboundReason) -> String {
 }
 
 impl<'p> Session<'p> {
+    /// A session over `link`; `None` for a host that waits for adapters to attach later
+    /// ([`Self::adopt_from`]).
     pub fn new(
-        link: Link,
+        link: Option<Link>,
         programs: Vec<&'p CalcProgram>,
         maps: Vec<Option<&'p SourceMap>>,
         sources: Vec<ModuleSource>,
         pause: DebugPauseHandle,
     ) -> Self {
+        let output = Arc::new(Mutex::new(link.as_ref().map(Link::events)));
         Self {
             link,
+            incoming: None,
+            output,
+            pump: None,
             programs,
             maps,
             sources,
@@ -215,14 +230,97 @@ impl<'p> Session<'p> {
             entry_stop: false,
             pause_requested: false,
             terminate_requested: false,
-            detached: false,
             stopped: None,
             handles: Vec::new(),
         }
     }
 
-    pub fn link(&self) -> &Link {
-        &self.link
+    /// Adopt the links a background listener accepts ([`crate::Listener::serve`]); its waker
+    /// makes the owning thread look at the next statement entry, or at the host's next
+    /// [`Self::attention`] call when no VBA runs.
+    pub fn adopt_from(&mut self, incoming: Receiver<Link>) {
+        self.incoming = Some(incoming);
+    }
+
+    /// Run `pump` every `interval` while VBA is stopped and no request arrives: a host with a
+    /// UI thread keeps it alive there (and must not start new VBA on this session from it).
+    pub fn set_pump(&mut self, pump: Box<dyn FnMut() + 'p>, interval: Duration) {
+        self.pump = Some((pump, interval));
+    }
+
+    /// An output tap for the owning thread that sends `Debug.Print` text to the current
+    /// adapter as Immediate output.
+    pub fn output_tap(&self) -> Arc<dyn HostOutputTap> {
+        let output = Arc::clone(&self.output);
+        Arc::new(move |channel: HostOutputChannel, text: &str| {
+            if channel != HostOutputChannel::Host {
+                return;
+            }
+            if let Ok(output) = output.lock()
+                && let Some(events) = output.as_ref()
+            {
+                events.event(Event::Output {
+                    category: OutputCategory::Immediate,
+                    text: format!("{text}\n"),
+                });
+            }
+        })
+    }
+
+    fn adopt(&mut self, vm: &mut Vm3<'_>) {
+        let Some(incoming) = &self.incoming else {
+            return;
+        };
+        let mut latest = None;
+        while let Ok(link) = incoming.try_recv() {
+            latest = Some(link);
+        }
+        if let Some(link) = latest {
+            self.drop_link(vm);
+            if let Ok(mut output) = self.output.lock() {
+                *output = Some(link.events());
+            }
+            self.link = Some(link);
+            self.configured = true;
+        }
+    }
+
+    fn drop_link(&mut self, vm: &mut Vm3<'_>) {
+        vm.clear_breakpoints();
+        let _ = vm.set_error_trapping(ErrorTrapping::Off);
+        self.breakpoints.clear();
+        self.pause_requested = false;
+        if let Ok(mut output) = self.output.lock() {
+            *output = None;
+        }
+        self.link = None;
+    }
+
+    fn recv(&mut self) -> Inbound {
+        loop {
+            let Some(link) = self.link.as_ref() else {
+                return Inbound::Closed;
+            };
+            let Some((pump, interval)) = self.pump.as_mut() else {
+                return link.recv();
+            };
+            match link.recv_timeout(*interval) {
+                Some(inbound) => return inbound,
+                None => pump(),
+            }
+        }
+    }
+
+    fn event(&self, event: Event) {
+        if let Some(link) = &self.link {
+            link.event(event);
+        }
+    }
+
+    fn respond(&self, id: u64, result: Result<Reply, (ErrorCode, String)>) {
+        if let Some(link) = &self.link {
+            link.respond(id, result);
+        }
     }
 
     /// Stop at the first statement the run enters (reported as an entry stop).
@@ -233,27 +331,29 @@ impl<'p> Session<'p> {
     }
 
     /// Give the link back (to [`Link::finish`] it) once the VM no longer holds the session.
-    pub fn into_link(self) -> Link {
+    pub fn into_link(self) -> Option<Link> {
         self.link
     }
 
-    /// Whether the adapter has gone or disconnected.
+    /// Whether no adapter is connected.
     pub fn detached(&self) -> bool {
-        self.detached
+        self.link.is_none()
     }
 
     /// Answer requests until the adapter sends `configurationDone` (or goes away).
     pub fn configure(&mut self, vm: &mut Vm3<'_>) {
-        while !self.configured && !self.detached {
-            let inbound = self.link.recv();
+        while !self.configured && self.link.is_some() {
+            let inbound = self.recv();
             self.dispatch(vm, inbound);
         }
     }
 
-    /// Answer whatever the adapter sent while VBA runs. True when the run should stop now
-    /// (a pause or terminate request).
+    /// Adopt a newly attached adapter and answer whatever the adapter sent while VBA runs (or
+    /// while the host is idle). True when the run should stop now (a pause or terminate
+    /// request).
     pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {
-        while let Some(inbound) = self.link.try_recv() {
+        self.adopt(vm);
+        while let Some(inbound) = self.link.as_ref().and_then(Link::try_recv) {
             self.dispatch(vm, inbound);
         }
         self.pause_requested || self.terminate_requested
@@ -264,7 +364,7 @@ impl<'p> Session<'p> {
         if self.terminate_requested {
             return Resume::Terminate;
         }
-        if self.detached {
+        if self.link.is_none() {
             return Resume::Step(DebugStep::Continue);
         }
         let reason = if stop.reason == StopReason::Pause && !self.pause_requested {
@@ -313,7 +413,7 @@ impl<'p> Session<'p> {
                 let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
                 location_of(map, map.statement(statement)?.span)
             });
-        self.link.event(Event::Stopped(Stopped {
+        self.event(Event::Stopped(Stopped {
             reason,
             pause: stop.pause,
             breakpoints,
@@ -324,7 +424,7 @@ impl<'p> Session<'p> {
             }),
         }));
         let resume = loop {
-            let inbound = self.link.recv();
+            let inbound = self.recv();
             if let Flow::Resume(resume) = self.dispatch(vm, inbound) {
                 break resume;
             }
@@ -336,7 +436,7 @@ impl<'p> Session<'p> {
 
     /// The VBA run ended.
     pub fn exited(&mut self, outcome: RunOutcome) {
-        self.link.event(Event::Exited { outcome });
+        self.event(Event::Exited { outcome });
     }
 
     fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
@@ -350,11 +450,8 @@ impl<'p> Session<'p> {
     }
 
     fn detach(&mut self, vm: &mut Vm3<'_>) {
-        vm.clear_breakpoints();
-        self.breakpoints.clear();
-        self.detached = true;
+        self.drop_link(vm);
         self.configured = true;
-        self.pause_requested = false;
     }
 
     fn request(&mut self, vm: &mut Vm3<'_>, request: Request) -> Flow {
@@ -446,12 +543,12 @@ impl<'p> Session<'p> {
                 }
             }
             Command::Disconnect => {
-                self.link.respond(id, Ok(Reply::Done));
+                self.respond(id, Ok(Reply::Done));
                 self.detach(vm);
                 return Flow::Resume(Resume::Step(DebugStep::Continue));
             }
         };
-        self.link.respond(id, result);
+        self.respond(id, result);
         flow
     }
 

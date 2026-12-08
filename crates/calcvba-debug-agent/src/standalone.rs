@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use calcvba_debug_wire::{Event, Hello, OutputCategory, PROTOCOL, RunOutcome, RunState};
-use calcvba_hal::{HostOutputChannel, HostServices, install_thread_output_tap};
+use calcvba_debug_wire::{Hello, PROTOCOL, RunOutcome, RunState};
+use calcvba_hal::{HostServices, install_thread_output_tap};
 use calcvba_ir::source_map::SourceMap;
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_vm3::{Vm3, Vm3Error};
@@ -27,6 +27,9 @@ pub enum Connection {
         addr: String,
         token: Option<String>,
         announce: Box<dyn FnOnce(SocketAddr)>,
+        /// Wait for the first adapter (and its `configurationDone`) before running; otherwise
+        /// run at once and let adapters attach while the VBA runs.
+        wait: bool,
     },
     /// Launch: connect back to the adapter that started this process.
     Connect { addr: String, token: String },
@@ -85,19 +88,28 @@ pub fn run(
         state: RunState::Configuring,
         modules: module_infos(&debug.sources),
     };
-    let link = match connection {
+    let (link, incoming) = match connection {
         Connection::Listen {
             addr,
             token,
             announce,
+            wait,
         } => {
             let listener = Listener::bind(addr.as_str(), token)?;
             announce(listener.local_addr()?);
-            listener.accept(hello(None), waker)?
+            if wait {
+                (Some(listener.accept(hello(None), waker)?), None)
+            } else {
+                let mut running = hello(None);
+                running.state = RunState::Running;
+                (None, Some(listener.serve(running, waker)?))
+            }
         }
-        Connection::Connect { addr, token } => connect(addr.as_str(), hello(Some(token)), waker)?,
+        Connection::Connect { addr, token } => (
+            Some(connect(addr.as_str(), hello(Some(token)), waker)?),
+            None,
+        ),
     };
-    let events = link.events();
     let session = Rc::new(RefCell::new(Session::new(
         link,
         vec![debug.program],
@@ -105,29 +117,21 @@ pub fn run(
         debug.sources,
         pause,
     )));
+    if let Some(incoming) = incoming {
+        session.borrow_mut().adopt_from(incoming);
+    }
     if debug.stop_on_entry {
         session.borrow_mut().stop_on_entry();
     }
     session.borrow_mut().configure(&mut vm);
     vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
         .map_err(|error| io::Error::other(format!("debug host: {error}")))?;
-    let tap = install_thread_output_tap({
-        let events = events.clone();
-        Arc::new(move |channel: HostOutputChannel, text: &str| {
-            if channel == HostOutputChannel::Host {
-                events.event(Event::Output {
-                    category: OutputCategory::Immediate,
-                    text: format!("{text}\n"),
-                });
-            }
-        })
-    });
+    let tap = install_thread_output_tap(session.borrow().output_tap());
     let result = match debug.entry {
         None => vm.run_entry(),
         Some(func) => vm.invoke_function_values(func, Vec::new()).map(|_| ()),
     };
     drop(tap);
-    drop(events);
     let outcome = outcome_of(result, vm.debug_take_terminated());
     let _ = vm.set_debug_host(None);
     drop(vm);
@@ -136,6 +140,8 @@ pub fn run(
         .into_inner();
     let mut session = session;
     session.exited(outcome.clone());
-    session.into_link().finish();
+    if let Some(link) = session.into_link() {
+        link.finish();
+    }
     Ok(outcome)
 }

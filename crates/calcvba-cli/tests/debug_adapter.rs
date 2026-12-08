@@ -317,3 +317,58 @@ fn a_compile_error_fails_the_launch_with_the_hosts_message() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+const SPIN: &str = "Attribute VB_Name = \"Spin\"\r\nSub Main()\r\n    Dim i As Long\r\n    Do\r\n        i = (i + 1) Mod 1000000\r\n    Loop\r\nEnd Sub\r\n";
+
+#[test]
+fn the_adapter_attaches_to_a_host_already_running_vba_and_pauses_it() {
+    let path = demo_file("spin");
+    std::fs::write(&path, SPIN).unwrap();
+    let mut host = Command::new(CLI)
+        .args(["debug", path.to_str().unwrap(), "--listen", "--no-wait"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the host");
+    let mut stderr = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("runs, open to a debugger on 127.0.0.1:"),
+        "{line}"
+    );
+    // The VBA is running before anyone attaches.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(host.try_wait().unwrap().is_none());
+
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request("attach", json!({"processId": host.id()}));
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    let mut pauses = Vec::new();
+    for round in 0..10 {
+        let t = Instant::now();
+        client.request("pause", json!({"threadId": 1}));
+        let stopped = client.event("stopped");
+        pauses.push(t.elapsed());
+        assert_eq!(stopped["reason"], "pause", "round {round}");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        assert_eq!(stack["stackFrames"][0]["name"], "Spin.Main");
+        let line = stack["stackFrames"][0]["line"].as_u64().unwrap();
+        assert!((4..=6).contains(&line), "line {line}");
+        client.request("continue", json!({"threadId": 1}));
+    }
+    client.request("pause", json!({"threadId": 1}));
+    client.event("stopped");
+    client.request("terminate", json!({}));
+    client.event("terminated");
+    client.finish();
+    assert!(host.wait().unwrap().success());
+    eprintln!(
+        "pause of running VBA -> stopped event (median of 10): {} us",
+        median_micros(pauses)
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

@@ -206,6 +206,27 @@ impl Listener {
     }
 }
 
+impl Listener {
+    /// Accept adapters on a background thread, one after another, for as long as the returned
+    /// receiver lives: each accepted link is sent and the waker called, so the owning thread
+    /// adopts it ([`crate::Session::adopt_from`]). An adapter can attach to a host that is
+    /// already running VBA, detach, and another can attach later.
+    pub fn serve(self, hello: Hello, waker: Waker) -> io::Result<Receiver<Link>> {
+        let (links, incoming) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("calcvba-debug-listener".into())
+            .spawn(move || {
+                while let Ok(link) = self.accept(hello.clone(), Arc::clone(&waker)) {
+                    if links.send(link).is_err() {
+                        return;
+                    }
+                    waker();
+                }
+            })?;
+        Ok(incoming)
+    }
+}
+
 /// Connect back to a launching adapter and greet it (`hello.token` is the adapter's token).
 pub fn connect(addr: impl ToSocketAddrs, hello: Hello, waker: Waker) -> io::Result<Link> {
     let mut stream = TcpStream::connect(addr)?;

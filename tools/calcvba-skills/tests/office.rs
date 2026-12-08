@@ -87,6 +87,18 @@ fn names_in_an_xlsm_navigate_by_paths_inside_it() {
         json!({"file_path": api, "start_line": 13, "end_line": 13}),
     ));
     assert_eq!(window["text"], "13:     RunProbe = \"ok\"");
+    // A rename preview shows each edited line once, with its columns.
+    let preview = ok(run(
+        &mut sessions,
+        &book,
+        "edit.rename_symbol",
+        json!({"symbol": "Api.RunProbe.text", "new_name": "joined"}),
+    ));
+    assert_eq!(preview["edit_count"], 8);
+    let line6 = &preview["changes"][0]["edits"][1];
+    assert_eq!(line6["line"], 6);
+    assert_eq!(line6["columns"], json!([23, 30]));
+    assert_eq!(line6["after"], "If i > 1 Then joined = joined & \",\"");
     // A module's path inside the file names the file as a workspace too.
     let outline = ok(run(
         &mut sessions,

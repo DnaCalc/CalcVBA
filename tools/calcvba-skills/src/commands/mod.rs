@@ -160,7 +160,8 @@ fn batch(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
             break;
         }
     }
-    Ok(json!({ "results": results }))
+    let failed = results.iter().filter(|r| r["ok"] == json!(false)).count();
+    Ok(json!({ "results": results, "failed": failed }))
 }
 
 fn meta(command_id: &str, input: &Value) -> Option<Result<Value, CommandError>> {

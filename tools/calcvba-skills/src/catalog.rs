@@ -435,7 +435,10 @@ pub fn normalize_input(
                 command
                     .params
                     .iter()
-                    .map(|p| p.name)
+                    .map(|p| match p.aliases {
+                        [] => p.name.to_string(),
+                        aliases => format!("{} (or {})", p.name, aliases.join(", ")),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             )));

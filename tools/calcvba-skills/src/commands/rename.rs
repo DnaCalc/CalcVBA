@@ -337,10 +337,6 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
         let mut sites = Vec::new();
         for edit in &module_edits {
             let mut site = session.location(module, edit.range);
-            if let Some(fields) = site.as_object_mut() {
-                fields.remove("module");
-                fields.remove("file");
-            }
             site["text"] = json!(session.line_text_at(module, edit.range.start).trim());
             sites.push(site);
         }
@@ -353,16 +349,31 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
             };
             text.replace_range(start..end, &edit.new_text);
         }
-        // A rename keeps line numbers: show each edited line as it becomes.
+        // A rename keeps line numbers: show each edited line once, as it
+        // becomes, with the columns edited on it.
         let lines: Vec<&str> = text.lines().collect();
-        for site in &mut sites {
+        let mut edited_lines: Vec<Value> = Vec::new();
+        for site in sites {
+            if let Some(last) = edited_lines.last_mut()
+                && last["line"] == site["line"]
+            {
+                if let Some(columns) = last["columns"].as_array_mut() {
+                    columns.push(site["column"].clone());
+                }
+                continue;
+            }
             let line = site["line"].as_u64().unwrap_or(1) as usize;
-            site["after"] = json!(lines.get(line - 1).map(|l| l.trim()).unwrap_or(""));
+            edited_lines.push(json!({
+                "line": site["line"],
+                "columns": [site["column"]],
+                "text": site["text"],
+                "after": lines.get(line - 1).map(|l| l.trim()).unwrap_or(""),
+            }));
         }
         changes.push(json!({
             "module": session.qualified_module(module),
             "file": session.file_display(module),
-            "edits": sites,
+            "edits": edited_lines,
         }));
         new_texts.insert(module, text);
     }

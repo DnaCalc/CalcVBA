@@ -127,7 +127,8 @@ Today `debug_frames` lists the stopped frames top first, and `debug_local`
 reads one frame's slot through its ByRef alias. Both stop working at the next
 resume. `object_fields` lists a project class instance's fields raw: a field
 never written shows its declared type's zero, as a late-bound read of it
-does.
+does. `record_fields` lists a UDT value's elements, named from the source
+map's `records`.
 
 ### Immediate window
 
@@ -142,6 +143,15 @@ distinction from the parked stack, in particular its error mode and `Resume`
 targets. Measure visibility and the effect of a failed command on `Err` in
 Excel before defining those rules. Make expression evaluation a user command
 so expanding Locals never has the effects of running Immediate input.
+
+Today ([frame code](../../crates/calcvba-bind/src/frame_code.rs)), an
+Immediate line or watch expression compiles as the first statements of a copy
+of the paused procedure, followed by its `Exit`. The project is bound again
+with only that procedure's text changed, and the copy is kept only if every
+other function and table is unchanged. `Vm3::debug_execute` appends the copy
+to the unit for the run and aliases its variables to the paused frame's by
+name. The run starts past the prologue and is a separate activation. A watch
+stores `VBA.Array(expression)`, so an object result stays an object.
 
 ### Edit-and-continue
 
@@ -163,6 +173,12 @@ compatible local and temporary storage. Require a restart when the edit fails
 those checks. A rejected edit leaves the previous continuation resumable.
 Check VBA's permitted edits and exact resume locations against the VBE before
 expanding the supported edit shapes.
+
+Today `Vm3::debug_replace_program` applies the first increment. It accepts a
+debug compilation of the edited project when only the bodies of procedures
+without an activation changed, and every other table compares equal. Those
+procedures run their new code from their next call. Any other edit is
+refused, and the run stays resumable.
 
 ## DNA Calc and Formula Explorer
 

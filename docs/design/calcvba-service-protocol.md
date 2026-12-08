@@ -313,11 +313,9 @@ file is not written.
 
 `Diagnostic` is `{code, severity, message, module, range}`. `diagnostics`
 is the editor's list: the compiler's own error first (its first syntax
-error, or its compile error), each other module's syntax error, then every
-further compile error of the binder's error-tolerant analysis
-(`calcvba_bind::analyze_program`, over the texts with the lines that do not
-parse left out), so a syntax error does not hide compile errors elsewhere.
-`message` and `code` are the compiler's own.
+error, or its compile error), each other module's first syntax error, then
+further syntax and compile errors from the binder's error-tolerant analysis
+of the original text. `message` and `code` are the compiler's own.
 
 ### Symbols and navigation
 

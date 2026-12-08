@@ -20,7 +20,7 @@ cfg(windows)-only failure, pull again before each push.
    VT_I1/VT_UI2/VT_UI4/VT_INT/VT_UINT/VT_UI8 values keep their own vt too. Suites:
      cargo test -p calcvba-com --no-fail-fast
      cargo test -p calcvba-hal --no-fail-fast
-     cargo test -p calcvba-engine --test com_matrix_types --test com_matrix_methods --test com_matrix_properties --test com_matrix_objects --test com_matrix_collections --test com_matrix_errors --test com_matrix_events --test com_matrix_getobject --test com_matrix_adversary --no-fail-fast
+     cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_objects:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: com_matrix_getobject:: com_matrix_adversary::
      cargo test -p calcvba-host --test typed_native_com --no-fail-fast
      cargo test -p calcvba-comhost --no-fail-fast
      cargo test -p calcvba-build --test native_exports --test wrapped_com_server_smoke --no-fail-fast
@@ -45,7 +45,7 @@ cfg(windows)-only failure, pull again before each push.
    DictionarySource::platform_default). Validation runs from the bead:
      cargo test -p calcvba-differential --test it --no-fail-fast validation_round4::
      cargo test -p calcvba-differential --test capability_policy --no-fail-fast
-     cargo test -p calcvba-engine --test vba_web_load_shapes --no-fail-fast
+     cargo test -p calcvba-engine --test it --no-fail-fast vba_web_load_shapes::
      cargo test -p calcvba-differential --lib --no-fail-fast -- golden_snapshot
 
 6. Not done on Linux (Windows-only rewrites that need these suites to develop against):
@@ -60,7 +60,7 @@ cfg(windows)-only failure, pull again before each push.
 
 7. dc-yqq0.10 (pointer_helpers record projection over cell copies):
      cargo test -p calcvba-runtime --no-fail-fast
-     cargo test -p calcvba-engine --test declare_cells --test real_addresses --no-fail-fast
+     cargo test -p calcvba-engine --test it --no-fail-fast -- declare_cells:: real_addresses::
 
 --- Lane vx2 (Linux), newest last ---
 
@@ -73,10 +73,10 @@ cfg(windows)-only failure, pull again before each push.
    Run:
      rerun ox.ps1 (COM datatype oracle, C:\Work\DnaCalc\CalcVBA\temp\comdt\) and report
        the 13 cases; expect 13 of 13.
-     cargo test -p calcvba-engine --test com_matrix_types -- --ignored --test-threads=1 t6
+     cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_matrix_types::t6
        (new t6b_late_bound_edge_vt_returns_match_excel: verdict 127)
      cargo test -p calcvba-com --no-fail-fast
-     cargo test -p calcvba-engine --test com_matrix_types --test com_matrix_methods --test com_matrix_properties --test com_matrix_objects --test com_matrix_collections --test com_matrix_errors --test com_matrix_events --test com_matrix_getobject --test com_matrix_adversary --no-fail-fast
+     cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_objects:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: com_matrix_getobject:: com_matrix_adversary::
      cargo test -p calcvba-host --test typed_native_com --no-fail-fast
    Look at: any test that asserted a SAFEARRAY element of VT_I2/VT_UI1 read back as Long
    (from_i32), or VT_I8 narrowed to Long: that asserts the old widening; Excel's subtype
@@ -92,7 +92,7 @@ cfg(windows)-only failure, pull again before each push.
      cargo test -p calcvba-runtime --lib --no-fail-fast -- pointer_helpers
        (new variant_fields_projected_for_a_declare_balance_the_live_counters: balance 0)
      cargo test -p calcvba-runtime --no-fail-fast
-     cargo test -p calcvba-engine --test declare_cells --test real_addresses --test array_descriptor_features --no-fail-fast
+     cargo test -p calcvba-engine --test it --no-fail-fast -- declare_cells:: real_addresses:: array_descriptor_features::
    Look at: the balance assertion; any Declare record test with Variant fields.
 
 10. dc-yqq0.13: a class-typed object variable (Dim o As Collection, As Class1, a typelib
@@ -102,7 +102,7 @@ cfg(windows)-only failure, pull again before each push.
     fixed on Linux). Run:
       cargo test -p calcvba-differential --test it --no-fail-fast variant_layout_excel::
         (expect 2/2 with an empty variant-layout.known-differences.txt)
-      cargo test -p calcvba-engine --test byref_variant_references --test byref_element_references --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- byref_variant_references:: byref_element_references::
 
 11. dc-yqq0.9: 32-bit Windows. calcvba-com, calcvba-hal, calcvba-runtime, calcvba-engine and
     calcvba-host now type-check for i686-pc-windows-msvc (clippy -D warnings clean for com,
@@ -121,7 +121,7 @@ cfg(windows)-only failure, pull again before each push.
     WideCharToMultiByte/MultiByteToWideChar on Windows. UDT arrays (AutomationRecordArray)
     remain Windows-only. Run:
       cargo test -p calcvba-runtime --no-fail-fast
-      cargo test -p calcvba-engine --test declare_cells --test real_addresses --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- declare_cells:: real_addresses::
       cargo test -p calcvba-hal --no-fail-fast
     Look at: records with String / String * n / Variant fields passed to a Declare, and UDT
     arrays to a Declare (the array code itself is unchanged, its VariantClear now goes through
@@ -155,7 +155,7 @@ cfg(windows)-only failure, pull again before each push.
     `calcvba_automation::oleaut::safe_array_get_iid` calls the real `oleaut32!SafeArrayGetIID`
     on Windows. Run:
       cargo test -p calcvba-automation --lib -- safe_array_get_iid
-      cargo test -p calcvba-engine --test array_descriptor_features --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast array_descriptor_features::
       cargo test -p calcvba-host --test typed_aggregates --no-fail-fast
     Excel comparison note (cannot compare Excel bytes for project classes on Linux):
     - `Dim c() As Collection : ReDim c(0 To 1)` writes `VBA._Collection` IID
@@ -190,7 +190,7 @@ cfg(windows)-only failure, pull again before each push.
     and, where available, 32-bit `i686-pc-windows-msvc`):
       cargo test -p calcvba-automation --lib --no-fail-fast
       cargo test -p calcvba-runtime --lib --no-fail-fast
-      cargo test -p calcvba-engine --test declare_cells --test real_addresses --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- declare_cells:: real_addresses::
       cargo test -p calcvba-hal --no-fail-fast
     Look at: `declare_cells::a_record_holding_strings_is_passed_in_its_ansi_layout`,
     `declare_cells::a_udt_array_is_passed_as_an_fadf_record_safearray_and_copied_back`,
@@ -245,8 +245,8 @@ cfg(windows)-only failure, pull again before each push.
     - Layout assertions & runtime/COM unit suites:
       cargo test -p calcvba-automation -p calcvba-runtime -p calcvba-com --no-fail-fast
     - Object-identity suites (including live COM `OxVba.TestEventServer` late-bound call -> 42):
-      cargo test -p calcvba-engine --test object_identity --test object_identity_portable --test member_dispatch_by_slot_dispid --no-fail-fast
-      cargo test -p calcvba-engine --test object_identity -- --ignored --nocapture
+      cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity:: object_identity_portable:: member_dispatch_by_slot_dispid::
+      cargo test -p calcvba-engine --test it -- --ignored --nocapture object_identity::
     - COM server / comhost regression check:
       cargo test -p calcvba-build --test comhost_inproc --no-fail-fast
     Note: `foreign_late_bound_call_matches_excel` (`s.CallMember(w, "Twice")`) should now return
@@ -263,7 +263,7 @@ cfg(windows)-only failure, pull again before each push.
     `Class_Terminate` on the owner thread too).
     Windows checks to run:
     - cargo test -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit --no-fail-fast
-    - cargo test -p calcvba-engine --test object_identity_portable --test object_identity --test default_instances --no-fail-fast
+    - cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity:: default_instances::
     - Also ready to add/enable the Windows live-COM foreign-thread Release case in `object_identity.rs`.
 
 --- Lane vx5 (Linux), newest last ---
@@ -291,10 +291,10 @@ cfg(windows)-only failure, pull again before each push.
       cargo test -p calcvba-com -p calcvba-hal -p calcvba-runtime -p calcvba-engine --no-fail-fast
       cargo test -p calcvba-build --test comhost_inproc --test native_exports --no-fail-fast
     - Object-identity suite (bead dc-yqq0.20, Windows-owned):
-      cargo test -p calcvba-engine --test object_identity --test object_identity_portable --no-fail-fast
-      cargo test -p calcvba-engine --test object_identity -- --ignored --nocapture
+      cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity:: object_identity_portable::
+      cargo test -p calcvba-engine --test it -- --ignored --nocapture object_identity::
     - COM matrix & Declare suites:
-      cargo test -p calcvba-engine --test com_matrix_objects --test com_matrix_types --test com_matrix_methods --test com_matrix_properties --test com_matrix_collections --test com_matrix_errors --test com_matrix_events --test declare_cells --test real_addresses --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- com_matrix_objects:: com_matrix_types:: com_matrix_methods:: com_matrix_properties:: com_matrix_collections:: com_matrix_errors:: com_matrix_events:: declare_cells:: real_addresses::
     - Note on ignored `wrapped_com_server_smoke`: `IConnectionPointContainer`, `Implements` faces,
       and `ISupportErrorInfo` move onto `CompatObjectBase` in bead 8 (design doc section 7 item 8),
       and early-bound dual vtable slot thunks are bead `dc-yqq0.24` (Windows-owned).
@@ -321,8 +321,8 @@ cfg(windows)-only failure, pull again before each push.
     - Layout & unit suites:
       cargo test -p calcvba-automation -p calcvba-symbol -p calcvba-bind -p calcvba-ir -p calcvba-runtime -p calcvba-rt-abi -p calcvba-vm3 -p calcvba-jit -p calcvba-build --no-fail-fast
     - Object-identity portable + live COM (`OxVba.TestEventServer.DescribeDispatch` on CalcVBA W7):
-      cargo test -p calcvba-engine --test object_identity_portable --test object_identity --test member_dispatch_by_slot_dispid --no-fail-fast
-      cargo test -p calcvba-engine --test object_identity -- --ignored --test-threads=1 foreign_get_type_info_describe_dispatch_matches_excel
+      cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity:: member_dispatch_by_slot_dispid::
+      cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 object_identity::foreign_get_type_info_describe_dispatch_matches_excel
     - COM server / oleaut typelib checks:
       cargo test -p calcvba-build --test oleaut_typelib --test comhost_inproc --no-fail-fast
     - Excel oracle probes to settle the 3 open questions in
@@ -364,7 +364,7 @@ cfg(windows)-only failure, pull again before each push.
     - Layout & Win64 vtable slot thunk + real `SetErrorInfo`/`GetErrorInfo` suites:
       cargo test -p calcvba-automation -p calcvba-runtime -p calcvba-rt-abi --no-fail-fast
     - End-to-end VM3 + JIT portable tests:
-      cargo test -p calcvba-engine --test object_identity_portable --test object_identity --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity::
     - Full COM server smoke (verifies real `comhost` `IConnectionPointContainer`, `IDTExtensibility2`,
       `IRtdServer`, and `ISupportErrorInfo`/`IErrorInfo` on Windows):
       cargo test -p calcvba-build --test wrapped_com_server_smoke -- --ignored --test-threads=1 --nocapture
@@ -405,12 +405,12 @@ cfg(windows)-only failure, pull again before each push.
     - Real Win64 vtable stubs + real `oleaut32` `SAFEARRAY(VT_RECORD)` + `IDispatch::Invoke`
       (VM3 + JIT, including nominal mismatch rejection before copying data, in-place mutation,
       `ReDim Preserve` growth, `[out, retval]`, and `Variant` holding UDT array copy-back):
-      cargo test -p calcvba-engine --test object_identity_portable --test object_identity --no-fail-fast
+      cargo test -p calcvba-engine --test it --no-fail-fast -- object_identity_portable:: object_identity::
       Specifically verify `vtable_slots_and_idispatch_marshal_nominal_record_safearrays_on_windows`
       and `udt_arrays_cross_com_early_and_late_bound_both_directions_with_nominal_record_info`.
     - Live COM matrix T6b check (confirms unknown foreign `ReturnRecordArray()` still raises error 13
       while CalcVBA's own nominal `SAFEARRAY(VT_RECORD)` round-trips):
-      cargo test -p calcvba-engine --test com_matrix_types -- --ignored --test-threads=1
+      cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_matrix_types::
     - Optional cheap VBA-in-Excel comparison (if `OxVba.TestEventServer` or a small COM probe is
       handy): confirm real `oleaut32!SafeArrayGetRecordInfo` on a UDT array crossing COM returns
       `GetName`/`GetGuid`/`GetSize` matching the project UDT, rejects an identically shaped distinct

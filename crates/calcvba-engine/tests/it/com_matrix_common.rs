@@ -1,14 +1,11 @@
-//! Shared differential-COM test machinery for the `com_matrix_*` category files.
+//! Shared differential-COM test machinery for the `com_matrix_*` category modules.
 //!
-//! This file is **not** a `#[test]` file: it carries only helpers and is
-//! `#[path]`-included into each category binary (`com_matrix_properties.rs`,
-//! `com_matrix_methods.rs`, …), so it contributes **no tests** of its own. Every
-//! category file begins with:
+//! This file carries only helpers, so it contributes **no tests** of its own. It is declared
+//! once, in `main.rs`, and every category module begins with:
 //!
 //! ```ignore
 //! #![cfg(target_os = "windows")]
-//! #[path = "com_matrix_common.rs"]
-//! mod common;
+//! use crate::com_matrix_common as common;
 //! use common::*;
 //! ```
 //!

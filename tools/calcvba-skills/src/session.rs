@@ -156,6 +156,7 @@ pub struct Session {
     project_files: Vec<PathBuf>,
     scan_dirs: Vec<PathBuf>,
     fingerprint: Fingerprint,
+    pub(crate) models: crate::semantic::ModelCache,
 }
 
 impl Session {
@@ -192,6 +193,7 @@ impl Session {
             project_files,
             scan_dirs,
             fingerprint: Vec::new(),
+            models: Default::default(),
         };
         session.map_files();
         session.fingerprint = session.compute_fingerprint();
@@ -453,6 +455,7 @@ impl Session {
         file.text = file_text;
         let version = self.ws.module_version(module).unwrap_or(0) + 1;
         let _ = self.ws.set_module_text(module, &module_text, version);
+        self.models.clear();
     }
 }
 

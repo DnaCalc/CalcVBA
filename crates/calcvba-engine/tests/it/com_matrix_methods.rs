@@ -8,11 +8,10 @@
 //!
 //! Live COM — every test is `#[ignore]`. Run explicitly:
 //! ```text
-//! cargo test -p calcvba-engine --test com_matrix_methods -- --ignored --test-threads=1
+//! cargo test -p calcvba-engine --test it -- --ignored --test-threads=1 com_matrix_methods::
 //! ```
 #![cfg(target_os = "windows")]
-#[path = "com_matrix_common.rs"]
-mod common;
+use crate::com_matrix_common as common;
 use common::*;
 
 // ── M1: Dictionary RemoveAll (void) + Count ──────────────────────────────────

@@ -1,8 +1,10 @@
 //! Navigation: what a name is, where it is declared, where it is used and
-//! what a procedure calls, all from the compiler's name resolution.
+//! what a procedure calls, all from the binder's semantic model (what each
+//! name binds to when the project compiles, by stable symbol key).
 
 use std::collections::{BTreeSet, HashSet};
 
+use calcvba_bind::{SemanticSymbol, SemanticSymbolKind};
 use calcvba_language_service::{Location, ModuleId, NameKind};
 use serde_json::{Value, json};
 
@@ -10,6 +12,7 @@ use super::Args;
 use super::ctx::{collect_invocations, file_lines};
 use super::diag;
 use crate::envelope::{CommandError, code};
+use crate::semantic::{self, declaration, kind_name, kind_of, symbol_at, type_name, uses};
 use crate::session::Session;
 use crate::symbols::{self, Decl};
 
@@ -27,19 +30,6 @@ pub(crate) fn anchor(session: &Session, args: &Args) -> Result<Anchor, CommandEr
     if let Some(symbol) = args.str("symbol") {
         let decls = symbols::resolve(session, symbol)?;
         let first = &decls[0];
-        if first.kind == "module" {
-            let (module, offset) = module_name_use(session, first.module).ok_or_else(|| {
-                CommandError::new(
-                    code::SYMBOL_NOT_FOUND,
-                    format!("module {} is not named anywhere in code", first.name),
-                )
-            })?;
-            return Ok(Anchor {
-                module,
-                offsets: vec![offset],
-                decls,
-            });
-        }
         return Ok(Anchor {
             module: first.module,
             offsets: decls.iter().map(|d| d.selection.start).collect(),
@@ -63,24 +53,6 @@ pub(crate) fn anchor(session: &Session, args: &Args) -> Result<Anchor, CommandEr
         offsets: vec![offset],
         decls: Vec::new(),
     })
-}
-
-/// Some use of `module`'s name in code that resolves to the module.
-fn module_name_use(session: &Session, module: ModuleId) -> Option<(ModuleId, u32)> {
-    let name = session.module_name(module).to_ascii_lowercase();
-    for other in session.modules() {
-        let text = session.ws.module_text(other)?.to_ascii_lowercase();
-        for (at, _) in text.match_indices(&name) {
-            let offset = at as u32;
-            if let Some(hover) = session.ws.hover(other, offset)
-                && matches!(hover.kind, NameKind::Module | NameKind::Class)
-                && session.ws.definition(other, offset).map(|l| l.module) == Some(module)
-            {
-                return Some((other, offset));
-            }
-        }
-    }
-    None
 }
 
 pub fn name_kind(kind: NameKind) -> &'static str {
@@ -107,13 +79,47 @@ pub fn name_kind(kind: NameKind) -> &'static str {
     }
 }
 
-/// The declaration a definition location names, for its symbol.
-fn decl_at(session: &Session, location: &Location) -> Option<Decl> {
-    if location.range.is_empty() && location.range.start == 0 {
-        return Some(symbols::module_decl(session, location.module));
+/// The symbol an anchor names, as the binder bound it.
+pub(crate) fn target_symbol(
+    session: &Session,
+    anchor: &Anchor,
+) -> Result<SemanticSymbol, CommandError> {
+    let found = match anchor.decls.first() {
+        Some(decl) => symbol_of_decl(session, decl),
+        None => symbol_at(session, anchor.module, anchor.offsets[0]),
+    };
+    found.ok_or_else(|| {
+        CommandError::new(
+            code::SYMBOL_NOT_FOUND,
+            "no name the compiler binds at this position",
+        )
+    })
+}
+
+/// The symbol an outline declaration declares.
+fn symbol_of_decl(session: &Session, decl: &Decl) -> Option<SemanticSymbol> {
+    if decl.kind == "module" {
+        semantic::module_symbol(session, decl.module)
+    } else {
+        symbol_at(session, decl.module, decl.selection.start)
     }
+}
+
+/// The outline declaration of a symbol declared in the workspace's source.
+fn decl_of(session: &Session, symbol: &SemanticSymbol) -> Option<Decl> {
+    if let Some(module) = semantic::module_of(session, symbol) {
+        return Some(symbols::module_decl(session, module));
+    }
+    let location = declaration(session, symbol)?;
     symbols::enclosing(session, location.module, location.range.start)
         .filter(|d| d.selection == location.range)
+}
+
+/// Whether a location is the name of an outline declaration (a property's
+/// other accessors link to the property as uses).
+fn is_declaration_site(session: &Session, location: &Location) -> bool {
+    symbols::enclosing(session, location.module, location.range.start)
+        .is_some_and(|d| d.kind != "module" && d.selection == location.range)
 }
 
 /// A reference or call site as agents see it: location, line text and the
@@ -135,39 +141,25 @@ fn site(session: &Session, location: &Location) -> Value {
 
 pub fn find_symbol(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
     let anchor = anchor(session, args)?;
-    let offset = anchor.offsets[0];
-    let hover = session.ws.hover(anchor.module, offset);
-    if anchor.decls.is_empty() && hover.is_none() {
-        return Err(CommandError::new(
-            code::SYMBOL_NOT_FOUND,
-            "no name the compiler resolves at this position",
-        ));
-    }
-    let definition = session.ws.definition(anchor.module, offset);
+    let symbol = target_symbol(session, &anchor)?;
     let decl = anchor
         .decls
         .first()
         .cloned()
-        .or_else(|| definition.as_ref().and_then(|d| decl_at(session, d)));
-    let mut data = json!({});
-    if let Some(hover) = &hover {
-        data["kind"] = json!(name_kind(hover.kind));
-        data["declaration"] = json!(hover.text);
-        data["name"] = json!(
-            session
-                .ws
-                .module_text(anchor.module)
-                .and_then(|t| t.get(hover.range.start as usize..hover.range.end as usize))
-                .unwrap_or_default()
-        );
+        .or_else(|| decl_of(session, &symbol));
+    let mut data = json!({
+        "key": symbol.key.as_str(),
+        "kind": kind_of(session, &symbol),
+        "name": symbol.name,
+    });
+    if let Some(ty) = &symbol.ty {
+        data["type"] = json!(type_name(session, ty));
     }
     if let Some(decl) = &decl {
         data["symbol"] = json!(decl.symbol(session));
         data["name"] = json!(decl.name);
         data["declaration_kind"] = json!(decl.kind);
-        if hover.is_none() {
-            data["declaration"] = json!(decl.detail);
-        }
+        data["declaration"] = json!(decl.detail);
         data["definition"] = session.location(decl.module, decl.selection);
         data["sha256"] = json!(session.file(decl.module).map(|f| f.sha256()));
         if anchor.decls.len() > 1 {
@@ -179,30 +171,39 @@ pub fn find_symbol(session: &mut Session, args: &Args) -> Result<Value, CommandE
                     .collect::<Vec<_>>()
             );
         }
-    } else if let Some(definition) = &definition {
-        data["definition"] = session.location(definition.module, definition.range);
+    } else if let Some(location) = declaration(session, &symbol) {
+        data["definition"] = session.location(location.module, location.range);
+        data["declaration"] = json!(
+            session
+                .line_text_at(location.module, location.range.start)
+                .trim()
+        );
     } else {
         data["external"] = json!(true);
+        if anchor.decls.is_empty()
+            && let Some(hover) = session.ws.hover(anchor.module, anchor.offsets[0])
+        {
+            data["declaration"] = json!(hover.text);
+        }
     }
     Ok(data)
 }
 
-/// Every use of the anchor's declaration(s), declaration sites optional.
-fn references_of(session: &Session, anchor: &Anchor, include_declaration: bool) -> Vec<Location> {
-    let mut all = BTreeSet::new();
-    for offset in &anchor.offsets {
-        all.extend(
-            session
-                .ws
-                .references(anchor.module, *offset, include_declaration),
-        );
-    }
-    if !include_declaration {
-        for decl in &anchor.decls {
-            all.remove(&Location {
-                module: decl.module,
-                range: decl.selection,
-            });
+/// Every use of a symbol, its declaration sites optional.
+fn references_of(
+    session: &Session,
+    symbol: &SemanticSymbol,
+    include_declaration: bool,
+) -> Vec<Location> {
+    let mut all: BTreeSet<Location> = uses(session, symbol).into_iter().collect();
+    if symbol.kind != SemanticSymbolKind::ImplicitVariable
+        && let Some(declared) = declaration(session, symbol)
+    {
+        if include_declaration {
+            all.insert(declared);
+        } else {
+            all.remove(&declared);
+            all.retain(|l| !is_declaration_site(session, l));
         }
     }
     all.into_iter().collect()
@@ -210,32 +211,36 @@ fn references_of(session: &Session, anchor: &Anchor, include_declaration: bool) 
 
 pub fn find_references(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
     let anchor = anchor(session, args)?;
-    if anchor.decls.is_empty() && session.ws.hover(anchor.module, anchor.offsets[0]).is_none() {
-        return Err(CommandError::new(
-            code::SYMBOL_NOT_FOUND,
-            "no name the compiler resolves at this position",
-        ));
-    }
+    let symbol = target_symbol(session, &anchor)?;
     let max = args.int("max_results").unwrap_or(200).max(1) as usize;
-    let references = references_of(session, &anchor, args.flag("include_declaration", false));
-    let symbol = anchor.decls.first().map(|d| d.symbol(session)).or_else(|| {
-        session
-            .ws
-            .definition(anchor.module, anchor.offsets[0])
-            .and_then(|d| decl_at(session, &d))
-            .map(|d| d.symbol(session))
-    });
+    let references = references_of(session, &symbol, args.flag("include_declaration", false));
+    let name = anchor
+        .decls
+        .first()
+        .cloned()
+        .or_else(|| decl_of(session, &symbol))
+        .map(|d| d.symbol(session));
     Ok(json!({
-        "symbol": symbol,
+        "symbol": name,
+        "key": symbol.key.as_str(),
+        "kind": kind_of(session, &symbol),
         "total": references.len(),
         "truncated": references.len() > max,
         "references": references.iter().take(max).map(|l| site(session, l)).collect::<Vec<_>>(),
     }))
 }
 
-/// The procedures, properties and library functions a declaration's body
-/// calls, by the compiler's resolution of each call site.
-fn calls_of(session: &Session, decl: &Decl) -> Vec<String> {
+/// A procedure, property or library member a body calls.
+struct Call {
+    /// `Module.Member` for the workspace's own, the symbol key otherwise.
+    name: String,
+    symbol: SemanticSymbol,
+    decl: Option<Decl>,
+}
+
+/// What a declaration's body calls, by what the binder bound each call site
+/// to, in text order.
+fn calls_of(session: &Session, decl: &Decl) -> Vec<Call> {
     let Some(parse) = session.ws.module_parse(decl.module) else {
         return Vec::new();
     };
@@ -252,54 +257,63 @@ fn calls_of(session: &Session, decl: &Decl) -> Vec<String> {
     collect_invocations(node, &mut offsets);
     let mut offsets: Vec<u32> = offsets.into_iter().collect();
     offsets.sort();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Call> = Vec::new();
     for offset in offsets {
-        let Some(hover) = session.ws.hover(decl.module, offset) else {
+        let Some(symbol) = symbol_at(session, decl.module, offset) else {
             continue;
         };
-        if matches!(
-            hover.kind,
-            NameKind::Variable | NameKind::Parameter | NameKind::Field | NameKind::Const
-        ) {
+        if semantic::is_value(&symbol)
+            || semantic::is_type(&symbol)
+            || out.iter().any(|c| c.symbol.key == symbol.key)
+        {
             continue;
         }
-        let name = match session.ws.definition(decl.module, offset) {
-            Some(location) => match decl_at(session, &location) {
-                Some(target) => target.symbol(session),
-                None => hover.text.clone(),
-            },
-            None => format!("VBA.{}", hover.text),
+        let target = decl_of(session, &symbol);
+        let name = match &target {
+            Some(d) => d.symbol(session),
+            None => symbol.key.as_str().to_string(),
         };
-        if !out.contains(&name) {
-            out.push(name);
-        }
+        out.push(Call {
+            name,
+            symbol,
+            decl: target,
+        });
     }
     out
 }
 
+/// The symbol an anchor names and its source declarations (every accessor
+/// of a property).
+fn source_decls(
+    session: &Session,
+    anchor: &Anchor,
+) -> Result<(SemanticSymbol, Vec<Decl>), CommandError> {
+    let symbol = target_symbol(session, anchor)?;
+    if !anchor.decls.is_empty() {
+        return Ok((symbol, anchor.decls.clone()));
+    }
+    let Some(decl) = decl_of(session, &symbol) else {
+        return Err(CommandError::new(
+            code::SYMBOL_NOT_FOUND,
+            format!(
+                "`{}` ({}) has no declaration in this workspace's source",
+                symbol.name,
+                kind_name(&symbol)
+            ),
+        )
+        .with_details(json!({"key": symbol.key.as_str()})));
+    };
+    let decls = symbols::resolve(session, &decl.symbol(session))
+        .ok()
+        .filter(|found| found.iter().any(|d| d.selection == decl.selection))
+        .unwrap_or_else(|| vec![decl]);
+    Ok((symbol, decls))
+}
+
 pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
     let anchor = anchor(session, args)?;
-    let decls = if anchor.decls.is_empty() {
-        let offset = anchor.offsets[0];
-        let definition = session.ws.definition(anchor.module, offset);
-        match definition.and_then(|d| decl_at(session, &d)) {
-            Some(decl) => vec![decl],
-            None => {
-                return Err(CommandError::new(
-                    code::SYMBOL_NOT_FOUND,
-                    "no source declaration for the name at this position",
-                ));
-            }
-        }
-    } else {
-        anchor.decls.clone()
-    };
+    let (symbol, decls) = source_decls(session, &anchor)?;
     let first = &decls[0];
-    let anchor = Anchor {
-        module: first.module,
-        offsets: decls.iter().map(|d| d.selection.start).collect(),
-        decls: decls.clone(),
-    };
     let max_lines = args.int("max_definition_lines").unwrap_or(60).max(1) as u32;
     let definitions: Vec<Value> = decls
         .iter()
@@ -320,11 +334,7 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
         })
         .collect();
     let max_refs = args.int("max_references").unwrap_or(50).max(1) as usize;
-    let references = if first.kind == "module" {
-        Vec::new()
-    } else {
-        references_of(session, &anchor, false)
-    };
+    let references = references_of(session, &symbol, false);
     let mut used_in: Vec<String> = Vec::new();
     for reference in &references {
         if let Some(decl) = symbols::enclosing(session, reference.module, reference.range.start)
@@ -343,6 +353,7 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
         .collect();
     let mut data = json!({
         "symbol": first.symbol(session),
+        "key": symbol.key.as_str(),
         "kind": first.kind,
         "declaration": first.detail,
         "file": session.file_display(first.module),
@@ -353,11 +364,15 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
         "used_in": used_in,
         "module_diagnostics": diag::summary(&module_diagnostics, 20),
     });
+    if let Some(ty) = &symbol.ty {
+        data["type"] = json!(type_name(session, ty));
+    }
     if first.is_procedure() {
         data["calls"] = json!(
             decls
                 .iter()
                 .flat_map(|d| calls_of(session, d))
+                .map(|c| c.name)
                 .collect::<BTreeSet<_>>()
         );
     }
@@ -392,33 +407,15 @@ pub fn completions(session: &mut Session, args: &Args) -> Result<Value, CommandE
     }))
 }
 
-/// The source declaration a navigation anchor names.
-fn anchor_decls(session: &Session, anchor: &Anchor) -> Result<Vec<Decl>, CommandError> {
-    if !anchor.decls.is_empty() {
-        return Ok(anchor.decls.clone());
-    }
-    session
-        .ws
-        .definition(anchor.module, anchor.offsets[0])
-        .and_then(|d| decl_at(session, &d))
-        .map(|d| vec![d])
-        .ok_or_else(|| {
-            CommandError::new(
-                code::SYMBOL_NOT_FOUND,
-                "no source declaration for the name at this position",
-            )
-        })
-}
-
-/// The members whose code uses `decls`, with the call sites, to `depth`.
-fn incoming(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String>) -> Vec<Value> {
-    let anchor = Anchor {
-        module: decls[0].module,
-        offsets: decls.iter().map(|d| d.selection.start).collect(),
-        decls: decls.to_vec(),
-    };
+/// The members whose code uses `symbol`, with the call sites, to `depth`.
+fn incoming(
+    session: &Session,
+    symbol: &SemanticSymbol,
+    depth: u32,
+    seen: &mut Vec<String>,
+) -> Vec<Value> {
     let mut callers: Vec<(Decl, Vec<Value>)> = Vec::new();
-    for reference in references_of(session, &anchor, false) {
+    for reference in references_of(session, symbol, false) {
         let Some(caller) = symbols::enclosing(session, reference.module, reference.range.start)
             .filter(|d| d.kind != "module")
         else {
@@ -438,11 +435,14 @@ fn incoming(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String
     callers
         .into_iter()
         .map(|(caller, sites)| {
-            let symbol = caller.symbol(session);
-            let mut entry = json!({"symbol": symbol, "kind": caller.kind, "sites": sites});
-            if depth > 1 && !seen.contains(&symbol) {
-                seen.push(symbol.clone());
-                entry["callers"] = json!(incoming(session, &[caller], depth - 1, seen));
+            let name = caller.symbol(session);
+            let mut entry = json!({"symbol": name, "kind": caller.kind, "sites": sites});
+            if depth > 1
+                && !seen.contains(&name)
+                && let Some(caller_symbol) = symbol_of_decl(session, &caller)
+            {
+                seen.push(name.clone());
+                entry["callers"] = json!(incoming(session, &caller_symbol, depth - 1, seen));
             }
             entry
         })
@@ -451,29 +451,28 @@ fn incoming(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String
 
 /// What `decls` call, to `depth`.
 fn outgoing(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String>) -> Vec<Value> {
-    let mut names: Vec<String> = Vec::new();
+    let mut calls: Vec<Call> = Vec::new();
     for decl in decls {
-        for name in calls_of(session, decl) {
-            if !names.contains(&name) {
-                names.push(name);
+        for call in calls_of(session, decl) {
+            if !calls.iter().any(|c| c.symbol.key == call.symbol.key) {
+                calls.push(call);
             }
         }
     }
-    names
+    calls
         .into_iter()
-        .map(|name| {
-            let mut entry = json!({"symbol": name});
-            let target = (!name.starts_with("VBA."))
-                .then(|| symbols::resolve(session, &name).ok())
-                .flatten();
-            if let Some(target) = target {
-                entry["kind"] = json!(target[0].kind);
-                if depth > 1 && !seen.contains(&name) && target[0].is_procedure() {
-                    seen.push(name.clone());
-                    entry["calls"] = json!(outgoing(session, &target, depth - 1, seen));
+        .map(|call| {
+            let mut entry = json!({"symbol": call.name, "kind": kind_name(&call.symbol)});
+            match &call.decl {
+                Some(decl) => {
+                    if depth > 1 && !seen.contains(&call.name) && decl.is_procedure() {
+                        seen.push(call.name.clone());
+                        let target = symbols::resolve(session, &call.name)
+                            .unwrap_or_else(|_| vec![decl.clone()]);
+                        entry["calls"] = json!(outgoing(session, &target, depth - 1, seen));
+                    }
                 }
-            } else {
-                entry["external"] = json!(true);
+                None => entry["external"] = json!(true),
             }
             entry
         })
@@ -482,16 +481,16 @@ fn outgoing(session: &Session, decls: &[Decl], depth: u32, seen: &mut Vec<String
 
 pub fn call_hierarchy(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
     let anchor = anchor(session, args)?;
-    let decls = anchor_decls(session, &anchor)?;
+    let (symbol, decls) = source_decls(session, &anchor)?;
     let depth = args.int("max_depth").unwrap_or(1).clamp(1, 4) as u32;
     let direction = args.str("direction").unwrap_or("both");
-    let symbol = decls[0].symbol(session);
-    let mut data = json!({"symbol": symbol, "kind": decls[0].kind});
+    let name = decls[0].symbol(session);
+    let mut data = json!({"symbol": name, "key": symbol.key.as_str(), "kind": decls[0].kind});
     if direction != "outgoing" {
-        data["incoming"] = json!(incoming(session, &decls, depth, &mut vec![symbol.clone()]));
+        data["incoming"] = json!(incoming(session, &symbol, depth, &mut vec![name.clone()]));
     }
     if direction != "incoming" {
-        data["outgoing"] = json!(outgoing(session, &decls, depth, &mut vec![symbol.clone()]));
+        data["outgoing"] = json!(outgoing(session, &decls, depth, &mut vec![name.clone()]));
     }
     Ok(data)
 }

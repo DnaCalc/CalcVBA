@@ -16,8 +16,7 @@
 //! Uses `Scripting.Dictionary`, registered on every Windows install, so these need no Excel/
 //! DAO/typelib. Windows-only; `#[ignore]` (live COM) with an env-skip on an absent component.
 #![cfg(target_os = "windows")]
-#[path = "com_matrix_common.rs"]
-mod common;
+use crate::com_matrix_common as common;
 use common::*;
 
 /// A value scenario: `Verdict` (the first `Long`) encodes all sub-checks so [`find_verdict`]

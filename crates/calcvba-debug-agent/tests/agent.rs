@@ -340,6 +340,8 @@ fn variables(adapter: &mut Adapter, frame: u64) -> Vec<(String, String, String)>
     assert_eq!(scopes[0].name, "Locals");
     let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
         reference: scopes[0].reference,
+        start: None,
+        count: None,
     }) else {
         panic!("variables")
     };
@@ -645,7 +647,11 @@ fn a_pause_in_a_loop_with_no_statements_shows_the_loop_line() {
 }
 
 fn children(adapter: &mut Adapter, reference: u64) -> Vec<String> {
-    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables { reference }) else {
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+        reference,
+        start: None,
+        count: None,
+    }) else {
         panic!("variables")
     };
     variables
@@ -693,6 +699,8 @@ fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
         };
         let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
             reference: scopes[0].reference,
+            start: None,
+            count: None,
         }) else {
             panic!("variables")
         };

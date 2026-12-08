@@ -122,8 +122,15 @@ pub enum Command {
     Scopes {
         frame: u64,
     },
+    /// A variables reference's children. An array's elements page: `start` is the first
+    /// element's storage index and `count` how many (at most 1000 a request; the first 1000
+    /// without them).
     Variables {
         reference: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
     },
     Evaluate {
         expression: String,
@@ -347,6 +354,13 @@ pub struct Variable {
     /// Non-zero when the value has children (array elements, UDT fields, object members).
     #[serde(default)]
     pub reference: u64,
+    /// An expression that names this variable in its frame (`a(2)`, `p.x`), for a watch or an
+    /// assignment; none when no expression reaches it (a module variable a local hides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluate_name: Option<String>,
+    /// An array's element count (the children page by storage index).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use calcvba_debug_wire::{
     Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit,
     ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
-    WireError, new_token, read_line, read_message, revision_text, write_message,
+    Variable, WireError, new_token, read_line, read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -553,9 +553,21 @@ impl<W: Write> Adapter<W> {
                     .get("variablesReference")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let number = |name: &str| {
+                    arguments
+                        .get(name)
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                };
+                let (start, count) = (number("start"), number("count").filter(|&n| n > 0));
                 match Self::lookup(&self.references, reference) {
                     Some(reference) => {
-                        self.forward(seq, &command, arguments, Command::Variables { reference })?;
+                        let wire = Command::Variables {
+                            reference,
+                            start,
+                            count,
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
                     }
                     None => self.respond(seq, &command, json!({"variables": []}))?,
                 }
@@ -865,6 +877,21 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    /// A DAP variable's (or evaluate result's) reference, element count and expression.
+    fn children_fields(&mut self, value: &mut Value, variable: &Variable) {
+        value["variablesReference"] = json!(if variable.reference == 0 {
+            0
+        } else {
+            Self::handle_id(&mut self.references, variable.reference)
+        });
+        if let Some(count) = variable.indexed {
+            value["indexedVariables"] = json!(count);
+        }
+        if let Some(expression) = &variable.evaluate_name {
+            value["evaluateName"] = json!(expression);
+        }
+    }
+
     fn reply(&mut self, pending: Pending, reply: Reply) -> io::Result<()> {
         let Pending {
             seq,
@@ -935,24 +962,18 @@ impl<W: Write> Adapter<W> {
                 let list: Vec<Value> = variables
                     .iter()
                     .map(|variable| {
-                        let reference = if variable.reference == 0 {
-                            0
-                        } else {
-                            Self::handle_id(&mut self.references, variable.reference)
-                        };
-                        json!({"name": variable.name, "value": variable.value,
-                            "type": variable.type_name, "variablesReference": reference})
+                        let mut value = json!({"name": variable.name, "value": variable.value,
+                            "type": variable.type_name});
+                        self.children_fields(&mut value, variable);
+                        value
                     })
                     .collect();
                 json!({"variables": list})
             }
-            Reply::Evaluate { value } => {
-                let reference = if value.reference == 0 {
-                    0
-                } else {
-                    Self::handle_id(&mut self.references, value.reference)
-                };
-                json!({"result": value.value, "type": value.type_name, "variablesReference": reference})
+            Reply::Evaluate { value: variable } => {
+                let mut value = json!({"result": variable.value, "type": variable.type_name});
+                self.children_fields(&mut value, &variable);
+                value
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
             Reply::Edited { changed, modules } => {

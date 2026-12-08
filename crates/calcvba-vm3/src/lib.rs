@@ -405,7 +405,7 @@ pub struct Vm3<'h> {
     /// The next frame's activation identity.
     next_activation: u64,
     /// Source-level debugging state, when a debugger is attached.
-    debugger: Option<Box<debug::Debugger>>,
+    debugger: Option<Box<debug::Debugger<'h>>>,
 }
 
 impl<'h> Vm3<'h> {
@@ -2725,14 +2725,20 @@ impl<'h> Vm3<'h> {
                         }
                         // A debugger stops after the boundary's cleanup and before the
                         // statement's effects; a resume continues from `pc`.
-                        if self.debugger.is_some()
-                            && self.debug_should_stop(top, cur_prog, cur_func, cur_block as usize)
-                        {
+                        if self.debugger.is_some() {
                             let fr = &mut self.frames[top];
                             fr.block = BlockId(cur_block as usize);
                             fr.pc = pc;
                             fr.at_block_start = false;
-                            return Err(Vm3Error::DebugBreak);
+                            if self.debug_should_stop(top, cur_prog, cur_func, cur_block as usize) {
+                                match self.debug_stop_in_place() {
+                                    None => return Err(Vm3Error::DebugBreak),
+                                    Some(debug::DebugResume::Terminate) => {
+                                        return Err(Vm3Error::Halted);
+                                    }
+                                    Some(debug::DebugResume::Step(_)) => continue 'dispatch,
+                                }
+                            }
                         }
                     }
                     VmOp::Jump {

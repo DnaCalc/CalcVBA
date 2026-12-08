@@ -3,11 +3,16 @@
 //!
 //! [`Vm3::enable_debugging`] takes each linked program's [`SourceMap`]: the statement entry
 //! blocks are the only places a run stops. A stop happens at a statement's `StmtBoundary`,
-//! after the boundary's cleanup and before the statement's effects; the invocation keeps its
-//! frames, Err state and budget, and [`Vm3::debug_resume`] continues from there, running the
-//! stopped statement once. Stops happen in the invocation's own dispatch loop only: code a
-//! host callback, object lifecycle or event runs in a nested loop runs without stopping, and a
-//! pause requested meanwhile waits for the next statement entry in the invocation.
+//! after the boundary's cleanup and before the statement's effects.
+//!
+//! There are two ways to handle a stop. With a [`DebugHost`] installed, any run stops in
+//! place — a host entry, `Sub Main`, an event handler, a callback, an object's lifecycle
+//! code — and the host's [`DebugHost::stopped`] says how to continue; step rules then count
+//! from the bottom of the frame stack. Without a host only a [`Vm3::debug_call`] invocation
+//! stops, by parking: its loop returns with the frames, Err state and budget kept, and
+//! [`Vm3::debug_resume`] continues from there, running the stopped statement once. Code a
+//! nested loop runs under such an invocation runs without stopping, and a pause requested
+//! meanwhile waits for the next statement entry in the invocation.
 //!
 //! Frame and value reads are raw: they never run a default member or create an `As New`
 //! object. A [`DebugFrame`] belongs to one stop and reads nothing after a resume.
@@ -92,7 +97,8 @@ pub struct DebugFrame {
     pub pause: u64,
 }
 
-/// Requests a pause from any thread; the owning thread stops at the next statement entry.
+/// Requests a pause from any thread; the owning thread stops at the next statement entry
+/// (with a [`DebugHost`], it first asks [`DebugHost::attention`]).
 #[derive(Debug, Clone)]
 pub struct DebugPauseHandle(Arc<AtomicBool>);
 
@@ -100,6 +106,35 @@ impl DebugPauseHandle {
     pub fn request(&self) {
         self.0.store(true, Ordering::Release);
     }
+}
+
+/// How an in-place stop continues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugResume {
+    Step(DebugStep),
+    /// End the run as VBA's `End` does; [`Vm3::debug_take_terminated`] then tells this end
+    /// apart from a normal finish.
+    Terminate,
+}
+
+/// An owner-thread debugger front end that handles stops in place.
+///
+/// With a host installed ([`Vm3::set_debug_host`]), every stop calls [`Self::stopped`] where
+/// it happens — in any dispatch loop, including a host callback's, an event handler's or a
+/// `Class_Terminate` drain's — after the statement boundary's cleanup and before the
+/// statement's effects. The host inspects the VM ([`Vm3::debug_frames`],
+/// [`Vm3::debug_local`], [`Vm3::debug_global`]) and returns how to continue.
+pub trait DebugHost<'h> {
+    /// A [`DebugPauseHandle::request`] arrived while the VM was running; the owner thread
+    /// handles commands here (breakpoints). `true` stops at this statement with
+    /// [`StopReason::Pause`].
+    fn attention(&mut self, vm: &mut Vm3<'h>) -> bool {
+        let _ = vm;
+        true
+    }
+
+    /// The VM stopped at `stop`.
+    fn stopped(&mut self, vm: &mut Vm3<'h>, stop: DebugStop) -> DebugResume;
 }
 
 enum Mode {
@@ -114,21 +149,33 @@ struct Invocation {
     /// The dispatch depth of the invocation's own loop.
     run_depth: usize,
     saved: SavedErrState,
-    stopped: Option<DebugStop>,
 }
 
-pub(crate) struct Debugger {
+#[derive(Clone, Copy)]
+struct Current {
+    stop: DebugStop,
+    /// The lowest frame the stop shows.
+    base: usize,
+}
+
+pub(crate) struct Debugger<'h> {
     /// `[unit][func][block]`.
     sites: Vec<Vec<Vec<Site>>>,
     breakpoints: HashSet<CodeLocation>,
     mode: Mode,
     pause: Arc<AtomicBool>,
     invocation: Option<Invocation>,
+    host: Option<Box<dyn DebugHost<'h> + 'h>>,
+    /// A host's `stopped` or `attention` is running (the host is taken out meanwhile).
+    in_host: bool,
+    current: Option<Current>,
     reason: Option<StopReason>,
     next_pause: u64,
+    /// A host ended a run with [`DebugResume::Terminate`] since the last take.
+    terminated: bool,
 }
 
-impl Debugger {
+impl Debugger<'_> {
     fn site(&self, location: CodeLocation) -> Site {
         self.sites
             .get(location.unit)
@@ -136,6 +183,13 @@ impl Debugger {
             .and_then(|blocks| blocks.get(location.block.0))
             .copied()
             .unwrap_or(Site::None)
+    }
+
+    /// The frame the stop rules count from: the invocation's base, or the whole stack.
+    fn base(&self) -> usize {
+        self.invocation
+            .as_ref()
+            .map_or(0, |invocation| invocation.base)
     }
 }
 
@@ -157,7 +211,7 @@ impl<'h> Vm3<'h> {
         if self
             .debugger
             .as_ref()
-            .is_some_and(|d| d.invocation.is_some())
+            .is_some_and(|d| d.invocation.is_some() || d.in_host)
         {
             return Err(malformed("a debug invocation is in progress"));
         }
@@ -193,10 +247,31 @@ impl<'h> Vm3<'h> {
             mode: Mode::Run,
             pause: Arc::clone(&pause),
             invocation: None,
+            host: None,
+            in_host: false,
+            current: None,
             reason: None,
             next_pause: 0,
+            terminated: false,
         }));
         Ok(DebugPauseHandle(pause))
+    }
+
+    /// Install (or remove) an in-place debugger front end. Without one, only a
+    /// [`Vm3::debug_call`] invocation stops, by returning [`DebugOutcome::Stopped`].
+    pub fn set_debug_host(
+        &mut self,
+        host: Option<Box<dyn DebugHost<'h> + 'h>>,
+    ) -> Result<(), Vm3Error> {
+        let debugger = self
+            .debugger
+            .as_mut()
+            .ok_or_else(|| malformed("debugging is not enabled"))?;
+        if debugger.in_host {
+            return Err(malformed("the debug host is running"));
+        }
+        debugger.host = host;
+        Ok(())
     }
 
     /// Set a breakpoint at a statement entry. `false` if `at` is not one.
@@ -223,9 +298,18 @@ impl<'h> Vm3<'h> {
         }
     }
 
-    /// The stop the current debug invocation is parked at.
+    /// Whether a host ended a run with [`DebugResume::Terminate`] since the last call. The
+    /// run itself returns as it does after `End`.
+    pub fn debug_take_terminated(&mut self) -> bool {
+        self.debugger
+            .as_mut()
+            .is_some_and(|debugger| std::mem::take(&mut debugger.terminated))
+    }
+
+    /// The stop the VM is parked at: a stopped [`Vm3::debug_call`] invocation, or an
+    /// in-place stop while [`DebugHost::stopped`] runs.
     pub fn debug_stopped(&self) -> Option<DebugStop> {
-        self.debugger.as_ref()?.invocation.as_ref()?.stopped
+        Some(self.debugger.as_ref()?.current?.stop)
     }
 
     /// Call procedure `func` of linked unit `unit` (no hidden receiver) under the debugger,
@@ -242,7 +326,7 @@ impl<'h> Vm3<'h> {
             .debugger
             .as_ref()
             .ok_or_else(|| malformed("debugging is not enabled"))?;
-        if debugger.invocation.is_some() {
+        if debugger.invocation.is_some() || debugger.in_host {
             return Err(malformed("a debug invocation is in progress"));
         }
         let target = self
@@ -271,7 +355,6 @@ impl<'h> Vm3<'h> {
             base,
             run_depth,
             saved,
-            stopped: None,
         });
         self.set_debug_mode(step);
         self.debug_run()
@@ -279,21 +362,15 @@ impl<'h> Vm3<'h> {
 
     /// Continue the stopped invocation.
     pub fn debug_resume(&mut self, step: DebugStep) -> Result<DebugOutcome, Vm3Error> {
-        let stopped = self
-            .debugger
-            .as_ref()
-            .and_then(|debugger| debugger.invocation.as_ref())
-            .is_some_and(|invocation| invocation.stopped.is_some());
+        let stopped = self.debugger.as_ref().is_some_and(|debugger| {
+            debugger.invocation.is_some() && debugger.current.is_some() && !debugger.in_host
+        });
         if !stopped {
             return Err(malformed("no stopped debug invocation"));
         }
         self.set_debug_mode(step);
-        if let Some(invocation) = self
-            .debugger
-            .as_mut()
-            .and_then(|debugger| debugger.invocation.as_mut())
-        {
-            invocation.stopped = None;
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.current = None;
         }
         self.debug_run()
     }
@@ -301,29 +378,25 @@ impl<'h> Vm3<'h> {
     /// End the stopped invocation without running the rest of it: its frames unwind as an
     /// uncaught error would unwind them and the caller's Err state comes back.
     pub fn debug_abandon(&mut self) {
-        let Some(invocation) = self
-            .debugger
-            .as_mut()
-            .and_then(|debugger| debugger.invocation.take())
-        else {
+        let Some(debugger) = self.debugger.as_mut() else {
             return;
         };
+        if debugger.in_host {
+            return;
+        }
+        let Some(invocation) = debugger.invocation.take() else {
+            return;
+        };
+        debugger.current = None;
         self.finish_debug_invocation(invocation);
     }
 
-    /// The stopped invocation's frames, top first.
+    /// The stopped frames, top first.
     pub fn debug_frames(&self) -> Vec<DebugFrame> {
-        let Some(invocation) = self
-            .debugger
-            .as_ref()
-            .and_then(|debugger| debugger.invocation.as_ref())
-        else {
+        let Some(current) = self.debugger.as_ref().and_then(|debugger| debugger.current) else {
             return Vec::new();
         };
-        let Some(stop) = invocation.stopped else {
-            return Vec::new();
-        };
-        (invocation.base..self.frames.len())
+        (current.base..self.frames.len())
             .rev()
             .map(|index| {
                 let frame = &self.frames[index];
@@ -335,7 +408,7 @@ impl<'h> Vm3<'h> {
                         func: frame.func,
                         block: frame.block,
                     },
-                    pause: stop.pause,
+                    pause: current.stop.pause,
                 }
             })
             .collect()
@@ -369,27 +442,42 @@ impl<'h> Vm3<'h> {
     }
 
     fn set_debug_mode(&mut self, step: DebugStep) {
-        let base = self
-            .debugger
-            .as_ref()
-            .and_then(|debugger| debugger.invocation.as_ref())
-            .map_or(self.frames.len(), |invocation| invocation.base);
-        let live = |frames: &[crate::Frame], end: usize| {
+        let Some(debugger) = self.debugger.as_mut() else {
+            return;
+        };
+        let base = debugger.base();
+        let frames = &self.frames;
+        let live = |end: usize| {
             frames[base.min(end)..end]
                 .iter()
                 .map(|frame| frame.activation)
                 .collect::<Vec<_>>()
         };
-        let mode = match step {
+        debugger.mode = match step {
             DebugStep::Continue => Mode::Run,
             DebugStep::Into => Mode::Into,
-            DebugStep::Over => Mode::Watch(live(&self.frames, self.frames.len())),
-            DebugStep::Out => Mode::Watch(live(&self.frames, self.frames.len().saturating_sub(1))),
+            DebugStep::Over => Mode::Watch(live(frames.len())),
+            DebugStep::Out => Mode::Watch(live(frames.len().saturating_sub(1))),
         };
-        if let Some(debugger) = self.debugger.as_mut() {
-            debugger.mode = mode;
-            debugger.reason = None;
-        }
+        debugger.reason = None;
+    }
+
+    fn take_stop(&mut self, base: usize) -> DebugStop {
+        let frame = &self.frames[self.frames.len() - 1];
+        let at = CodeLocation {
+            unit: frame.prog,
+            func: frame.func,
+            block: frame.block,
+        };
+        let debugger = self.debugger.as_mut().expect("a stop has a debugger");
+        debugger.next_pause += 1;
+        let stop = DebugStop {
+            reason: debugger.reason.take().unwrap_or(StopReason::Step),
+            at,
+            pause: debugger.next_pause,
+        };
+        debugger.current = Some(Current { stop, base });
+        stop
     }
 
     fn debug_run(&mut self) -> Result<DebugOutcome, Vm3Error> {
@@ -401,33 +489,14 @@ impl<'h> Vm3<'h> {
             .ok_or_else(|| malformed("no debug invocation"))?;
         let outcome = self.run_loop(base);
         if let Err(Vm3Error::DebugBreak) = outcome {
-            let top = self.frames.len() - 1;
-            let frame = &self.frames[top];
-            let at = CodeLocation {
-                unit: frame.prog,
-                func: frame.func,
-                block: frame.block,
-            };
-            let debugger = self
-                .debugger
-                .as_mut()
-                .expect("a debug break has a debugger");
-            debugger.next_pause += 1;
-            let stop = DebugStop {
-                reason: debugger.reason.take().unwrap_or(StopReason::Step),
-                at,
-                pause: debugger.next_pause,
-            };
-            if let Some(invocation) = debugger.invocation.as_mut() {
-                invocation.stopped = Some(stop);
-            }
-            return Ok(DebugOutcome::Stopped(stop));
+            return Ok(DebugOutcome::Stopped(self.take_stop(base)));
         }
-        let invocation = self
-            .debugger
-            .as_mut()
-            .and_then(|debugger| debugger.invocation.take())
+        let debugger = self.debugger.as_mut().expect("the invocation's debugger");
+        let invocation = debugger
+            .invocation
+            .take()
             .expect("the invocation outlives its run");
+        debugger.current = None;
         let value = self
             .frames
             .get(base)
@@ -444,8 +513,34 @@ impl<'h> Vm3<'h> {
         self.maybe_drain();
     }
 
+    /// Handle a stop the dispatch loop decided on (its frame state already saved). With a
+    /// host, the host runs here and says how to continue; without one, `None`: the
+    /// invocation's loop returns [`Vm3Error::DebugBreak`].
+    pub(crate) fn debug_stop_in_place(&mut self) -> Option<DebugResume> {
+        let debugger = self.debugger.as_mut()?;
+        let mut host = debugger.host.take()?;
+        debugger.in_host = true;
+        let base = debugger.base();
+        let stop = self.take_stop(base);
+        let resume = host.stopped(self, stop);
+        let debugger = self.debugger.as_mut().expect("the host's debugger");
+        debugger.in_host = false;
+        debugger.current = None;
+        if debugger.host.is_none() {
+            debugger.host = Some(host);
+        }
+        match resume {
+            DebugResume::Step(step) => self.set_debug_mode(step),
+            DebugResume::Terminate => {
+                debugger.terminated = true;
+                debugger.mode = Mode::Run;
+            }
+        }
+        Some(resume)
+    }
+
     /// Whether the statement entry `block` of the top frame is a stop. Called at every
-    /// `StmtBoundary` while a debugger is attached.
+    /// `StmtBoundary` while a debugger is attached, with the top frame's position saved.
     pub(crate) fn debug_should_stop(
         &mut self,
         top: usize,
@@ -458,13 +553,17 @@ impl<'h> Vm3<'h> {
         let Some(debugger) = self.debugger.as_mut() else {
             return false;
         };
-        let Some(invocation) = debugger.invocation.as_ref() else {
-            return false;
-        };
-        if invocation.run_depth != run_depth {
+        if debugger.in_host {
             return false;
         }
-        let base = invocation.base;
+        if debugger.host.is_none() {
+            // Without a host only the invocation's own loop can park.
+            match debugger.invocation.as_ref() {
+                Some(invocation) if invocation.run_depth == run_depth => {}
+                _ => return false,
+            }
+        }
+        let base = debugger.base();
         let location = CodeLocation {
             unit,
             func,
@@ -474,7 +573,7 @@ impl<'h> Vm3<'h> {
         if site == Site::None {
             return false;
         }
-        let reason = if site == Site::Stop {
+        let mut reason = if site == Site::Stop {
             Some(StopReason::StopStatement)
         } else if debugger.breakpoints.contains(&location) {
             Some(StopReason::Breakpoint)
@@ -489,13 +588,27 @@ impl<'h> Vm3<'h> {
                 Mode::Run => None,
             }
         };
-        let reason = reason.or_else(|| {
-            debugger
-                .pause
-                .swap(false, Ordering::AcqRel)
-                .then_some(StopReason::Pause)
-        });
-        debugger.reason = reason;
+        if reason.is_none() && debugger.pause.swap(false, Ordering::AcqRel) {
+            let pause = match debugger.host.take() {
+                Some(mut host) => {
+                    debugger.in_host = true;
+                    let pause = host.attention(self);
+                    let debugger = self.debugger.as_mut().expect("the host's debugger");
+                    debugger.in_host = false;
+                    if debugger.host.is_none() {
+                        debugger.host = Some(host);
+                    }
+                    pause
+                }
+                None => true,
+            };
+            if pause {
+                reason = Some(StopReason::Pause);
+            }
+        }
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.reason = reason;
+        }
         reason.is_some()
     }
 }

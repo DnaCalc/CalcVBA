@@ -451,3 +451,149 @@ fn a_breakpoint_in_a_class_method_stops_inside_the_method() {
     let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(value.as_i32(), Some(2));
 }
+
+type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// An in-place front end: logs each stop's statement and its frame count, then answers with
+/// the next scripted resume (`Continue` once the script runs out).
+struct ScriptedHost<'c> {
+    compiled: &'c Compiled,
+    log: Log,
+    script: Vec<calcvba_vm3::debug::DebugResume>,
+    attention_breakpoint: Option<CodeLocation>,
+}
+
+impl<'c> calcvba_vm3::debug::DebugHost<'c> for ScriptedHost<'c> {
+    fn attention(&mut self, vm: &mut Vm3<'c>) -> bool {
+        self.log.borrow_mut().push("attention".into());
+        match self.attention_breakpoint.take() {
+            Some(at) => {
+                assert!(vm.set_breakpoint(at));
+                false
+            }
+            None => true,
+        }
+    }
+
+    fn stopped(&mut self, vm: &mut Vm3<'c>, stop: DebugStop) -> calcvba_vm3::debug::DebugResume {
+        let frames = vm.debug_frames();
+        assert_eq!(vm.debug_stopped(), Some(stop));
+        assert_eq!(frames[0].at, stop.at);
+        self.log.borrow_mut().push(format!(
+            "{:?} {} [{}]",
+            stop.reason,
+            self.compiled.stop_text(&stop),
+            frames.len()
+        ));
+        if self.script.is_empty() {
+            calcvba_vm3::debug::DebugResume::Step(DebugStep::Continue)
+        } else {
+            self.script.remove(0)
+        }
+    }
+}
+
+fn host<'c>(
+    compiled: &'c Compiled,
+    script: Vec<calcvba_vm3::debug::DebugResume>,
+) -> (Box<ScriptedHost<'c>>, Log) {
+    let log = Log::default();
+    (
+        Box::new(ScriptedHost {
+            compiled,
+            log: log.clone(),
+            script,
+            attention_breakpoint: None,
+        }),
+        log,
+    )
+}
+
+#[test]
+fn an_in_place_host_steps_through_an_ordinary_invocation() {
+    use calcvba_vm3::debug::DebugResume::Step;
+    let compiled = module(CALLS);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(
+        &compiled,
+        vec![
+            Step(DebugStep::Into),
+            Step(DebugStep::Into),
+            Step(DebugStep::Out),
+        ],
+    );
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "r = 3")));
+    let main = compiled.func("Main");
+    let value = vm.invoke_function_values(main, Vec::new()).unwrap();
+    assert!(value.vtype() == calcvba_runtime::variant::VarType::Empty);
+    assert_eq!(
+        *log.borrow(),
+        [
+            "Breakpoint r = 3 [1]",
+            "Step r = Twice(r) + Twice(1) [1]",
+            "Step Twice = v * 2 [2]",
+            "Step r = r + 1 [1]",
+        ]
+    );
+    // Outside a stop nothing reads.
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_frames().is_empty());
+}
+
+#[test]
+fn an_in_place_host_stops_inside_a_nested_dispatch_loop() {
+    let class = "Public n As Long\r\nPrivate Sub Class_Initialize()\r\n    n = 40\r\nEnd Sub\r\n";
+    let module_source = "Function Make() As Long\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    Make = c.n + 2\r\nEnd Function\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, module_source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(&compiled, Vec::new());
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Class_Initialize", "n = 40")));
+    let value = vm
+        .invoke_function_values(compiled.func("Make"), Vec::new())
+        .unwrap();
+    assert_eq!(value.as_i32(), Some(42));
+    assert_eq!(*log.borrow(), ["Breakpoint n = 40 [2]"]);
+}
+
+#[test]
+fn terminating_from_an_in_place_stop_ends_the_run_as_end_does() {
+    let source = "Public mark As Long\r\nSub Main()\r\n    mark = 1\r\n    mark = 2\r\n    mark = 3\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (front, log) = host(&compiled, vec![calcvba_vm3::debug::DebugResume::Terminate]);
+    vm.set_debug_host(Some(front)).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "mark = 2")));
+    vm.run_entry().unwrap();
+    assert_eq!(*log.borrow(), ["Breakpoint mark = 2 [1]"]);
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
+    assert!(vm.debug_take_terminated());
+    assert!(!vm.debug_take_terminated());
+}
+
+#[test]
+fn an_attention_request_lets_the_host_set_breakpoints_without_stopping() {
+    let source = "Public mark As Long\r\nSub Main()\r\n    mark = 1\r\n    mark = 2\r\n    mark = 3\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    let attention = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let (mut front, log) = host(&compiled, Vec::new());
+    front.attention_breakpoint = Some(compiled.breakpoint("Main", "mark = 3"));
+    vm.set_debug_host(Some(front)).unwrap();
+    attention.request();
+    vm.run_entry().unwrap();
+    assert_eq!(*log.borrow(), ["attention", "Breakpoint mark = 3 [1]"]);
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(3));
+    assert!(!vm.debug_take_terminated());
+}

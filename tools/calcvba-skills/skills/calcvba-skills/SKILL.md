@@ -72,6 +72,12 @@ Understand a member (1 call: source, references, callers, callees, module errors
 vbacli ctx.symbol_context Order.AddLine
 ```
 
+Callers and callees, several levels:
+
+```bash
+vbacli nav.call_hierarchy Pricing.LinePrice --direction incoming --max-depth 3
+```
+
 Rename (preview, then apply; 2 calls):
 
 ```bash
@@ -105,6 +111,25 @@ Operation kinds: `replace_text {file_path, old_text, new_text, replace_all?}`,
 `set_content {file_path, new_content}`, `replace_member {symbol, new_text, member_kind?}`,
 `insert_member {file_path, new_text, after?|before?}`, `delete_member {symbol, member_kind?}`.
 `file_path` takes a module name too. All operations apply or none do.
+
+Members at a caret (what the compiler accepts after `first.`, including VBA
+library and type-library members):
+
+```bash
+vbacli ctx.completions Main.bas 8 11 --prefix Add
+```
+
+Several read-only questions in one call:
+
+```bash
+vbacli query.batch --input '{"queries":[{"command_id":"ctx.outline","input":{"module":"Pricing"}},{"command_id":"diag.get_diagnostics"}]}'
+```
+
+Run the code after an applied edit (VM3; `Debug.Print` lines on stdout):
+
+```bash
+cargo run -q -p calcvba-cli -- run-project examples/skills/Orders/Orders.basproj --entry Main.Main
+```
 
 Search with a syntax filter:
 

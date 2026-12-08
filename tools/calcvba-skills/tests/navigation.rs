@@ -193,3 +193,93 @@ fn property_references_cover_every_accessor() {
     assert!(found.contains(&"Module1:4:7".to_string()), "{found:?}");
     assert!(found.contains(&"Module1:5:19".to_string()), "{found:?}");
 }
+
+#[test]
+fn completions_after_a_dot_are_the_members_of_the_receiver_type() {
+    let mut sessions = Sessions::default();
+    let main = sample().join("Main.bas").to_string_lossy().to_string();
+    // Main.bas line 8: `    first.AddLine "Pens", 3, 1.5`; the caret after `first.`.
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "ctx.completions",
+        json!({"file_path": main, "line": 8, "column": 11}),
+    ));
+    let labels: Vec<_> = data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_string())
+        .collect();
+    assert!(labels.contains(&"AddLine".to_string()), "{labels:?}");
+    assert!(labels.contains(&"Total".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"mNet".to_string()), "{labels:?}");
+    let filtered = ok(run(
+        &mut sessions,
+        &sample(),
+        "ctx.completions",
+        json!({"file_path": main, "line": 8, "column": 11, "prefix": "line"}),
+    ));
+    assert_eq!(
+        filtered["items"],
+        json!([{"label": "LineCount", "kind": "property"}])
+    );
+}
+
+#[test]
+fn a_batch_runs_read_only_queries_on_one_workspace() {
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &sample(),
+        "query.batch",
+        json!({"queries": [
+            {"command_id": "ctx.outline", "input": {"module": "Pricing"}},
+            {"command_id": "nav.find_references", "input": {"symbol": "Pricing.WithVat"}},
+            {"command_id": "edit.rename_symbol", "input": {"symbol": "WithVat", "new_name": "X"}},
+            {"command_id": "diag.get_diagnostics"},
+        ]}),
+    ));
+    let results = data["results"].as_array().unwrap();
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[1]["data"]["total"], 2);
+    assert_eq!(results[2]["ok"], false);
+    assert_eq!(results[2]["errors"][0]["code"], "invalid_args");
+    assert_eq!(results[3]["data"]["error_count"], 0);
+}
+
+#[test]
+fn call_hierarchy_follows_callers_and_callees() {
+    let mut sessions = Sessions::default();
+    let up = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.call_hierarchy",
+        json!({"symbol": "Pricing.LinePrice", "direction": "incoming", "max_depth": 3}),
+    ));
+    // LinePrice <- Pricing.LinePrice (its own result) and Order.AddLine <- Main.Main.
+    let incoming = up["incoming"].as_array().unwrap();
+    let add_line = incoming
+        .iter()
+        .find(|c| c["symbol"] == "Order.AddLine")
+        .unwrap();
+    assert_eq!(add_line["sites"][0]["line"], 16);
+    assert_eq!(add_line["callers"][0]["symbol"], "Main.Main");
+    assert_eq!(add_line["callers"][0]["sites"].as_array().unwrap().len(), 3);
+    assert!(up.get("outgoing").is_none());
+    let down = ok(run(
+        &mut sessions,
+        &sample(),
+        "nav.call_hierarchy",
+        json!({"symbol": "Main.Main", "direction": "outgoing", "max_depth": 2}),
+    ));
+    let outgoing = down["outgoing"].as_array().unwrap();
+    let names: Vec<_> = outgoing
+        .iter()
+        .map(|c| c["symbol"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Order.AddLine", "Main.FormatTotal"]);
+    assert_eq!(outgoing[0]["calls"][0]["symbol"], "Pricing.LinePrice");
+    assert_eq!(outgoing[1]["calls"][0]["external"], true);
+}

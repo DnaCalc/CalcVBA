@@ -2939,6 +2939,7 @@ impl<'a> ProcLower<'a> {
             && self.is_err_receiver(recv)
             && let Some((field, ty)) = err_field(member)
         {
+            self.note_library_member(member, "ErrObject");
             return Ok(value_bound(CoreValue::ErrField(field), ty));
         }
         // `Module.Member` / `Enum.Member` where the receiver is a namespace
@@ -3877,6 +3878,9 @@ impl<'a> ProcLower<'a> {
         recv: CoreValue,
         mut method_args: Vec<CoreArg>,
     ) -> CoreValue {
+        if let Some(collector) = self.g.collector {
+            collector.link_late_bound(name);
+        }
         let mut args = vec![CoreArg::ByVal(recv)];
         args.append(&mut method_args);
         CoreValue::Call {

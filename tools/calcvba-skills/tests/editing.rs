@@ -326,3 +326,40 @@ fn lf_text_matches_a_crlf_file_and_spans_use_file_lines() {
         "Attribute VB_Name = \"Module1\"\r\nSub Main()\r\n    Debug.Print 5\r\n    Debug.Print 4\r\n    Debug.Print 6\r\nEnd Sub\r\n"
     );
 }
+
+#[test]
+fn an_edit_reports_the_errors_it_adds_even_past_an_existing_one() {
+    let dir = sample_copy("new-errors");
+    let main = dir.join("Main.bas");
+    std::fs::write(
+        &main,
+        read(&dir, "Main.bas").replace("first.AddLine \"Pens\"", "first.AddLin \"Pens\""),
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    // Main.Main already fails to compile; breaking Order.Total as well is
+    // invisible to the first-error view but not to new_errors.
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"apply": false, "operations": [{"kind": "replace_text", "file_path": "Order", "old_text": "WithVat(mNet)", "new_text": "WithVatt(mNet)"}]}),
+    ));
+    assert_eq!(data["error_count_before"], 1);
+    assert_eq!(data["diagnostics_after"]["error_count"], 1);
+    let new_errors = data["new_errors"].as_array().unwrap();
+    assert_eq!(new_errors.len(), 1, "{data:#}");
+    assert_eq!(new_errors[0]["module"], "Order");
+    assert_eq!(new_errors[0]["line"], 25);
+    let clean = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.rename_symbol",
+        json!({"symbol": "Pricing.LinePrice", "new_name": "LineAmount"}),
+    ));
+    assert_eq!(clean["new_errors"], json!([]));
+    assert_eq!(
+        clean["changes"][1]["edits"][0]["after"],
+        "mNet = mNet + LineAmount(quantity, unitPrice)"
+    );
+}

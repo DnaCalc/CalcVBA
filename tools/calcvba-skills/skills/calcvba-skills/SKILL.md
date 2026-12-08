@@ -39,11 +39,14 @@ diagnostics are the compile errors the compiler reports.
   and replace: VBA reuses names (`Total` the property vs `FormatTotal`, a
   local vs a member) and only resolution tells them apart.
 - Edit through `edit.transaction` with the `sha256` that `ctx.member_source`
-  or `ctx.read_window` returned; a `hash_mismatch` means re-read. Text is
-  matched exactly; LF in your text matches a CRLF file.
-- Read `diagnostics_after` in the edit response instead of a separate
-  diagnostics call. The compiler stops at the first compile error per
-  project (as the VBE's Debug > Compile): fix it and look again.
+  or `ctx.read_window` returned (the whole file's hash); a `hash_mismatch`
+  means re-read. Text is matched exactly; LF in your text matches a CRLF
+  file. `ctx.read_window` prefixes lines with `N: ` (pass
+  `--include-line-numbers false` to copy text); `ctx.member_source` does not.
+- After an edit or rename, `new_errors` lists the compile errors the change
+  added (empty: it broke nothing, even if the project had errors before).
+  `diagnostics_after` is the VBE's view: Debug > Compile stops at the first
+  compile error per project. `diag.get_diagnostics --all` lists every one.
 - Mutating commands: `edit.rename_symbol` is a dry run unless `--apply`;
   `edit.transaction` applies unless `"apply": false`.
 
@@ -57,7 +60,7 @@ scripts/vbacli ctx.outline Order --workspace examples/skills/Orders
 
 ## Workflows
 
-Find references (1 call):
+Find references (1 call; the declaration itself only with `--include-declaration`):
 
 ```bash
 vbacli nav.find_references Pricing.LinePrice
@@ -76,7 +79,8 @@ vbacli edit.rename_symbol Pricing.LinePrice LineAmount
 vbacli edit.rename_symbol Pricing.LinePrice LineAmount --apply
 ```
 
-Success: `applied: true` and `diagnostics_after.error_count` 0.
+The preview lists each edited line as `text` (before) and `after`.
+Success: `applied: true` and `new_errors` empty.
 `rename_refused` carries `details.reason`: `not_renamable` (library or
 module name), `invalid_name`, `conflict` (the new name would capture or be
 captured by another declaration) or `breaks_compile`.
@@ -84,7 +88,7 @@ captured by another declaration) or `breaks_compile`.
 Fix a compile error (3 calls):
 
 ```bash
-vbacli diag.get_diagnostics                    # file, line, column, message, line_text
+vbacli diag.get_diagnostics                    # file, line, column, message, line_text (--all: every error)
 vbacli ctx.read_window Order.cls 23 27         # text and sha256
 vbacli edit.transaction --input '{"operations":[{"kind":"replace_text","file_path":"Order","old_text":"WithVatt(mNet)","new_text":"WithVat(mNet)","expected_sha256":"<sha256>"}]}'
 ```

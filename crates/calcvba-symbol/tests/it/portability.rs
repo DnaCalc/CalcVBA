@@ -39,6 +39,87 @@ fn office_default_references_use_host_services() {
     );
 }
 
+/// MSForms is the UserForms library every form project references (1,466 of 3,901 readable
+/// corpus projects, `corpus-vba-census.md`; the second GUID is the census's other MSForms
+/// key). The form host supplies it, as it supplies UserForms, so the reference follows the
+/// UserForms row instead of reading as an unknown library on every host.
+#[test]
+fn msforms_reference_is_supplied_by_the_form_host() {
+    use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit};
+    use calcvba_symbol::portability::TypeLibraryState;
+
+    for guid in [
+        "{0D452EE1-E08F-101A-852E-02608C4D0BB4}",
+        "{92C78480-A79F-11D0-8ADF-00A0C91110EB}",
+    ] {
+        let project = SymbolProjectManifest {
+            project_name: "Book".into(),
+            project_kind: ProjectKind::Host,
+            modules: vec![ModuleUnit {
+                module_name: "M".into(),
+                module_kind: ModuleKind::Procedural,
+                attributes: ModuleAttributes::named("M"),
+                source: "Public Function Answer() As Long\nAnswer = 42\nEnd Function\n".into(),
+            }],
+            references: vec![ProjectReference::TypeLibrary {
+                name: "MSForms".into(),
+                guid: Some(guid.into()),
+                version_major: Some(2),
+                version_minor: Some(0),
+                lcid: Some(0),
+                import_lib: None,
+            }],
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        for (host, support, verdict, state) in [
+            (
+                Host::Windows,
+                Support::Host,
+                Verdict::HostDependentValues,
+                TypeLibraryState::Implemented,
+            ),
+            (
+                Host::MacOs,
+                Support::Host,
+                Verdict::HostDependentValues,
+                TypeLibraryState::Implemented,
+            ),
+            (
+                Host::Linux,
+                Support::Host,
+                Verdict::HostDependentValues,
+                TypeLibraryState::Implemented,
+            ),
+            (
+                Host::Browser,
+                Support::Host,
+                Verdict::HostDependentValues,
+                TypeLibraryState::Implemented,
+            ),
+            (
+                Host::Wasi,
+                Support::Reject,
+                Verdict::NeedsWindows,
+                TypeLibraryState::Unknown,
+            ),
+        ] {
+            let report = check_project(std::slice::from_ref(&project), host).unwrap();
+            assert_eq!(report.verdict, verdict, "{guid} {host:?}: {report:#?}");
+            let reference = report
+                .findings
+                .iter()
+                .find(|finding| finding.feature == "Early-bound reference")
+                .unwrap();
+            assert_eq!(reference.verdict, support, "{guid} {host:?}");
+            assert_eq!(report.references.len(), 1);
+            assert_eq!(report.references[0].state, state, "{guid} {host:?}");
+        }
+    }
+}
+
 #[test]
 fn browser_reports_missing_modal_and_file_services() {
     use calcvba_symbol::portability::check_source;

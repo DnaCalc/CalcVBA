@@ -455,6 +455,13 @@ pub struct ParseIssue {
     pub message: String,
 }
 
+/// MSForms 2.0 library GUIDs as `VBProject.References` stores them (`corpus-vba-census.md`
+/// lists both under the name MSForms).
+const MSFORMS_LIBRARIES: [&str; 2] = [
+    "0d452ee1-e08f-101a-852e-02608c4d0bb4",
+    "92c78480-a79f-11d0-8adf-00a0c91110eb",
+];
+
 pub fn check_project(projects: &[SymbolProjectManifest], host: Host) -> Result<Report, String> {
     check_project_inner(projects, host, BrowserServices::default())
 }
@@ -576,6 +583,20 @@ fn check_project_inner(
                             TypeLibraryState::Unknown
                         };
                         (FeatureClass::Windows, support, state)
+                    } else if MSFORMS_LIBRARIES
+                        .iter()
+                        .any(|id| normalized_guid.eq_ignore_ascii_case(id))
+                    {
+                        // The UserForms library: whoever supplies forms supplies it.
+                        let support =
+                            lookup_matrix("VBEGlobal", "UserForms", scanner.report.host, browser)
+                                .map_or(Support::Reject, |(_, support, _)| support);
+                        let state = if support == Support::Reject {
+                            TypeLibraryState::Unknown
+                        } else {
+                            TypeLibraryState::Implemented
+                        };
+                        (FeatureClass::Host, support, state)
                     } else {
                         (
                             FeatureClass::Windows,

@@ -13,6 +13,7 @@ mod typed_host;
 mod allocation;
 mod array_result;
 mod automatic_events;
+mod debugging;
 mod hosting;
 mod library_qualified;
 mod module_level_enum;

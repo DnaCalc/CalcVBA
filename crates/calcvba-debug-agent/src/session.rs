@@ -304,6 +304,10 @@ pub struct Session<'p> {
     entry_stop: bool,
     pause_requested: bool,
     terminate_requested: bool,
+    /// The adapter asked for the VBE's Reset since the host last looked ([`Self::take_reset`]).
+    reset: bool,
+    /// Requests are being answered from inside a run (the VM's attention or a stop).
+    running: bool,
     stopped: Option<DebugStop>,
     handles: Vec<Handle>,
 }
@@ -375,6 +379,8 @@ impl<'p> Session<'p> {
             entry_stop: false,
             pause_requested: false,
             terminate_requested: false,
+            reset: false,
+            running: false,
             stopped: None,
             handles: Vec::new(),
         }
@@ -498,10 +504,22 @@ impl<'p> Session<'p> {
         }
     }
 
-    /// Adopt a newly attached adapter and answer whatever the adapter sent while VBA runs (or
-    /// while the host is idle). True when the run should stop now (a pause or terminate
-    /// request).
+    /// A host between calls (no VBA running on this session) adopts a newly attached adapter
+    /// and answers what it sent. Call it when the waker wakes the owning thread.
     pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {
+        self.attend(vm)
+    }
+
+    /// The VM's attention flag during a run: answer the adapter; true when the run should stop
+    /// now (a pause or terminate request).
+    pub(crate) fn attention_running(&mut self, vm: &mut Vm3<'_>) -> bool {
+        let was = std::mem::replace(&mut self.running, true);
+        let stop = self.attend(vm);
+        self.running = was;
+        stop
+    }
+
+    fn attend(&mut self, vm: &mut Vm3<'_>) -> bool {
         self.adopt(vm);
         while let Some(inbound) = self.link.as_ref().and_then(Link::try_recv) {
             self.dispatch(vm, inbound);
@@ -509,9 +527,25 @@ impl<'p> Session<'p> {
         self.pause_requested || self.terminate_requested
     }
 
+    /// Whether the adapter asked for the VBE's Reset (`terminate`) since the last call. The run
+    /// it ended has returned as after `End`; a host that stays loaded now resets the project's
+    /// module-level variables and Static locals, as `End` does (`calcvba_host::Session::reset`;
+    /// End's own reset in the VM is dc-gp951). A reset while no VBA ran ends no run.
+    pub fn take_reset(&mut self) -> bool {
+        std::mem::take(&mut self.reset)
+    }
+
     /// VBA stopped: report it and run the nested command loop until the adapter resumes.
     pub fn stopped(&mut self, vm: &mut Vm3<'_>, stop: DebugStop) -> Resume {
-        if self.terminate_requested {
+        let was = std::mem::replace(&mut self.running, true);
+        let resume = self.stopped_in_run(vm, stop);
+        self.running = was;
+        resume
+    }
+
+    fn stopped_in_run(&mut self, vm: &mut Vm3<'_>, stop: DebugStop) -> Resume {
+        if std::mem::take(&mut self.terminate_requested) {
+            self.pause_requested = false;
             return Resume::Terminate;
         }
         if self.link.is_none() {
@@ -541,7 +575,7 @@ impl<'p> Session<'p> {
             reason
         };
         self.pause_requested = false;
-        if self.terminate_requested {
+        if std::mem::take(&mut self.terminate_requested) {
             return Resume::Terminate;
         }
         self.stopped = Some(stop);
@@ -739,12 +773,17 @@ impl<'p> Session<'p> {
             | Command::Evaluate { .. }
             | Command::SetVariable { .. }
             | Command::SetExpression { .. } => (not_paused(), Flow::Stay),
+            // The VBE's Reset: a stopped or running run ends as after `End`, and a run not
+            // yet started does not start. A host between calls has no run to end.
             Command::Terminate => {
+                self.reset = true;
                 if paused {
                     (Ok(Reply::Done), Flow::Resume(Resume::Terminate))
                 } else {
-                    self.terminate_requested = true;
-                    self.pause.request();
+                    if self.running || !self.configured {
+                        self.terminate_requested = true;
+                        self.pause.request();
+                    }
                     (Ok(Reply::Done), Flow::Stay)
                 }
             }

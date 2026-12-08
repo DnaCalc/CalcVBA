@@ -29,7 +29,7 @@ pub struct AgentHost<'p>(pub Rc<RefCell<Session<'p>>>);
 
 impl<'h, 'p: 'h> DebugHost<'h> for AgentHost<'p> {
     fn attention(&mut self, vm: &mut Vm3<'h>) -> bool {
-        self.0.borrow_mut().attention(vm)
+        self.0.borrow_mut().attention_running(vm)
     }
 
     fn stopped(&mut self, vm: &mut Vm3<'h>, stop: DebugStop) -> DebugResume {

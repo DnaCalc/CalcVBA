@@ -78,6 +78,8 @@ struct Adapter<W: Write> {
     trapping: ErrorTrapping,
     /// The run-time error VBA is stopped at.
     error: Option<ErrorInfo>,
+    /// VBA is stopped (between a stopped event and a resume).
+    paused: bool,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -134,6 +136,7 @@ pub fn serve(
         config,
         trapping: ErrorTrapping::Off,
         error: None,
+        paused: false,
     };
     adapter.run(receiver)
 }
@@ -270,6 +273,7 @@ impl<W: Write> Adapter<W> {
         self.frames.clear();
         self.references.clear();
         self.error = None;
+        self.paused = false;
     }
 
     fn info(&self, id: u64) -> Option<&ModuleInfo> {
@@ -1078,6 +1082,20 @@ impl<W: Write> Adapter<W> {
                 }
                 return Ok(());
             }
+            // The VBE's Reset in a host that stays loaded: the stop is over and the session
+            // goes on (a host that exits after its run ends the session when it closes).
+            Reply::Done if command == "terminate" && self.mode == Some(Mode::Attach) => {
+                let was_paused = self.paused;
+                self.resumed();
+                self.respond(seq, &command, json!({}))?;
+                if was_paused {
+                    self.event(
+                        "continued",
+                        json!({"threadId": 1, "allThreadsContinued": true}),
+                    )?;
+                }
+                return Ok(());
+            }
             Reply::Modules { .. } | Reply::Done => {
                 if matches!(command.as_str(), "continue" | "next" | "stepIn" | "stepOut") {
                     self.resumed();
@@ -1096,6 +1114,7 @@ impl<W: Write> Adapter<W> {
         match event {
             Event::Stopped(stopped) => {
                 self.resumed();
+                self.paused = true;
                 let (reason, description) = match stopped.reason {
                     StopReason::Entry => ("entry", "Entry"),
                     StopReason::Breakpoint => ("breakpoint", "Breakpoint"),

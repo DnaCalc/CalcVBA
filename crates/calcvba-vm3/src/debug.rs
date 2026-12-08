@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use calcvba_ir::source_map::{SourceMap, StatementKind};
 use calcvba_ir::{BlockId, FuncId};
 use calcvba_rt_abi::{ErrorMode, Fault, SavedErrState};
-use calcvba_runtime::Variant;
+use calcvba_runtime::class_dispatch::default_zero_for_runtime_type;
+use calcvba_runtime::variant::VarType;
+use calcvba_runtime::{ObjectRefExt, Variant};
 
 use crate::{Loc, Vm3, Vm3Error};
 
@@ -127,6 +129,41 @@ pub struct DebugFrame {
     /// The top frame's statement entry; for a caller, the block holding its call.
     pub at: CodeLocation,
     pub pause: u64,
+}
+
+/// A project class instance's instance variables as stored, for the Locals and Watch views.
+#[derive(Debug, Clone)]
+pub struct ObjectFields {
+    pub type_name: String,
+    /// Each instance variable, in the class's field order, with its stored value.
+    pub fields: Vec<(String, Variant)>,
+}
+
+/// The fields of the project class instance `value` holds (through a `VT_BYREF` cell too).
+/// The read is raw: no Property Get or default member runs and no `As New` object is
+/// created. `None` for Nothing, a foreign object or a value that is not an object.
+pub fn object_fields(value: &Variant) -> Option<ObjectFields> {
+    let object = value.as_object_ref()?;
+    if !object.is_project_instance() {
+        return None;
+    }
+    let class = object.try_class_descriptor()?;
+    Some(ObjectFields {
+        type_name: class.type_name().to_string(),
+        fields: class
+            .fields
+            .iter()
+            .map(|field| {
+                // A field never written is stored Empty and reads as its type's zero, as a
+                // late-bound read of it does.
+                let value = object
+                    .project_field_get(field.token)
+                    .filter(|value| value.vtype() != VarType::Empty)
+                    .unwrap_or_else(|| default_zero_for_runtime_type(field.value_type));
+                (field.name.to_string(), value)
+            })
+            .collect(),
+    })
 }
 
 /// Requests a pause from any thread; the owning thread stops at the next statement entry

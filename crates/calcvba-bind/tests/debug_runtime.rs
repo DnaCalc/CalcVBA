@@ -743,3 +743,42 @@ fn a_debug_call_parks_at_an_unhandled_error_and_resumes_by_running_the_statement
         .unwrap_err();
     assert!(matches!(error, calcvba_vm3::Vm3Error::Fault(ref fault) if fault.code == 11));
 }
+
+#[test]
+fn an_object_view_lists_a_class_instance_fields_without_running_its_code() {
+    let class = "Public n As Long\r\nPrivate s As String\r\nPublic child As Class1\r\nPublic Property Get Twice() As Long\r\n    Twice = n * 2\r\nEnd Property\r\n";
+    let source = "Sub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    c.n = 21\r\n    Set c.child = New Class1\r\n    Set c = c\r\nEnd Sub\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Set c = c")));
+    let main = compiled.func("Main");
+    let stop = stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Breakpoint);
+    let frame = vm.debug_frames()[0];
+    let c = read(&vm, &compiled, &frame, "c").expect("c");
+    let view = calcvba_vm3::debug::object_fields(&c).expect("a project instance");
+    assert_eq!(view.type_name, "Class1");
+    let names: Vec<&str> = view.fields.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["n", "s", "child"]);
+    assert_eq!(view.fields[0].1.as_i32(), Some(21));
+    let child = calcvba_vm3::debug::object_fields(&view.fields[2].1).expect("the child");
+    assert_eq!(child.fields[0].1.as_i32(), Some(0), "{child:?}");
+    assert_eq!(
+        child.fields[1].1.vtype(),
+        calcvba_runtime::variant::VarType::String
+    );
+    assert!(
+        calcvba_vm3::debug::object_fields(&child.fields[2].1).is_none(),
+        "Nothing has no fields"
+    );
+    assert!(calcvba_vm3::debug::object_fields(&Variant::from_i32(1)).is_none());
+    vm.debug_abandon();
+}

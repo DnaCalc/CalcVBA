@@ -1,10 +1,8 @@
 //! dc-8f3x: calls qualified with the VBA library name (`VBA.Join`, `VBA.CDate`) link in the
 //! typed source-project route (the route DNA Calc's `load_project` uses).
+use crate::typed_host as support;
 use calcvba_host::provider::Provider;
 use calcvba_host_api::{self as api, RuntimeProvider};
-#[path = "support/typed_host.rs"]
-#[allow(dead_code)]
-mod support;
 
 const SOURCE: &str = "Public Function JoinedLength() As Double
     JoinedLength = Len(VBA.Join(Array(\"ab\", \"cd\"), \"-\"))

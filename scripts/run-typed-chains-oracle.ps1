@@ -29,9 +29,9 @@ if ($RuntimeTestExecutable) {
                 $env:CALCVBA_OWNED_EXCEL_PID = [string]$ownedExcelProcess.Id
                 $engineExecutable = '__ENGINE_EXECUTABLE__'
                 $engineHash = (Get-FileHash -LiteralPath $engineExecutable -Algorithm SHA256).Hash.ToLowerInvariant()
-                & $engineExecutable --ignored --exact owned_excel_object_variant_chains --nocapture *> (Join-Path $caseDirectory 'engine-prebound-test.log')
+                & $engineExecutable --ignored --exact typed_excel_chains::owned_excel_object_variant_chains --nocapture *> (Join-Path $caseDirectory 'engine-prebound-test.log')
                 $engineExit = $LASTEXITCODE
-                [ordered]@{ executable = $engineExecutable; sha256 = $engineHash; exit_code = $engineExit; excel_pid = $ownedExcelProcess.Id; hwnd = [string]$excel.Hwnd; workbook = [string]$workbook.FullName; test = 'owned_excel_object_variant_chains' } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $caseDirectory 'engine-prebound-test.json') -Encoding utf8NoBOM
+                [ordered]@{ executable = $engineExecutable; sha256 = $engineHash; exit_code = $engineExit; excel_pid = $ownedExcelProcess.Id; hwnd = [string]$excel.Hwnd; workbook = [string]$workbook.FullName; test = 'typed_excel_chains::owned_excel_object_variant_chains' } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $caseDirectory 'engine-prebound-test.json') -Encoding utf8NoBOM
                 if ($engineExit -ne 0) { throw "Runtime prebound test failed: $engineExit" }
 '@
     $runtime = $runtime.Replace('__ENGINE_EXECUTABLE__', $RuntimeTestExecutable.Replace("'", "''"))

@@ -170,7 +170,7 @@ function Compare-XlsmRuntimes($Excel,[ref]$Workbook,[ref]$Project,[ref]$Componen
         $env:CALCVBA_XLSM_PROJECT=$snapshotPath
         $env:CALCVBA_XLSM_BACKEND=$backend
         $env:CALCVBA_XLSM_RESULT=Join-Path $backendDirectory 'engine-return.json'
-        & $Engine --ignored --exact owned_xlsm_project --nocapture *> (Join-Path $backendDirectory 'engine.log')
+        & $Engine --ignored --exact xlsm_projects::owned_xlsm_project --nocapture *> (Join-Path $backendDirectory 'engine.log')
         $exit=$LASTEXITCODE
         if ($exit -ne 0) {throw "Saved XLSM $backend execution failed: $exit"}
         if ($snapshot.cancel_save -and (Get-XlsmFileSha256 $copy) -cne $workbookSha) { throw 'Engine BeforeSave did not cancel the file write' }

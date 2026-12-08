@@ -43,7 +43,7 @@ function Invoke-OfficeProjectFileChecks {
             $env:CALCVBA_XLSM_PROJECT=Join-Path $fixture.FullName 'project.json'
             $env:CALCVBA_XLSM_BACKEND=$backend
             $env:CALCVBA_XLSM_RESULT=Join-Path $backendDir 'return.json'
-            & $engine --ignored --exact owned_xlsm_project --nocapture *> (Join-Path $backendDir 'engine.log')
+            & $engine --ignored --exact xlsm_projects::owned_xlsm_project --nocapture *> (Join-Path $backendDir 'engine.log')
             if ($LASTEXITCODE -ne 0) {throw "File-loaded $case / $backend failed"}
             $actualReturn=Get-Content -Raw $env:CALCVBA_XLSM_RESULT | ConvertFrom-Json
             $expectedReturn=Get-Content -Raw (Join-Path $fixture.FullName 'excel-return.json') | ConvertFrom-Json

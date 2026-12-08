@@ -1,12 +1,9 @@
-//! Name resolution for editor queries, over the compiler's resolution
+//! Scope and member lookup for completion, over the compiler's resolution
 //! environment: the scope chain the binder resolves names through, the
 //! providers it asks for members, and the declarations the scanner recorded.
-//!
-//! Every name resolves to a [`Target`]: the declaration site of a source
-//! declaration (its module and the range of its declared name), or a member
-//! of a library the project references, which has no source.
-
-use std::collections::HashMap;
+//! Completion asks what could be written at a position, which the binder's
+//! semantic model (what each written name binds to) does not answer;
+//! navigation, references, hover, rename and symbols answer from that model.
 
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_symbol::ResolutionContext;
@@ -166,29 +163,12 @@ pub(crate) struct Resolver<'a> {
     pub(crate) ws: &'a Solution,
     pub(crate) analysis: &'a ProjectAnalysis,
     pub(crate) env: &'a ResolutionEnvironment,
-    /// (folded scanned module name, declared-name offset) → symbol.
-    declared: HashMap<(String, u32), SymbolId>,
 }
 
 impl<'a> Resolver<'a> {
     pub(crate) fn new(ws: &'a Solution, analysis: &'a ProjectAnalysis) -> Option<Self> {
         let env = analysis.env.as_ref().ok()?;
-        let mut declared = HashMap::new();
-        for symbol in env.symbols.symbols() {
-            if let (Some(module), Some(span)) =
-                (&symbol.provenance.module_name, symbol.provenance.span)
-            {
-                declared
-                    .entry((fold_identifier(module), span.start))
-                    .or_insert(symbol.id);
-            }
-        }
-        Some(Self {
-            ws,
-            analysis,
-            env,
-            declared,
-        })
+        Some(Self { ws, analysis, env })
     }
 
     /// The environment's view of a workspace module.
@@ -221,25 +201,6 @@ impl<'a> Resolver<'a> {
             .collect()
     }
 
-    /// The name token at `offset` and the nodes from the root down to it.
-    pub(crate) fn name_at(
-        &self,
-        view: &ModuleView<'a>,
-        offset: u32,
-    ) -> Option<(SyntaxToken<'a>, Vec<SyntaxNode<'a>>)> {
-        let mut found: Option<(SyntaxToken<'a>, Vec<SyntaxNode<'a>>)> = None;
-        walk_with_path(view.root, &mut Vec::new(), &mut |token, path| {
-            let range = token_range(token);
-            if is_name(token) && range.touches(offset) {
-                // Prefer the token the caret is inside over one it ends.
-                if found.is_none() || range.start == offset {
-                    found = Some((token, path.to_vec()));
-                }
-            }
-        });
-        found
-    }
-
     /// The procedure scope of the procedure declaration `decl` in `view`.
     pub(crate) fn proc_scope(&self, view: &ModuleView<'a>, decl: SyntaxNode<'a>) -> ScopeId {
         let index = view
@@ -268,202 +229,6 @@ impl<'a> Resolver<'a> {
             .find(|n| is_proc_decl(n.kind()))
             .map(|decl| self.proc_scope(view, *decl))
             .unwrap_or(view.scope)
-    }
-
-    /// Resolve the name `token`, found under `path`, in `view`.
-    pub(crate) fn resolve_name(
-        &self,
-        view: &ModuleView<'a>,
-        token: SyntaxToken<'a>,
-        path: &[SyntaxNode<'a>],
-    ) -> Option<Resolved> {
-        let parent = *path.last()?;
-        let here = Target::Site {
-            module: view.module,
-            range: token_range(token),
-        };
-        let declared_here = |kind| {
-            Some(Resolved {
-                target: here.clone(),
-                kind,
-                ty: self.declared_type_at(view, token),
-            })
-        };
-        match parent.kind() {
-            SyntaxKind::SubDecl | SyntaxKind::FunctionDecl | SyntaxKind::PropertyDecl
-                if same_token(parent.proc_name_token(), token) =>
-            {
-                // A property's later accessors share the symbol its first declared.
-                let symbol = self
-                    .declared_symbol(view.name, token.offset)
-                    .or_else(|| find_in_scope_any(self.env, view.scope, name_text(&token)));
-                let kind = symbol.map(|s| self.kind_of(s)).unwrap_or(NameKind::Sub);
-                Some(Resolved {
-                    target: symbol.and_then(|s| self.symbol_target(s)).unwrap_or(here),
-                    kind,
-                    ty: symbol.and_then(|s| self.type_of_symbol(s)),
-                })
-            }
-            SyntaxKind::VarDeclarator if same_token(parent.declarator_name(), token) => {
-                let kind = match path.iter().rev().nth(1).map(|n| n.kind()) {
-                    Some(SyntaxKind::ConstStmt) => NameKind::Const,
-                    _ if path.iter().any(|n| is_proc_decl(n.kind())) => NameKind::Variable,
-                    _ => NameKind::Field,
-                };
-                declared_here(kind)
-            }
-            SyntaxKind::TypeField if same_token(parent.declarator_name(), token) => {
-                declared_here(NameKind::Field)
-            }
-            SyntaxKind::EnumMember if same_token(parent.declarator_name(), token) => {
-                declared_here(NameKind::EnumMember)
-            }
-            SyntaxKind::Param if same_token(param_name(parent), token) => {
-                declared_here(NameKind::Parameter)
-            }
-            SyntaxKind::TypeBlock if same_token(first_name(parent), token) => {
-                declared_here(NameKind::Type)
-            }
-            SyntaxKind::EnumBlock if same_token(first_name(parent), token) => {
-                declared_here(NameKind::Enum)
-            }
-            SyntaxKind::EventDecl if same_token(first_name(parent), token) => {
-                declared_here(NameKind::Event)
-            }
-            SyntaxKind::DeclareStmt if same_token(declare_name(parent), token) => {
-                declared_here(NameKind::Declare)
-            }
-            SyntaxKind::LabelStmt => Some(Resolved {
-                target: here,
-                kind: NameKind::Label,
-                ty: None,
-            }),
-            SyntaxKind::LabelRef => {
-                let decl = path.iter().rev().find(|n| is_proc_decl(n.kind()))?;
-                let label = find_label(*decl, name_text(&token))?;
-                Some(Resolved {
-                    target: Target::Site {
-                        module: view.module,
-                        range: token_range(label),
-                    },
-                    kind: NameKind::Label,
-                    ty: None,
-                })
-            }
-            SyntaxKind::IdentExpr => self.resolve_simple(view, token, path),
-            SyntaxKind::MemberExpr if same_token(parent.member_name_token(), token) => {
-                let scope = self.scope_of(view, path);
-                let receiver = match parent.member_receiver() {
-                    Some(receiver) => self.receiver_of(view, receiver, &path[..path.len()])?,
-                    None => self.with_receiver(view, path)?,
-                };
-                self.resolve_member(scope, &receiver, name_text(&token))
-            }
-            SyntaxKind::TypeRef | SyntaxKind::NewExpr | SyntaxKind::ImplementsStmt => {
-                self.resolve_type_name(view, token, parent)
-            }
-            SyntaxKind::ArgList => self.resolve_named_argument(view, token, path),
-            _ => None,
-        }
-    }
-
-    /// The parameter a named argument (`name:=value`) names, when the callee
-    /// is a procedure of the source.
-    fn resolve_named_argument(
-        &self,
-        view: &ModuleView<'a>,
-        token: SyntaxToken<'a>,
-        path: &[SyntaxNode<'a>],
-    ) -> Option<Resolved> {
-        let args = *path.last()?;
-        let named = args.arg_items().into_iter().any(|item| {
-            matches!(item, calcvba_syntax::red::ArgItem::Named { name, .. } if name.offset == token.offset)
-        });
-        if !named || path.len() < 2 {
-            return None;
-        }
-        let call = path[path.len() - 2];
-        let callee = match call.kind() {
-            SyntaxKind::CallStmt => call.call_callee()?,
-            SyntaxKind::IndexExpr | SyntaxKind::CallExpr => call.index_base()?,
-            _ => return None,
-        };
-        let callee_token = match callee.kind() {
-            SyntaxKind::IdentExpr => callee.ident_name_token()?,
-            SyntaxKind::MemberExpr => callee.member_name_token()?,
-            _ => return None,
-        };
-        let mut callee_path = path[..path.len() - 1].to_vec();
-        callee_path.push(callee);
-        let Target::Site { module, range } =
-            self.resolve_name(view, callee_token, &callee_path)?.target
-        else {
-            return None;
-        };
-        let target_view = self.view(module)?;
-        let decl = target_view.root.child_nodes().into_iter().find(|n| {
-            is_proc_decl(n.kind()) && n.proc_name_token().is_some_and(|t| t.offset == range.start)
-        })?;
-        let param = decl
-            .param_list()?
-            .params()
-            .into_iter()
-            .filter_map(param_name)
-            .find(|p| name_text(p).eq_ignore_ascii_case(name_text(&token)))?;
-        Some(Resolved {
-            target: Target::Site {
-                module,
-                range: token_range(param),
-            },
-            kind: NameKind::Parameter,
-            ty: self.declared_type_at(&target_view, param),
-        })
-    }
-
-    /// A bare name in an expression or statement.
-    fn resolve_simple(
-        &self,
-        view: &ModuleView<'a>,
-        token: SyntaxToken<'a>,
-        path: &[SyntaxNode<'a>],
-    ) -> Option<Resolved> {
-        let name = name_text(&token);
-        if token.kind == SyntaxKind::KwMe || name.eq_ignore_ascii_case("me") {
-            return view.is_class.then(|| Resolved {
-                target: Target::Site {
-                    module: view.module,
-                    range: TextRange::new(0, 0),
-                },
-                kind: NameKind::Class,
-                ty: Some(VarTypeRef::Object(view.name.to_string())),
-            });
-        }
-        let scope = self.scope_of(view, path);
-        if let Some(binding) = self.env.resolve(&ResolutionContext::at(scope), name) {
-            if let Some(symbol) = binding.symbol {
-                return Some(self.resolved_symbol(symbol, name));
-            }
-            return Some(Resolved {
-                target: Target::External(ExternalName::bare(name)),
-                kind: external_kind(&binding.route),
-                ty: None,
-            });
-        }
-        if let Some(module) = self.module_target(name) {
-            return Some(module);
-        }
-        // An undeclared name in a procedure is an implicit local, declared by
-        // its first use.
-        let decl = path.iter().rev().find(|n| is_proc_decl(n.kind()))?;
-        let first = first_use(*decl, name)?;
-        Some(Resolved {
-            target: Target::Site {
-                module: view.module,
-                range: token_range(first),
-            },
-            kind: NameKind::Variable,
-            ty: Some(VarTypeRef::Variant),
-        })
     }
 
     fn resolved_symbol(&self, symbol: SymbolId, name: &str) -> Resolved {
@@ -598,7 +363,9 @@ impl<'a> Resolver<'a> {
             .rev()
             .find(|(_, n)| n.kind() == SyntaxKind::WithStmt)?;
         let object = with.condition_expr()?;
-        self.receiver_of(view, object, &path[..=index])
+        // The With's own object is resolved where the With stands: a
+        // leading `.` in it is a member of the enclosing With's object.
+        self.receiver_of(view, object, &path[..index])
     }
 
     /// `receiver.name`.
@@ -724,50 +491,6 @@ impl<'a> Resolver<'a> {
         })
     }
 
-    /// A name in a type position: `As T`, `New T`, `Implements T`.
-    fn resolve_type_name(
-        &self,
-        view: &ModuleView<'a>,
-        token: SyntaxToken<'a>,
-        _parent: SyntaxNode<'a>,
-    ) -> Option<Resolved> {
-        let name = name_text(&token);
-        if let Some(module) = self.module_target(name) {
-            return Some(module);
-        }
-        let mut scope = Some(view.scope);
-        while let Some(id) = scope {
-            if let Ok(Some(symbol)) =
-                self.env
-                    .symbols
-                    .find_in_scope(id, SymbolNamespace::Type, name)
-            {
-                return Some(self.resolved_symbol(symbol, name));
-            }
-            scope = self.env.symbols.scope(id).ok().and_then(|s| s.parent);
-        }
-        let folded = fold_identifier(name);
-        // A public Type or Enum of another module of the project.
-        if let Some(symbol) = self.env.symbols.symbols().iter().find(|s| {
-            matches!(s.kind, SymbolKind::Type | SymbolKind::Enum)
-                && self
-                    .env
-                    .symbols
-                    .name(s.name)
-                    .is_some_and(|n| n.folded == folded)
-        }) {
-            return Some(self.resolved_symbol(symbol.id, name));
-        }
-        if self.env.is_known_object_type(name) || self.env.resolve_coclass(name).is_some() {
-            return Some(Resolved {
-                target: Target::External(ExternalName::bare(name)),
-                kind: NameKind::LibraryObject,
-                ty: Some(VarTypeRef::Object(name.to_string())),
-            });
-        }
-        None
-    }
-
     /// A type name as declared: a class's or Type's own spelling, the VBA
     /// library's for its classes, else as the code wrote it.
     pub(crate) fn type_display(&self, type_name: &str) -> String {
@@ -788,12 +511,6 @@ impl<'a> Resolver<'a> {
             return interface.name;
         }
         type_name.to_string()
-    }
-
-    pub(crate) fn declared_symbol(&self, module: &str, offset: u32) -> Option<SymbolId> {
-        self.declared
-            .get(&(fold_identifier(module), offset))
-            .copied()
     }
 
     /// The declaration site of a symbol the scanner recorded.
@@ -879,15 +596,6 @@ impl<'a> Resolver<'a> {
             _ => None,
         }
     }
-
-    fn declared_type_at(
-        &self,
-        view: &ModuleView<'a>,
-        token: SyntaxToken<'a>,
-    ) -> Option<VarTypeRef> {
-        self.declared_symbol(view.name, token.offset)
-            .and_then(|s| self.type_of_symbol(s))
-    }
 }
 
 fn external_kind(route: &calcvba_symbol::DispatchRoute) -> NameKind {
@@ -926,62 +634,10 @@ pub(crate) fn is_name(token: SyntaxToken<'_>) -> bool {
     )
 }
 
-fn same_token(a: Option<SyntaxToken<'_>>, b: SyntaxToken<'_>) -> bool {
-    a.is_some_and(|a| a.offset == b.offset)
-}
-
 fn first_name(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
     node.child_tokens()
         .into_iter()
         .find(|t| matches!(t.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent))
-}
-
-fn param_name(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
-    first_name(node)
-}
-
-pub(crate) fn declare_name(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
-    let mut tokens = node
-        .child_tokens()
-        .into_iter()
-        .filter(|t| !t.kind.is_trivia());
-    tokens.find(|t| matches!(t.kind, SyntaxKind::KwSub | SyntaxKind::KwFunction))?;
-    tokens.next()
-}
-
-/// The label `name` defined in procedure `decl`.
-fn find_label<'a>(decl: SyntaxNode<'a>, name: &str) -> Option<SyntaxToken<'a>> {
-    let mut found = None;
-    walk_with_path(decl, &mut Vec::new(), &mut |token, path| {
-        if found.is_none()
-            && path
-                .last()
-                .is_some_and(|n| n.kind() == SyntaxKind::LabelStmt)
-            && !token.kind.is_trivia()
-            && token.kind != SyntaxKind::Colon
-            && token.text.eq_ignore_ascii_case(name)
-        {
-            found = Some(token);
-        }
-    });
-    found
-}
-
-/// The first use of the bare name `name` in procedure `decl`.
-fn first_use<'a>(decl: SyntaxNode<'a>, name: &str) -> Option<SyntaxToken<'a>> {
-    let mut found = None;
-    walk_with_path(decl, &mut Vec::new(), &mut |token, path| {
-        if found.is_none()
-            && is_name(token)
-            && path
-                .last()
-                .is_some_and(|n| n.kind() == SyntaxKind::IdentExpr)
-            && name_text(&token).eq_ignore_ascii_case(name)
-        {
-            found = Some(token);
-        }
-    });
-    found
 }
 
 /// Visit every token under `node` with the nodes from `node` down to it.

@@ -59,9 +59,9 @@ $runtime=@'
                     $env:CALCVBA_OWNED_EXCEL_HWND=[string]$excel.Hwnd
                     $env:CALCVBA_OWNED_EXCEL_PID=[string]$ownedExcelProcess.Id
                     $engine='__ENGINE__'
-                    & $engine --ignored --exact owned_excel_automatic_events --nocapture *> (Join-Path $caseDirectory 'engine-automatic-test.log')
+                    & $engine --ignored --exact automatic_events::owned_excel_automatic_events --nocapture *> (Join-Path $caseDirectory 'engine-automatic-test.log')
                     $engineExit=$LASTEXITCODE
-                    [ordered]@{executable=$engine;sha256=(Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant();exit_code=$engineExit;excel_pid=$ownedExcelProcess.Id;hwnd=[string]$excel.Hwnd;workbook=[string]$workbook.FullName;test='owned_excel_automatic_events'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $caseDirectory 'engine-automatic-test.json') -Encoding utf8NoBOM
+                    [ordered]@{executable=$engine;sha256=(Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant();exit_code=$engineExit;excel_pid=$ownedExcelProcess.Id;hwnd=[string]$excel.Hwnd;workbook=[string]$workbook.FullName;test='automatic_events::owned_excel_automatic_events'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $caseDirectory 'engine-automatic-test.json') -Encoding utf8NoBOM
                     $excel.EnableEvents=$false
                     if ($engineExit -ne 0) {throw "Automatic event runtime test failed: $engineExit"}
                 }

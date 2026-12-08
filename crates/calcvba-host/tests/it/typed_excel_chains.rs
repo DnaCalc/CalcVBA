@@ -1,19 +1,18 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
+use crate::owned_excel;
 use calcvba_hal::{
     adapters::builder::HostBuilder,
     model::{HalProfileId, HostPolicy},
 };
 use calcvba_host::{Backend, ProcedureKind, provider::Provider};
 use calcvba_host_api as api;
-#[path = "support/owned_excel.rs"]
-mod owned_excel;
 fn project() -> api::Project {
     let mut p = api::Project::module(
         "Api",
         format!(
             "{}\n{}",
-            include_str!("support/excel_surface.bas"),
-            include_str!("support/excel_chains.bas")
+            include_str!("../support/excel_surface.bas"),
+            include_str!("../support/excel_chains.bas")
         ),
     );
     p.references.push(api::TypeLibraryReference {

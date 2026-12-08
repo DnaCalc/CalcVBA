@@ -4,11 +4,11 @@ use std::rc::Rc;
 fn project() -> api::Project {
     let mut project = api::Project::module(
         "Api",
-        include_str!("support/oracle/typed-classes-api-run11.bas"),
+        include_str!("../support/oracle/typed-classes-api-run11.bas"),
     );
     project.modules.push(api::SourceModule {
         name: "Widget".into(),
-        source: include_str!("support/oracle/typed-classes-widget-run11.cls").into(),
+        source: include_str!("../support/oracle/typed-classes-widget-run11.cls").into(),
     });
     project
 }

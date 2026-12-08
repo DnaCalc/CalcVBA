@@ -35,6 +35,7 @@ enum Site {
     None,
     Statement,
     Stop,
+    Assert,
 }
 
 /// One function's debug facts, per block.
@@ -72,6 +73,8 @@ pub enum StopReason {
     /// A break watch's condition held ([`Vm3::add_break_watch`]);
     /// [`Vm3::debug_triggered_watch`] says which.
     Watch,
+    /// A `Debug.Assert` whose condition was False.
+    Assert,
 }
 
 /// When a break watch stops: the VBE's Add Watch "Watch Type" options that break.
@@ -406,6 +409,7 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
                     *site = match statement.kind {
                         StatementKind::Statement => Site::Statement,
                         StatementKind::Stop => Site::Stop,
+                        StatementKind::Assert => Site::Assert,
                     };
                 }
             }
@@ -944,6 +948,8 @@ impl<'h> Vm3<'h> {
         }
         let mut reason = if site == Site::Stop {
             Some(StopReason::StopStatement)
+        } else if site == Site::Assert {
+            Some(StopReason::Assert)
         } else if debugger.breakpoints.contains(&location) {
             Some(StopReason::Breakpoint)
         } else if watch_hit.is_some() {

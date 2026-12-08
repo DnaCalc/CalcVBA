@@ -45,6 +45,10 @@ pub enum StatementKind {
     Statement,
     /// `Stop`: suspends execution under a debugger and does nothing otherwise.
     Stop,
+    /// Where a `Debug.Assert` whose condition is False suspends execution: an entry inside the
+    /// `Debug.Assert` statement (same span), reached only when the condition is False. Not a
+    /// statement of its own for breakpoints.
+    Assert,
 }
 
 /// A debug compilation's marker for the source statement that follows it.

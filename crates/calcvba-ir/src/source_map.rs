@@ -176,7 +176,8 @@ impl SourceMap {
         Some((module.position(span.start), module.position(span.end)))
     }
 
-    /// Every statement of `module`, in source order.
+    /// Every statement of `module`, in source order (not the stop entries inside a
+    /// `Debug.Assert`).
     pub fn module_statements(&self, module: u32) -> Vec<StatementRef> {
         let mut statements: Vec<(u32, StatementRef)> = Vec::new();
         for (index, func) in self.funcs.iter().enumerate() {
@@ -185,6 +186,10 @@ impl SourceMap {
                 continue;
             }
             for (statement, entry) in func.statements.iter().enumerate() {
+                // An assert's stop entry is inside its `Debug.Assert` statement.
+                if entry.kind == StatementKind::Assert {
+                    continue;
+                }
                 statements.push((
                     entry.span.start,
                     StatementRef {

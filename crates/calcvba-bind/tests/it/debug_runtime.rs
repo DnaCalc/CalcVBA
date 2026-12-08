@@ -1572,3 +1572,37 @@ fn breakpoints_and_watches_work_in_a_module_the_compiler_rewrites() {
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
 }
+
+#[test]
+fn debug_assert_suspends_at_its_line_when_its_condition_is_false() {
+    // Office VBA reference, Assert method: "Conditionally suspends execution at the line where
+    // the method appears" when the expression is False. Only a Boolean argument stops here
+    // until the VBE's coercion of other values is observed (RUN-ON-WINDOWS Q4b).
+    let source = "Public mark As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 3\r\n        Debug.Assert i < 3\r\n        mark = mark + i\r\n    Next i\r\n    Debug.Assert True\r\n    Debug.Assert mark = 6\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    // A line breakpoint on the Assert binds to the statement's entry, before its condition.
+    let revision = calcvba_ir::source_map::SourceRevision::of(source);
+    let calcvba_ir::source_map::SourceResolution::Bound(bound) =
+        compiled.map.resolve_line("Mod1", revision, 5)
+    else {
+        panic!("line 5 binds");
+    };
+    assert_eq!(
+        compiled.map.statement(bound.at).unwrap().kind,
+        calcvba_ir::source_map::StatementKind::Statement
+    );
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let stop = stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Assert);
+    assert_eq!(compiled.stop_text(&stop), "Debug.Assert i < 3");
+    let frame = vm.debug_frames()[0];
+    assert_eq!(long(read(&vm, &compiled, &frame, "i")), 3);
+    assert_eq!(vm.debug_global(0, 0).and_then(Variant::as_i32), Some(3));
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(6));
+}

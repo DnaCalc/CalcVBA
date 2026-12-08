@@ -33,6 +33,7 @@ impl<'a> Lower<'a> {
             defined_labels: HashSet::new(),
             label_lines: Vec::new(),
             source_module: None,
+            statement_span: None,
         }
     }
 

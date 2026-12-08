@@ -1809,6 +1809,8 @@ struct ProcLower<'a> {
     /// Debug compilations: the module (source-map index) whose statements this
     /// procedure binds; each bound statement list then carries `CoreStmt::Source` spans.
     source_module: Option<u32>,
+    /// Debug compilations: the span of the statement being bound (`Debug.Assert` marks it).
+    statement_span: Option<calcvba_bundle::source::SourceSpan>,
 }
 
 struct LowerContext {

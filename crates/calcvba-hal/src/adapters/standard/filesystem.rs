@@ -2280,13 +2280,16 @@ impl FileSystemHal for StandardHostServices {
             return Err(self.unsupported(capability, "getattr"));
         }
         if self.file_storage_enabled() {
-            // Excel 20625 on NTFS: GetAttr of the NUL device name raises 5, where CON raises 53.
+            // Excel 20625 on NTFS: GetAttr of the NUL device name raises 5, and so does a bare
+            // CON, where C:\CON raises 53 (ww28, ww33).
             if self.uses_windows_paths()
                 && path.as_bstr().is_some_and(|text| {
-                    text.as_str()
-                        .rsplit(['\\', '/'])
-                        .next()
-                        .is_some_and(|name| name.eq_ignore_ascii_case("NUL"))
+                    let text = text.as_str();
+                    text.eq_ignore_ascii_case("CON")
+                        || text
+                            .rsplit(['\\', '/'])
+                            .next()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("NUL"))
                 })
             {
                 return Err(HalError::adapter_fault(
@@ -2299,18 +2302,15 @@ impl FileSystemHal for StandardHostServices {
             }
             let p = self.variant_to_path(&path, capability, "getattr", "path", false)?;
             let bits = self.file_attributes(&p).map_err(|err| {
+                let code = metadata_error_code(&err, &p, self.uses_windows_paths(), &self.files);
+                // The VBA statement's own description (ww33: "File not found"), not the OS text.
                 HalError::adapter_fault(
                     self.profile,
                     capability,
                     "getattr",
-                    format!("failed to stat {}: {err}", p.display()),
+                    calcvba_runtime::default_error_message(code),
                 )
-                .with_host_error_code(metadata_error_code(
-                    &err,
-                    &p,
-                    self.uses_windows_paths(),
-                    &self.files,
-                ))
+                .with_host_error_code(code)
             })?;
             // Excel returns a Long, including filesystem-specific high bits.
             Ok(Variant::from_i32(bits))

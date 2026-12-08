@@ -233,7 +233,8 @@ fn run_mapped_path_probe(path: &std::path::Path, backend: &str) -> std::process:
 #[test]
 fn mapped_getattr_matches_excel_nul_and_literal_prefix_errors() {
     // Excel 20625 on NTFS (ww28): GetAttr of a directory's NUL raises 5, of CON raises 53,
-    // and a \\?\ literal-prefix path raises 52.
+    // and a \\?\ literal-prefix path raises 52. A bare CON raises 5, and a
+    // missing file's 53 reads "File not found" (ww33, unc1.bas).
     let root = std::env::temp_dir().join(format!("calcvba-attr-dev-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let entry = root.join("entry.bas");
@@ -254,6 +255,11 @@ Sub Main()
     Err.Clear
     GetAttr "C:\CON"
     Debug.Print Err.Number
+    Debug.Print Err.Description
+    Err.Clear
+    GetAttr "CON"
+    Debug.Print Err.Number
+    Debug.Print Err.Description
     Err.Clear
     GetAttr "\\?\C:\Fresh.Txt"
     Debug.Print Err.Number
@@ -274,6 +280,9 @@ End Sub
                 "5",
                 "Invalid procedure call or argument",
                 "53",
+                "File not found",
+                "5",
+                "Invalid procedure call or argument",
                 "52",
             ]
         );

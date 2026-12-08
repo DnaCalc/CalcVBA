@@ -30,10 +30,8 @@ pub struct WorkspaceDiagnostic {
 
 impl Solution {
     /// Every diagnostic of `project`, for an editor: the compiler's own
-    /// error first (its first syntax error, or its compile error), each other
-    /// module's syntax error, then every further compile error the binder's
-    /// error-tolerant analysis finds. A syntax error does not hide compile
-    /// errors in the lines and modules that parse.
+    /// error first, then the syntax and compile errors the binder's
+    /// error-tolerant analysis finds in the rest of the project.
     pub fn diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
         self.collect_diagnostics(project, true)
     }
@@ -133,23 +131,30 @@ impl Solution {
         if !every {
             return out;
         }
-        // Every compile error of the binder's tolerant analysis. Lines that
-        // do not parse are left out of it, so a syntax error in one module
-        // does not hide compile errors in the others; once every module
-        // parses its first error is the compiler's.
+        // Report the additional broken lines from the tolerant binder. The
+        // initial pass already placed each module's first syntax diagnostic.
         let analysis_errors = analysis.semantic(self).errors.iter().filter(|error| {
             !matches!(
                 error.error,
-                calcvba_bind::BindError::Symbol(
-                    SymbolModelError::Parse { .. } | SymbolModelError::Syntax(_)
-                )
+                calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(_))
             )
         });
         for error in analysis_errors {
             let (module, range) = analysis.locate(self, error);
+            let range = marked(module, range);
+            if matches!(
+                error.error,
+                calcvba_bind::BindError::Symbol(SymbolModelError::Parse { .. })
+            ) && out.iter().any(|d| {
+                d.module == module
+                    && d.range == range
+                    && d.diagnostic.code.as_str() == "SYN-E-PARSE"
+            }) {
+                continue;
+            }
             let diagnostic = WorkspaceDiagnostic {
                 module,
-                range: marked(module, range),
+                range,
                 diagnostic: error.to_diagnostic(),
             };
             if first.as_ref() != Some(&diagnostic) && !out.contains(&diagnostic) {

@@ -426,8 +426,10 @@ impl ResolutionEnvironment {
         };
         if local_name.is_some_and(|local_name| {
             self.modules().any(|module| {
-                matches!(module.module_kind, ModuleKind::Class | ModuleKind::Document)
-                    && module.module_name.eq_ignore_ascii_case(local_name)
+                matches!(
+                    module.module_kind,
+                    ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+                ) && module.module_name.eq_ignore_ascii_case(local_name)
             })
         }) {
             return None;

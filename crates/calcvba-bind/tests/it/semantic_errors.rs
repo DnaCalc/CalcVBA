@@ -4,7 +4,7 @@
 
 use calcvba_bind::{analyze_program, bind_program_located};
 use calcvba_symbol::manifest::{
-    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
 };
 use calcvba_symbol::portability::Mode;
 use calcvba_symbol::provider::TypeLibResolver;
@@ -541,4 +541,101 @@ fn the_body_of_a_control_statement_whose_header_fails_is_still_bound() {
     let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
     assert_eq!(model.errors[0].error.to_string(), compile.error.to_string());
     assert_eq!(model.errors[0].site, compile.site);
+}
+
+#[test]
+fn userform_code_binds_me_to_the_form_instance() {
+    let source = "Option Explicit\r\n\
+                  Private total As Long\r\n\
+                  Public Function ReadTotal() As Long\r\n\
+                      ReadTotal = Me.total\r\n\
+                  End Function\r\n";
+    let mut manifest = manifest(&[("ProbePanel", source)]);
+    manifest.project_kind = ProjectKind::Host;
+    manifest.modules[0].module_kind = ModuleKind::Form;
+    manifest.modules[0].attributes.vb_predeclared_id = true;
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "FormsLibrary".into(),
+        guid: None,
+        version_major: None,
+        version_minor: None,
+        lcid: None,
+        import_lib: None,
+    });
+
+    let mode = Mode::for_project(&manifest);
+    let model = analyze_program(&manifest, &NullTypeLibs, mode);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let at = source.find(".total").unwrap() as u32 + 1;
+    let field = model.symbol_at("VBAProject", "ProbePanel", at).unwrap();
+    assert_eq!(field.key.as_str(), "vbaproject.probepanel.total");
+
+    let program = bind_program_located(&manifest, &NullTypeLibs, mode)
+        .expect("internal UserForm code should bind");
+    assert_eq!(program.classes[0].name, "ProbePanel");
+    assert!(program.globals.is_empty());
+}
+
+#[test]
+fn creating_a_userform_still_requires_a_forms_host() {
+    let mut manifest = manifest(&[
+        ("ProbePanel", "Option Explicit\r\n"),
+        (
+            "Module1",
+            "Sub Run()\r\n    Dim panel As Object\r\n    Set panel = New ProbePanel\r\nEnd Sub\r\n",
+        ),
+    ]);
+    manifest.modules[0].module_kind = ModuleKind::Form;
+
+    let error = bind_program_located(&manifest, &NullTypeLibs, Mode::Native)
+        .expect_err("creating a form requires the forms host");
+    assert!(matches!(
+        error.error,
+        calcvba_bind::BindError::Unsupported(_)
+    ));
+}
+
+#[test]
+fn missing_withevents_source_types_are_located_and_do_not_stop_analysis() {
+    let source = "Option Explicit\r\n\
+                  Private WithEvents firstSource As Missing.Zed\r\n\
+                  Private WithEvents secondSource As Missing.Able\r\n\
+                  Public Function ReadTotal() As Long\r\n\
+                      Dim total As Long\r\n\
+                      total = 5\r\n\
+                      ReadTotal = total\r\n\
+                  End Function\r\n";
+    let mut manifest = manifest(&[("EventSink", source)]);
+    manifest.modules[0].module_kind = ModuleKind::Class;
+
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert_eq!(model.errors.len(), 2, "{:?}", model.errors);
+    let expected = [
+        ("firstSource", "missing.zed"),
+        ("secondSource", "missing.able"),
+    ];
+    for (error, (field, source_type)) in model.errors.iter().zip(expected) {
+        let site = error.site.as_ref().expect("WithEvents declaration site");
+        assert_eq!(site.module, "EventSink");
+        assert_eq!(
+            &source[site.span.start as usize..site.span.end as usize],
+            field
+        );
+        assert!(
+            matches!(&error.error, calcvba_bind::BindError::Unresolved { name, .. } if name == source_type)
+        );
+    }
+
+    let strict = bind_program_located(&manifest, &NullTypeLibs, Mode::Native).unwrap_err();
+    assert_eq!(strict.to_diagnostic(), model.errors[0].to_diagnostic());
+    assert_eq!(strict.site, model.errors[0].site);
+    let usage = source.rfind("total").unwrap() as u32;
+    assert_eq!(
+        model
+            .symbol_at("VBAProject", "EventSink", usage)
+            .unwrap()
+            .key
+            .as_str(),
+        "vbaproject.eventsink.readtotal.total"
+    );
 }

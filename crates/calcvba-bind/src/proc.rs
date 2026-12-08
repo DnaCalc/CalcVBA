@@ -55,7 +55,10 @@ impl<'a> Lower<'a> {
             // (`me_local = None`). Each class field's default record-init is
             // emitted per-instance into its `Class_Initialize` prologue instead
             // (see `class_field_record_inits`).
-            if matches!(module.module_kind, ModuleKind::Class | ModuleKind::Document) {
+            if matches!(
+                module.module_kind,
+                ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+            ) {
                 continue;
             }
             let module_info = LowerContext::from_module(

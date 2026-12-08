@@ -117,6 +117,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end_line: Option<u32>,
     },
+    /// Replace the break watches: the VBE's Add Watch with Watch Type Break When Value Is True
+    /// or Break When Value Changes. Each compiles in its procedure (`Module.Procedure`) and is
+    /// evaluated after each statement while that procedure has an activation. The reply has
+    /// one state per watch, in order; the ids are the ones `Stopped::watch` names.
+    SetBreakWatches {
+        watches: Vec<BreakWatch>,
+    },
+    /// What a break watch on a variable shown under `reference` (or, without one, on the
+    /// expression `variable` in `frame`) watches: its procedure and expression.
+    WatchTarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<u64>,
+        variable: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<u64>,
+    },
     /// Which run-time errors stop, as the VBE's Error Trapping option.
     SetErrorTrapping {
         trapping: ErrorTrapping,
@@ -176,6 +192,26 @@ pub enum Command {
     Terminate,
     /// Clear breakpoints and let the host run on without a debugger.
     Disconnect,
+}
+
+/// A break watch: the VBE's Add Watch dialog with a Watch Type that breaks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakWatch {
+    /// The watch's context: `Module.Procedure`.
+    pub procedure: String,
+    pub expression: String,
+    pub kind: WatchKind,
+}
+
+/// The Add Watch dialog's Watch Types that break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatchKind {
+    /// Break When Value Is True.
+    WhenTrue,
+    /// Break When Value Changes.
+    WhenChanged,
 }
 
 /// The VBE's Error Trapping options (Tools > Options > General), and `Off` for no error stops.
@@ -258,6 +294,11 @@ pub enum Reply {
     /// Statement extents, for `BreakpointLocations`.
     Locations {
         ranges: Vec<Range>,
+    },
+    /// For `WatchTarget`.
+    WatchTarget {
+        procedure: String,
+        expression: String,
     },
     StackTrace {
         frames: Vec<Frame>,
@@ -430,6 +471,9 @@ pub struct Stopped {
     pub location: Option<Range>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
+    /// The break watch that stopped (reason `Breakpoint`, no breakpoint ids).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -687,6 +731,7 @@ mod tests {
                 breakpoints: vec![1],
                 location: None,
                 error: None,
+                watch: None,
             }),
         }));
         round_trip(Message::Event(EventMessage {

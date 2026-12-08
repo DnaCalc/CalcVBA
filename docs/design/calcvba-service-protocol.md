@@ -41,7 +41,10 @@ section "Not yet implemented" lists what it does not serve yet.
   made, when it stops). The pipe refuses remote clients, and a name another
   process serves is an error.
 - The process exits after answering `shutdown` (on any connection, with
-  `--listen`), or when stdin closes (stdio mode).
+  `--listen`), or when stdin closes (stdio mode). With `--listen` and
+  `--idle-exit <seconds>` it also exits once it has had no connection and
+  no request for that long: it stops taking connections first, then serves
+  any that came in meanwhile until they close.
 
 ## Messages
 
@@ -63,7 +66,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.0",
+  "protocol": "1.1",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -96,7 +99,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.0", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.1", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -128,14 +131,14 @@ that snapshot. A query makes no event.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.1", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.0",
+  "protocol": "1.1",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -144,7 +147,8 @@ The response data:
 ```
 
 - `protocol` is `major.minor`. A client asking for another major version
-  gets `protocol_mismatch`; minor versions only add commands and fields.
+  gets `protocol_mismatch`; minor versions only add commands and fields
+  (1.1 added `skills.call`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`, see Events);
@@ -309,11 +313,9 @@ file is not written.
 
 `Diagnostic` is `{code, severity, message, module, range}`. `diagnostics`
 is the editor's list: the compiler's own error first (its first syntax
-error, or its compile error), each other module's syntax error, then every
-further compile error of the binder's error-tolerant analysis
-(`calcvba_bind::analyze_program`, over the texts with the lines that do not
-parse left out), so a syntax error does not hide compile errors elsewhere.
-`message` and `code` are the compiler's own.
+error, or its compile error), each other module's first syntax error, then
+further syntax and compile errors from the binder's error-tolerant analysis
+of the original text. `message` and `code` are the compiler's own.
 
 ### Symbols and navigation
 
@@ -383,6 +385,24 @@ on VM3. `max_steps` bounds the run (no bound by default).
 Module-level variables keep their values from one `run` to the next while
 the workspace snapshot and the backend stay the same, as in the VBE until
 an edit; any edit, or the other backend, starts on a fresh session.
+
+### vbacli (CalcVBASkills)
+
+| command | args | data |
+|---|---|---|
+| `skills.call` | `command_id`, `input?`, `cwd?` | vbacli's envelope |
+
+`skills.call` runs a vbacli command (`tools/calcvba-skills`, its catalogue
+is `vbacli list-commands`) and answers its envelope, `{ok, command_id,
+version, data, errors, timings, transport}`, with `transport.mode`
+`service`; a failed command is an envelope with `ok: false` in a response
+with `ok: true`. The service keeps each workspace these commands name
+loaded between calls, apart from the projects of `workspace.open`, and
+reloads it when its files change on disk (`transport.workspace` is `cold`,
+`warm` or `reloaded`). `cwd` is the client's absolute folder: relative
+paths in `input` are read from it and paths in the envelope are shown
+against it. vbacli and `vbacli mcp` send every workspace command this way
+(see `tools/calcvba-skills/README.md`).
 
 ## Not yet implemented
 

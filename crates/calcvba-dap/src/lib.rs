@@ -17,9 +17,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit,
-    ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
-    Variable, WireError, new_token, read_line, read_message, revision_text, write_message,
+    BreakWatch, Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message,
+    ModuleEdit, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint,
+    StopReason, Variable, WatchKind, WireError, new_token, read_line, read_message, revision_text,
+    write_message,
 };
 use serde_json::{Value, json};
 
@@ -103,6 +104,10 @@ struct Adapter<W: Write> {
     breakpoint_ids: HashMap<u64, u64>,
     next_breakpoint: u64,
     breakpoint_sets: Vec<BreakpointSet>,
+    /// The client's last setDataBreakpoints and the DAP ids it got, to replay after a restart.
+    data_breakpoints: Option<(Value, Vec<u64>)>,
+    /// Agent break watch id -> DAP id for the current host.
+    watch_ids: HashMap<u64, u64>,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -165,6 +170,8 @@ pub fn serve(
         breakpoint_ids: HashMap::new(),
         next_breakpoint: 0,
         breakpoint_sets: Vec::new(),
+        data_breakpoints: None,
+        watch_ids: HashMap::new(),
     };
     adapter.run(receiver)
 }
@@ -309,15 +316,25 @@ impl<W: Write> Adapter<W> {
 
     /// Send the adapter's own request; its reply is handled here, not answered.
     fn internal(&mut self, wire: Command, arguments: Value, replay: Option<Vec<u64>>) {
+        let command = match &wire {
+            Command::SetBreakpoints { .. } => "setBreakpoints",
+            _ => "internal",
+        };
+        self.internal_as(command, wire, arguments, replay);
+    }
+
+    fn internal_as(
+        &mut self,
+        command: &str,
+        wire: Command,
+        arguments: Value,
+        replay: Option<Vec<u64>>,
+    ) {
         let Some(agent) = self.agent.as_mut() else {
             return;
         };
         self.next_id += 1;
         let id = self.next_id;
-        let command = match &wire {
-            Command::SetBreakpoints { .. } => "setBreakpoints",
-            _ => "internal",
-        };
         if write_message(agent, &Message::Request(Request { id, command: wire })).is_ok() {
             self.pending.insert(
                 id,
@@ -394,6 +411,34 @@ impl<W: Write> Adapter<W> {
         })
     }
 
+    /// The break watches a DAP setDataBreakpoints names, one per breakpoint: `None` for a dataId
+    /// that is not `changes:Module.Procedure:expression` or `true:Module.Procedure:expression`.
+    fn break_watches(arguments: &Value) -> Vec<Option<BreakWatch>> {
+        arguments
+            .get("breakpoints")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .map(|b| {
+                        let id = str_arg(b, "dataId")?;
+                        let (kind, rest) = id.split_once(':')?;
+                        let (procedure, expression) = rest.split_once(':')?;
+                        let kind = match kind {
+                            "changes" => WatchKind::WhenChanged,
+                            "true" => WatchKind::WhenTrue,
+                            _ => return None,
+                        };
+                        Some(BreakWatch {
+                            procedure: procedure.to_string(),
+                            expression: expression.to_string(),
+                            kind,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The VBE's Reset and a fresh run of the launch (dc-jz14k.6): end the host, start it again
     /// on the files as they are now, then replay the client's exception filter and breakpoints
     /// and let it run.
@@ -428,6 +473,7 @@ impl<W: Write> Adapter<W> {
             }
         }
         self.breakpoint_ids.clear();
+        self.watch_ids.clear();
         if let Err(error) = self.launch(&launch) {
             self.fail(seq, "restart", &error)?;
             return self.terminate_session();
@@ -445,6 +491,18 @@ impl<W: Write> Adapter<W> {
             if let Some(wire) = self.breakpoints_command(&arguments) {
                 self.internal(wire, arguments, Some(ids));
             }
+        }
+        if let Some((arguments, ids)) = self.data_breakpoints.clone() {
+            let watches = Self::break_watches(&arguments)
+                .into_iter()
+                .flatten()
+                .collect();
+            self.internal_as(
+                "setDataBreakpoints",
+                Command::SetBreakWatches { watches },
+                arguments,
+                Some(ids),
+            );
         }
         self.internal(Command::ConfigurationDone, json!({}), None);
         self.respond(seq, "restart", json!({}))
@@ -577,6 +635,7 @@ impl<W: Write> Adapter<W> {
                         "supportsHitConditionalBreakpoints": false,
                         "supportsBreakpointLocationsRequest": true,
                         "supportsLoadedSourcesRequest": true,
+                        "supportsDataBreakpoints": true,
                         "supportsSetVariable": true,
                         "supportsSetExpression": true,
                         "supportsRestartRequest": true,
@@ -705,6 +764,44 @@ impl<W: Write> Adapter<W> {
                 None => self.fail(seq, &command, "VBA is not stopped at a run-time error")?,
             },
             "restart" => self.restart(seq, &arguments)?,
+            "dataBreakpointInfo" => {
+                let reference = arguments
+                    .get("variablesReference")
+                    .and_then(Value::as_u64)
+                    .filter(|&id| id != 0);
+                let wire = Command::WatchTarget {
+                    reference: reference.and_then(|id| Self::lookup(&self.references, id)),
+                    variable: str_arg(&arguments, "name").unwrap_or("").to_string(),
+                    frame: arguments
+                        .get("frameId")
+                        .and_then(Value::as_u64)
+                        .and_then(|id| Self::lookup(&self.frames, id)),
+                };
+                if reference.is_some()
+                    && matches!(
+                        wire,
+                        Command::WatchTarget {
+                            reference: None,
+                            ..
+                        }
+                    )
+                {
+                    self.respond(
+                        seq,
+                        &command,
+                        json!({"dataId": null, "description": "unknown variables reference"}),
+                    )?;
+                } else {
+                    self.forward(seq, &command, arguments, wire)?;
+                }
+            }
+            "setDataBreakpoints" => {
+                let watches = Self::break_watches(&arguments);
+                let wire = Command::SetBreakWatches {
+                    watches: watches.iter().flatten().cloned().collect(),
+                };
+                self.forward(seq, &command, arguments, wire)?;
+            }
             "loadedSources" => {
                 let sources: Vec<Value> = self
                     .modules
@@ -1111,6 +1208,61 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    /// Answer setDataBreakpoints: one DAP breakpoint per requested one, in order; a dataId that
+    /// names no break watch is unverified here.
+    fn data_breakpoints_reply(
+        &mut self,
+        seq: i64,
+        arguments: Value,
+        states: Vec<calcvba_debug_wire::BreakpointState>,
+        replay: Option<Vec<u64>>,
+    ) -> io::Result<()> {
+        let watches = Self::break_watches(&arguments);
+        let mut states = states.into_iter();
+        let mut ids = Vec::with_capacity(watches.len());
+        let mut list = Vec::with_capacity(watches.len());
+        for (index, watch) in watches.iter().enumerate() {
+            let id = match replay.as_ref().and_then(|ids| ids.get(index)) {
+                Some(&id) => id,
+                None => {
+                    self.next_breakpoint += 1;
+                    self.next_breakpoint
+                }
+            };
+            ids.push(id);
+            let mut value = json!({"id": id, "verified": false});
+            match watch {
+                None => {
+                    value["message"] =
+                        json!("not a CalcVBA data id (changes:Module.Procedure:expression)");
+                }
+                Some(_) => {
+                    if let Some(state) = states.next() {
+                        value["verified"] = json!(state.verified);
+                        if state.verified {
+                            self.watch_ids.insert(state.id, id);
+                        }
+                        if let Some(message) = state.message {
+                            value["message"] = json!(message);
+                        }
+                    }
+                }
+            }
+            list.push(value);
+        }
+        if replay.is_some() {
+            for breakpoint in list {
+                self.event(
+                    "breakpoint",
+                    json!({"reason": "changed", "breakpoint": breakpoint}),
+                )?;
+            }
+            return Ok(());
+        }
+        self.data_breakpoints = Some((arguments, ids));
+        self.respond(seq, "setDataBreakpoints", json!({"breakpoints": list}))
+    }
+
     fn reply(&mut self, pending: Pending, reply: Reply) -> io::Result<()> {
         let Pending {
             seq,
@@ -1120,6 +1272,18 @@ impl<W: Write> Adapter<W> {
             replay,
         } = pending;
         let body = match reply {
+            Reply::Breakpoints { breakpoints } if command == "setDataBreakpoints" => {
+                return self.data_breakpoints_reply(seq, arguments, breakpoints, replay);
+            }
+            Reply::WatchTarget {
+                procedure,
+                expression,
+            } => json!({
+                "dataId": format!("changes:{procedure}:{expression}"),
+                "description": format!("Break When Value Changes: {expression} in {procedure}"),
+                "accessTypes": ["write"],
+                "canPersist": false,
+            }),
             Reply::Breakpoints { breakpoints } => {
                 // DAP ids: the ones the client has (a replay), else new ones.
                 let ids: Vec<u64> = match &replay {
@@ -1299,6 +1463,9 @@ impl<W: Write> Adapter<W> {
                 self.paused = true;
                 let (reason, description) = match stopped.reason {
                     StopReason::Entry => ("entry", "Entry"),
+                    StopReason::Breakpoint if stopped.watch.is_some() => {
+                        ("data breakpoint", "Break watch")
+                    }
                     StopReason::Breakpoint => ("breakpoint", "Breakpoint"),
                     StopReason::Step => ("step", "Step"),
                     StopReason::Pause => ("pause", "Paused"),
@@ -1310,12 +1477,15 @@ impl<W: Write> Adapter<W> {
                     "reason": reason, "description": description, "threadId": 1,
                     "allThreadsStopped": true,
                 });
-                if !stopped.breakpoints.is_empty() {
-                    let ids: Vec<u64> = stopped
-                        .breakpoints
-                        .iter()
-                        .map(|&id| self.breakpoint_id(id))
-                        .collect();
+                let mut ids: Vec<u64> = stopped
+                    .breakpoints
+                    .iter()
+                    .map(|&id| self.breakpoint_id(id))
+                    .collect();
+                if let Some(watch) = stopped.watch {
+                    ids.push(self.watch_ids.get(&watch).copied().unwrap_or(watch));
+                }
+                if !ids.is_empty() {
                     body["hitBreakpointIds"] = json!(ids);
                 }
                 if let Some(error) = &stopped.error {

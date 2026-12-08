@@ -929,3 +929,37 @@ fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules()
         }
     }
 }
+
+/// RtlZeroMemory, CoCreateGuid (into a GUID record and a byte buffer) and lstrlenA over the
+/// ANSI copy VBA passes for a String (dc-8svfs.7; documented contracts: a version 4 GUID with
+/// the RFC 4122 variant, S_OK).
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_zero_memory_guid_and_ansi_length() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-memory-guid.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "1|0|0|4|0|True|True|True|0|True|True|3|1|2|0",
+            "{backend}"
+        );
+    }
+}

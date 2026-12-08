@@ -1,7 +1,9 @@
 //! The slim MCP server: a dozen focused tools plus `vba_run` for any
 //! command, over stdio JSON-RPC (newline-delimited, or Content-Length
-//! framed when the client frames). The workspace stays loaded between
-//! calls and is reloaded when its files change on disk.
+//! framed when the client frames). The tools run in calcvba-service when it
+//! can start ([`crate::service`]), else in this process; either way the
+//! workspace stays loaded between calls and is reloaded when its files
+//! change on disk.
 
 use std::io::{BufRead, Write};
 
@@ -9,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::catalog;
 use crate::commands;
+use crate::service::Router;
 use crate::session::Sessions;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -212,9 +215,27 @@ pub fn tool_list() -> Value {
     json!({ "tools": tools })
 }
 
+/// What runs the tools' commands: the warm service through a [`Router`], or
+/// [`Sessions`] in this process.
+pub trait Runner {
+    fn run(&mut self, command_id: &str, input: &Value) -> Value;
+}
+
+impl Runner for Sessions {
+    fn run(&mut self, command_id: &str, input: &Value) -> Value {
+        commands::run(self, command_id, input, "mcp")
+    }
+}
+
+impl Runner for Router {
+    fn run(&mut self, command_id: &str, input: &Value) -> Value {
+        Router::run(self, command_id, input)
+    }
+}
+
 /// Serve MCP on `input`/`output` until the input closes; returns the exit code.
 pub fn serve(mut input: impl BufRead, mut output: impl Write) -> i32 {
-    let mut sessions = Sessions::default();
+    let mut router = Router::from_env("mcp");
     loop {
         let (message, framed) = match read_message(&mut input) {
             Ok(Some(m)) => m,
@@ -222,7 +243,7 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> i32 {
             Err(_) => return 1,
         };
         let response = match serde_json::from_str::<Value>(&message) {
-            Ok(request) => handle(&mut sessions, &request),
+            Ok(request) => handle(&mut router, &request),
             Err(e) => Some(error_response(
                 Value::Null,
                 -32700,
@@ -283,7 +304,7 @@ fn result_response(id: Value, result: Value) -> Value {
 }
 
 /// The response to one request; `None` for a notification.
-pub fn handle(sessions: &mut Sessions, request: &Value) -> Option<Value> {
+pub fn handle(runner: &mut impl Runner, request: &Value) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     let params = request.get("params").cloned().unwrap_or(json!({}));
@@ -332,7 +353,7 @@ pub fn handle(sessions: &mut Sessions, request: &Value) -> Option<Value> {
                     &format!("unknown tool `{name}`; call one of tools/list or vba_run"),
                 ));
             };
-            let envelope = commands::run(sessions, &command_id, &input, "mcp");
+            let envelope = runner.run(&command_id, &input);
             let is_error = envelope["ok"].as_bool() != Some(true);
             result_response(
                 id,

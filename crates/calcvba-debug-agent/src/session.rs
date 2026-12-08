@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_wire::{
-    BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, EvaluateContext,
-    Event, Frame, ModuleEdit, ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope,
-    SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable, revision_text,
+    BreakWatch, BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping,
+    EvaluateContext, Event, Frame, ModuleEdit, ModuleInfo, OutputCategory, Range, Reply, Request,
+    RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
+    WatchKind, revision_text,
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::source_map::{
@@ -22,7 +23,7 @@ use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    EditError, ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
+    EditError, ErrorTrapping, ObjectFields, StopReason, WatchBreak, object_fields, record_fields,
 };
 use calcvba_vm3::{Vm3, Vm3Error};
 
@@ -308,6 +309,8 @@ pub struct Session<'p> {
     reset: bool,
     /// Requests are being answered from inside a run (the VM's attention or a stop).
     running: bool,
+    /// The VM's break watches the adapter set.
+    watches: Vec<u64>,
     stopped: Option<DebugStop>,
     handles: Vec<Handle>,
 }
@@ -381,6 +384,7 @@ impl<'p> Session<'p> {
             terminate_requested: false,
             reset: false,
             running: false,
+            watches: Vec::new(),
             stopped: None,
             handles: Vec::new(),
         }
@@ -612,6 +616,9 @@ impl<'p> Session<'p> {
                 number: fault.code,
                 description: fault.message.to_string(),
             }),
+            watch: (stop.reason == StopReason::Watch)
+                .then(|| vm.debug_triggered_watch())
+                .flatten(),
         }));
         let resume = loop {
             let inbound = self.recv();
@@ -697,6 +704,21 @@ impl<'p> Session<'p> {
                 (self.apply_edits(vm, &edits), Flow::Stay)
             }
             Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),
+            Command::SetBreakWatches { watches } => (
+                Ok(Reply::Breakpoints {
+                    breakpoints: self.set_break_watches(vm, &watches),
+                }),
+                Flow::Stay,
+            ),
+            Command::WatchTarget {
+                reference,
+                variable,
+                frame,
+            } if paused => (
+                self.watch_target(vm, reference, &variable, frame),
+                Flow::Stay,
+            ),
+            Command::WatchTarget { .. } => (not_paused(), Flow::Stay),
             Command::SetErrorTrapping { trapping } => {
                 let trapping = match trapping {
                     WireTrapping::Off => ErrorTrapping::Off,
@@ -1410,6 +1432,12 @@ impl<'p> Session<'p> {
         text: &str,
         context: EvaluateContext,
     ) -> Result<Variable, (ErrorCode, String)> {
+        if context == EvaluateContext::Hover {
+            return self.data_tip(vm, frame, text).ok_or((
+                ErrorCode::Evaluation,
+                format!("no data tip: a hover shows a variable's value, not {text}"),
+            ));
+        }
         let found = self
             .frame_variables(&frame)
             .into_iter()
@@ -1457,6 +1485,183 @@ impl<'p> Session<'p> {
             },
         };
         Ok(value)
+    }
+
+    /// The variable `name` of `frame` (a local, else a module variable).
+    fn variable_named(&self, frame: &DebugFrame, name: &str) -> Option<SourceVariable> {
+        self.frame_variables(frame)
+            .into_iter()
+            .chain(self.module_variables(frame))
+            .find(|variable| variable.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The VBE's Auto Data Tips: "the value of the variable over which your cursor is placed".
+    /// `text` is a variable, or a path from one through fields (`p.x`, `c.total`) and array
+    /// elements (`a(2)`, `m(i, 1)`, subscripts that are integers or variables). Everything is
+    /// read from storage: no VBA runs, so no default member, property or function is called.
+    fn data_tip(&mut self, vm: &Vm3<'_>, frame: DebugFrame, text: &str) -> Option<Variable> {
+        let path = parse_path(text)?;
+        let head = self.variable_named(&frame, &path.head)?;
+        if path.steps.is_empty() {
+            return Some(self.read(vm, &frame, &head, Some(text.to_string())));
+        }
+        let mut value = deref(Self::stored(vm, &frame, head.slot)?.clone());
+        for step in &path.steps {
+            value = match step {
+                PathStep::Field(name) => {
+                    fields(&value, &self.maps)?
+                        .fields
+                        .into_iter()
+                        .find(|(field, _)| field.eq_ignore_ascii_case(name))?
+                        .1
+                }
+                PathStep::Index(subscripts) => {
+                    let mut numbers = Vec::with_capacity(subscripts.len());
+                    for subscript in subscripts {
+                        numbers.push(match subscript {
+                            Subscript::Number(n) => *n,
+                            Subscript::Name(name) => {
+                                let variable = self.variable_named(&frame, name)?;
+                                subscript_value(Self::stored(vm, &frame, variable.slot)?)?
+                            }
+                        });
+                    }
+                    element(&value, &numbers)?
+                }
+            };
+            value = deref(value);
+        }
+        let value = Rc::new(value);
+        let root = Root::Value(Rc::clone(&value));
+        let label = Label {
+            name: text.to_string(),
+            expression: Some(text.to_string()),
+        };
+        Some(self.show(
+            label,
+            Some(&value),
+            String::new(),
+            &frame,
+            &root,
+            Vec::new(),
+        ))
+    }
+
+    /// Replace the VM's break watches with `watches`, each compiled in its procedure.
+    fn set_break_watches(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        watches: &[BreakWatch],
+    ) -> Vec<BreakpointState> {
+        for id in std::mem::take(&mut self.watches) {
+            vm.remove_break_watch(id);
+        }
+        let mut states = Vec::with_capacity(watches.len());
+        for watch in watches {
+            let state = match self.add_break_watch(vm, watch) {
+                Ok(id) => {
+                    self.watches.push(id);
+                    BreakpointState {
+                        id,
+                        verified: true,
+                        range: None,
+                        message: None,
+                    }
+                }
+                Err(message) => BreakpointState {
+                    id: 0,
+                    verified: false,
+                    range: None,
+                    message: Some(message),
+                },
+            };
+            states.push(state);
+        }
+        states
+    }
+
+    fn add_break_watch(&mut self, vm: &mut Vm3<'_>, watch: &BreakWatch) -> Result<u64, String> {
+        let (unit, func) = (0..self.programs.len())
+            .flat_map(|unit| (0..self.programs[unit].funcs.len()).map(move |f| (unit, FuncId(f))))
+            .find(|&(unit, func)| {
+                self.map(unit).is_some_and(|map| map.func(func).is_some())
+                    && self
+                        .function_name(unit, func)
+                        .eq_ignore_ascii_case(watch.procedure.trim())
+            })
+            .ok_or_else(|| format!("no procedure {}", watch.procedure))?;
+        let program = self.programs[unit].clone();
+        let map = self.map(unit).ok_or("the procedure has no source")?;
+        let compiler = self
+            .compiler
+            .as_mut()
+            .ok_or("this host compiles no watches")?;
+        let code = compiler
+            .compile_in_frame(
+                unit,
+                &program,
+                &map,
+                func,
+                FrameInput::Watch(watch.expression.trim()),
+            )
+            .map_err(|error| match error {
+                FrameCompileError::Compile(error) => format!("Compile error: {error}"),
+                FrameCompileError::Unsupported(what) => what,
+            })?;
+        let kind = match watch.kind {
+            WatchKind::WhenTrue => WatchBreak::WhenTrue,
+            WatchKind::WhenChanged => WatchBreak::WhenChanged,
+        };
+        vm.add_break_watch(unit, func, code, kind)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The procedure and expression a break watch on a shown variable watches.
+    fn watch_target(
+        &self,
+        vm: &Vm3<'_>,
+        reference: Option<u64>,
+        variable: &str,
+        frame: Option<u64>,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let unnamed = || {
+            (
+                ErrorCode::Unsupported,
+                format!("no expression names {variable} in its frame"),
+            )
+        };
+        let (frame, expression) = match reference {
+            None => (self.frame_of(vm, frame)?, variable.trim().to_string()),
+            Some(reference) => match self.lookup(reference)? {
+                Handle::Locals(frame) => (frame, variable.to_string()),
+                Handle::Module(frame) => {
+                    let hidden = self
+                        .frame_variables(&frame)
+                        .iter()
+                        .any(|local| local.name.eq_ignore_ascii_case(variable));
+                    if hidden {
+                        return Err(unnamed());
+                    }
+                    (frame, variable.to_string())
+                }
+                Handle::Children(opened) => {
+                    let parent = opened.name.ok_or_else(unnamed)?;
+                    let expression = if variable.starts_with('(') {
+                        format!("{parent}{variable}")
+                    } else {
+                        format!("{parent}.{variable}")
+                    };
+                    (opened.frame, expression)
+                }
+                Handle::Frame(_) => {
+                    return Err((ErrorCode::BadRequest, "not a variables reference".into()));
+                }
+            },
+        };
+        Ok(Reply::WatchTarget {
+            procedure: self.function_name(frame.at.unit, frame.at.func),
+            expression,
+        })
     }
 
     /// The Locals window's edit: assign to variable `name` under `reference`.
@@ -1549,6 +1754,141 @@ fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {
         }
         FrameCompileError::Unsupported(what) => (ErrorCode::Unsupported, what),
     }
+}
+
+/// A data tip's text: a variable and the fields and elements on the way from it.
+struct Path {
+    head: String,
+    steps: Vec<PathStep>,
+}
+
+enum PathStep {
+    Field(String),
+    Index(Vec<Subscript>),
+}
+
+enum Subscript {
+    Number(i64),
+    Name(String),
+}
+
+/// `name(.field | (subscript, ...))*`, or `None` for any other text.
+fn parse_path(text: &str) -> Option<Path> {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let mut at = 0;
+    let skip_spaces = |at: &mut usize| {
+        while chars.get(*at).is_some_and(|c| c.is_whitespace()) {
+            *at += 1;
+        }
+    };
+    let name = |at: &mut usize| -> Option<String> {
+        let start = *at;
+        if !chars.get(*at).is_some_and(|c| c.is_alphabetic()) {
+            return None;
+        }
+        while chars
+            .get(*at)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+        {
+            *at += 1;
+        }
+        Some(chars[start..*at].iter().collect())
+    };
+    let head = name(&mut at)?;
+    let mut steps = Vec::new();
+    while at < chars.len() {
+        match chars[at] {
+            '.' => {
+                at += 1;
+                steps.push(PathStep::Field(name(&mut at)?));
+            }
+            '(' => {
+                at += 1;
+                let mut subscripts = Vec::new();
+                loop {
+                    skip_spaces(&mut at);
+                    let negative = chars.get(at) == Some(&'-');
+                    if negative {
+                        at += 1;
+                    }
+                    let subscript = if chars.get(at).is_some_and(char::is_ascii_digit) {
+                        let start = at;
+                        while chars.get(at).is_some_and(char::is_ascii_digit) {
+                            at += 1;
+                        }
+                        let digits: String = chars[start..at].iter().collect();
+                        let n: i64 = digits.parse().ok()?;
+                        Subscript::Number(if negative { -n } else { n })
+                    } else if negative {
+                        return None;
+                    } else {
+                        Subscript::Name(name(&mut at)?)
+                    };
+                    subscripts.push(subscript);
+                    skip_spaces(&mut at);
+                    match chars.get(at)? {
+                        ',' => at += 1,
+                        ')' => {
+                            at += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+                steps.push(PathStep::Index(subscripts));
+            }
+            _ => return None,
+        }
+    }
+    Some(Path { head, steps })
+}
+
+/// The value a `VT_BYREF` cell refers to.
+fn deref(value: Variant) -> Variant {
+    if value.vtype() == VarType::ByRef {
+        value.clone()
+    } else {
+        value
+    }
+}
+
+/// A variable's value as an array subscript, when it is a whole number.
+fn subscript_value(value: &Variant) -> Option<i64> {
+    let value = deref(value.clone());
+    match value.vtype() {
+        VarType::Byte => value.as_u8().map(i64::from),
+        VarType::Integer => value.as_i16().map(i64::from),
+        VarType::Long | VarType::Int => value.as_i32().map(i64::from),
+        VarType::LongLong => value.as_i64(),
+        VarType::Double => value
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && n.abs() < 1e15)
+            .map(|n| n as i64),
+        _ => None,
+    }
+}
+
+/// An array's element at `subscripts` (one per dimension, first dimension fastest in storage).
+fn element(value: &Variant, subscripts: &[i64]) -> Option<Variant> {
+    if !value.holds_array() {
+        return None;
+    }
+    let (bounds, _) = value.safearray_bounds_len()?;
+    if bounds.len() != subscripts.len() {
+        return None;
+    }
+    let mut flat = 0usize;
+    let mut stride = 1usize;
+    for (bound, &subscript) in bounds.iter().zip(subscripts) {
+        let offset = usize::try_from(subscript - i64::from(bound.lower)).ok()?;
+        let count = bound.count as usize;
+        if offset >= count {
+            return None;
+        }
+        flat += offset * stride;
+        stride *= count;
+    }
+    value.safearray_element(flat)?.ok()
 }
 
 /// Whether an Immediate line prints (`?` or `Print`) rather than runs a statement.

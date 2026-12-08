@@ -3,7 +3,9 @@
 //! `nav.*`, `edit.*`, `diag.*`) answered from the compiler's own syntax tree,
 //! resolution environment and binder (through `calcvba-language-service`),
 //! returned in one flat envelope with coded errors and timings. Reached
-//! through the `vbacli` command line or its slim stdio MCP server.
+//! through the `vbacli` command line or its slim stdio MCP server, which run
+//! commands in calcvba-service, the warm process, when it can start
+//! ([`service`]).
 
 pub mod catalog;
 pub mod cli;
@@ -11,6 +13,7 @@ pub mod commands;
 pub mod envelope;
 pub mod mcp;
 pub mod semantic;
+pub mod service;
 pub mod session;
 pub mod sha256;
 pub mod symbols;

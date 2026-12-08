@@ -77,3 +77,38 @@ fn xor_and_eqv_with_null_are_always_null() {
     assert_eq!(snap.first(), Some(&null()), "True Xor Null: {snap:?}");
     assert_eq!(snap.get(1), Some(&null()), "True Eqv Null: {snap:?}");
 }
+
+/// `Not` of a typed variable that is not an integer type: the operand is Let to Long (half to
+/// even) as for a Variant holding the same value, on both engines. The JIT declined the whole
+/// module ("lowers only Long/Byte/Integer/Bool places") for `Not d` with `d As Double`; the
+/// atlas's typed-shape rows `Not:D`, `Not:S` found it.
+#[test]
+fn not_of_typed_non_integer_variables_runs_on_both_engines() {
+    let source = "Public r1 As Variant, r2 As Variant, r3 As Variant, r4 As Variant, r5 As Variant, r6 As Variant\n\
+        Sub Main()\n\
+        Dim d As Double, f As Single, c As Currency, t As Date, s As String, y As Byte\n\
+        d = 2.5: f = 3.5: c = 1.5: t = 0.5: s = \"7.5\": y = 15\n\
+        r1 = Not d: r2 = Not f: r3 = Not c: r4 = Not t: r5 = Not s: r6 = Not y\n\
+        End Sub\n";
+    let long = |n: i32| canon(&Variant::from_i32(n));
+    let want = [
+        long(!2),
+        long(!4),
+        long(!2),
+        long(!0),
+        long(!8),
+        canon(&Variant::from_u8(!15u8)),
+    ];
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?} unsupported: {:?}",
+            outcome.unsupported
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?} run failed: {e}"));
+        assert_eq!(values.get(..want.len()), Some(&want[..]), "{executor:?}");
+    }
+}

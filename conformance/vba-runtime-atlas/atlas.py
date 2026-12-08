@@ -365,6 +365,42 @@ def typed_shape():
             xs = values[x][:3] if y == "S" and x != "S" else values[x][:5] if x == y == "S" else values[x]
             ys = values[y][:3] if x == "S" and y != "S" else values[y][:5] if x == y == "S" else values[y]
             calls += [(f"{op}:{x}{y}", a + " " + b) for a in xs for b in ys]
+    # One-argument functions and unary operators of a typed variable (AtlasProbe.ApplyTypedFn).
+    unary = {
+        "D": [r8w(w) for w in SPECIAL] + [r8(x) for x in (0.5, 1.5, 2.5, -0.5, -2.5, 0.1, 1e15 + 0.3, 123456789012345.6,
+                                                         1e-5, 32767.5, 2147483647.5, 1e300)],
+        "F": [r4(x) for x in (0.0, -0.0, 0.5, 2.5, -2.5, 0.1, 1e7, 16777217.0, 3.4e38, 1e-45)],
+        "C": [cy(u) for u in (0, 5000, 15000, 25000, -25000, 1, 2 ** 63 - 1, -(2 ** 63))],
+        "T": [date(x) for x in (0.0, -0.5, -1.5, 0.5, 36526.75, 2958465.99999, 1.0 / 86400, -657434.0)],
+        "L": [i4(n) for n in (0, -1, 2147483647, -2147483648, 255)],
+        "I": [i2(n) for n in (0, -1, 32767, -32768, 255)],
+        "Y": ["ui1:00", "ui1:ff", "ui1:7f"],
+        "B": ["bool:0000", "bool:ffff"],
+        "S": [bstr(t) for t in ("", "-0", "2.5", "&HFFFF", "1d2", "x", " 3 ", "1e309", "\u00e9\U0001f600", "True")],
+    }
+    fns = {
+        "D": ["CStr", "Str", "Format", "Len", "LenB", "Hex", "Oct", "Abs", "Int", "Fix", "Sgn", "Round", "CInt", "CLng",
+              "CByte", "CCur", "CSng", "CBool", "CDate", "Sqr", "Exp", "Log", "Atn", "Sin", "Neg", "Not"],
+        "F": ["CStr", "Str", "Format", "Len", "Abs", "Int", "Fix", "Round", "CDbl", "CInt", "Neg"],
+        "C": ["CStr", "Str", "Format", "Len", "Abs", "Int", "Fix", "Round", "CDbl", "CLng", "Neg"],
+        "T": ["CStr", "Format", "Len", "Int", "Fix", "CDbl", "Abs", "Neg"],
+        "L": ["CStr", "Len", "Abs", "Hex", "Neg", "Not", "CDbl"],
+        "I": ["CStr", "Len", "Abs", "Hex", "Neg", "Not", "CDbl"],
+        "Y": ["CStr", "Len", "Hex", "Neg", "Not"],
+        "B": ["CStr", "Len", "Neg", "Not", "CDbl"],
+        "S": ["Len", "LenB", "CDbl", "Val", "Abs", "Int", "Neg", "Not"],
+    }
+    for t, names in fns.items():
+        calls += [(f"{fn}:{t}", v) for fn in names for v in unary[t]]
+    # Text functions of typed String and Long variables.
+    texts = [bstr(t) for t in ("", "abc", "aXbXc", "ABC", "\u00e9\u00df", "a*c", "[", "\U0001f600x")]
+    patterns = [bstr(t) for t in ("", "a*", "*X*", "[a-c]*", "?b?", "*", "[", "\U0001f600?", "X", "b")]
+    for fn in ("Like:SS", "InStr:SS", "InStrRev:SS", "StrComp:SS"):
+        calls += [(fn, a + " " + b) for a in texts for b in patterns]
+    counts = [i4(n) for n in (0, 1, 3, -1, 2147483647)]
+    for fn in ("Left:SL", "Right:SL", "Mid:SL", "LeftB:SL"):
+        calls += [(fn, a + " " + b) for a in texts for b in counts]
+    calls += [("String:LS", i4(n) + " " + b) for n in (0, 1, 3, -1) for b in texts]
     return [(f"typed-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 

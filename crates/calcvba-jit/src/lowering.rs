@@ -1707,13 +1707,13 @@ impl<'a> LowerFunc<'a> {
                         CalcOperand::Const(
                             CalcConst::F64(_) | CalcConst::Str(_) | CalcConst::Currency(_),
                         ) => true,
-                        // VBA's array allocation check (Not Not a) needs the array value.
-                        CalcOperand::Use(place) => {
-                            matches!(
-                                place_ty(self.program, self.func, *place)?,
-                                CalcTy::Array(..)
-                            )
-                        }
+                        // VBA's array allocation check (Not Not a) needs the array value, and
+                        // a Double, Single, Currency, Date or String operand is Let to Long
+                        // (half to even, 6 past Long) as the Variant Not does.
+                        CalcOperand::Use(place) => !matches!(
+                            place_ty(self.program, self.func, *place)?,
+                            CalcTy::Long | CalcTy::Byte | CalcTy::Integer | CalcTy::Bool
+                        ),
                         _ => false,
                     };
                     if needs_variant_operand {

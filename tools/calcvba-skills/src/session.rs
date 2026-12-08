@@ -47,11 +47,12 @@ impl Target {
             Some(p) if !p.trim().is_empty() => PathBuf::from(p),
             _ => match std::env::var("CALCVBA_WORKSPACE") {
                 Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
-                _ => std::env::current_dir().map_err(|e| {
+                _ => current_folder().map_err(|e| {
                     CommandError::new(code::WORKSPACE_NOT_FOUND, format!("no current folder: {e}"))
                 })?,
             },
         };
+        let raw = absolute(&raw);
         let path = match raw.canonicalize() {
             Ok(path) => path,
             // A module inside an Office file (`Book.xlsm/Module1.bas`): the file.
@@ -480,7 +481,7 @@ impl Session {
                 Target::ProjectFile(p) | Target::OfficeFile(p) => p.parent(),
                 Target::Folder(dir) => Some(dir.as_path()),
             };
-            let mut tries = vec![candidate.to_path_buf()];
+            let mut tries = vec![absolute(candidate)];
             if candidate.is_relative()
                 && let Some(base) = base
             {
@@ -908,9 +909,47 @@ fn class_header_lines(kind: ModuleKind, text: &str) -> u32 {
     index as u32
 }
 
+thread_local! {
+    /// The calling client's folder while calcvba-service runs its command.
+    static CLIENT_FOLDER: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The folder relative paths are read from and shown against: the calling
+/// client's (see [`in_folder`]), else this process's current folder.
+pub fn current_folder() -> std::io::Result<PathBuf> {
+    match CLIENT_FOLDER.with(|folder| folder.borrow().clone()) {
+        Some(folder) => Ok(folder),
+        None => std::env::current_dir(),
+    }
+}
+
+/// Run `f` with `folder` (absolute) as the current folder for paths: how
+/// calcvba-service answers a client whose current folder is not its own.
+pub fn in_folder<R>(folder: Option<&Path>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CLIENT_FOLDER.with(|folder| *folder.borrow_mut() = previous);
+        }
+    }
+    let previous = CLIENT_FOLDER.with(|current| current.replace(folder.map(Path::to_path_buf)));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// `path` read from the current folder when it is relative.
+fn absolute(path: &Path) -> PathBuf {
+    match current_folder() {
+        Ok(folder) if path.is_relative() => folder.join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// A path relative to the current folder when it is inside it.
 pub fn display_path(path: &Path) -> String {
-    if let Ok(cwd) = std::env::current_dir().and_then(|c| c.canonicalize())
+    if let Ok(cwd) = current_folder().and_then(|c| c.canonicalize())
         && let Ok(relative) = path.strip_prefix(&cwd)
     {
         return relative.to_string_lossy().replace('\\', "/");

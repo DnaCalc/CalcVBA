@@ -480,6 +480,10 @@ Private Function ApplyTyped(ByVal fn As String, a() As Variant, ByVal n As Long)
     Dim s1 As String, s2 As String, d1 As Double, d2 As Double, l1 As Long, l2 As Long
     Dim i1 As Integer, i2 As Integer, c1 As Currency, c2 As Currency, y1 As Byte, y2 As Byte
     Dim f1 As Single, f2 As Single, t1 As Date, t2 As Date, b1 As Boolean, b2 As Boolean
+    If n = 1 Then
+        ApplyTyped = ApplyTypedFn(fn, a)
+        Exit Function
+    End If
     If n <> 2 Then Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
     Select Case fn
         Case "+:SD": s1 = a(1): d2 = a(2): ApplyTyped = s1 + d2
@@ -732,7 +736,114 @@ Private Function ApplyTyped(ByVal fn As String, a() As Variant, ByVal n As Long)
         Case "&:BB": b1 = a(1): b2 = a(2): ApplyTyped = b1 & b2
         Case "=:BB": b1 = a(1): b2 = a(2): ApplyTyped = (b1 = b2)
         Case "<:BB": b1 = a(1): b2 = a(2): ApplyTyped = (b1 < b2)
+        Case "Like:SS": s1 = a(1): s2 = a(2): ApplyTyped = (s1 Like s2)
+        Case "InStr:SS": s1 = a(1): s2 = a(2): ApplyTyped = InStr(s1, s2)
+        Case "InStrRev:SS": s1 = a(1): s2 = a(2): ApplyTyped = InStrRev(s1, s2)
+        Case "StrComp:SS": s1 = a(1): s2 = a(2): ApplyTyped = StrComp(s1, s2)
+        Case "Left:SL": s1 = a(1): l2 = a(2): ApplyTyped = Left(s1, l2)
+        Case "Right:SL": s1 = a(1): l2 = a(2): ApplyTyped = Right(s1, l2)
+        Case "Mid:SL": s1 = a(1): l2 = a(2): ApplyTyped = Mid(s1, l2)
+        Case "LeftB:SL": s1 = a(1): l2 = a(2): ApplyTyped = LeftB(s1, l2)
+        Case "String:LS": l1 = a(1): s2 = a(2): ApplyTyped = String(l1, s2)
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
+    End Select
+End Function
+
+' One-argument functions and unary operators of a typed variable (dc-759hh.4): the argument is
+' Let into the typed variable first; the function is "<fn>:<type>", e.g. "CStr:D".
+Private Function ApplyTypedFn(ByVal fn As String, a() As Variant) As Variant
+    Dim s1 As String, d1 As Double, l1 As Long, i1 As Integer, c1 As Currency, y1 As Byte
+    Dim f1 As Single, t1 As Date, b1 As Boolean
+    Select Case fn
+        Case "CStr:D": d1 = a(1): ApplyTypedFn = CStr(d1)
+        Case "Str:D": d1 = a(1): ApplyTypedFn = Str(d1)
+        Case "Format:D": d1 = a(1): ApplyTypedFn = Format(d1)
+        Case "Len:D": d1 = a(1): ApplyTypedFn = Len(d1)
+        Case "LenB:D": d1 = a(1): ApplyTypedFn = LenB(d1)
+        Case "Hex:D": d1 = a(1): ApplyTypedFn = Hex(d1)
+        Case "Oct:D": d1 = a(1): ApplyTypedFn = Oct(d1)
+        Case "Abs:D": d1 = a(1): ApplyTypedFn = Abs(d1)
+        Case "Int:D": d1 = a(1): ApplyTypedFn = Int(d1)
+        Case "Fix:D": d1 = a(1): ApplyTypedFn = Fix(d1)
+        Case "Sgn:D": d1 = a(1): ApplyTypedFn = Sgn(d1)
+        Case "Round:D": d1 = a(1): ApplyTypedFn = Round(d1)
+        Case "CInt:D": d1 = a(1): ApplyTypedFn = CInt(d1)
+        Case "CLng:D": d1 = a(1): ApplyTypedFn = CLng(d1)
+        Case "CByte:D": d1 = a(1): ApplyTypedFn = CByte(d1)
+        Case "CCur:D": d1 = a(1): ApplyTypedFn = CCur(d1)
+        Case "CSng:D": d1 = a(1): ApplyTypedFn = CSng(d1)
+        Case "CBool:D": d1 = a(1): ApplyTypedFn = CBool(d1)
+        Case "CDate:D": d1 = a(1): ApplyTypedFn = CDate(d1)
+        Case "Sqr:D": d1 = a(1): ApplyTypedFn = Sqr(d1)
+        Case "Exp:D": d1 = a(1): ApplyTypedFn = Exp(d1)
+        Case "Log:D": d1 = a(1): ApplyTypedFn = Log(d1)
+        Case "Atn:D": d1 = a(1): ApplyTypedFn = Atn(d1)
+        Case "Sin:D": d1 = a(1): ApplyTypedFn = Sin(d1)
+        Case "Neg:D": d1 = a(1): ApplyTypedFn = -d1
+        Case "Not:D": d1 = a(1): ApplyTypedFn = Not d1
+        Case "CStr:F": f1 = a(1): ApplyTypedFn = CStr(f1)
+        Case "Str:F": f1 = a(1): ApplyTypedFn = Str(f1)
+        Case "Format:F": f1 = a(1): ApplyTypedFn = Format(f1)
+        Case "Len:F": f1 = a(1): ApplyTypedFn = Len(f1)
+        Case "Abs:F": f1 = a(1): ApplyTypedFn = Abs(f1)
+        Case "Int:F": f1 = a(1): ApplyTypedFn = Int(f1)
+        Case "Fix:F": f1 = a(1): ApplyTypedFn = Fix(f1)
+        Case "Round:F": f1 = a(1): ApplyTypedFn = Round(f1)
+        Case "CDbl:F": f1 = a(1): ApplyTypedFn = CDbl(f1)
+        Case "CInt:F": f1 = a(1): ApplyTypedFn = CInt(f1)
+        Case "Neg:F": f1 = a(1): ApplyTypedFn = -f1
+        Case "CStr:C": c1 = a(1): ApplyTypedFn = CStr(c1)
+        Case "Str:C": c1 = a(1): ApplyTypedFn = Str(c1)
+        Case "Format:C": c1 = a(1): ApplyTypedFn = Format(c1)
+        Case "Len:C": c1 = a(1): ApplyTypedFn = Len(c1)
+        Case "Abs:C": c1 = a(1): ApplyTypedFn = Abs(c1)
+        Case "Int:C": c1 = a(1): ApplyTypedFn = Int(c1)
+        Case "Fix:C": c1 = a(1): ApplyTypedFn = Fix(c1)
+        Case "Round:C": c1 = a(1): ApplyTypedFn = Round(c1)
+        Case "CDbl:C": c1 = a(1): ApplyTypedFn = CDbl(c1)
+        Case "CLng:C": c1 = a(1): ApplyTypedFn = CLng(c1)
+        Case "Neg:C": c1 = a(1): ApplyTypedFn = -c1
+        Case "CStr:T": t1 = a(1): ApplyTypedFn = CStr(t1)
+        Case "Format:T": t1 = a(1): ApplyTypedFn = Format(t1)
+        Case "Len:T": t1 = a(1): ApplyTypedFn = Len(t1)
+        Case "Int:T": t1 = a(1): ApplyTypedFn = Int(t1)
+        Case "Fix:T": t1 = a(1): ApplyTypedFn = Fix(t1)
+        Case "CDbl:T": t1 = a(1): ApplyTypedFn = CDbl(t1)
+        Case "Abs:T": t1 = a(1): ApplyTypedFn = Abs(t1)
+        Case "Neg:T": t1 = a(1): ApplyTypedFn = -t1
+        Case "CStr:L": l1 = a(1): ApplyTypedFn = CStr(l1)
+        Case "Len:L": l1 = a(1): ApplyTypedFn = Len(l1)
+        Case "Abs:L": l1 = a(1): ApplyTypedFn = Abs(l1)
+        Case "Hex:L": l1 = a(1): ApplyTypedFn = Hex(l1)
+        Case "Neg:L": l1 = a(1): ApplyTypedFn = -l1
+        Case "Not:L": l1 = a(1): ApplyTypedFn = Not l1
+        Case "CDbl:L": l1 = a(1): ApplyTypedFn = CDbl(l1)
+        Case "CStr:I": i1 = a(1): ApplyTypedFn = CStr(i1)
+        Case "Len:I": i1 = a(1): ApplyTypedFn = Len(i1)
+        Case "Abs:I": i1 = a(1): ApplyTypedFn = Abs(i1)
+        Case "Hex:I": i1 = a(1): ApplyTypedFn = Hex(i1)
+        Case "Neg:I": i1 = a(1): ApplyTypedFn = -i1
+        Case "Not:I": i1 = a(1): ApplyTypedFn = Not i1
+        Case "CDbl:I": i1 = a(1): ApplyTypedFn = CDbl(i1)
+        Case "CStr:Y": y1 = a(1): ApplyTypedFn = CStr(y1)
+        Case "Len:Y": y1 = a(1): ApplyTypedFn = Len(y1)
+        Case "Hex:Y": y1 = a(1): ApplyTypedFn = Hex(y1)
+        Case "Neg:Y": y1 = a(1): ApplyTypedFn = -y1
+        Case "Not:Y": y1 = a(1): ApplyTypedFn = Not y1
+        Case "CStr:B": b1 = a(1): ApplyTypedFn = CStr(b1)
+        Case "Len:B": b1 = a(1): ApplyTypedFn = Len(b1)
+        Case "Neg:B": b1 = a(1): ApplyTypedFn = -b1
+        Case "Not:B": b1 = a(1): ApplyTypedFn = Not b1
+        Case "CDbl:B": b1 = a(1): ApplyTypedFn = CDbl(b1)
+        Case "Len:S": s1 = a(1): ApplyTypedFn = Len(s1)
+        Case "LenB:S": s1 = a(1): ApplyTypedFn = LenB(s1)
+        Case "CDbl:S": s1 = a(1): ApplyTypedFn = CDbl(s1)
+        Case "Val:S": s1 = a(1): ApplyTypedFn = Val(s1)
+        Case "Abs:S": s1 = a(1): ApplyTypedFn = Abs(s1)
+        Case "Int:S": s1 = a(1): ApplyTypedFn = Int(s1)
+        Case "Neg:S": s1 = a(1): ApplyTypedFn = -s1
+        Case "Not:S": s1 = a(1): ApplyTypedFn = Not s1
+        Case Else: Err.Raise 1002, "AtlasProbe", "no call for 1 " & fn
     End Select
 End Function
 

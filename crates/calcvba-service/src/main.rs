@@ -1,5 +1,6 @@
 //! calcvba-service: JSON Lines over stdio (`--stdio`, the default) or local
-//! connections (`--listen <endpoint>`).
+//! connections (`--listen <endpoint>`, with `--idle-exit <seconds>` to exit
+//! after that long without a connection or a request).
 //! See docs/design/calcvba-service-protocol.md.
 
 use std::io::{BufRead, Write};
@@ -8,8 +9,9 @@ use std::process::ExitCode;
 use calcvba_service::Server;
 
 fn main() -> ExitCode {
-    const USAGE: &str = "usage: calcvba-service [--stdio | --listen <endpoint>] [--version]";
+    const USAGE: &str = "usage: calcvba-service [--stdio | --listen <endpoint> [--idle-exit <seconds>]] [--version]";
     let mut listen = None;
+    let mut idle = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -30,6 +32,14 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--idle-exit" => match args.next().and_then(|s| s.parse::<u64>().ok()) {
+                Some(seconds) => idle = Some(std::time::Duration::from_secs(seconds)),
+                None => {
+                    eprintln!("calcvba-service: --idle-exit needs a number of seconds");
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             other => {
                 eprintln!("calcvba-service: unknown argument `{other}`");
                 eprintln!("{USAGE}");
@@ -38,7 +48,7 @@ fn main() -> ExitCode {
         }
     }
     if let Some(endpoint) = listen {
-        return match calcvba_service::listen(&endpoint, Server::new()) {
+        return match calcvba_service::listen_until_idle(&endpoint, Server::new(), idle) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("calcvba-service: {endpoint}: {error}");

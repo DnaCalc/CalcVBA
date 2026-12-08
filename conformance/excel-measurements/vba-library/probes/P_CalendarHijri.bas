@@ -1,9 +1,9 @@
 Attribute VB_Name = "P_CalendarHijri"
 Option Explicit
 ' Calendar = vbCalHijri beyond P_LibraryNamesEdges 1-9 (dc-q6brh.3): the range ends, month and
-' weekday names, named formats, date text and the interval functions. Every case resets Calendar
-' to 0. Not yet measured.
-Private Const N As Long = 32
+' weekday names, named formats, date text, the interval functions and Date$ (MS-VBAL: Hijri
+' mm-dd-yyyy). Every case resets Calendar to 0. Not yet measured.
+Private Const N As Long = 36
 
 Private Function T(ByVal k As Long) As String
     Dim v As Variant
@@ -42,6 +42,10 @@ Private Function T(ByVal k As Long) As String
         Case 30: Calendar = 1: v = Day(DateSerial(1445, 12, 30))    ' 30th day of the last month
         Case 31: Calendar = 1: v = Format$(DateSerial(1445, 1, 1), "yyyy/mm/dd ww y")
         Case 32: Calendar = 1: v = Format$(#7/19/2023#, "c")        ' locale
+        Case 33: Calendar = 1: v = Len(Date$)
+        Case 34: Calendar = 1: v = (Right$(Date$, 4) = CStr(Year(Date))) ' Hijri year in Date$?
+        Case 35: Calendar = 1: v = (Date$ = Format$(Date, "mm-dd-yyyy"))
+        Case 36: v = (Date$ = Format$(Date, "mm-dd-yyyy"))           ' Gregorian control
     End Select
     Calendar = 0
     T = "CalendarHijri." & k & "=" & Sh(v)

@@ -123,3 +123,39 @@ fn check_counts_record_declares_with_a_portable_implementation_as_replaced() {
         "{report}"
     );
 }
+
+#[test]
+fn a_userform_workbook_needs_the_form_host_not_windows() {
+    let workbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../calcvba-office/tests/formats/FormsWorkbook.xlsm");
+    for (host, verdict, msforms) in [
+        ("windows", "host-dependent values", "host"),
+        ("linux", "host-dependent values", "host"),
+        ("wasi", "needs Windows", "reject"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["check", "--portability", "--host", host])
+            .arg(&workbook)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verdict"], verdict, "{host}: {report}");
+        let reference = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| {
+                finding["feature"] == "Early-bound reference"
+                    && finding["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.starts_with("MSForms"))
+            })
+            .unwrap();
+        assert_eq!(reference["verdict"], msforms, "{host}: {report}");
+    }
+}

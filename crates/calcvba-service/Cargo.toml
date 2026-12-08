@@ -16,6 +16,7 @@ calcvba-hal.workspace = true
 calcvba-host.workspace = true
 calcvba-language-service.workspace = true
 calcvba-runtime.workspace = true
+calcvba-skills.workspace = true
 calcvba-symbol.workspace = true
 calcvba-syntax.workspace = true
 serde_json.workspace = true

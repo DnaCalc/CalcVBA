@@ -340,6 +340,8 @@ fn variables(adapter: &mut Adapter, frame: u64) -> Vec<(String, String, String)>
     assert_eq!(scopes[0].name, "Locals");
     let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
         reference: scopes[0].reference,
+        start: None,
+        count: None,
     }) else {
         panic!("variables")
     };
@@ -645,7 +647,11 @@ fn a_pause_in_a_loop_with_no_statements_shows_the_loop_line() {
 }
 
 fn children(adapter: &mut Adapter, reference: u64) -> Vec<String> {
-    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables { reference }) else {
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+        reference,
+        start: None,
+        count: None,
+    }) else {
         panic!("variables")
     };
     variables
@@ -693,6 +699,8 @@ fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
         };
         let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
             reference: scopes[0].reference,
+            start: None,
+            count: None,
         }) else {
             panic!("variables")
         };
@@ -1253,4 +1261,145 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
     drop(point);
     assert!(!rendezvous_path(std::process::id()).exists());
+}
+
+/// A newer adapter may send a command this agent does not know (DNA Calc pins CalcVBA by
+/// revision): the agent refuses that request and keeps the link.
+#[test]
+fn an_unknown_command_is_refused_and_the_link_stays() {
+    use calcvba_debug_agent::Listener;
+    use calcvba_debug_wire::{Hello, PROTOCOL, RunState, read_message, write_message};
+    use std::io::{BufReader, Write};
+    use std::net::TcpStream;
+    let (program, map) = compile(&[("Mod1", ModuleKind::Procedural, CALLS)]);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let listener = Listener::bind("127.0.0.1:0", None).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "test".into(),
+        program: "p".into(),
+        token: None,
+        state: RunState::Idle,
+        modules: Vec::new(),
+    };
+    let (links, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let link = listener.accept(hello, std::sync::Arc::new(|| {})).unwrap();
+        links.send(link).unwrap();
+    });
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write_message(
+        &mut stream,
+        &Message::Attach {
+            protocol: PROTOCOL,
+            token: None,
+        },
+    )
+    .unwrap();
+    let mut input = BufReader::new(stream.try_clone().unwrap());
+    assert!(matches!(
+        read_message(&mut input),
+        Ok(Some(Message::Hello(_)))
+    ));
+    let link = accepted.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut session = Session::new(
+        Some(link),
+        vec![&program],
+        vec![Some(&map)],
+        Vec::new(),
+        pause,
+    );
+    stream
+        .write_all(
+            b"{\"type\":\"request\",\"id\":41,\"command\":{\"name\":\"fromTheFuture\",\"x\":1}}\n",
+        )
+        .unwrap();
+    write_message(
+        &mut stream,
+        &Message::Request(Request {
+            id: 42,
+            command: Command::ConfigurationDone,
+        }),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    session.attention(&mut vm);
+    let Ok(Some(Message::Response(refused))) = read_message(&mut input) else {
+        panic!("a response")
+    };
+    assert_eq!(refused.id, 41);
+    assert_eq!(refused.error.unwrap().code, ErrorCode::Unsupported);
+    let Ok(Some(Message::Response(done))) = read_message(&mut input) else {
+        panic!("a response")
+    };
+    assert_eq!((done.id, done.into_result()), (42, Ok(Reply::Done)));
+    assert!(!session.detached());
+}
+
+/// A newer agent may send a reply or event this adapter does not know: the adapter fails that
+/// one request, skips the event and keeps the session.
+#[test]
+fn a_reply_the_adapter_cannot_read_fails_only_its_request() {
+    use calcvba_debug_wire::{Hello, PROTOCOL, Response, RunState, read_message, write_message};
+    use serde_json::json;
+    use std::io::{BufReader, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let agent = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut input = BufReader::new(stream.try_clone().unwrap());
+        assert!(matches!(
+            read_message(&mut input),
+            Ok(Some(Message::Attach { .. }))
+        ));
+        let hello = Hello {
+            protocol: PROTOCOL,
+            pid: 1,
+            host: "newer".into(),
+            program: "p".into(),
+            token: None,
+            state: RunState::Paused,
+            modules: Vec::new(),
+        };
+        write_message(&mut stream, &Message::Hello(hello)).unwrap();
+        for round in 0..2 {
+            let Ok(Some(Message::Request(request))) = read_message(&mut input) else {
+                panic!("a request")
+            };
+            assert_eq!(request.command, Command::StackTrace);
+            if round == 0 {
+                stream
+                    .write_all(b"{\"type\":\"event\",\"event\":{\"kind\":\"fromTheFuture\"}}\n")
+                    .unwrap();
+                let line = format!(
+                    "{{\"type\":\"response\",\"id\":{},\"body\":{{\"kind\":\"fromTheFuture\"}}}}\n",
+                    request.id
+                );
+                stream.write_all(line.as_bytes()).unwrap();
+            } else {
+                let reply = Reply::StackTrace { frames: Vec::new() };
+                write_message(
+                    &mut stream,
+                    &Message::Response(Response::ok(request.id, reply)),
+                )
+                .unwrap();
+            }
+        }
+    });
+    let mut ide = Ide::start();
+    ide.request("initialize", json!({"adapterID": "calcvba"}));
+    ide.request("attach", json!({"port": port}));
+    let failed = ide.response("stackTrace", json!({"threadId": 1}));
+    assert_eq!(failed["success"], false, "{failed}");
+    let stack = ide.request("stackTrace", json!({"threadId": 1}));
+    assert_eq!(stack["stackFrames"], json!([]));
+    agent.join().unwrap();
 }

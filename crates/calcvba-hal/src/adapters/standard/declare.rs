@@ -29,6 +29,7 @@ use calcvba_com::windows_ffi_bridge::{
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::ansi::{ansi_decode_units, ansi_encode_units};
 use calcvba_runtime::bstr::BStr;
+use calcvba_runtime::win32_declare::RecordParam;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use calcvba_runtime::win32_declare::Win32Declare;
 use calcvba_runtime::{VarType, Variant};
@@ -82,6 +83,8 @@ pub(crate) struct DeclarePlan {
     runtime_storage: bool,
     capture_os_error: bool,
     host_argument: bool,
+    /// The arguments an emulated entry reads or writes as Win32 structures.
+    record_params: &'static [RecordParam],
     call: PreparedNativeCall,
     result: ResultShape,
 }
@@ -222,16 +225,10 @@ pub(super) fn plan(
             descriptor,
             None,
             super::win32_declare::address(shim),
-            matches!(
-                shim,
-                Win32Declare::GetTempPathWide
-                    | Win32Declare::GetUserNameWide
-                    | Win32Declare::GetComputerNameWide
-                    | Win32Declare::MultiByteToWideChar
-                    | Win32Declare::WideCharToMultiByte
-            ),
+            super::win32_declare::takes_host(shim),
         )?;
         plan.capture_os_error = false;
+        plan.record_params = shim.record_params();
         let plan = Rc::new(plan);
         state.declare_plans.insert(key, Rc::clone(&plan));
         return Ok(plan);
@@ -420,6 +417,7 @@ fn prepare(
         runtime_storage: false,
         capture_os_error: true,
         host_argument,
+        record_params: &[],
         call,
         result,
     })
@@ -898,6 +896,52 @@ unsafe fn raw_element(pointer: *mut core::ffi::c_void, index: usize) -> *mut u8 
     }
 }
 
+/// Refuses an argument an emulated entry would read or write past: a record smaller than the
+/// Win32 structure, or anything else passed by reference. A raw address passed `ByVal` is the
+/// caller's to vouch for, as it is for a DLL; null only where the API documents it.
+fn check_record_argument(
+    host: &StandardHostServices,
+    descriptor: &DynLinkDescriptorView<'_>,
+    param: RecordParam,
+    by_ref: bool,
+    arg: ComArgValue<'_>,
+) -> HalResult<()> {
+    let value = match arg {
+        // Cloning a reference reads its target.
+        ComArgValue::Reference(reference) => Some(reference.clone()),
+        ComArgValue::Value(value) | ComArgValue::ByValOverride(value) => Some(value.clone()),
+        ComArgValue::Missing => None,
+    };
+    let fits = value.is_some_and(|value| {
+        if !by_ref {
+            let null = calcvba_eval::arith::coerce_for_byref_target(&value, VT_I8)
+                .is_ok_and(|address| payload_word(&address) == 0);
+            return param.nullable || !null;
+        }
+        value.vba_record_layout().is_some_and(|layout| {
+            let bytes = if layout.holds_text() {
+                layout.declare_shape().map_or(0, |(bytes, _)| bytes)
+            } else {
+                layout.size()
+            };
+            bytes >= param.bytes
+        })
+    });
+    if fits {
+        return Ok(());
+    }
+    Err(vba_fault(
+        host,
+        53,
+        format!(
+            "No portable implementation for {}!{} with argument {}",
+            descriptor.library,
+            descriptor.alias,
+            param.index + 1
+        ),
+    ))
+}
+
 /// Calls the `Declare` with `args` (design doc, step 9); returns the result.
 pub(super) fn invoke(
     host: &StandardHostServices,
@@ -931,6 +975,9 @@ pub(super) fn invoke(
             } else {
                 descriptor.param_by_ref.get(index).copied().unwrap_or(false)
             };
+        if let Some(param) = plan.record_params.iter().find(|param| param.index == index) {
+            check_record_argument(host, descriptor, *param, by_ref, arg.value)?;
+        }
         if plan.runtime_storage
             && by_ref
             && let Some(word) = runtime_own_storage(arg.value)

@@ -149,13 +149,25 @@ enum Handle {
     Frame(DebugFrame),
     Locals(DebugFrame),
     Module(DebugFrame),
-    /// The children of a value: its root, then fields and elements.
-    Children {
-        frame: DebugFrame,
-        root: Root,
-        path: Vec<Step>,
-        declared: String,
-    },
+    /// The children of a value.
+    Children(Opened),
+}
+
+/// A value with children: its root, then the fields and elements on the way to it.
+#[derive(Debug, Clone)]
+struct Opened {
+    frame: DebugFrame,
+    root: Root,
+    path: Vec<Step>,
+    declared: String,
+    /// The expression naming the value, which names its children.
+    name: Option<String>,
+}
+
+/// A variable's name, and the expression that names it in its frame.
+struct Label {
+    name: String,
+    expression: Option<String>,
 }
 
 /// Most children one value shows (array elements past this are not listed).
@@ -196,14 +208,31 @@ fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: 
     format!("({})", parts.join(", "))
 }
 
+/// Which array elements a request shows: storage indexes `start..start + count`.
+#[derive(Debug, Clone, Copy)]
+struct Page {
+    start: usize,
+    count: usize,
+}
+
+impl Page {
+    fn of(start: Option<u32>, count: Option<u32>) -> Self {
+        Self {
+            start: start.map_or(0, |start| start as usize),
+            count: count.map_or(MAX_CHILDREN, |count| (count as usize).min(MAX_CHILDREN)),
+        }
+    }
+}
+
 /// The children of `value`: name, step, stored value and declared type ("" when unknown).
 fn children(
     value: &Variant,
     declared: &str,
     maps: Maps<'_, '_>,
+    page: Page,
 ) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared, maps);
+        return children(&value.clone(), declared, maps, page);
     }
     if let Some(fields) = fields(value, maps) {
         return fields
@@ -217,7 +246,8 @@ fn children(
         && let Some((bounds, len)) = value.safearray_bounds_len()
     {
         let element = declared.strip_suffix("()").unwrap_or("Variant").to_string();
-        return (0..len.min(MAX_CHILDREN))
+        let end = page.start.saturating_add(page.count).min(len);
+        return (page.start.min(end)..end)
             .filter_map(|flat| {
                 let item = value.safearray_element(flat)?.ok()?;
                 Some((
@@ -230,6 +260,18 @@ fn children(
             .collect();
     }
     Vec::new()
+}
+
+/// An array's element count.
+fn element_count(value: &Variant) -> Option<u32> {
+    if value.vtype() == VarType::ByRef {
+        return element_count(&value.clone());
+    }
+    if !value.holds_array() {
+        return None;
+    }
+    let (_, len) = value.safearray_bounds_len()?;
+    u32::try_from(len).ok()
 }
 
 fn has_children(value: &Variant, maps: Maps<'_, '_>) -> bool {
@@ -556,6 +598,16 @@ impl<'p> Session<'p> {
     fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
         match inbound {
             Inbound::Request(request) => self.request(vm, request),
+            Inbound::Unknown { id, error } => {
+                self.respond(
+                    id,
+                    Err((
+                        ErrorCode::Unsupported,
+                        format!("this agent does not know the request: {error}"),
+                    )),
+                );
+                Flow::Stay
+            }
             Inbound::Closed => {
                 self.detach(vm);
                 Flow::Resume(Resume::Step(DebugStep::Continue))
@@ -640,9 +692,14 @@ impl<'p> Session<'p> {
             Command::StepOut => (Ok(Reply::Done), Flow::Resume(Resume::Step(DebugStep::Out))),
             Command::StackTrace if paused => (Ok(self.stack_trace(vm)), Flow::Stay),
             Command::Scopes { frame } if paused => (self.scopes(frame), Flow::Stay),
-            Command::Variables { reference } if paused => {
-                (self.variables(vm, reference), Flow::Stay)
-            }
+            Command::Variables {
+                reference,
+                start,
+                count,
+            } if paused => (
+                self.variables(vm, reference, Page::of(start, count)),
+                Flow::Stay,
+            ),
             Command::Evaluate {
                 expression,
                 frame,
@@ -941,19 +998,22 @@ impl<'p> Session<'p> {
     /// Show `value`; a value with children gets a reference that walks `path` from `root`.
     fn show(
         &mut self,
-        name: String,
+        label: Label,
         value: Option<&Variant>,
         declared: String,
         frame: &DebugFrame,
         root: &Root,
         path: Vec<Step>,
     ) -> Variable {
+        let Label { name, expression } = label;
         let Some(value) = value else {
             return Variable {
                 name,
                 value: "<not available>".into(),
                 type_name: declared,
                 reference: 0,
+                evaluate_name: expression,
+                indexed: None,
             };
         };
         let (mut text, mut type_name) = values::describe(value, &declared);
@@ -965,12 +1025,13 @@ impl<'p> Session<'p> {
             text = fields.type_name;
         }
         let reference = if has_children(value, &self.maps) {
-            self.handle(Handle::Children {
+            self.handle(Handle::Children(Opened {
                 frame: *frame,
                 root: root.clone(),
                 path,
                 declared: declared.clone(),
-            })
+                name: expression.clone(),
+            }))
         } else {
             0
         };
@@ -979,14 +1040,26 @@ impl<'p> Session<'p> {
             value: text,
             type_name,
             reference,
+            evaluate_name: expression,
+            indexed: element_count(value),
         }
     }
 
-    fn read(&mut self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+    /// Show a variable of the frame; `expression` names it there.
+    fn read(
+        &mut self,
+        vm: &Vm3<'_>,
+        frame: &DebugFrame,
+        variable: &SourceVariable,
+        expression: Option<String>,
+    ) -> Variable {
         let declared = self.declared(frame, variable.slot);
         let value = Self::stored(vm, frame, variable.slot);
         self.show(
-            variable.name.clone(),
+            Label {
+                name: variable.name.clone(),
+                expression,
+            },
             value,
             declared,
             frame,
@@ -995,38 +1068,53 @@ impl<'p> Session<'p> {
         )
     }
 
-    fn variables(&mut self, vm: &Vm3<'_>, reference: u64) -> Result<Reply, (ErrorCode, String)> {
-        let (frame, list) = match self.lookup(reference)? {
-            Handle::Locals(frame) => (frame, self.frame_variables(&frame)),
-            Handle::Module(frame) => (frame, self.module_variables(&frame)),
-            Handle::Children {
-                frame,
-                root,
-                path,
-                declared,
-            } => return Ok(self.children(vm, frame, &root, path, &declared)),
+    fn variables(
+        &mut self,
+        vm: &Vm3<'_>,
+        reference: u64,
+        page: Page,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let (frame, list, module) = match self.lookup(reference)? {
+            Handle::Locals(frame) => (frame, self.frame_variables(&frame), false),
+            Handle::Module(frame) => (frame, self.module_variables(&frame), true),
+            Handle::Children(opened) => return Ok(self.children(vm, &opened, page)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
         };
+        // A module variable that a local of the same name hides has no name in the frame.
+        let hidden: Vec<String> = if module {
+            self.frame_variables(&frame)
+                .into_iter()
+                .map(|variable| variable.name)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Reply::Variables {
             variables: list
                 .iter()
-                .map(|variable| self.read(vm, &frame, variable))
+                .map(|variable| {
+                    let expression = (!hidden
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&variable.name)))
+                    .then(|| variable.name.clone());
+                    self.read(vm, &frame, variable, expression)
+                })
                 .collect(),
         })
     }
 
-    fn children(
-        &mut self,
-        vm: &Vm3<'_>,
-        frame: DebugFrame,
-        from: &Root,
-        path: Vec<Step>,
-        declared: &str,
-    ) -> Reply {
+    fn children(&mut self, vm: &Vm3<'_>, opened: &Opened, page: Page) -> Reply {
+        let Opened {
+            frame,
+            root: from,
+            path,
+            declared,
+            name,
+        } = opened;
         let root = match from {
-            Root::Slot(slot) => Self::stored(vm, &frame, *slot),
+            Root::Slot(slot) => Self::stored(vm, frame, *slot),
             Root::Value(value) => Some(&**value),
         };
         let Some(root) = root else {
@@ -1035,7 +1123,7 @@ impl<'p> Session<'p> {
             };
         };
         let mut owned: Option<Variant> = None;
-        for &next in &path {
+        for &next in path {
             match step(owned.as_ref().unwrap_or(root), next, &self.maps) {
                 Some(value) => owned = Some(value),
                 None => {
@@ -1046,12 +1134,20 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared, &self.maps)
+        let variables = children(value, declared, &self.maps, page)
             .into_iter()
-            .map(|(name, next, item, item_declared)| {
+            .map(|(child, next, item, item_declared)| {
                 let mut item_path = path.clone();
                 item_path.push(next);
-                self.show(name, Some(&item), item_declared, &frame, from, item_path)
+                let expression = name.as_ref().map(|parent| match next {
+                    Step::Field(_) => format!("{parent}.{child}"),
+                    Step::Element(_) => format!("{parent}{child}"),
+                });
+                let label = Label {
+                    name: child,
+                    expression,
+                };
+                self.show(label, Some(&item), item_declared, frame, from, item_path)
             })
             .collect();
         Reply::Variables { variables }
@@ -1149,7 +1245,7 @@ impl<'p> Session<'p> {
             .find(|variable| variable.name.eq_ignore_ascii_case(text));
         if let Some(variable) = found {
             return Ok(Reply::Evaluate {
-                value: self.read(vm, &frame, &variable),
+                value: self.read(vm, &frame, &variable, Some(text.to_string())),
             });
         }
         let (unit, func) = (frame.at.unit, frame.at.func);
@@ -1193,8 +1289,12 @@ impl<'p> Session<'p> {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));
+                let label = Label {
+                    name: text.to_string(),
+                    expression: Some(text.to_string()),
+                };
                 self.show(
-                    text.to_string(),
+                    label,
                     Some(&value),
                     String::new(),
                     &frame,
@@ -1208,6 +1308,8 @@ impl<'p> Session<'p> {
                 value: String::new(),
                 type_name: String::new(),
                 reference: 0,
+                evaluate_name: None,
+                indexed: None,
             },
         };
         Ok(Reply::Evaluate { value })

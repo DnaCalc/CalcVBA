@@ -1030,15 +1030,17 @@ fn has_win32_shim(library: &str, entry: &str, node: SyntaxNode<'_>) -> bool {
     use crate::scanner::parameter_has_modifier;
     use calcvba_runtime::win32_declare::Win32Declare;
 
+    // A record or object type binds as a ByRef `Any`, as the compiled Declare does.
     fn abi_type(node: SyntaxNode<'_>) -> &'static str {
         let text = node.text();
+        let text = text.trim();
         [
             "Any", "Byte", "Boolean", "Integer", "Long", "LongLong", "LongPtr", "Single", "Double",
-            "Currency", "Date",
+            "Currency", "Date", "String", "Variant",
         ]
         .into_iter()
-        .find(|name| name.eq_ignore_ascii_case(text.trim()))
-        .unwrap_or("")
+        .find(|name| name.eq_ignore_ascii_case(text))
+        .unwrap_or(if text.is_empty() { "" } else { "Any" })
     }
 
     let mut params = Vec::new();

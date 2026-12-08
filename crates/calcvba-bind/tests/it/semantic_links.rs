@@ -457,6 +457,70 @@ fn a_location_names_its_project_so_same_named_modules_stay_apart() {
     );
 }
 
+const LIB_STATE: &str = "Public libCount As Long\r\n";
+
+const APP_STATE_USER: &str = "Option Explicit\r\n\
+Sub Use()\r\n\
+    libCount = 1\r\n\
+    State.libCount = State.libCount + 2\r\n\
+    Lib.State.libCount = 3\r\n\
+End Sub\r\n";
+
+#[test]
+fn a_referenced_projects_public_variable_links_in_every_form() {
+    // dc-jz14k.15: unqualified, module- and project-qualified uses of a referenced project's
+    // Public module variable bind (no errors) and link to its declaration in that project.
+    let manifest = SymbolProjectManifest {
+        project_name: "App".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("User", ModuleKind::Procedural, APP_STATE_USER)],
+        references: vec![calcvba_symbol::manifest::ProjectReference::Project {
+            referenced_project_name: "Lib".into(),
+        }],
+        reference_projects: vec![calcvba_symbol::manifest::ReferencedProjectManifest {
+            project_name: "Lib".into(),
+            project_kind: ProjectKind::Library,
+            modules: vec![module("State", ModuleKind::Procedural, LIB_STATE)],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: None,
+        }],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let starts: Vec<u32> = APP_STATE_USER
+        .match_indices("libCount")
+        .map(|(i, _)| i as u32)
+        .collect();
+    assert_eq!(starts.len(), 4);
+    for start in &starts {
+        let symbol = model
+            .symbol_at("App", "User", start + 1)
+            .unwrap_or_else(|| panic!("no symbol at {start}"));
+        assert_eq!(symbol.key.as_str(), "lib.state.libcount");
+        let declaration = symbol.declaration.as_ref().expect("declared");
+        assert_eq!(
+            (declaration.project.as_str(), declaration.module.as_str()),
+            ("Lib", "State")
+        );
+        assert_eq!(symbol.ty, Some(VarTypeRef::Builtin(BuiltinType::Long)));
+    }
+    let key = model
+        .symbol_at("App", "User", starts[0] + 1)
+        .expect("libCount")
+        .key
+        .clone();
+    assert_eq!(
+        model
+            .references_to(&key)
+            .filter(|r| r.location.project == "App")
+            .count(),
+        4
+    );
+}
+
 #[test]
 fn members_of_nested_with_blocks_link_to_the_class_members() {
     let model = analyze_two_projects();

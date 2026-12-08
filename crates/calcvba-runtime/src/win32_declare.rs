@@ -17,9 +17,67 @@ pub enum Win32Declare {
     WideCharToMultiByte,
     MoveMemory,
     MoveMemoryLongCount,
+    GetSystemTime,
+    GetLocalTime,
+    GetTimeZoneInformation,
+    SystemTimeToTzSpecificLocalTime,
+    TzSpecificLocalTimeToSystemTime,
 }
 
+/// A parameter a shim reads or writes as a fixed-size Win32 structure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordParam {
+    pub index: usize,
+    /// The structure's size: a record argument must be at least this large.
+    pub bytes: usize,
+    /// Whether the API documents a null pointer for it.
+    pub nullable: bool,
+}
+
+/// `SYSTEMTIME`: eight `WORD`s.
+pub const SYSTEMTIME_BYTES: usize = 16;
+/// `TIME_ZONE_INFORMATION`: Bias, StandardName[32], StandardDate, StandardBias, DaylightName[32],
+/// DaylightDate, DaylightBias.
+pub const TIME_ZONE_INFORMATION_BYTES: usize = 172;
+
 impl Win32Declare {
+    /// The parameters this shim reads or writes as Win32 structures.
+    pub fn record_params(self) -> &'static [RecordParam] {
+        const SYSTEM_TIME: RecordParam = RecordParam {
+            index: 0,
+            bytes: SYSTEMTIME_BYTES,
+            nullable: false,
+        };
+        // A null TIME_ZONE_INFORMATION means the currently active time zone.
+        const CONVERSION: [RecordParam; 3] = [
+            RecordParam {
+                index: 0,
+                bytes: TIME_ZONE_INFORMATION_BYTES,
+                nullable: true,
+            },
+            RecordParam {
+                index: 1,
+                ..SYSTEM_TIME
+            },
+            RecordParam {
+                index: 2,
+                ..SYSTEM_TIME
+            },
+        ];
+        match self {
+            Self::GetSystemTime | Self::GetLocalTime => &[SYSTEM_TIME],
+            Self::GetTimeZoneInformation => &[RecordParam {
+                index: 0,
+                bytes: TIME_ZONE_INFORMATION_BYTES,
+                nullable: false,
+            }],
+            Self::SystemTimeToTzSpecificLocalTime | Self::TzSpecificLocalTimeToSystemTime => {
+                &CONVERSION
+            }
+            _ => &[],
+        }
+    }
+
     /// Match the ABI as well as the entry name before calling a built-in shim.
     pub fn resolve(
         library: &str,
@@ -63,7 +121,31 @@ impl Win32Declare {
             }
         };
 
+        // A structure: a record (`As SYSTEMTIME` binds as a ByRef `Any`) or a raw address.
+        let record = |param: &(&str, bool)| matches!(*param, ("Any", true) | ("LongPtr", false));
+
         match (entry, params, result) {
+            ("GetSystemTime" | "GetLocalTime", [st], None) if record(st) => {
+                if entry == "GetSystemTime" {
+                    Some(Self::GetSystemTime)
+                } else {
+                    Some(Self::GetLocalTime)
+                }
+            }
+            ("GetTimeZoneInformation", [tzi], Some("Long")) if record(tzi) => {
+                Some(Self::GetTimeZoneInformation)
+            }
+            (
+                "SystemTimeToTzSpecificLocalTime" | "TzSpecificLocalTimeToSystemTime",
+                [tzi, from, to],
+                Some("Long"),
+            ) if record(tzi) && record(from) && record(to) => {
+                if entry == "SystemTimeToTzSpecificLocalTime" {
+                    Some(Self::SystemTimeToTzSpecificLocalTime)
+                } else {
+                    Some(Self::TzSpecificLocalTimeToSystemTime)
+                }
+            }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
             ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),

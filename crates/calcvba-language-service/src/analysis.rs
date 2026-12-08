@@ -1,14 +1,15 @@
 //! One project's analysis: the compiler's resolution environment and its
 //! compile result, built from the workspace's current texts.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use calcvba_bind::{BindError, LocatedBindError};
+use calcvba_symbol::cond_comp;
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::{ResolutionEnvironment, SymbolModelError};
 
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 pub(crate) struct ProjectAnalysis {
     pub(crate) project: ProjectId,
@@ -18,7 +19,7 @@ pub(crate) struct ProjectAnalysis {
     pub(crate) env: Result<ResolutionEnvironment, SymbolModelError>,
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
-    compile: OnceCell<Option<CompileFailure>>,
+    compile: OnceLock<Option<CompileFailure>>,
 }
 
 /// The compiler's first compile error for a project, and where it is.
@@ -30,26 +31,29 @@ pub(crate) struct CompileFailure {
 }
 
 impl ProjectAnalysis {
-    pub(crate) fn build(ws: &Workspace, project: ProjectId) -> Self {
+    pub(crate) fn build(ws: &Solution, project: ProjectId) -> Self {
         let manifest = ws.compiler_manifest(project);
+        // Editor queries resolve against the environment of the texts with the
+        // lines that do not parse blanked, so a module being edited still
+        // resolves. The compile check uses the texts unchanged.
+        let repaired = repaired_manifest(&manifest);
         let effective = calcvba_symbol::scripting::with_builtin_scripting(
-            &manifest,
+            &repaired,
             ws.typelibs().dictionary_source(),
         );
         let env = calcvba_symbol::build_resolution_environment(&effective, ws.typelibs());
-        let env_modules = match &env {
-            Ok(env) => env
-                .all_modules()
-                .map(|m| {
-                    if m.is_active {
-                        ws.module_by_name(project, m.module_name)
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+        let mut env_modules = Vec::new();
+        if let Ok(env) = &env {
+            // Active modules come first, in the manifest's (the workspace's) order.
+            let active = ws.modules(project);
+            for (index, module) in env.all_modules().enumerate() {
+                env_modules.push(if module.is_active {
+                    active.get(index).copied()
+                } else {
+                    None
+                });
+            }
+        }
         // Referenced projects' modules come after the active ones, in reference
         // order; map each to its workspace module where that project is open.
         let mut analysis = Self {
@@ -57,13 +61,13 @@ impl ProjectAnalysis {
             manifest,
             env,
             env_modules,
-            compile: OnceCell::new(),
+            compile: OnceLock::new(),
         };
         analysis.map_referenced_modules(ws);
         analysis
     }
 
-    fn map_referenced_modules(&mut self, ws: &Workspace) {
+    fn map_referenced_modules(&mut self, ws: &Solution) {
         let Ok(env) = &self.env else {
             return;
         };
@@ -84,7 +88,7 @@ impl ProjectAnalysis {
 
     /// The compiler's compile result for the current texts: the same binding
     /// the host does when it loads the project, with the error's place.
-    pub(crate) fn compile(&self, ws: &Workspace) -> Option<&CompileFailure> {
+    pub(crate) fn compile(&self, ws: &Solution) -> Option<&CompileFailure> {
         self.compile
             .get_or_init(|| {
                 let error = calcvba_bind::bind_program_located(
@@ -105,7 +109,7 @@ impl ProjectAnalysis {
 
     fn locate(
         &self,
-        ws: &Workspace,
+        ws: &Solution,
         located: &LocatedBindError,
     ) -> (Option<ModuleId>, Option<TextRange>) {
         if let Some(site) = &located.site {
@@ -132,7 +136,7 @@ impl ProjectAnalysis {
     }
 
     /// The workspace module the compiler scanned under `name` (its VB_Name).
-    pub(crate) fn module_named(&self, ws: &Workspace, name: &str) -> Option<ModuleId> {
+    pub(crate) fn module_named(&self, ws: &Solution, name: &str) -> Option<ModuleId> {
         let by_scan = self.env.as_ref().ok().and_then(|env| {
             env.all_modules()
                 .zip(&self.env_modules)
@@ -140,5 +144,103 @@ impl ProjectAnalysis {
                 .and_then(|(_, id)| *id)
         });
         by_scan.or_else(|| ws.module_by_name(self.project, name))
+    }
+}
+
+/// `manifest` with the lines that fail to parse blanked in every module.
+fn repaired_manifest(manifest: &SymbolProjectManifest) -> SymbolProjectManifest {
+    let mut repaired = manifest.clone();
+    let constants = cond_comp::base_cc_constants_for_target(
+        &manifest.conditional_constants,
+        manifest.conditional_compilation_target,
+    );
+    for module in &mut repaired.modules {
+        module.source = repair_source(&module.source, &constants);
+    }
+    for referenced in &mut repaired.reference_projects {
+        let constants = cond_comp::base_cc_constants_for_target(
+            &referenced.conditional_constants,
+            referenced
+                .conditional_compilation_target
+                .unwrap_or(manifest.conditional_compilation_target),
+        );
+        for module in &mut referenced.modules {
+            module.source = repair_source(&module.source, &constants);
+        }
+    }
+    repaired
+}
+
+/// `source` with each line holding a parse error replaced by spaces, until
+/// it parses; offsets are unchanged. Directive lines are blanked when the
+/// directives do not balance.
+pub(crate) fn repair_source(source: &str, constants: &cond_comp::CcConstants) -> String {
+    let mut bytes = source.as_bytes().to_vec();
+    for _ in 0..64 {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let preprocessed = match cond_comp::preprocess(&text, constants) {
+            Ok(preprocessed) => preprocessed,
+            Err(_) => {
+                blank_lines_where(&mut bytes, |line| line.trim_start().starts_with('#'));
+                continue;
+            }
+        };
+        let parse = calcvba_syntax::parse(&preprocessed);
+        if parse.errors().is_empty() {
+            return text;
+        }
+        let before = bytes.clone();
+        for error in parse.errors() {
+            blank_line_at(&mut bytes, error.offset as usize);
+        }
+        if bytes == before {
+            break;
+        }
+    }
+    // Still unparsable: keep only the line structure.
+    bytes
+        .iter()
+        .map(|b| {
+            if matches!(b, b'\r' | b'\n') {
+                *b as char
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+
+fn blank_line_at(bytes: &mut [u8], offset: usize) {
+    let offset = offset.min(bytes.len());
+    let start = bytes[..offset]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let end = bytes[offset..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |i| offset + i);
+    for b in &mut bytes[start..end] {
+        if *b != b'\r' {
+            *b = b' ';
+        }
+    }
+}
+
+fn blank_lines_where(bytes: &mut [u8], blank: impl Fn(&str) -> bool) {
+    let mut start = 0;
+    while start < bytes.len() {
+        let end = bytes[start..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| start + i);
+        if blank(&String::from_utf8_lossy(&bytes[start..end])) {
+            for b in &mut bytes[start..end] {
+                if *b != b'\r' {
+                    *b = b' ';
+                }
+            }
+        }
+        start = end + 1;
     }
 }

@@ -1,16 +1,24 @@
-//! The workspace: projects, their modules and references, and edits.
+//! The workspace and its immutable solution snapshots.
+//!
+//! A [`Solution`] is an immutable snapshot of every open project and module,
+//! as Roslyn's is: a value that never changes once made. Each change makes a
+//! new solution that shares every unchanged module (its text, parse and line
+//! index) with the one it came from, so snapshots are cheap to keep and to
+//! hand to other threads. A [`Workspace`] holds the current solution and
+//! moves it forward as edits arrive.
 //!
 //! A project is held in the compiler's own input shape
 //! ([`SymbolProjectManifest`]) with its module texts kept separately so an
 //! edit replaces one module. Each query builds the compiler's input from the
-//! current texts, so the language service always analyses exactly what the
-//! compiler would compile. A module's parse and line index are rebuilt only
-//! when its text changes; the project analysis (the compiler's resolution
-//! environment) is rebuilt lazily on the first query after any edit.
+//! snapshot's texts, so the language service always analyses exactly what the
+//! compiler would compile. A module's parse and line index are built once per
+//! text; a project's analysis (the compiler's resolution environment) once
+//! per snapshot, on its first query.
 
-use std::cell::{OnceCell, RefCell};
+use std::ops::Deref;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use calcvba_symbol::cond_comp;
 use calcvba_symbol::manifest::{
@@ -40,6 +48,11 @@ pub enum WorkspaceError {
     DuplicateModule(String),
     UnknownModule,
     Load(String),
+    /// The workspace moved on from the snapshot a change was made against.
+    StaleSnapshot {
+        expected: u64,
+        current: u64,
+    },
 }
 
 impl std::fmt::Display for WorkspaceError {
@@ -53,30 +66,43 @@ impl std::fmt::Display for WorkspaceError {
             }
             WorkspaceError::UnknownModule => f.write_str("unknown module"),
             WorkspaceError::Load(message) => f.write_str(message),
+            WorkspaceError::StaleSnapshot { expected, current } => write!(
+                f,
+                "the change was made against snapshot {expected}, the workspace is at {current}"
+            ),
         }
     }
 }
 
 impl std::error::Error for WorkspaceError {}
 
-pub(crate) struct Project {
-    /// The compiler input with `modules` emptied: module texts live in
-    /// [`Module`]s and are put back by [`Workspace::compiler_manifest`].
-    pub(crate) manifest: SymbolProjectManifest,
-    pub(crate) modules: Vec<ModuleId>,
-    pub(crate) analysis: RefCell<Option<Rc<ProjectAnalysis>>>,
+/// A type library resolver that snapshots can share between threads.
+pub type SharedTypeLibResolver = Arc<dyn TypeLibResolver + Send + Sync>;
+
+/// Snapshot ids are unique within the process.
+static NEXT_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+
+fn next_snapshot() -> u64 {
+    NEXT_SNAPSHOT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone)]
-pub(crate) struct Module {
+pub(crate) struct ProjectState {
+    /// The compiler input with `modules` emptied: module texts live in
+    /// [`ModuleState`]s and are put back by [`Solution::compiler_manifest`].
+    pub(crate) manifest: SymbolProjectManifest,
+    pub(crate) modules: Vec<ModuleId>,
+}
+
+pub(crate) struct ModuleState {
     pub(crate) project: ProjectId,
     pub(crate) name: String,
     pub(crate) kind: ModuleKind,
     pub(crate) attributes: ModuleAttributes,
     pub(crate) text: String,
     pub(crate) version: i32,
-    pub(crate) line_index: OnceCell<Rc<LineIndex>>,
-    pub(crate) parse: OnceCell<Rc<ModuleParse>>,
+    pub(crate) line_index: OnceLock<Arc<LineIndex>>,
+    pub(crate) parse: OnceLock<Arc<ModuleParse>>,
 }
 
 /// One module's parse, as the compiler parses it: conditional compilation
@@ -90,41 +116,38 @@ pub struct ModuleParse {
     pub directive_error: Option<String>,
 }
 
-/// A set of open projects.
-pub struct Workspace {
-    typelibs: Rc<dyn TypeLibResolver>,
+/// An immutable snapshot of the open projects and their modules.
+///
+/// Cloning is cheap (shared modules and analyses). The `with_*` methods
+/// return a new snapshot and leave this one as it was.
+#[derive(Clone)]
+pub struct Solution {
+    typelibs: SharedTypeLibResolver,
     mode: Option<Mode>,
-    pub(crate) projects: Vec<Project>,
-    pub(crate) modules: Vec<Option<Module>>,
+    snapshot: u64,
+    pub(crate) projects: Vec<Arc<ProjectState>>,
+    pub(crate) modules: Vec<Option<Arc<ModuleState>>>,
+    /// Per project, its analysis for this snapshot, built on first use.
+    analyses: Arc<Vec<OnceLock<Arc<ProjectAnalysis>>>>,
 }
 
-impl Default for Workspace {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Workspace {
-    /// A workspace resolving type libraries through the built-in catalogue,
-    /// compiling each project in the portability mode the host selects for it
-    /// (`Mode::for_project`).
-    pub fn new() -> Self {
-        Self::with_type_libraries(Box::new(CatalogTypeLibResolver))
-    }
-
-    pub fn with_type_libraries(typelibs: Box<dyn TypeLibResolver>) -> Self {
+impl Solution {
+    /// An empty solution resolving type libraries through `typelibs`.
+    pub fn new(typelibs: SharedTypeLibResolver) -> Self {
         Self {
-            typelibs: Rc::from(typelibs),
+            typelibs,
             mode: None,
+            snapshot: next_snapshot(),
             projects: Vec::new(),
             modules: Vec::new(),
+            analyses: Arc::new(Vec::new()),
         }
     }
 
-    /// Compile every project in `mode`, or in the host's choice for it (`None`).
-    pub fn set_portability_mode(&mut self, mode: Option<Mode>) {
-        self.mode = mode;
-        self.invalidate();
+    /// This snapshot's id: unique within the process, larger for later
+    /// snapshots.
+    pub fn snapshot(&self) -> u64 {
+        self.snapshot
     }
 
     /// The portability mode `project` compiles in.
@@ -137,10 +160,93 @@ impl Workspace {
         &*self.typelibs
     }
 
-    /// Open a project from the compiler's manifest. Add referenced projects
-    /// first (the order `calcvba_project::load_project_closure` returns), so a
-    /// referrer sees their current texts.
-    pub fn add_project(
+    // ---- New snapshots ------------------------------------------------
+
+    /// This solution with a project opened from the compiler's manifest. Add
+    /// referenced projects first (the order
+    /// `calcvba_project::load_project_closure` returns), so a referrer sees
+    /// their current texts.
+    pub fn with_project(
+        &self,
+        manifest: SymbolProjectManifest,
+    ) -> Result<(Solution, ProjectId), WorkspaceError> {
+        let mut next = self.clone();
+        let id = next.add_project(manifest)?;
+        Ok((next, id))
+    }
+
+    /// This solution with a module added to `project`.
+    pub fn with_module(
+        &self,
+        project: ProjectId,
+        name: &str,
+        kind: ModuleKind,
+        text: &str,
+    ) -> Result<(Solution, ModuleId), WorkspaceError> {
+        let mut next = self.clone();
+        let id = next.add_module(project, name, kind, text)?;
+        Ok((next, id))
+    }
+
+    /// This solution without `module`.
+    pub fn without_module(&self, module: ModuleId) -> Result<Solution, WorkspaceError> {
+        let mut next = self.clone();
+        next.remove_module(module)?;
+        Ok(next)
+    }
+
+    /// This solution with a module's whole text replaced.
+    pub fn with_module_text(
+        &self,
+        module: ModuleId,
+        text: &str,
+        version: i32,
+    ) -> Result<Solution, WorkspaceError> {
+        let mut next = self.clone();
+        next.set_module_text(module, text, version)?;
+        Ok(next)
+    }
+
+    /// This solution with the bytes `range` of a module's text replaced.
+    pub fn with_text_change(
+        &self,
+        module: ModuleId,
+        range: crate::text::TextRange,
+        replacement: &str,
+        version: i32,
+    ) -> Result<Solution, WorkspaceError> {
+        let mut next = self.clone();
+        next.edit_module_text(module, range, replacement, version)?;
+        Ok(next)
+    }
+
+    /// This solution with `edits` (in any modules) applied. Each edited
+    /// module keeps its version.
+    pub fn with_edits(&self, edits: &[crate::rename::TextEdit]) -> Solution {
+        let mut next = self.clone();
+        for (module, text) in crate::rename::apply_edits(self, edits) {
+            let version = self.module_version(module).unwrap_or(0);
+            let _ = next.set_module_text(module, &text, version);
+        }
+        next
+    }
+
+    /// This solution compiling every project in `mode`, or in the host's
+    /// choice for it (`None`).
+    pub fn with_portability_mode(&self, mode: Option<Mode>) -> Solution {
+        let mut next = self.clone();
+        next.set_portability_mode(mode);
+        next
+    }
+
+    // ---- Changes to an owned snapshot (each makes it a new snapshot) ---
+
+    fn set_portability_mode(&mut self, mode: Option<Mode>) {
+        self.mode = mode;
+        self.changed();
+    }
+
+    fn add_project(
         &mut self,
         mut manifest: SymbolProjectManifest,
     ) -> Result<ProjectId, WorkspaceError> {
@@ -149,21 +255,18 @@ impl Workspace {
         }
         let id = ProjectId(self.projects.len() as u32);
         let units = std::mem::take(&mut manifest.modules);
-        self.projects.push(Project {
+        self.projects.push(Arc::new(ProjectState {
             manifest,
             modules: Vec::new(),
-            analysis: RefCell::new(None),
-        });
+        }));
         for unit in units {
             self.add_module_unit(id, unit)?;
         }
-        self.invalidate();
+        self.changed();
         Ok(id)
     }
 
-    /// Open a `.basproj` (or `.vbp`) and its referenced projects. Returns the
-    /// projects in load order; the requested project is last.
-    pub fn load_project_file(&mut self, path: &Path) -> Result<Vec<ProjectId>, WorkspaceError> {
+    fn load_project_file(&mut self, path: &Path) -> Result<Vec<ProjectId>, WorkspaceError> {
         let closure = calcvba_project::load_project_closure(path)
             .map_err(|error| WorkspaceError::Load(error.to_string()))?;
         let mut ids = Vec::new();
@@ -176,8 +279,7 @@ impl Workspace {
         Ok(ids)
     }
 
-    /// Add a module to a project.
-    pub fn add_module(
+    fn add_module(
         &mut self,
         project: ProjectId,
         name: &str,
@@ -193,7 +295,7 @@ impl Workspace {
                 source: text.to_string(),
             },
         )?;
-        self.invalidate();
+        self.changed();
         Ok(id)
     }
 
@@ -206,52 +308,58 @@ impl Workspace {
             return Err(WorkspaceError::DuplicateModule(unit.module_name));
         }
         let id = ModuleId(self.modules.len() as u32);
-        self.modules.push(Some(Module {
+        self.modules.push(Some(Arc::new(ModuleState {
             project,
             name: unit.module_name,
             kind: unit.module_kind,
             attributes: unit.attributes,
             text: unit.source,
             version: 0,
-            line_index: OnceCell::new(),
-            parse: OnceCell::new(),
-        }));
-        self.projects[project.0 as usize].modules.push(id);
+            line_index: OnceLock::new(),
+            parse: OnceLock::new(),
+        })));
+        Arc::make_mut(&mut self.projects[project.0 as usize])
+            .modules
+            .push(id);
         Ok(id)
     }
 
-    /// Remove a module from its project.
-    pub fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
+    fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
         let removed = self
             .modules
             .get_mut(module.0 as usize)
             .and_then(Option::take)
             .ok_or(WorkspaceError::UnknownModule)?;
-        self.projects[removed.project.0 as usize]
+        Arc::make_mut(&mut self.projects[removed.project.0 as usize])
             .modules
             .retain(|id| *id != module);
-        self.invalidate();
+        self.changed();
         Ok(())
     }
 
-    /// Replace a module's whole text.
-    pub fn set_module_text(
+    fn set_module_text(
         &mut self,
         module: ModuleId,
         text: &str,
         version: i32,
     ) -> Result<(), WorkspaceError> {
-        let state = self.module_mut(module)?;
-        state.text = text.to_string();
-        state.version = version;
-        state.line_index = OnceCell::new();
-        state.parse = OnceCell::new();
-        self.invalidate();
+        let old = self.module_state(module)?;
+        let state = ModuleState {
+            project: old.project,
+            name: old.name.clone(),
+            kind: old.kind,
+            attributes: old.attributes.clone(),
+            text: text.to_string(),
+            version,
+            line_index: OnceLock::new(),
+            parse: OnceLock::new(),
+        };
+        self.modules[module.0 as usize] = Some(Arc::new(state));
+        self.changed();
         Ok(())
     }
 
-    /// Replace the bytes `start..end` of a module's text.
-    pub fn edit_module_text(
+    fn edit_module_text(
         &mut self,
         module: ModuleId,
         range: crate::text::TextRange,
@@ -261,9 +369,23 @@ impl Workspace {
         let mut text = self.module_state(module)?.text.clone();
         let start = (range.start as usize).min(text.len());
         let end = (range.end as usize).clamp(start, text.len());
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(WorkspaceError::Load(format!(
+                "the range {start}..{end} does not fall on character boundaries"
+            )));
+        }
         text.replace_range(start..end, replacement);
         self.set_module_text(module, &text, version)
     }
+
+    /// A new snapshot: every project analysis is rebuilt on its next query.
+    /// An edit in one project changes what its referrers bind against.
+    fn changed(&mut self) {
+        self.snapshot = next_snapshot();
+        self.analyses = Arc::new(self.projects.iter().map(|_| OnceLock::new()).collect());
+    }
+
+    // ---- Reading a snapshot -----------------------------------------------
 
     pub fn projects(&self) -> Vec<ProjectId> {
         (0..self.projects.len() as u32).map(ProjectId).collect()
@@ -317,20 +439,20 @@ impl Workspace {
         self.module_state(module).ok().map(|m| m.version)
     }
 
-    /// The module's line index for its current text.
-    pub fn line_index(&self, module: ModuleId) -> Option<Rc<LineIndex>> {
+    /// The module's line index for its text in this snapshot.
+    pub fn line_index(&self, module: ModuleId) -> Option<Arc<LineIndex>> {
         let state = self.module_state(module).ok()?;
         Some(
             state
                 .line_index
-                .get_or_init(|| Rc::new(LineIndex::new(&state.text)))
+                .get_or_init(|| Arc::new(LineIndex::new(&state.text)))
                 .clone(),
         )
     }
 
     /// The module's parse as the compiler makes it, with the project's
     /// conditional-compilation constants applied.
-    pub fn module_parse(&self, module: ModuleId) -> Option<Rc<ModuleParse>> {
+    pub fn module_parse(&self, module: ModuleId) -> Option<Arc<ModuleParse>> {
         let state = self.module_state(module).ok()?;
         let manifest = &self.projects[state.project.0 as usize].manifest;
         Some(
@@ -346,7 +468,7 @@ impl Workspace {
                             Ok(source) => (source, None),
                             Err(error) => (state.text.clone(), Some(error)),
                         };
-                    Rc::new(ModuleParse {
+                    Arc::new(ModuleParse {
                         parse: calcvba_syntax::parse(&source),
                         source,
                         directive_error,
@@ -357,9 +479,8 @@ impl Workspace {
     }
 
     /// The manifest the compiler compiles for `project`: its modules with their
-    /// current texts, and each referenced workspace project's current public
-    /// modules (the modules a referrer binds against, as the project loader
-    /// supplies them).
+    /// texts, and each referenced workspace project's public modules (the
+    /// modules a referrer binds against, as the project loader supplies them).
     pub fn compiler_manifest(&self, project: ProjectId) -> SymbolProjectManifest {
         let state = &self.projects[project.0 as usize];
         let mut manifest = state.manifest.clone();
@@ -367,7 +488,7 @@ impl Workspace {
             .modules
             .iter()
             .filter_map(|id| self.module_state(*id).ok())
-            .map(Module::unit)
+            .map(|m| m.unit())
             .collect();
         for referenced in &mut manifest.reference_projects {
             if let Some(source) = self.project_by_name(&referenced.project_name) {
@@ -402,71 +523,148 @@ impl Workspace {
                 .iter()
                 .filter_map(|id| self.module_state(*id).ok())
                 .filter(|m| m.attributes.vb_exposed || m.kind == ModuleKind::Procedural)
-                .map(Module::unit)
+                .map(|m| m.unit())
                 .collect(),
             conditional_constants: state.manifest.conditional_constants.clone(),
             conditional_compilation_target: Some(state.manifest.conditional_compilation_target),
         }
     }
 
-    /// A copy of the workspace with `edits` applied, for checking what an
-    /// edit would do. Project and module ids are the same as in `self`.
-    pub(crate) fn fork_with_edits(&self, edits: &[crate::rename::TextEdit]) -> Workspace {
-        let mut fork = Workspace {
-            typelibs: self.typelibs.clone(),
-            mode: self.mode,
-            projects: self
-                .projects
-                .iter()
-                .map(|p| Project {
-                    manifest: p.manifest.clone(),
-                    modules: p.modules.clone(),
-                    analysis: RefCell::new(None),
-                })
-                .collect(),
-            modules: self.modules.clone(),
-        };
-        for (module, text) in crate::rename::apply_edits(self, edits) {
-            let _ = fork.set_module_text(module, &text, self.module_version(module).unwrap_or(0));
-        }
-        fork
-    }
-
-    pub(crate) fn module_state(&self, module: ModuleId) -> Result<&Module, WorkspaceError> {
+    pub(crate) fn module_state(&self, module: ModuleId) -> Result<&ModuleState, WorkspaceError> {
         self.modules
             .get(module.0 as usize)
-            .and_then(Option::as_ref)
+            .and_then(Option::as_deref)
             .ok_or(WorkspaceError::UnknownModule)
     }
 
-    fn module_mut(&mut self, module: ModuleId) -> Result<&mut Module, WorkspaceError> {
-        self.modules
-            .get_mut(module.0 as usize)
-            .and_then(Option::as_mut)
-            .ok_or(WorkspaceError::UnknownModule)
-    }
-
-    /// Drop every project analysis. Edits in one project change what its
-    /// referrers bind against, so all are rebuilt on their next query.
-    fn invalidate(&mut self) {
-        for project in &self.projects {
-            project.analysis.borrow_mut().take();
-        }
-    }
-
-    /// The project's analysis for the current texts.
-    pub(crate) fn analysis(&self, project: ProjectId) -> Rc<ProjectAnalysis> {
-        let state = &self.projects[project.0 as usize];
-        if let Some(analysis) = state.analysis.borrow().as_ref() {
-            return analysis.clone();
-        }
-        let analysis = Rc::new(ProjectAnalysis::build(self, project));
-        *state.analysis.borrow_mut() = Some(analysis.clone());
-        analysis
+    /// The project's analysis for this snapshot.
+    pub(crate) fn analysis(&self, project: ProjectId) -> Arc<ProjectAnalysis> {
+        self.analyses[project.0 as usize]
+            .get_or_init(|| Arc::new(ProjectAnalysis::build(self, project)))
+            .clone()
     }
 }
 
-impl Module {
+/// The open projects, as a current [`Solution`] that edits move forward.
+///
+/// Queries on a `Workspace` read its current solution (it dereferences to
+/// one). Take [`Workspace::current_solution`] to keep a snapshot that later
+/// edits leave alone.
+pub struct Workspace {
+    current: Solution,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Deref for Workspace {
+    type Target = Solution;
+
+    fn deref(&self) -> &Solution {
+        &self.current
+    }
+}
+
+impl Workspace {
+    /// A workspace resolving type libraries through the built-in catalogue,
+    /// compiling each project in the portability mode the host selects for it
+    /// (`Mode::for_project`).
+    pub fn new() -> Self {
+        Self::with_type_libraries(Arc::new(CatalogTypeLibResolver))
+    }
+
+    pub fn with_type_libraries(typelibs: SharedTypeLibResolver) -> Self {
+        Self {
+            current: Solution::new(typelibs),
+        }
+    }
+
+    /// The current snapshot.
+    pub fn current_solution(&self) -> Solution {
+        self.current.clone()
+    }
+
+    /// Make `solution` current, when it was made from the snapshot
+    /// `base` and the workspace is still there (Roslyn's
+    /// `TryApplyChanges`). Returns the new snapshot id.
+    pub fn try_apply(&mut self, base: u64, solution: Solution) -> Result<u64, WorkspaceError> {
+        if self.current.snapshot != base {
+            return Err(WorkspaceError::StaleSnapshot {
+                expected: base,
+                current: self.current.snapshot,
+            });
+        }
+        self.current = solution;
+        Ok(self.current.snapshot)
+    }
+
+    /// Compile every project in `mode`, or in the host's choice for it (`None`).
+    pub fn set_portability_mode(&mut self, mode: Option<Mode>) {
+        self.current.set_portability_mode(mode);
+    }
+
+    /// Open a project from the compiler's manifest. Add referenced projects
+    /// first (the order `calcvba_project::load_project_closure` returns), so a
+    /// referrer sees their current texts.
+    pub fn add_project(
+        &mut self,
+        manifest: SymbolProjectManifest,
+    ) -> Result<ProjectId, WorkspaceError> {
+        self.current.add_project(manifest)
+    }
+
+    /// Open a `.basproj` (or `.vbp`) and its referenced projects. Returns the
+    /// projects in load order; the requested project is last.
+    pub fn load_project_file(&mut self, path: &Path) -> Result<Vec<ProjectId>, WorkspaceError> {
+        let mut next = self.current.clone();
+        let ids = next.load_project_file(path)?;
+        self.current = next;
+        Ok(ids)
+    }
+
+    /// Add a module to a project.
+    pub fn add_module(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        kind: ModuleKind,
+        text: &str,
+    ) -> Result<ModuleId, WorkspaceError> {
+        self.current.add_module(project, name, kind, text)
+    }
+
+    /// Remove a module from its project.
+    pub fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
+        self.current.remove_module(module)
+    }
+
+    /// Replace a module's whole text.
+    pub fn set_module_text(
+        &mut self,
+        module: ModuleId,
+        text: &str,
+        version: i32,
+    ) -> Result<(), WorkspaceError> {
+        self.current.set_module_text(module, text, version)
+    }
+
+    /// Replace the bytes `range` of a module's text.
+    pub fn edit_module_text(
+        &mut self,
+        module: ModuleId,
+        range: crate::text::TextRange,
+        replacement: &str,
+        version: i32,
+    ) -> Result<(), WorkspaceError> {
+        self.current
+            .edit_module_text(module, range, replacement, version)
+    }
+}
+
+impl ModuleState {
     fn unit(&self) -> ModuleUnit {
         ModuleUnit {
             module_name: self.name.clone(),

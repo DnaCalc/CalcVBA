@@ -1,0 +1,468 @@
+//! Completion: the names that can be written at a position.
+//!
+//! After `receiver.` the members of the receiver's type; after `As` or `New`
+//! the types; elsewhere every name visible from the scope. Candidates come
+//! from the compiler's symbol table, the VBA library catalogue and the
+//! referenced type libraries, and each is kept only when the compiler's own
+//! resolution, from that scope, finds that very declaration: visibility and
+//! shadowing are the compiler's.
+
+use std::collections::BTreeMap;
+
+use calcvba_symbol::ResolutionContext;
+use calcvba_symbol::catalog::{ALL_INTRINSICS, intrinsic_entry};
+use calcvba_symbol::model::{ScopeKind, SymbolId, SymbolKind, Visibility, fold_identifier};
+use calcvba_symbol::signature::VarTypeRef;
+use calcvba_syntax::SyntaxNode;
+
+use crate::resolve::{ModuleView, NameKind, Receiver, Resolved, Resolver, Target};
+use crate::workspace::{ModuleId, Solution};
+
+/// One completion candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub kind: NameKind,
+}
+
+/// What the text before the caret asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Request {
+    /// Members of the expression before the `.` (empty inside `With`).
+    Member(String),
+    /// A type after `As` or `New`.
+    Type,
+    /// Any name in scope.
+    Scope,
+}
+
+impl Solution {
+    /// The names that can be written at `offset`, sorted case-insensitively.
+    /// Nothing inside a string or a comment.
+    pub fn completions(&self, module: ModuleId, offset: u32) -> Vec<CompletionItem> {
+        let Some(text) = self.module_text(module) else {
+            return Vec::new();
+        };
+        let Some(request) = request_at(text, offset as usize) else {
+            return Vec::new();
+        };
+        let Some(project) = self.module_project(module) else {
+            return Vec::new();
+        };
+        let analysis = self.analysis(project);
+        let Some(resolver) = Resolver::new(self, &analysis) else {
+            return Vec::new();
+        };
+        let Some(view) = resolver.view(module) else {
+            return Vec::new();
+        };
+        let path = path_at(view.root, offset);
+        let mut items = BTreeMap::new();
+        match request {
+            Request::Member(receiver) => {
+                member_items(&resolver, &view, &path, &receiver, &mut items)
+            }
+            Request::Type => type_items(&resolver, &mut items),
+            Request::Scope => scope_items(&resolver, &view, &path, &mut items),
+        }
+        items.into_values().collect()
+    }
+}
+
+/// Decide the request from the text of the line before `offset`.
+fn request_at(text: &str, offset: usize) -> Option<Request> {
+    let offset = offset.min(text.len());
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line = &text[line_start..offset];
+    // A string or a comment.
+    let mut in_string = false;
+    for ch in line.chars() {
+        match ch {
+            '"' => in_string = !in_string,
+            '\'' if !in_string => return None,
+            _ => {}
+        }
+    }
+    if in_string {
+        return None;
+    }
+    let word_start = line
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map_or(line.len(), |(i, _)| i);
+    let before = &line[..word_start];
+    if let Some(receiver) = before
+        .strip_suffix('.')
+        .or_else(|| before.strip_suffix('!'))
+    {
+        return Some(Request::Member(receiver_text(receiver)));
+    }
+    let lower = before.trim_end().to_ascii_lowercase();
+    let ends_with_word = |word: &str| {
+        lower.ends_with(word)
+            && lower[..lower.len() - word.len()]
+                .chars()
+                .last()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+            && before.len() > before.trim_end().len()
+    };
+    if ends_with_word("as") || ends_with_word("new") {
+        return Some(Request::Type);
+    }
+    Some(Request::Scope)
+}
+
+/// The expression ending at the end of `before`: names, dots and balanced
+/// parentheses back to the first space or operator outside parentheses.
+fn receiver_text(before: &str) -> String {
+    let mut depth = 0usize;
+    let mut start = before.len();
+    for (i, ch) in before.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' if depth > 0 => depth -= 1,
+            '(' => break,
+            _ if depth > 0 => {}
+            c if c.is_alphanumeric() || matches!(c, '_' | '.' | '!' | '[' | ']') => {}
+            _ => break,
+        }
+        start = i;
+    }
+    before[start..].to_string()
+}
+
+/// The nodes from `root` down to the innermost one holding `offset`.
+fn path_at(root: SyntaxNode<'_>, offset: u32) -> Vec<SyntaxNode<'_>> {
+    let mut path = vec![root];
+    let mut current = root;
+    while let Some(child) = current.child_nodes().into_iter().find(|child| {
+        let (start, end) = child.text_range();
+        start <= offset && offset < end
+    }) {
+        path.push(child);
+        current = child;
+    }
+    path
+}
+
+fn add(items: &mut BTreeMap<String, CompletionItem>, label: &str, kind: NameKind) {
+    items
+        .entry(fold_identifier(label))
+        .or_insert_with(|| CompletionItem {
+            label: label.to_string(),
+            kind,
+        });
+}
+
+fn symbol_label(resolver: &Resolver<'_>, symbol: SymbolId) -> Option<String> {
+    let symbol = resolver.env.symbols.symbol(symbol)?;
+    Some(
+        resolver
+            .env
+            .symbols
+            .name(symbol.name)?
+            .first_spelling
+            .clone(),
+    )
+}
+
+/// Every name visible from the scope at `path`.
+fn scope_items(
+    resolver: &Resolver<'_>,
+    view: &ModuleView<'_>,
+    path: &[SyntaxNode<'_>],
+    items: &mut BTreeMap<String, CompletionItem>,
+) {
+    let scope = resolver.scope_of(view, path);
+    let context = ResolutionContext::at(scope);
+    let env = resolver.env;
+    // Source declarations: kept when the compiler resolves the name to them.
+    for symbol in env.symbols.symbols() {
+        if matches!(symbol.kind, SymbolKind::Project) {
+            continue;
+        }
+        let Some(name) = env.symbols.name(symbol.name) else {
+            continue;
+        };
+        let visible = env
+            .resolve(&context, &name.first_spelling)
+            .is_some_and(|binding| binding.symbol == Some(symbol.id));
+        if visible {
+            add(items, &name.first_spelling, resolver.kind_of(symbol.id));
+        }
+    }
+    // Modules and classes of this and referenced projects.
+    for other in resolver.views() {
+        add(
+            items,
+            other.name,
+            if other.is_class {
+                NameKind::Class
+            } else {
+                NameKind::Module
+            },
+        );
+    }
+    // Library functions, objects and constants the compiler resolves by name.
+    for name in library_names() {
+        if items.contains_key(&fold_identifier(name)) {
+            continue;
+        }
+        if let Some(binding) = env.resolve(&context, name)
+            && binding.symbol.is_none()
+        {
+            add(items, name, library_kind(&binding.route));
+        }
+    }
+    // Implicit locals already used in this procedure.
+    if let Some(decl) = path
+        .iter()
+        .rev()
+        .find(|n| crate::resolve::is_proc_decl(n.kind()))
+    {
+        crate::resolve::walk_with_path(*decl, &mut Vec::new(), &mut |token, token_path| {
+            if crate::resolve::is_name(token)
+                && token_path
+                    .last()
+                    .is_some_and(|n| n.kind() == calcvba_syntax::SyntaxKind::IdentExpr)
+            {
+                let name = crate::syntax::name_text(&token);
+                if !items.contains_key(&fold_identifier(name))
+                    && env.resolve(&context, name).is_none()
+                {
+                    add(items, name, NameKind::Variable);
+                }
+            }
+        });
+    }
+}
+
+/// The members of the receiver written before the caret.
+fn member_items(
+    resolver: &Resolver<'_>,
+    view: &ModuleView<'_>,
+    path: &[SyntaxNode<'_>],
+    receiver_text: &str,
+    items: &mut BTreeMap<String, CompletionItem>,
+) {
+    let scope = resolver.scope_of(view, path);
+    let receiver = if receiver_text.is_empty() {
+        resolver.with_receiver(view, path)
+    } else {
+        let parse = calcvba_syntax::parse_expression(receiver_text);
+        let Some(expr) = parse
+            .syntax()
+            .child_nodes()
+            .into_iter()
+            .find(|n| n.kind().is_expr())
+        else {
+            return;
+        };
+        resolver.receiver_of(view, expr, path)
+    };
+    let Some(receiver) = receiver else {
+        return;
+    };
+    let env = resolver.env;
+    let mut candidates: Vec<String> = Vec::new();
+    match &receiver {
+        Receiver::Module(module) => {
+            if let Some(module_scope) = env.module_scope(module) {
+                for id in env
+                    .symbols
+                    .symbols_in_scope(module_scope)
+                    .unwrap_or_default()
+                {
+                    // A private member is reachable only from its own module.
+                    let private = env
+                        .symbols
+                        .symbol(id)
+                        .is_some_and(|s| s.visibility == Some(Visibility::Private));
+                    if !private || module_scope == view.scope {
+                        candidates.extend(symbol_label(resolver, id));
+                    }
+                }
+            }
+        }
+        Receiver::Enum(symbol) => {
+            if let Some(owner) = env.symbols.symbol(*symbol) {
+                for id in env
+                    .symbols
+                    .symbols_in_scope(owner.scope)
+                    .unwrap_or_default()
+                {
+                    if env
+                        .symbols
+                        .symbol(id)
+                        .is_some_and(|s| s.kind == SymbolKind::EnumMember)
+                    {
+                        candidates.extend(symbol_label(resolver, id));
+                    }
+                }
+            }
+        }
+        Receiver::Project(_) => {
+            for other in resolver.views() {
+                candidates.push(other.name.to_string());
+            }
+            for symbol in env.symbols.symbols() {
+                if is_module_level_member(resolver, symbol.scope) {
+                    candidates.extend(symbol_label(resolver, symbol.id));
+                }
+            }
+        }
+        Receiver::Value(VarTypeRef::Udt(name)) | Receiver::Value(VarTypeRef::Object(name))
+            if env.is_udt(name) =>
+        {
+            if let Some(fields) = env.udt_field_list(name) {
+                for (field, _) in fields {
+                    candidates.push(udt_field_label(resolver, name, field));
+                }
+            }
+        }
+        Receiver::Value(VarTypeRef::Object(name)) => {
+            if let Some(module_scope) = env.module_scope(name) {
+                for id in env
+                    .symbols
+                    .symbols_in_scope(module_scope)
+                    .unwrap_or_default()
+                {
+                    candidates.extend(symbol_label(resolver, id));
+                }
+            }
+            // Members of a referenced type library's interface.
+            if let Some(names) = env.member_names(&VarTypeRef::Object(name.clone())) {
+                candidates.extend(names.into_iter().filter(|n| !n.starts_with('_')));
+            }
+            // The VBA library's objects (Collection, Err, Debug, RegExp and its
+            // matches): candidates kept only when the compiler resolves them.
+            candidates.extend(VBA_LIBRARY_MEMBERS.iter().map(|n| n.to_string()));
+        }
+        Receiver::Value(_) => {}
+    }
+    for name in candidates {
+        if let Some(resolved) = resolver.resolve_member(scope, &receiver, &name)
+            && member_is_reachable(&resolved, &receiver)
+        {
+            add(items, &name, resolved.kind);
+        }
+    }
+}
+
+/// Whether a member resolved on a receiver is one the receiver offers, not a
+/// private member reached through the receiver's module.
+fn member_is_reachable(resolved: &Resolved, _receiver: &Receiver) -> bool {
+    !matches!(
+        resolved.kind,
+        NameKind::Variable | NameKind::Parameter | NameKind::Label
+    ) || matches!(resolved.target, Target::External(_))
+}
+
+fn is_module_level_member(resolver: &Resolver<'_>, scope: calcvba_symbol::model::ScopeId) -> bool {
+    resolver
+        .env
+        .symbols
+        .scope(scope)
+        .is_ok_and(|s| s.kind == ScopeKind::Module)
+}
+
+/// The spelling of a UDT field as declared in its `Type` block.
+fn udt_field_label(resolver: &Resolver<'_>, type_name: &str, folded_field: &str) -> String {
+    let display = resolver
+        .env
+        .udt_display_name(type_name)
+        .unwrap_or(type_name);
+    let short = display.rsplit('.').next().unwrap_or(display);
+    for view in resolver.views() {
+        for block in view.root.children_of(calcvba_syntax::SyntaxKind::TypeBlock) {
+            let named = block.child_tokens().into_iter().any(|t| {
+                t.kind == calcvba_syntax::SyntaxKind::Ident && t.text.eq_ignore_ascii_case(short)
+            });
+            if !named {
+                continue;
+            }
+            for field in block.type_fields() {
+                if let Some(token) = field.declarator_name()
+                    && fold_identifier(crate::syntax::name_text(&token)) == folded_field
+                {
+                    return crate::syntax::name_text(&token).to_string();
+                }
+            }
+        }
+    }
+    folded_field.to_string()
+}
+
+/// Types for `As` and `New`: the built-in types, the project's classes,
+/// Types and Enums, and the library classes.
+fn type_items(resolver: &Resolver<'_>, items: &mut BTreeMap<String, CompletionItem>) {
+    for builtin in [
+        "Boolean", "Byte", "Currency", "Date", "Double", "Integer", "Long", "LongLong", "LongPtr",
+        "Object", "Single", "String", "Variant",
+    ] {
+        add(items, builtin, NameKind::Type);
+    }
+    for view in resolver.views() {
+        if view.is_class {
+            add(items, view.name, NameKind::Class);
+        }
+    }
+    for symbol in resolver.env.symbols.symbols() {
+        if matches!(symbol.kind, SymbolKind::Type | SymbolKind::Enum)
+            && let Some(label) = symbol_label(resolver, symbol.id)
+        {
+            add(items, &label, resolver.kind_of(symbol.id));
+        }
+    }
+    add(items, "Collection", NameKind::LibraryObject);
+}
+
+/// Member names of the VBA library's objects, as the Object Browser spells them.
+const VBA_LIBRARY_MEMBERS: &[&str] = &[
+    "Add",
+    "Assert",
+    "Clear",
+    "Count",
+    "Description",
+    "Execute",
+    "FirstIndex",
+    "Global",
+    "HelpContext",
+    "HelpFile",
+    "IgnoreCase",
+    "Item",
+    "LastDllError",
+    "Length",
+    "MultiLine",
+    "Number",
+    "Pattern",
+    "Print",
+    "Raise",
+    "Remove",
+    "Replace",
+    "Source",
+    "SubMatches",
+    "Test",
+    "Value",
+];
+
+/// The names of the VBA library's functions and predeclared objects.
+fn library_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ALL_INTRINSICS
+        .iter()
+        .flat_map(|id| intrinsic_entry(*id).names.iter().copied())
+        .collect();
+    names.extend(["Debug", "Err"]);
+    names
+}
+
+fn library_kind(route: &calcvba_symbol::DispatchRoute) -> NameKind {
+    use calcvba_symbol::DispatchRoute;
+    match route {
+        DispatchRoute::ConstValue(_) | DispatchRoute::Value => NameKind::LibraryConst,
+        DispatchRoute::PredeclaredObject(_) => NameKind::LibraryObject,
+        _ => NameKind::LibraryFunction,
+    }
+}

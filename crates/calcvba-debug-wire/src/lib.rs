@@ -92,9 +92,12 @@ pub enum Command {
     Source {
         module: String,
     },
-    /// Replace the module's line breakpoints.
+    /// Replace the module's line breakpoints. With `revision`, lines are in that source text
+    /// (the adapter's copy of the file): a module compiled from other text binds nothing.
     SetBreakpoints {
         module: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
         breakpoints: Vec<SourceBreakpoint>,
     },
     /// The adapter has sent its breakpoints: a waiting entry may run.
@@ -354,6 +357,17 @@ pub enum RunOutcome {
     },
 }
 
+/// The revision text of a module source: FNV-1a (64-bit) over its bytes and its length, as
+/// `hash:len` with the hash in hex. Equal to the compiler's `SourceRevision` of the same text.
+pub fn revision_text(source: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in source.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}:{}", source.len())
+}
+
 /// Write one message as a line.
 pub fn write_message(out: &mut impl Write, message: &Message) -> io::Result<()> {
     let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
@@ -417,6 +431,7 @@ mod tests {
             id: 7,
             command: Command::SetBreakpoints {
                 module: "Main".into(),
+                revision: Some(revision_text("Sub Main()\nEnd Sub\n")),
                 breakpoints: vec![SourceBreakpoint {
                     line: 3,
                     column: None,

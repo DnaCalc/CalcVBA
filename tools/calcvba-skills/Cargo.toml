@@ -1,0 +1,23 @@
+[package]
+name = "calcvba-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "CalcVBASkills: agent tooling over the CalcVBA compiler (the vbacli CLI and a slim stdio MCP server), modelled on RoslynSkills."
+
+[[bin]]
+name = "vbacli"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+calcvba-language-service.workspace = true
+calcvba-project.workspace = true
+calcvba-symbol.workspace = true
+calcvba-syntax.workspace = true
+regex.workspace = true
+serde_json.workspace = true

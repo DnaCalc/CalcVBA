@@ -47,7 +47,7 @@ impl ResolutionContext {
 
 /// A non-source scope filler. Each provider owns one link of the chain and is
 /// queried by the environment; adding a source is adding one of these.
-pub trait Provider {
+pub trait Provider: Send + Sync {
     fn source_event_metadata(
         &self,
         _recv: &VarTypeRef,
@@ -101,6 +101,13 @@ pub trait Provider {
     /// Resolve a 1/2/3-part qualified name (`Module.Member`, `Project.Module.Member`).
     fn resolve_qualified(&self, parts: &[&str]) -> Option<Binding> {
         let _ = parts;
+        None
+    }
+    /// The names of the members `recv`'s type declares, when this provider owns
+    /// the type, in declaration order (each name once). For listing members to
+    /// an editor; [`Provider::resolve_member`] stays the lookup.
+    fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
+        let _ = recv;
         None
     }
     /// Resolve the default member of `recv`'s type, if this provider owns it.
@@ -449,6 +456,12 @@ impl ResolutionEnvironment {
         self.providers
             .iter()
             .any(|provider| provider.declares_evaluate_member(type_name))
+    }
+    /// The member names the first provider owning `recv`'s type declares.
+    pub fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
+        self.providers
+            .iter()
+            .find_map(|provider| provider.member_names(recv))
     }
     pub fn object_interface(
         &self,
@@ -1992,4 +2005,15 @@ pub fn build_resolution_environment_with_project_surfaces(
         external_project_names,
         unavailable_type_libraries,
     })
+}
+
+#[cfg(test)]
+mod thread_safety {
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    /// Editor services share one environment between threads.
+    #[test]
+    fn resolution_environment_is_send_and_sync() {
+        assert_send_sync::<super::ResolutionEnvironment>();
+    }
 }

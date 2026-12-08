@@ -14,11 +14,13 @@ mod ids;
 mod place;
 pub mod portability;
 mod proc;
+mod semantic;
 mod source;
 mod stmt;
 mod types;
 
 pub use error::{BindError, BindErrorSite, LocatedBindError};
+pub use semantic::{SemanticModel, analyze_program};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -96,7 +98,8 @@ pub fn bind_program_with_portability(
 
 /// Bind a whole project as [`bind_program_with_portability`] does, and on failure
 /// report where the binder raised the error: the module and the span of the
-/// innermost statement or expression it was binding.
+/// innermost statement or expression it was binding (a module that does not
+/// parse: its first parse error).
 pub fn bind_program_located(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,
@@ -104,9 +107,10 @@ pub fn bind_program_located(
 ) -> Result<CoreProgram, LocatedBindError> {
     let manifest =
         &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = build_resolution_environment(manifest, typelibs).map_err(BindError::from)?;
+    let env =
+        build_resolution_environment(manifest, typelibs).map_err(semantic::symbol_model_error)?;
     let sites = ErrorSites::default();
-    bind_one_with(&env, manifest, mode, &sites, false).map_err(|error| {
+    bind_one_with(&env, manifest, mode, &sites, false, None).map_err(|error| {
         let site = sites.take(&error);
         LocatedBindError { error, site }
     })
@@ -199,7 +203,14 @@ pub fn bind_program_with_source_map(
     let manifest =
         &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
     let env = build_resolution_environment(manifest, typelibs)?;
-    bind_one_with(&env, manifest, Mode::Native, &ErrorSites::default(), true)
+    bind_one_with(
+        &env,
+        manifest,
+        Mode::Native,
+        &ErrorSites::default(),
+        true,
+        None,
+    )
 }
 
 /// [`bind_projects`] for a debug compilation (see [`bind_program_with_source_map`]).
@@ -331,7 +342,14 @@ fn bind_project_units_with<T>(
             typelibs.dictionary_source(),
         );
         let env = build_resolution_environment(effective, typelibs)?;
-        let core = bind_one_with(&env, effective, mode, &ErrorSites::default(), source_map)?;
+        let core = bind_one_with(
+            &env,
+            effective,
+            mode,
+            &ErrorSites::default(),
+            source_map,
+            None,
+        )?;
         programs.push(finish(core, &env, effective, manifest));
     }
     Ok(programs)
@@ -343,15 +361,20 @@ fn bind_one(
     manifest: &SymbolProjectManifest,
     mode: Mode,
 ) -> Result<CoreProgram, BindError> {
-    bind_one_with(env, manifest, mode, &ErrorSites::default(), false)
+    bind_one_with(env, manifest, mode, &ErrorSites::default(), false, None)
 }
 
+/// Bind one project. With a `collector` (an analysis, not a compile) a
+/// compile error in a statement, procedure or module-level declaration is
+/// recorded there and binding continues; only an error that leaves nothing to
+/// bind is returned.
 fn bind_one_with(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,
     mode: Mode,
     sites: &ErrorSites,
     source_map: bool,
+    collector: Option<&semantic::Collector>,
 ) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
     let event_routes = build_event_routes(env, &ids, manifest)?;
@@ -364,6 +387,7 @@ fn bind_one_with(
         imports: RefCell::new(ImportCollector::default()),
         retained_object_names: RefCell::default(),
         sites,
+        collector,
         proc_modules: collect_proc_decl_modules(env),
     };
 
@@ -426,7 +450,19 @@ fn bind_one_with(
                     if let Some(name) = decl.proc_name_token() {
                         sites.note_span(name.offset, name.offset + name.text.len() as u32, error);
                     }
-                })?;
+                });
+            let bound = match bound {
+                Ok(bound) => bound,
+                Err(error) => {
+                    lower.tolerate(error)?;
+                    proc::BoundProcBody {
+                        body: Vec::new(),
+                        label_lines: Vec::new(),
+                        locals: info.locals.clone(),
+                        implicit_locals: Vec::new(),
+                    }
+                }
+            };
             sites.enter_module(None);
             bound
         };
@@ -484,8 +520,12 @@ fn bind_one_with(
     }
     // Hidden class initializers are wired only through class metadata; exports,
     // event routes, and source-proc maps continue to come from `ids`.
-    lower.attach_synthetic_class_initializers(&mut classes, &mut procs)?;
-    lower.attach_class_as_new_fields(&mut classes)?;
+    if let Err(error) = lower.attach_synthetic_class_initializers(&mut classes, &mut procs) {
+        lower.tolerate(error)?;
+    }
+    if let Err(error) = lower.attach_class_as_new_fields(&mut classes) {
+        lower.tolerate(error)?;
+    }
 
     // The active project's published surface → this bundle's exports (the contract
     // a referrer's imports resolve against). Imports were accumulated while lowering.
@@ -1176,6 +1216,8 @@ struct Lower<'a> {
     retained_object_names: RefCell<std::collections::BTreeSet<String>>,
     /// Where the binder raised its error, for [`bind_program_located`].
     sites: &'a ErrorSites,
+    /// In an analysis ([`analyze_program`]), where compile errors are collected.
+    collector: Option<&'a semantic::Collector>,
     /// The module of each procedure, in `ids.procs` order.
     proc_modules: Vec<&'a str>,
 }
@@ -1195,6 +1237,10 @@ struct ErrorSites {
 impl ErrorSites {
     fn enter_module(&self, module: Option<&str>) {
         *self.module.borrow_mut() = module.map(str::to_string);
+    }
+
+    fn current_module(&self) -> Option<String> {
+        self.module.borrow().clone()
     }
 
     fn clear(&self) {
@@ -1251,6 +1297,29 @@ fn visit_tokens<'t>(node: SyntaxNode<'t>, f: &mut impl FnMut(calcvba_syntax::Syn
 }
 
 impl Lower<'_> {
+    /// In an analysis, record `error` at the site the binder noted for it and
+    /// let binding continue; in a compile, return it.
+    fn tolerate(&self, error: BindError) -> Result<(), BindError> {
+        let Some(collector) = self.collector else {
+            return Err(error);
+        };
+        let site = self.sites.take(&error);
+        collector.push(LocatedBindError { error, site });
+        Ok(())
+    }
+
+    /// [`Self::tolerate`] for an error found outside any statement of the
+    /// procedure `decl`, which a compile places on the procedure's name.
+    fn tolerate_in_proc(&self, decl: SyntaxNode<'_>, error: BindError) -> Result<(), BindError> {
+        if self.collector.is_some()
+            && let Some(name) = decl.proc_name_token()
+        {
+            self.sites
+                .note_span(name.offset, name.offset + name.text.len() as u32, &error);
+        }
+        self.tolerate(error)
+    }
+
     /// Register a cross-bundle import and return its index in `CoreProgram.imports`.
     fn intern_import(&self, import: BundleImport) -> usize {
         self.imports.borrow_mut().intern(import)
@@ -1646,6 +1715,8 @@ struct ProcLower<'a> {
     /// Label name → its allocated id (allocated on first reference).
     labels: HashMap<String, LabelId>,
     label_order: Vec<String>,
+    /// Where each label was first named by a branch (its token's range).
+    label_ref_spans: HashMap<LabelId, (u32, u32)>,
     /// Labels actually *defined* (via a `LabelStmt`), as opposed to merely
     /// referenced (`GoTo`/`GoSub`/`On Error GoTo`/`Resume`). Used to reject a
     /// label defined more than once within the procedure — a VBA compile error
@@ -2007,6 +2078,16 @@ impl<'a> ProcLower<'a> {
         }
     }
 
+    /// The id of the label a `GoTo`/`GoSub`/`On Error GoTo`/`Resume`/computed
+    /// branch names, remembering where it was first named.
+    fn label_ref(&mut self, token: calcvba_syntax::SyntaxToken<'_>) -> LabelId {
+        let id = self.label_id(token.text);
+        self.label_ref_spans
+            .entry(id)
+            .or_insert_with(|| token.range());
+        id
+    }
+
     /// Allocate (or reuse) the id for a label name.
     fn label_id(&mut self, name: &str) -> LabelId {
         let key = fold_identifier(name);
@@ -2020,11 +2101,44 @@ impl<'a> ProcLower<'a> {
         id
     }
 
+    /// An analysis's [`Self::validate_label_refs`]: every label named but not
+    /// defined, each marked where it was first named.
+    fn collect_undefined_labels(&self) {
+        let Some(collector) = self.g.collector else {
+            return;
+        };
+        let module = self.g.sites.current_module();
+        for (idx, name) in self.label_order.iter().enumerate() {
+            let id = LabelId(idx);
+            if self.defined_labels.contains(&id) {
+                continue;
+            }
+            let site =
+                module
+                    .clone()
+                    .zip(self.label_ref_spans.get(&id))
+                    .map(|(module, &(start, end))| BindErrorSite {
+                        module,
+                        span: calcvba_diagnostics::SourceSpan::new(start, end),
+                    });
+            collector.push(LocatedBindError {
+                error: BindError::LabelNotDefined { name: name.clone() },
+                site,
+            });
+        }
+    }
+
+    /// The first label named but not defined is an error, marked where it was
+    /// first named.
     fn validate_label_refs(&self) -> Result<(), BindError> {
         for (idx, name) in self.label_order.iter().enumerate() {
             let id = LabelId(idx);
             if !self.defined_labels.contains(&id) {
-                return Err(BindError::LabelNotDefined { name: name.clone() });
+                let error = BindError::LabelNotDefined { name: name.clone() };
+                if let Some(&(start, end)) = self.label_ref_spans.get(&id) {
+                    self.g.sites.note_span(start, end, &error);
+                }
+                return Err(error);
             }
         }
         Ok(())

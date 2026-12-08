@@ -1,0 +1,648 @@
+//! The agent's owning-thread half: it answers the adapter's requests against the VM3 debug
+//! runtime, and while VBA is stopped it runs the nested command loop on the thread that owns the
+//! VM. Every method here runs on that thread.
+
+use std::collections::HashMap;
+
+use calcvba_debug_wire::{
+    BreakpointState, Command, ErrorCode, Event, Frame, ModuleInfo, Range, Reply, Request,
+    RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
+    revision_text,
+};
+use calcvba_ir::CalcProgram;
+use calcvba_ir::source_map::{
+    SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
+};
+use calcvba_vm3::Vm3;
+use calcvba_vm3::debug::{
+    CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
+    StopReason,
+};
+
+use crate::transport::{Inbound, Link};
+use crate::values;
+
+/// One module the host compiled, with the text it compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSource {
+    /// The linked program (unit) that holds the module.
+    pub unit: usize,
+    pub name: String,
+    pub path: Option<String>,
+    pub text: String,
+}
+
+/// The modules as the adapter sees them in the handshake.
+pub fn module_infos(sources: &[ModuleSource]) -> Vec<ModuleInfo> {
+    sources
+        .iter()
+        .map(|source| ModuleInfo {
+            name: source.name.clone(),
+            path: source.path.clone(),
+            revision: revision_text(&source.text),
+            lines: calcvba_ir::source_map::SourceModule::new(
+                source.name.clone(),
+                &source.text,
+                &source.text,
+            )
+            .line_count(),
+        })
+        .collect()
+}
+
+struct Placed {
+    id: u64,
+    at: Option<CodeLocation>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Handle {
+    Frame(DebugFrame),
+    Locals(DebugFrame),
+    Module(DebugFrame),
+}
+
+/// The agent on the owning VBA thread.
+pub struct Session<'p> {
+    link: Link,
+    programs: Vec<&'p CalcProgram>,
+    maps: Vec<Option<&'p SourceMap>>,
+    sources: Vec<ModuleSource>,
+    pause: DebugPauseHandle,
+    breakpoints: HashMap<String, Vec<Placed>>,
+    next_breakpoint: u64,
+    configured: bool,
+    pause_requested: bool,
+    terminate_requested: bool,
+    detached: bool,
+    stopped: Option<DebugStop>,
+    handles: Vec<Handle>,
+}
+
+/// What a request asks of the loop that read it.
+enum Flow {
+    Stay,
+    Resume(Resume),
+}
+
+fn location_of(map: &SourceMap, span: SourceSpan) -> Option<Range> {
+    let module = map.modules.get(span.module as usize)?;
+    let (start, end) = map.positions(span)?;
+    Some(Range {
+        module: module.name.clone(),
+        line: start.line,
+        column: start.column,
+        end_line: end.line,
+        end_column: end.column,
+    })
+}
+
+fn unbound_message(reason: UnboundReason) -> String {
+    match reason {
+        UnboundReason::UnknownModule => "no compiled module of that name".into(),
+        UnboundReason::RevisionMismatch { .. } => {
+            "the module was compiled from different text; recompile to bind".into()
+        }
+        UnboundReason::LineOutOfRange { lines } => format!("the module has {lines} lines"),
+        UnboundReason::InactiveCode => "the line is excluded by conditional compilation".into(),
+        UnboundReason::NoExecutableStatement => "no executable statement on this line".into(),
+    }
+}
+
+impl<'p> Session<'p> {
+    pub fn new(
+        link: Link,
+        programs: Vec<&'p CalcProgram>,
+        maps: Vec<Option<&'p SourceMap>>,
+        sources: Vec<ModuleSource>,
+        pause: DebugPauseHandle,
+    ) -> Self {
+        Self {
+            link,
+            programs,
+            maps,
+            sources,
+            pause,
+            breakpoints: HashMap::new(),
+            next_breakpoint: 1,
+            configured: false,
+            pause_requested: false,
+            terminate_requested: false,
+            detached: false,
+            stopped: None,
+            handles: Vec::new(),
+        }
+    }
+
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// Whether the adapter has gone or disconnected.
+    pub fn detached(&self) -> bool {
+        self.detached
+    }
+
+    /// Answer requests until the adapter sends `configurationDone` (or goes away).
+    pub fn configure(&mut self, vm: &mut Vm3<'_>) {
+        while !self.configured && !self.detached {
+            let inbound = self.link.recv();
+            self.dispatch(vm, inbound);
+        }
+    }
+
+    /// Answer whatever the adapter sent while VBA runs. True when the run should stop now
+    /// (a pause or terminate request).
+    pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {
+        while let Some(inbound) = self.link.try_recv() {
+            self.dispatch(vm, inbound);
+        }
+        self.pause_requested || self.terminate_requested
+    }
+
+    /// VBA stopped: report it and run the nested command loop until the adapter resumes.
+    pub fn stopped(&mut self, vm: &mut Vm3<'_>, stop: DebugStop) -> Resume {
+        if self.terminate_requested {
+            return Resume::Terminate;
+        }
+        if self.detached {
+            return Resume::Step(DebugStep::Continue);
+        }
+        let reason = if stop.reason == StopReason::Pause && !self.pause_requested {
+            // A stop the attention flag caused for some other request: answer it and go on.
+            if self.attention(vm) {
+                WireStopReason::Pause
+            } else {
+                return Resume::Step(DebugStep::Continue);
+            }
+        } else {
+            match stop.reason {
+                StopReason::Step => WireStopReason::Step,
+                StopReason::Breakpoint => WireStopReason::Breakpoint,
+                StopReason::Pause => WireStopReason::Pause,
+                StopReason::StopStatement => WireStopReason::Stop,
+            }
+        };
+        self.pause_requested = false;
+        if self.terminate_requested {
+            return Resume::Terminate;
+        }
+        self.stopped = Some(stop);
+        self.handles.clear();
+        let breakpoints = if reason == WireStopReason::Breakpoint {
+            self.breakpoints
+                .values()
+                .flatten()
+                .filter(|placed| placed.at == Some(stop.at))
+                .map(|placed| placed.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let location = self
+            .maps
+            .get(stop.at.unit)
+            .copied()
+            .flatten()
+            .and_then(|map| {
+                let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
+                location_of(map, map.statement(statement)?.span)
+            });
+        self.link.event(Event::Stopped(Stopped {
+            reason,
+            pause: stop.pause,
+            breakpoints,
+            location,
+            error: None,
+        }));
+        let resume = loop {
+            let inbound = self.link.recv();
+            if let Flow::Resume(resume) = self.dispatch(vm, inbound) {
+                break resume;
+            }
+        };
+        self.stopped = None;
+        self.handles.clear();
+        resume
+    }
+
+    /// The VBA run ended.
+    pub fn exited(&mut self, outcome: RunOutcome) {
+        self.link.event(Event::Exited { outcome });
+    }
+
+    fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
+        match inbound {
+            Inbound::Request(request) => self.request(vm, request),
+            Inbound::Closed => {
+                self.detach(vm);
+                Flow::Resume(Resume::Step(DebugStep::Continue))
+            }
+        }
+    }
+
+    fn detach(&mut self, vm: &mut Vm3<'_>) {
+        vm.clear_breakpoints();
+        self.breakpoints.clear();
+        self.detached = true;
+        self.configured = true;
+        self.pause_requested = false;
+    }
+
+    fn request(&mut self, vm: &mut Vm3<'_>, request: Request) -> Flow {
+        let Request { id, command } = request;
+        let paused = self.stopped.is_some();
+        let not_paused = || Err((ErrorCode::NotPaused, "VBA is not stopped".to_string()));
+        let (result, flow) = match command {
+            Command::Modules => (
+                Ok(Reply::Modules {
+                    modules: module_infos(&self.sources),
+                }),
+                Flow::Stay,
+            ),
+            Command::Source { module } => (
+                self.sources
+                    .iter()
+                    .find(|source| source.name.eq_ignore_ascii_case(&module))
+                    .map(|source| Reply::Source {
+                        text: source.text.clone(),
+                    })
+                    .ok_or((ErrorCode::UnknownModule, format!("no module {module}"))),
+                Flow::Stay,
+            ),
+            Command::SetBreakpoints {
+                module,
+                revision,
+                breakpoints,
+            } => (
+                Ok(Reply::Breakpoints {
+                    breakpoints: self.set_breakpoints(vm, &module, revision, &breakpoints),
+                }),
+                Flow::Stay,
+            ),
+            Command::ConfigurationDone => {
+                self.configured = true;
+                (Ok(Reply::Done), Flow::Stay)
+            }
+            Command::Pause => {
+                if !paused {
+                    self.pause_requested = true;
+                    self.pause.request();
+                }
+                (Ok(Reply::Done), Flow::Stay)
+            }
+            Command::Continue | Command::StepIn | Command::StepOver | Command::StepOut
+                if !paused =>
+            {
+                (not_paused(), Flow::Stay)
+            }
+            Command::Continue => (
+                Ok(Reply::Done),
+                Flow::Resume(Resume::Step(DebugStep::Continue)),
+            ),
+            Command::StepIn => (Ok(Reply::Done), Flow::Resume(Resume::Step(DebugStep::Into))),
+            Command::StepOver => (Ok(Reply::Done), Flow::Resume(Resume::Step(DebugStep::Over))),
+            Command::StepOut => (Ok(Reply::Done), Flow::Resume(Resume::Step(DebugStep::Out))),
+            Command::StackTrace if paused => (Ok(self.stack_trace(vm)), Flow::Stay),
+            Command::Scopes { frame } if paused => (self.scopes(frame), Flow::Stay),
+            Command::Variables { reference } if paused => {
+                (self.variables(vm, reference), Flow::Stay)
+            }
+            Command::Evaluate { expression, frame } if paused => {
+                (self.evaluate(vm, &expression, frame), Flow::Stay)
+            }
+            Command::StackTrace
+            | Command::Scopes { .. }
+            | Command::Variables { .. }
+            | Command::Evaluate { .. } => (not_paused(), Flow::Stay),
+            Command::Terminate => {
+                if paused {
+                    (Ok(Reply::Done), Flow::Resume(Resume::Terminate))
+                } else {
+                    self.terminate_requested = true;
+                    self.pause.request();
+                    (Ok(Reply::Done), Flow::Stay)
+                }
+            }
+            Command::Disconnect => {
+                self.link.respond(id, Ok(Reply::Done));
+                self.detach(vm);
+                return Flow::Resume(Resume::Step(DebugStep::Continue));
+            }
+        };
+        self.link.respond(id, result);
+        flow
+    }
+
+    fn set_breakpoints(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        module: &str,
+        revision: Option<String>,
+        requested: &[SourceBreakpoint],
+    ) -> Vec<BreakpointState> {
+        let key = module.to_ascii_lowercase();
+        for placed in self.breakpoints.remove(&key).unwrap_or_default() {
+            if let Some(at) = placed.at {
+                let still_used = self
+                    .breakpoints
+                    .values()
+                    .flatten()
+                    .any(|other| other.at == Some(at));
+                if !still_used {
+                    vm.clear_breakpoint(at);
+                }
+            }
+        }
+        let target = self.maps.iter().enumerate().find_map(|(unit, map)| {
+            let map = (*map)?;
+            let index = map.module_index(module)?;
+            Some((unit, map, index))
+        });
+        let mut placed = Vec::new();
+        let mut states = Vec::new();
+        for breakpoint in requested {
+            let id = self.next_breakpoint;
+            self.next_breakpoint += 1;
+            let resolution = match target {
+                None => SourceResolution::Unbound(UnboundReason::UnknownModule),
+                Some((_, map, index)) => {
+                    let compiled = map.modules[index as usize].revision;
+                    let compiled_text = format!("{:016x}:{}", compiled.hash, compiled.len);
+                    if revision
+                        .as_ref()
+                        .is_some_and(|given| *given != compiled_text)
+                    {
+                        SourceResolution::Unbound(UnboundReason::RevisionMismatch { compiled })
+                    } else {
+                        match breakpoint.column {
+                            Some(column) if column > 1 => {
+                                let source = &map.modules[index as usize];
+                                let start = source
+                                    .line_starts
+                                    .get(breakpoint.line.saturating_sub(1) as usize)
+                                    .copied()
+                                    .unwrap_or(u32::MAX);
+                                map.resolve_offset(
+                                    module,
+                                    compiled,
+                                    start.saturating_add(column - 1),
+                                )
+                            }
+                            _ => map.resolve_line(module, compiled, breakpoint.line),
+                        }
+                    }
+                }
+            };
+            let (at, state) = match (resolution, target) {
+                (SourceResolution::Bound(bound), Some((unit, map, _))) => {
+                    let at = CodeLocation {
+                        unit,
+                        func: bound.at.func,
+                        block: bound.entry,
+                    };
+                    if vm.set_breakpoint(at) {
+                        (
+                            Some(at),
+                            BreakpointState {
+                                id,
+                                verified: true,
+                                range: location_of(map, bound.span),
+                                message: None,
+                            },
+                        )
+                    } else {
+                        (
+                            None,
+                            BreakpointState {
+                                id,
+                                verified: false,
+                                range: None,
+                                message: Some("the runtime has no statement entry here".into()),
+                            },
+                        )
+                    }
+                }
+                (SourceResolution::Unbound(reason), _) => (
+                    None,
+                    BreakpointState {
+                        id,
+                        verified: false,
+                        range: None,
+                        message: Some(unbound_message(reason)),
+                    },
+                ),
+                (SourceResolution::Bound(_), None) => (
+                    None,
+                    BreakpointState {
+                        id,
+                        verified: false,
+                        range: None,
+                        message: Some(unbound_message(UnboundReason::UnknownModule)),
+                    },
+                ),
+            };
+            let state = if breakpoint.condition.is_some() || breakpoint.hit_condition.is_some() {
+                BreakpointState {
+                    message: Some(
+                        "conditions and hit counts are not supported yet; it stops every time"
+                            .into(),
+                    ),
+                    ..state
+                }
+            } else {
+                state
+            };
+            placed.push(Placed { id, at });
+            states.push(state);
+        }
+        self.breakpoints.insert(key, placed);
+        states
+    }
+
+    fn handle(&mut self, handle: Handle) -> u64 {
+        let pause = self.stopped.map_or(0, |stop| stop.pause);
+        self.handles.push(handle);
+        (pause << 32) | self.handles.len() as u64
+    }
+
+    fn lookup(&self, id: u64) -> Result<Handle, (ErrorCode, String)> {
+        let pause = self.stopped.map_or(0, |stop| stop.pause);
+        let index = (id & 0xffff_ffff) as usize;
+        if id >> 32 != pause || index == 0 {
+            return Err((
+                ErrorCode::StaleHandle,
+                "the handle belongs to an earlier pause".into(),
+            ));
+        }
+        self.handles
+            .get(index - 1)
+            .copied()
+            .ok_or((ErrorCode::StaleHandle, "unknown handle".into()))
+    }
+
+    fn map(&self, unit: usize) -> Option<&'p SourceMap> {
+        self.maps.get(unit).copied().flatten()
+    }
+
+    fn frame_name(&self, frame: &DebugFrame) -> String {
+        let program = self.programs.get(frame.at.unit);
+        let func = program
+            .and_then(|program| program.funcs.get(frame.at.func.0))
+            .map_or("?", |func| func.name.as_str());
+        let module = self
+            .map(frame.at.unit)
+            .and_then(|map| {
+                let source = map.func(frame.at.func)?;
+                map.modules.get(source.module() as usize)
+            })
+            .map(|module| module.name.as_str());
+        match module {
+            Some(module) if !func.contains('.') => format!("{module}.{func}"),
+            _ => func.to_string(),
+        }
+    }
+
+    fn stack_trace(&mut self, vm: &Vm3<'_>) -> Reply {
+        let frames = vm.debug_frames();
+        let mut out = Vec::with_capacity(frames.len());
+        for (depth, frame) in frames.iter().enumerate() {
+            let range = self.map(frame.at.unit).and_then(|map| {
+                let statement = if depth == 0 {
+                    map.statement_entered_at(frame.at.func, frame.at.block)
+                } else {
+                    map.statement_of_block(frame.at.func, frame.at.block)
+                }?;
+                location_of(map, map.statement(statement)?.span)
+            });
+            let name = self.frame_name(frame);
+            let id = self.handle(Handle::Frame(*frame));
+            out.push(Frame { id, name, range });
+        }
+        Reply::StackTrace { frames: out }
+    }
+
+    fn scopes(&mut self, frame: u64) -> Result<Reply, (ErrorCode, String)> {
+        let Handle::Frame(frame) = self.lookup(frame)? else {
+            return Err((ErrorCode::BadRequest, "not a frame id".into()));
+        };
+        let locals = self.handle(Handle::Locals(frame));
+        let module = self.handle(Handle::Module(frame));
+        Ok(Reply::Scopes {
+            scopes: vec![
+                Scope {
+                    name: "Locals".into(),
+                    reference: locals,
+                },
+                Scope {
+                    name: "Module".into(),
+                    reference: module,
+                },
+            ],
+        })
+    }
+
+    fn frame_variables(&self, frame: &DebugFrame) -> Vec<SourceVariable> {
+        self.map(frame.at.unit)
+            .and_then(|map| map.func(frame.at.func))
+            .map(|source| source.proc.variables.clone())
+            .unwrap_or_default()
+    }
+
+    fn module_variables(&self, frame: &DebugFrame) -> Vec<SourceVariable> {
+        let Some(map) = self.map(frame.at.unit) else {
+            return Vec::new();
+        };
+        let module = map.func(frame.at.func).map(|source| source.module());
+        map.module_variables
+            .iter()
+            .filter(|(owner, _)| Some(*owner) == module)
+            .map(|(_, variable)| variable.clone())
+            .collect()
+    }
+
+    fn read(&self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+        let program = self.programs[frame.at.unit];
+        let (value, declared) = match variable.slot {
+            SourceSlot::Local(local) => (
+                vm.debug_local(frame, local),
+                program
+                    .funcs
+                    .get(frame.at.func.0)
+                    .and_then(|func| func.locals.get(local))
+                    .map(|local| values::declared_type_name(program, &local.ty)),
+            ),
+            SourceSlot::Global(global) => (
+                vm.debug_global(frame.at.unit, global),
+                program
+                    .globals
+                    .get(global)
+                    .map(|global| values::declared_type_name(program, &global.ty)),
+            ),
+        };
+        let declared = declared.unwrap_or_else(|| "Variant".into());
+        let (value, type_name) = match value {
+            Some(value) => values::describe(value, &declared),
+            None => ("<not available>".into(), declared),
+        };
+        Variable {
+            name: variable.name.clone(),
+            value,
+            type_name,
+            reference: 0,
+        }
+    }
+
+    fn variables(&mut self, vm: &Vm3<'_>, reference: u64) -> Result<Reply, (ErrorCode, String)> {
+        let (frame, list) = match self.lookup(reference)? {
+            Handle::Locals(frame) => (frame, self.frame_variables(&frame)),
+            Handle::Module(frame) => (frame, self.module_variables(&frame)),
+            Handle::Frame(_) => {
+                return Err((ErrorCode::BadRequest, "not a variables reference".into()));
+            }
+        };
+        Ok(Reply::Variables {
+            variables: list
+                .iter()
+                .map(|variable| self.read(vm, &frame, variable))
+                .collect(),
+        })
+    }
+
+    /// A bare name in the frame's scope. Other expressions need the Immediate evaluator.
+    fn evaluate(
+        &mut self,
+        vm: &Vm3<'_>,
+        expression: &str,
+        frame: Option<u64>,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let frame = match frame {
+            Some(id) => match self.lookup(id)? {
+                Handle::Frame(frame) => frame,
+                _ => return Err((ErrorCode::BadRequest, "not a frame id".into())),
+            },
+            None => *vm
+                .debug_frames()
+                .first()
+                .ok_or((ErrorCode::NotPaused, "no frame".to_string()))?,
+        };
+        let name = expression.trim();
+        let found = self
+            .frame_variables(&frame)
+            .into_iter()
+            .chain(self.module_variables(&frame))
+            .find(|variable| variable.name.eq_ignore_ascii_case(name));
+        match found {
+            Some(variable) => Ok(Reply::Evaluate {
+                value: self.read(vm, &frame, &variable),
+            }),
+            None => Err((
+                ErrorCode::Unsupported,
+                format!(
+                    "only a variable name in scope can be shown yet; expressions need the \
+                     Immediate evaluator (dc-jz14k.3): {name}"
+                ),
+            )),
+        }
+    }
+}

@@ -14,7 +14,7 @@ use calcvba_symbol::SymbolModelError;
 use calcvba_syntax::SyntaxKind;
 
 use crate::text::TextRange;
-use crate::workspace::{ModuleId, ProjectId, Workspace};
+use crate::workspace::{ModuleId, ProjectId, Solution};
 
 /// A compiler diagnostic and where an editor marks it.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +28,7 @@ pub struct WorkspaceDiagnostic {
     pub diagnostic: Diagnostic,
 }
 
-impl Workspace {
+impl Solution {
     /// Every diagnostic of `project`: syntax errors in each module, then the
     /// compiler's first compile error once the project parses.
     pub fn diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
@@ -132,7 +132,7 @@ impl Workspace {
 
 /// The non-trivia token starting at or covering `offset`, or an empty range
 /// there when the offset is at a line break or the end of the text.
-fn token_range_at(ws: &Workspace, module: ModuleId, offset: u32) -> TextRange {
+fn token_range_at(ws: &Solution, module: ModuleId, offset: u32) -> TextRange {
     let Some(parse) = ws.module_parse(module) else {
         return TextRange::new(offset, offset);
     };

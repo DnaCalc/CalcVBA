@@ -400,6 +400,21 @@ impl Provider for ComTypeLibProvider {
             members: self.blob.members.clone(),
         })
     }
+    fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
+        let VarTypeRef::Object(type_name) = recv else {
+            return None;
+        };
+        if !self.owns_members(type_name) {
+            return None;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for member in &self.blob.members {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&member.name)) {
+                names.push(member.name.clone());
+            }
+        }
+        Some(names)
+    }
     fn resolve_member(
         &self,
         recv: &VarTypeRef,

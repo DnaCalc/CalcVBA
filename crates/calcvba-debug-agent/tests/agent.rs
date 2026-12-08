@@ -1,0 +1,378 @@
+//! The agent on the owning thread, driven over an in-memory link by a scripted adapter thread.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
+
+use calcvba_bind::bind_program_with_source_map;
+use calcvba_debug_agent::{AgentHost, Inbound, Link, ModuleSource, Session};
+use calcvba_debug_wire::{
+    Command, ErrorCode, Event, Message, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
+    WireError, revision_text,
+};
+use calcvba_hal::HostPolicy;
+use calcvba_hal::adapters::null::NullHostServices;
+use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map};
+use calcvba_ir::source_map::SourceMap;
+use calcvba_ir::{CalcProgram, FuncId};
+use calcvba_symbol::manifest::{
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+};
+use calcvba_symbol::provider::TypeLibResolver;
+use calcvba_vm3::Vm3;
+use calcvba_vm3::debug::DebugPauseHandle;
+
+struct NullTypeLibs;
+
+impl TypeLibResolver for NullTypeLibs {
+    fn resolve(
+        &self,
+        _request: &calcvba_com::TypeLibResolveRequest,
+    ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+        None
+    }
+}
+
+fn compile(name: &str, source: &str) -> (CalcProgram, SourceMap) {
+    let manifest = SymbolProjectManifest {
+        project_name: "Proj".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![ModuleUnit {
+            module_name: name.into(),
+            module_kind: ModuleKind::Procedural,
+            attributes: ModuleAttributes::named(name),
+            source: source.into(),
+        }],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: BTreeMap::new(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let core = bind_program_with_source_map(&manifest, &NullTypeLibs).expect("bind");
+    let (program, map) =
+        elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
+    (program, map.expect("source map"))
+}
+
+/// The adapter's side of an in-memory link.
+struct Adapter {
+    requests: Sender<Inbound>,
+    replies: Receiver<Message>,
+    pause: DebugPauseHandle,
+    next: u64,
+    events: Vec<Event>,
+}
+
+impl Adapter {
+    fn send(&mut self, command: Command) -> u64 {
+        self.next += 1;
+        self.requests
+            .send(Inbound::Request(Request {
+                id: self.next,
+                command,
+            }))
+            .unwrap();
+        // The transport's waker: the owning thread looks at its inbox at the next statement.
+        self.pause.request();
+        self.next
+    }
+
+    fn call(&mut self, command: Command) -> Result<Reply, WireError> {
+        let id = self.send(command);
+        loop {
+            match self
+                .replies
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a reply")
+            {
+                Message::Response(response) if response.id == id => {
+                    return response.into_result();
+                }
+                Message::Event(event) => self.events.push(event.event),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    fn event(&mut self) -> Event {
+        if !self.events.is_empty() {
+            return self.events.remove(0);
+        }
+        match self
+            .replies
+            .recv_timeout(Duration::from_secs(20))
+            .expect("an event")
+        {
+            Message::Event(event) => event.event,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+fn breakpoints(module: &str, lines: &[u32], revision: Option<String>) -> Command {
+    Command::SetBreakpoints {
+        module: module.into(),
+        revision,
+        breakpoints: lines
+            .iter()
+            .map(|&line| SourceBreakpoint {
+                line,
+                column: None,
+                condition: None,
+                hit_condition: None,
+            })
+            .collect(),
+    }
+}
+
+/// Run `Sub Main` of `source` under the agent while `script` plays the adapter on another
+/// thread; returns the script's result and the outcome the agent reported.
+fn debug<T: Send + 'static>(
+    source: &'static str,
+    script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
+) -> (T, RunOutcome) {
+    let (program, map) = compile("Mod1", source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
+    let (link, requests, replies) = Link::in_memory();
+    let mut adapter = Adapter {
+        requests,
+        replies,
+        pause: pause.clone(),
+        next: 0,
+        events: Vec::new(),
+    };
+    let sources = vec![ModuleSource {
+        unit: 0,
+        name: "Mod1".into(),
+        path: None,
+        text: source.into(),
+    }];
+    let session = Rc::new(RefCell::new(Session::new(
+        link,
+        vec![&program],
+        vec![Some(&map)],
+        sources,
+        pause,
+    )));
+    let driver = std::thread::spawn(move || {
+        let result = script(&mut adapter);
+        let mut outcome = None;
+        while outcome.is_none() {
+            if let Event::Exited { outcome: o } = adapter.event() {
+                outcome = Some(o);
+            }
+        }
+        (result, outcome.unwrap())
+    });
+    session.borrow_mut().configure(&mut vm);
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    let main = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|func| func.name.eq_ignore_ascii_case("Main"))
+            .unwrap(),
+    );
+    let result = vm.invoke_function_values(main, Vec::new());
+    let outcome = if vm.debug_take_terminated() {
+        RunOutcome::Terminated
+    } else {
+        match result {
+            Ok(_) => RunOutcome::Completed,
+            Err(error) => RunOutcome::Failed {
+                message: error.to_string(),
+            },
+        }
+    };
+    session.borrow_mut().exited(outcome);
+    driver.join().unwrap()
+}
+
+const CALLS: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    Dim s As String\r\n    Dim x\r\n    s = \"a\"\"b\"\r\n    r = 3: x = 1.5\r\n    r = Twice(r)\r\n    Debug.Print r\r\nEnd Sub\r\n";
+
+fn variables(adapter: &mut Adapter, frame: u64) -> Vec<(String, String, String)> {
+    let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes { frame }) else {
+        panic!("scopes")
+    };
+    assert_eq!(scopes[0].name, "Locals");
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+        reference: scopes[0].reference,
+    }) else {
+        panic!("variables")
+    };
+    variables
+        .into_iter()
+        .map(|v| (v.name, v.value, v.type_name))
+        .collect()
+}
+
+#[test]
+fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
+    let (log, outcome) = debug(CALLS, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { breakpoints }) =
+            adapter.call(breakpoints("mod1", &[2, 4, 99], Some(revision_text(CALLS))))
+        else {
+            panic!("breakpoints")
+        };
+        let range = breakpoints[0].range.as_ref().unwrap();
+        log.push(format!(
+            "bp {} line {} {}:{}-{}:{}",
+            breakpoints[0].verified,
+            range.line,
+            range.line,
+            range.column,
+            range.end_line,
+            range.end_column
+        ));
+        log.push(format!(
+            "bp {} {:?}",
+            breakpoints[1].verified, breakpoints[1].message
+        ));
+        log.push(format!(
+            "bp {} {:?}",
+            breakpoints[2].verified, breakpoints[2].message
+        ));
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Breakpoint);
+        assert_eq!(stopped.breakpoints, vec![breakpoints[0].id]);
+        log.push(format!(
+            "stopped at line {}",
+            stopped.location.as_ref().unwrap().line
+        ));
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        for frame in &frames {
+            let range = frame.range.as_ref().unwrap();
+            log.push(format!("frame {} line {}", frame.name, range.line));
+        }
+        for (name, value, ty) in variables(adapter, frames[0].id) {
+            log.push(format!("Twice: {name} = {value} As {ty}"));
+        }
+        for (name, value, ty) in variables(adapter, frames[1].id) {
+            log.push(format!("Main: {name} = {value} As {ty}"));
+        }
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: " S ".into(),
+            frame: Some(frames[1].id),
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!("? s = {}", value.value));
+        let unsupported = adapter.call(Command::Evaluate {
+            expression: "r + 1".into(),
+            frame: None,
+        });
+        assert_eq!(unsupported.unwrap_err().code, ErrorCode::Unsupported);
+        assert_eq!(adapter.call(Command::StepOut), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.as_ref().unwrap().line
+        ));
+        // Handles from the earlier pause are stale.
+        let stale = adapter.call(Command::Scopes {
+            frame: frames[1].id,
+        });
+        assert_eq!(stale.unwrap_err().code, ErrorCode::StaleHandle);
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "bp true line 2 2:5-2:18",
+            "bp false Some(\"no executable statement on this line\")",
+            "bp false Some(\"the module has 14 lines\")",
+            "stopped at line 2",
+            "frame Mod1.Twice line 2",
+            "frame Mod1.Main line 11",
+            "Twice: v = 3 As Long",
+            "Twice: Twice = 0 As Long",
+            "Main: r = 3 As Long",
+            "Main: s = \"a\"\"b\" As String",
+            "Main: x = 1.5 As Variant/Double",
+            "? s = \"a\"\"b\"",
+            "Step at line 12",
+        ]
+    );
+}
+
+#[test]
+fn breakpoints_against_other_source_text_do_not_bind() {
+    let (state, outcome) = debug(CALLS, |adapter| {
+        let reply = adapter.call(breakpoints(
+            "Mod1",
+            &[2],
+            Some(revision_text("Sub Main()\r\nEnd Sub\r\n")),
+        ));
+        let unknown = adapter.call(breakpoints("Nowhere", &[1], None));
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        (reply, unknown)
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let (Ok(Reply::Breakpoints { breakpoints }), Ok(Reply::Breakpoints { breakpoints: none })) =
+        state
+    else {
+        panic!("breakpoints")
+    };
+    assert!(!breakpoints[0].verified);
+    assert_eq!(
+        breakpoints[0].message.as_deref(),
+        Some("the module was compiled from different text; recompile to bind")
+    );
+    assert_eq!(
+        none[0].message.as_deref(),
+        Some("no compiled module of that name")
+    );
+}
+
+const LOOP: &str =
+    "Sub Main()\r\n    Dim i As Long\r\n    Do\r\n        i = i + 1\r\n    Loop\r\nEnd Sub\r\n";
+
+#[test]
+fn a_pause_request_stops_a_running_loop_and_terminate_ends_it() {
+    let (log, outcome) = debug(LOOP, |adapter| {
+        let mut log = Vec::new();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        // Not stopped yet: reads are refused.
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            adapter.call(Command::StackTrace).unwrap_err().code,
+            ErrorCode::NotPaused
+        );
+        assert_eq!(adapter.call(Command::Pause), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        log.push(format!("{:?}", stopped.reason));
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "i".into(),
+            frame: None,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!(
+            "i > 0: {}",
+            value.value.parse::<i64>().unwrap() > 0
+        ));
+        assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(log, ["Pause", "i > 0: true"]);
+    assert_eq!(outcome, RunOutcome::Terminated);
+}

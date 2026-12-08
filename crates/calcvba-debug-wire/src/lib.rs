@@ -71,6 +71,10 @@ pub enum RunState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleInfo {
+    /// The module's identity for this connection: names repeat across linked projects.
+    pub id: u64,
+    /// The linked project (unit) the module belongs to.
+    pub project: String,
     pub name: String,
     /// The file the module was read from, when it has one (a `.bas` file or a `.basproj` member).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,14 +97,14 @@ pub struct Request {
 pub enum Command {
     Modules,
     Source {
-        module: String,
+        module: u64,
     },
-    /// Replace the module's line breakpoints. With `revision`, lines are in that source text
-    /// (the adapter's copy of the file): a module compiled from other text binds nothing.
+    /// Replace the module's line breakpoints. The lines are in the source text whose revision
+    /// is given (the adapter's copy of the file): a module compiled from other text binds
+    /// nothing.
     SetBreakpoints {
-        module: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revision: Option<String>,
+        module: u64,
+        revision: String,
         breakpoints: Vec<SourceBreakpoint>,
     },
     /// Which run-time errors stop, as the VBE's Error Trapping option.
@@ -250,7 +254,8 @@ pub struct BreakpointState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Range {
-    pub module: String,
+    /// A [`ModuleInfo::id`].
+    pub module: u64,
     pub line: u32,
     pub column: u32,
     pub end_line: u32,
@@ -499,8 +504,8 @@ mod tests {
         let text = round_trip(Message::Request(Request {
             id: 7,
             command: Command::SetBreakpoints {
-                module: "Main".into(),
-                revision: Some(revision_text("Sub Main()\nEnd Sub\n")),
+                module: 1,
+                revision: revision_text("Sub Main()\nEnd Sub\n"),
                 breakpoints: vec![SourceBreakpoint {
                     line: 3,
                     column: None,
@@ -521,7 +526,7 @@ mod tests {
                     id: 1 << 40,
                     name: "Main.Main".into(),
                     range: Some(Range {
-                        module: "Main".into(),
+                        module: 1,
                         line: 3,
                         column: 5,
                         end_line: 3,
@@ -593,6 +598,18 @@ mod tests {
         let error = read_message(&mut input).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(input.get_ref().read <= MAX_FRAME + 2 * 8192);
+    }
+
+    #[test]
+    fn a_breakpoint_request_names_a_module_id_and_its_revision() {
+        // cvr1 finding 16: a module name alone is ambiguous across linked units, and a request
+        // without the text's revision can bind an old line number.
+        let by_name = r#"{"type":"request","id":1,"command":{"name":"setBreakpoints","module":"Module1","breakpoints":[]}}"#;
+        assert!(serde_json::from_str::<Message>(by_name).is_err());
+        let no_revision = r#"{"type":"request","id":1,"command":{"name":"setBreakpoints","module":2,"breakpoints":[]}}"#;
+        assert!(serde_json::from_str::<Message>(no_revision).is_err());
+        let full = r#"{"type":"request","id":1,"command":{"name":"setBreakpoints","module":2,"revision":"00:0","breakpoints":[]}}"#;
+        assert!(serde_json::from_str::<Message>(full).is_ok());
     }
 
     #[test]

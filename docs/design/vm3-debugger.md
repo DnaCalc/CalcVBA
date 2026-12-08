@@ -274,8 +274,11 @@ control.
     so the adapter reads leniently and writes ASCII-only JSON.
 - The wire protocol is the agent's Rust API in JSON:
   - opaque handles per pause;
-  - breakpoints keyed to the compiled source revision (a file that differs on
-    disk binds nothing and says why);
+  - modules named by an id the hello assigns, never by name: linked projects
+    can each have a `Module1`;
+  - breakpoints carry the revision of the text their lines are in, and bind
+    only to a module compiled from that text (a file that differs on disk
+    binds nothing and says why);
   - error codes.
 
   DNA Calc's own VBA views can use the same agent without DAP.
@@ -340,14 +343,14 @@ control.
 | `initialize` | Adapter capabilities: configuration done, terminate, evaluate for hovers |
 | `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello |
-| `setBreakpoints {source}` | `setBreakpoints {module, revision, lines}`, resolved by the source map |
+| `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it |
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
 | `stackTrace`, `scopes`, `variables` | Raw frame reads; ids remapped to small integers per stop |
 | `evaluate` | A variable name in the frame's scope (expressions: `dc-jz14k.3`) |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
 | `terminate`, `disconnect` | `Terminate` ends the run as `End` does; detach clears breakpoints and lets the host run on |
-| `source {sourceReference}` | The module text the host compiled |
+| `source {sourceReference}` | The module text the host compiled; the reference is the module id |
 | Events | `stopped` (entry, breakpoint, step, pause, Stop statement, error); `output` (`Debug.Print`); `exited`/`terminated` from the host process or the closed connection |
 
 ### Measured

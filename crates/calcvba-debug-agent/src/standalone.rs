@@ -86,7 +86,7 @@ pub fn run(
         program: debug.name.clone(),
         token,
         state: RunState::Configuring,
-        modules: module_infos(&debug.sources),
+        modules: module_infos(&[debug.program], &debug.sources),
     };
     let (link, incoming) = match connection {
         Connection::Listen {

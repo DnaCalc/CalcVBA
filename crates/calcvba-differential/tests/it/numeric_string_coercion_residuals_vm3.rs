@@ -103,3 +103,28 @@ fn strconv_byte_modes_convert_through_byte_arrays() {
         canon(&Variant::from_string("A\0Z\0"))
     );
 }
+
+/// A String operand of `+ - *` converts as `CDbl` does on both engines, sign of zero included:
+/// `"-0" - 0#` and `"-0" * 0#` are -0 (CDbl("-0") is -0). VM3's integer-text fast path made
+/// the text +0 (atlas conv-edges.5100 and .5122, where VM3 and the JIT disagreed).
+#[test]
+fn string_operand_keeps_the_sign_of_zero_on_both_engines() {
+    let negative_zero = Canon::Float {
+        tag: 5,
+        bits: (-0.0f64).to_bits(),
+    };
+    for body in [
+        "    Dim a As Variant, b As Variant\n    a = \"-0\": b = 0#\n    r = a - b",
+        "    Dim a As Variant, b As Variant\n    a = \"-0\": b = 0#\n    r = a * b",
+        "    Dim a As Variant, b As Variant\n    a = \"-0\": b = 0#\n    r = b * a",
+        "    Dim a As Variant\n    a = \"-0\"\n    r = CDbl(a)",
+    ] {
+        let source = format!("Public r As Variant\nSub Main()\n{body}\nEnd Sub\n");
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let values = run(executor, &source)
+                .result
+                .unwrap_or_else(|err| panic!("{executor:?} failed: {err}\n{source}"));
+            assert_eq!(values.first(), Some(&negative_zero), "{executor:?}\n{body}");
+        }
+    }
+}

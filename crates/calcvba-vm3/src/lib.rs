@@ -9513,8 +9513,9 @@ fn try_parse_ascii_int_f64(units: &[u16]) -> Option<f64> {
         }
         acc = acc * 10 + i64::from(u - 0x0030);
     }
-    let signed = if neg { -acc } else { acc };
-    Some(signed as f64)
+    // Negate as a Double, as the general path does: "-0" is -0, not +0.
+    let magnitude = acc as f64;
+    Some(if neg { -magnitude } else { magnitude })
 }
 
 #[inline]

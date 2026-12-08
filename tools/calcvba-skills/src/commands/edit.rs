@@ -99,6 +99,12 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
             };
             text.replace_range(start..end, &edit.new_text);
         }
+        // A rename keeps line numbers: show each edited line as it becomes.
+        let lines: Vec<&str> = text.lines().collect();
+        for site in &mut sites {
+            let line = site["line"].as_u64().unwrap_or(1) as usize;
+            site["after"] = json!(lines.get(line - 1).map(|l| l.trim()).unwrap_or(""));
+        }
         changes.push(json!({
             "module": session.qualified_module(module),
             "file": session.file_display(module),
@@ -133,6 +139,7 @@ fn commit(
             .count()
     };
     let errors_before = include_diagnostics.then(|| errors(session));
+    let all_before = include_diagnostics.then(|| diag::collect_all(session));
     let mut originals = BTreeMap::new();
     for (module, text) in &new_texts {
         let file = session
@@ -143,6 +150,7 @@ fn commit(
     }
     let diagnostics =
         include_diagnostics.then(|| diag::summary(&diag::collect(session), max_diagnostics));
+    let new_errors = all_before.map(|before| introduced(&before, &diag::collect_all(session)));
     let files: Vec<Value> = new_texts
         .iter()
         .map(|(module, text)| {
@@ -178,7 +186,37 @@ fn commit(
     if let Some(diagnostics) = diagnostics {
         data["diagnostics_after"] = diagnostics;
     }
+    if let Some(new_errors) = new_errors {
+        data["new_errors"] = json!(new_errors);
+    }
     Ok(data)
+}
+
+/// The compile errors in `after` that `before` did not have, matched by
+/// code and message (positions move with the edit). Both lists are every
+/// error the binder finds, so an error already in the project does not hide
+/// one the edit adds further on.
+fn introduced(before: &[diag::Found], after: &[diag::Found]) -> Vec<Value> {
+    let key = |d: &diag::Found| (d.json["code"].clone(), d.json["message"].clone());
+    let mut remaining: Vec<_> = before
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .map(key)
+        .collect();
+    let mut out = Vec::new();
+    for d in after
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+    {
+        let k = key(d);
+        match remaining.iter().position(|r| *r == k) {
+            Some(at) => {
+                remaining.remove(at);
+            }
+            None => out.push(d.json.clone()),
+        }
+    }
+    out
 }
 
 /// Write every file; if one write fails, put back those already written.

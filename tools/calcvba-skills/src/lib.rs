@@ -10,6 +10,7 @@ pub mod cli;
 pub mod commands;
 pub mod envelope;
 pub mod mcp;
+pub mod semantic;
 pub mod session;
 pub mod sha256;
 pub mod symbols;

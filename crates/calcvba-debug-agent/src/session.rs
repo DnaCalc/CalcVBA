@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use calcvba_debug_wire::{
-    BreakpointState, Command, ErrorCode, Event, Frame, ModuleInfo, Range, Reply, Request,
-    RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
+    BreakpointState, Command, ErrorCode, ErrorInfo, Event, Frame, ModuleInfo, Range, Reply,
+    Request, RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
     revision_text,
 };
 use calcvba_ir::CalcProgram;
@@ -195,6 +195,7 @@ impl<'p> Session<'p> {
                 StopReason::Breakpoint => WireStopReason::Breakpoint,
                 StopReason::Pause => WireStopReason::Pause,
                 StopReason::StopStatement => WireStopReason::Stop,
+                StopReason::Error => WireStopReason::Error,
             }
         };
         let reason = if std::mem::take(&mut self.entry_stop) && reason == WireStopReason::Pause {
@@ -232,7 +233,10 @@ impl<'p> Session<'p> {
             pause: stop.pause,
             breakpoints,
             location,
-            error: None,
+            error: vm.debug_error().map(|fault| ErrorInfo {
+                number: fault.code,
+                description: fault.message.to_string(),
+            }),
         }));
         let resume = loop {
             let inbound = self.link.recv();

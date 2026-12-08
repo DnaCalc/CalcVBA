@@ -360,10 +360,10 @@ impl Session {
     }
 
     /// The module text's line index.
-    pub fn module_index(&self, module: ModuleId) -> std::rc::Rc<LineIndex> {
+    pub fn module_index(&self, module: ModuleId) -> std::sync::Arc<LineIndex> {
         self.ws
             .line_index(module)
-            .unwrap_or_else(|| std::rc::Rc::new(LineIndex::new("")))
+            .unwrap_or_else(|| std::sync::Arc::new(LineIndex::new("")))
     }
 
     /// The 1-based file line and column of a module offset.

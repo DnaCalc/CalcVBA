@@ -67,6 +67,7 @@ pub(crate) struct Project {
     pub(crate) analysis: RefCell<Option<Rc<ProjectAnalysis>>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Module {
     pub(crate) project: ProjectId,
     pub(crate) name: String,
@@ -91,7 +92,7 @@ pub struct ModuleParse {
 
 /// A set of open projects.
 pub struct Workspace {
-    typelibs: Box<dyn TypeLibResolver>,
+    typelibs: Rc<dyn TypeLibResolver>,
     mode: Option<Mode>,
     pub(crate) projects: Vec<Project>,
     pub(crate) modules: Vec<Option<Module>>,
@@ -113,7 +114,7 @@ impl Workspace {
 
     pub fn with_type_libraries(typelibs: Box<dyn TypeLibResolver>) -> Self {
         Self {
-            typelibs,
+            typelibs: Rc::from(typelibs),
             mode: None,
             projects: Vec::new(),
             modules: Vec::new(),
@@ -406,6 +407,29 @@ impl Workspace {
             conditional_constants: state.manifest.conditional_constants.clone(),
             conditional_compilation_target: Some(state.manifest.conditional_compilation_target),
         }
+    }
+
+    /// A copy of the workspace with `edits` applied, for checking what an
+    /// edit would do. Project and module ids are the same as in `self`.
+    pub(crate) fn fork_with_edits(&self, edits: &[crate::rename::TextEdit]) -> Workspace {
+        let mut fork = Workspace {
+            typelibs: self.typelibs.clone(),
+            mode: self.mode,
+            projects: self
+                .projects
+                .iter()
+                .map(|p| Project {
+                    manifest: p.manifest.clone(),
+                    modules: p.modules.clone(),
+                    analysis: RefCell::new(None),
+                })
+                .collect(),
+            modules: self.modules.clone(),
+        };
+        for (module, text) in crate::rename::apply_edits(self, edits) {
+            let _ = fork.set_module_text(module, &text, self.module_version(module).unwrap_or(0));
+        }
+        fork
     }
 
     pub(crate) fn module_state(&self, module: ModuleId) -> Result<&Module, WorkspaceError> {

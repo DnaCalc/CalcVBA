@@ -17,13 +17,13 @@ use calcvba_project::load_project_closure;
 use calcvba_runtime::Variant;
 use calcvba_symbol::CatalogTypeLibResolver;
 
-const WORK: &str = include_str!("../../../conformance/perf/vba-bench/B_Work.bas");
-const ACC: &str = include_str!("../../../conformance/perf/vba-bench/B_Acc.cls");
+const WORK: &str = include_str!("../../../../conformance/perf/vba-bench/B_Work.bas");
+const ACC: &str = include_str!("../../../../conformance/perf/vba-bench/B_Acc.cls");
 const BUSINESS_CALC: &str =
-    include_str!("../../../examples/reflection_wrapper/business_calc/BusinessCalc.bas");
+    include_str!("../../../../examples/reflection_wrapper/business_calc/BusinessCalc.bas");
 const ENGINEERING_MATH: &str =
-    include_str!("../../../examples/reflection_wrapper/engineering_math/EngineeringMath.bas");
-const CASES: &str = include_str!("../../../conformance/perf/vba-bench/cases.tsv");
+    include_str!("../../../../examples/reflection_wrapper/engineering_math/EngineeringMath.bas");
+const CASES: &str = include_str!("../../../../conformance/perf/vba-bench/cases.tsv");
 const PROJECT: &str = r#"<Project>
     <PropertyGroup>
         <ProjectName>VBAProject</ProjectName>

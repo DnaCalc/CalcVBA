@@ -50,9 +50,9 @@ fn run_native(executor: Executor, modules: &[(&str, &str)]) -> Result<Vec<Canon>
     }
 }
 
-const SRC: &str = include_str!("../../../conformance/excel-measurements/spec-pass/SpecStmt.bas");
+const SRC: &str = include_str!("../../../../conformance/excel-measurements/spec-pass/SpecStmt.bas");
 const WANT: &str =
-    include_str!("../../../conformance/excel-measurements/spec-pass/SpecStmt.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/spec-pass/SpecStmt.excel.txt");
 
 fn run_probe(executor: Executor) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("cvp-spec-{executor:?}-{}", std::process::id()));

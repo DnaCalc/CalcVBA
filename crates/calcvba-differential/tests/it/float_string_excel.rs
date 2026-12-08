@@ -49,13 +49,13 @@ fn compare(executor: Executor, module: &str, excel: &str) {
     );
 }
 
-const LIST: &str = include_str!("../../../conformance/excel-measurements/double-string.vba");
+const LIST: &str = include_str!("../../../../conformance/excel-measurements/double-string.vba");
 const LIST_EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/double-string.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/double-string.excel.txt");
 const BOUNDS: &str =
-    include_str!("../../../conformance/excel-measurements/double-string-bounds.vba");
+    include_str!("../../../../conformance/excel-measurements/double-string-bounds.vba");
 const BOUNDS_EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/double-string-bounds.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/double-string-bounds.excel.txt");
 
 #[test]
 fn float_string_list_vm3_matches_excel() {

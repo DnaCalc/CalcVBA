@@ -1,3 +1,4 @@
+// Own test binary: it compares process-wide live handle counts, which other tests would move.
 use calcvba_differential::{Executor, RunOutcome, canon, run, run_modules, run_with_project};
 use calcvba_runtime::{Variant, live_handle_counts};
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};

@@ -10,11 +10,11 @@ use calcvba_differential::{Canon, Executor, run};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MODULE: &str =
-    include_str!("../../../conformance/excel-measurements/numeric-mode-matrix.vba");
+    include_str!("../../../../conformance/excel-measurements/numeric-mode-matrix.vba");
 const EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/numeric-mode-matrix.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/numeric-mode-matrix.excel.txt");
 const KNOWN: &str = include_str!(
-    "../../../conformance/excel-measurements/numeric-mode-matrix.known-differences.txt"
+    "../../../../conformance/excel-measurements/numeric-mode-matrix.known-differences.txt"
 );
 
 fn lines(text: &str) -> BTreeMap<String, String> {

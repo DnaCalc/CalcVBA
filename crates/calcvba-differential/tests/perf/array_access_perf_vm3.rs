@@ -37,6 +37,7 @@ fn dynamic_array_loop_is_linear_not_quadratic() {
          End Sub\n",
     );
 
+    let _timing = crate::timing_lock();
     let start = Instant::now();
     let outcome = run(Executor::Vm3, &source);
     let elapsed = start.elapsed();

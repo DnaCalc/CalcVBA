@@ -6,9 +6,9 @@ use calcvba_differential::{Canon, Executor, run_modules};
 use calcvba_symbol::manifest::ModuleKind::Procedural;
 
 const SOURCE: &str =
-    include_str!("../../../conformance/excel-measurements/rate-shape/RateShape.bas");
+    include_str!("../../../../conformance/excel-measurements/rate-shape/RateShape.bas");
 const EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/rate-shape/RateShape.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/rate-shape/RateShape.excel.txt");
 
 fn check(executor: Executor) {
     let main = "Public result As String\nSub Main()\n    result = RateShape.Run()\nEnd Sub\n";

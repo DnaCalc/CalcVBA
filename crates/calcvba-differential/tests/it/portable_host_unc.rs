@@ -8,7 +8,7 @@ use calcvba_differential::{Canon, Executor, run_with_engine_setup};
 use calcvba_hal::{HalProfileId, HostPolicy};
 
 fn excel_answer(probe: &str) -> &'static str {
-    include_str!("../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
+    include_str!("../../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
         .lines()
         .find_map(|line| line.strip_prefix(probe)?.strip_prefix("\tcompile=ok\t"))
         .unwrap()
@@ -17,7 +17,7 @@ fn excel_answer(probe: &str) -> &'static str {
 #[test]
 fn unc_paths_on_a_mounted_share_match_excel_ww33_unc1() {
     let source =
-        include_str!("../../../conformance/excel-measurements/portable-host-ww33/unc1.bas")
+        include_str!("../../../../conformance/excel-measurements/portable-host-ww33/unc1.bas")
             .replace(
                 "Public Function Main() As String",
                 "Public Function Probe() As String",

@@ -8,7 +8,7 @@ use calcvba_runtime::{Variant, current_thread_live_handle_counts};
 use calcvba_symbol::manifest as sym;
 use std::{path::PathBuf, process::Command};
 
-#[path = "support/early_com.rs"]
+#[path = "../support/early_com.rs"]
 mod early_com;
 
 #[derive(Debug, PartialEq)]

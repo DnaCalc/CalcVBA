@@ -1,3 +1,4 @@
+// Own test binary: its file probes run ChDir, which changes the process current directory.
 //! The VBA standard library against Excel VBA: every probe module in
 //! `conformance/excel-measurements/vba-library/probes` (one per library function, listed in
 //! `functions.tsv`, from VBE7.DLL's type library and MS-VBAL section 6) runs on VM3 and the JIT

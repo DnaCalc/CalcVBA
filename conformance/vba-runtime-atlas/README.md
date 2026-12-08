@@ -26,7 +26,7 @@ are numbers.
 | `notes/` | Notes for the Handbook: `financial-vba-vs-worksheet` sets VBA's captured financial answers against the worksheet functions. |
 | `known-differences.txt` | Rows CalcVBA still answers differently, as `<backend> <set> <id>`. |
 
-The replay is `crates/calcvba-differential/tests/vba_runtime_atlas.rs`.
+The replay is `crates/calcvba-differential/tests/it/vba_runtime_atlas.rs`.
 
 ## Row format
 
@@ -72,7 +72,7 @@ JIT with real files (the host's own runtime profile), 2,000 rows per batch as on
 
 On any host, both backends:
 
-    cargo test -p calcvba-differential --test vba_runtime_atlas
+    cargo test -p calcvba-differential --test it vba_runtime_atlas::
 
 Sets with Excel answers must match bit for bit (less `known-differences.txt`); sets without
 answers must give the same answers on VM3 and the JIT. Every run uses the regional settings of
@@ -81,7 +81,7 @@ library probes); `VBA_ATLAS_USE_HOST_LOCALE=1` uses the host's instead. The ordi
 captured sets; `VBA_ATLAS_ALL=1` adds the bulk sets (`mathshape`, `*-shape`), and
 `VBA_ATLAS_ONLY=<set>,<set>` picks sets by name. For status lines, digests and bank rows:
 
-    VBA_ATLAS_ALL=1 VBA_ATLAS_REPORT=<dir> cargo test -p calcvba-differential --test vba_runtime_atlas
+    VBA_ATLAS_ALL=1 VBA_ATLAS_REPORT=<dir> cargo test -p calcvba-differential --test it vba_runtime_atlas::
     python -I conformance/vba-runtime-atlas/atlas.py judge <dir> --status [--bank <dir> --lane <lane>]
 
 Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Excel's answer as

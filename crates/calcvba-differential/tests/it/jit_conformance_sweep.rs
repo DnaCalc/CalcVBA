@@ -1,6 +1,6 @@
 //! Sweep: every single-module .bas fixture under conformance/ runs on both executors; any
 //! difference (JIT declines, different value/error) is listed. Ignored by default (it is a
-//! survey, not an assertion): `cargo test -p calcvba-differential --test jit_conformance_sweep -- --ignored --nocapture`.
+//! survey, not an assertion): `cargo test -p calcvba-differential --test it -- --ignored --nocapture jit_conformance_sweep::`.
 
 use calcvba_differential::{Executor, run};
 use std::path::{Path, PathBuf};

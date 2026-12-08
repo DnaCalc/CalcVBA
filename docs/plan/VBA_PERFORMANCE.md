@@ -31,7 +31,7 @@ each runner.
 ```powershell
 ./conformance/perf/vba-bench/run-excel.ps1 -RunDirectory temp/bench-excel `
     -PrivateDesktopScript ../DnaCalc-win/tools/excel-session/on-private-desktop.ps1
-cargo test --release -p calcvba-differential --test vba_bench --no-run
+cargo test --release -p calcvba-differential --test it --no-run
 python conformance/perf/vba-bench/run-calc.py <release-test-executable> temp/bench-calcvba
 ```
 

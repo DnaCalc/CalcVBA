@@ -10,7 +10,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("executable", type=Path, help="release vba_bench test executable")
+    parser.add_argument("executable", type=Path, help="release calcvba-differential `it` test executable")
     parser.add_argument("directory", type=Path, help="new scratch directory")
     parser.add_argument("--only", action="append", help="select a workload, repeatable")
     parser.add_argument("--backend", choices=("vm3", "jit"), action="append")
@@ -50,7 +50,7 @@ def main():
                     if remaining > 0:
                         try:
                             result = subprocess.run(
-                                [executable, "--ignored", "--nocapture", "--exact", "vba_bench"],
+                                [executable, "--ignored", "--nocapture", "--exact", "vba_bench::vba_bench"],
                                 cwd=scratch, stdout=log, stderr=subprocess.STDOUT,
                                 timeout=min(args.timeout, remaining),
                             )

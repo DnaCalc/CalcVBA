@@ -60,7 +60,7 @@ fn com_fixture_manifest() -> SymbolProjectManifest {
             module_name: "Main".to_string(),
             module_kind: Procedural,
             attributes: ModuleAttributes::named("Main"),
-            source: include_str!("../benches/fixtures/com_late_vs_early.bas").to_string(),
+            source: include_str!("../../benches/fixtures/com_late_vs_early.bas").to_string(),
         }],
         references: vec![test_dispatch_typelib_ref()],
         reference_projects: Vec::new(),
@@ -94,7 +94,7 @@ fn benchmark_reference_project() -> ReferencedProjectManifest {
         project_kind: ProjectKind::Library,
         modules: vec![exposed_class_module(
             "Box",
-            include_str!("../benches/fixtures/referenced_class_aggregates_box.cls"),
+            include_str!("../../benches/fixtures/referenced_class_aggregates_box.cls"),
         )],
     }
 }
@@ -149,7 +149,7 @@ fn referenced_class_fixture_manifest(
         modules: vec![module(
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/referenced_class_aggregates.bas"),
+            include_str!("../../benches/fixtures/referenced_class_aggregates.bas"),
         )],
         references: vec![ProjectReference::Project {
             referenced_project_name: reference.project_name.clone(),
@@ -247,7 +247,7 @@ End Sub
 fn benchmark_string_concat_fixture_matches_vm3() {
     assert_source_match(
         "benchmark string_concat fixture",
-        include_str!("../benches/fixtures/string_concat.bas"),
+        include_str!("../../benches/fixtures/string_concat.bas"),
     );
 }
 
@@ -255,19 +255,19 @@ fn benchmark_string_concat_fixture_matches_vm3() {
 fn benchmark_variant_and_project_dispatch_fixtures_match_vm3() {
     assert_source_match(
         "benchmark variant_box_unbox fixture",
-        include_str!("../benches/fixtures/variant_box_unbox.bas"),
+        include_str!("../../benches/fixtures/variant_box_unbox.bas"),
     );
 
     let project_modules = [
         (
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/project_object_calls.bas"),
+            include_str!("../../benches/fixtures/project_object_calls.bas"),
         ),
         (
             "Counter",
             Class,
-            include_str!("../benches/fixtures/project_object_calls.cls"),
+            include_str!("../../benches/fixtures/project_object_calls.cls"),
         ),
     ];
     assert_match(
@@ -280,12 +280,12 @@ fn benchmark_variant_and_project_dispatch_fixtures_match_vm3() {
         (
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/dynamic_dispatch_helpers.bas"),
+            include_str!("../../benches/fixtures/dynamic_dispatch_helpers.bas"),
         ),
         (
             "Counter",
             Class,
-            include_str!("../benches/fixtures/dynamic_dispatch_helpers.cls"),
+            include_str!("../../benches/fixtures/dynamic_dispatch_helpers.cls"),
         ),
     ];
     assert_match(
@@ -299,23 +299,23 @@ fn benchmark_variant_and_project_dispatch_fixtures_match_vm3() {
 fn benchmark_udt_and_collection_fixtures_match_vm3() {
     assert_source_match(
         "benchmark udt_fields fixture",
-        include_str!("../benches/fixtures/udt_fields.bas"),
+        include_str!("../../benches/fixtures/udt_fields.bas"),
     );
     assert_source_match(
         "benchmark udt_nested_arrays fixture",
-        include_str!("../benches/fixtures/udt_nested_arrays.bas"),
+        include_str!("../../benches/fixtures/udt_nested_arrays.bas"),
     );
 
     let class_modules = [
         (
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/class_field_aggregates.bas"),
+            include_str!("../../benches/fixtures/class_field_aggregates.bas"),
         ),
         (
             "Box",
             Class,
-            include_str!("../benches/fixtures/class_field_aggregates.cls"),
+            include_str!("../../benches/fixtures/class_field_aggregates.cls"),
         ),
     ];
     assert_match(
@@ -347,7 +347,7 @@ fn benchmark_udt_and_collection_fixtures_match_vm3() {
 
     assert_source_match(
         "benchmark collection_ops fixture",
-        include_str!("../benches/fixtures/collection_ops.bas"),
+        include_str!("../../benches/fixtures/collection_ops.bas"),
     );
 }
 

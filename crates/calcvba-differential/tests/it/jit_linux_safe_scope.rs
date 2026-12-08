@@ -63,7 +63,7 @@ fn bundle_only_reference_fixture_programs() -> Vec<CalcProgram> {
         project_kind: ProjectKind::Library,
         modules: vec![exposed_class_module(
             "Box",
-            include_str!("../benches/fixtures/referenced_class_aggregates_box.cls"),
+            include_str!("../../benches/fixtures/referenced_class_aggregates_box.cls"),
         )],
         references: Vec::new(),
         reference_projects: Vec::new(),
@@ -88,7 +88,7 @@ fn bundle_only_reference_fixture_programs() -> Vec<CalcProgram> {
         modules: vec![module(
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/referenced_class_aggregates.bas"),
+            include_str!("../../benches/fixtures/referenced_class_aggregates.bas"),
         )],
         references: vec![ProjectReference::Project {
             referenced_project_name: "Lib".to_string(),
@@ -152,7 +152,7 @@ End Sub
         ),
         (
             "records/nested_udt_arrays",
-            include_str!("../benches/fixtures/udt_nested_arrays.bas"),
+            include_str!("../../benches/fixtures/udt_nested_arrays.bas"),
         ),
         (
             "strings/mid_mutation_boundary",
@@ -239,12 +239,12 @@ End Function
         (
             "Main",
             Procedural,
-            include_str!("../benches/fixtures/class_field_aggregates.bas"),
+            include_str!("../../benches/fixtures/class_field_aggregates.bas"),
         ),
         (
             "Box",
             Class,
-            include_str!("../benches/fixtures/class_field_aggregates.cls"),
+            include_str!("../../benches/fixtures/class_field_aggregates.cls"),
         ),
     ];
     let outcome = run_modules(Executor::Jit, &modules, "VBAProject");
@@ -262,7 +262,7 @@ End Function
     ));
 
     let actual = format!("{}\n", rows.join("\n"));
-    let expected = include_str!("../jit_linux_safe_scope.snap");
+    let expected = include_str!("../../jit_linux_safe_scope.snap");
     let expected = if cfg!(target_os = "windows") {
         expected
             .lines()

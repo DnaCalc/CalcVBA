@@ -5,7 +5,7 @@
 //! field (`rec.arr(i)`). A rising per-element curve means that shape is cloning or
 //! materializing the whole array per element.
 //!
-//! Run: cargo test -p calcvba-differential --test array_perf_diagnose -- --ignored --nocapture
+//! Run: cargo test -p calcvba-differential --test it -- --ignored --nocapture array_perf_diagnose::
 
 use std::time::Instant;
 

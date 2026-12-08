@@ -10,11 +10,12 @@ use calcvba_differential::{Canon, Executor, run};
 use calcvba_runtime::regional::{RegionalSettings, with_settings};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MODULE: &str = include_str!("../../../conformance/excel-measurements/library-tranche.vba");
+const MODULE: &str = include_str!("../../../../conformance/excel-measurements/library-tranche.vba");
 const EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/library-tranche.excel.txt");
-const KNOWN: &str =
-    include_str!("../../../conformance/excel-measurements/library-tranche.known-differences.txt");
+    include_str!("../../../../conformance/excel-measurements/library-tranche.excel.txt");
+const KNOWN: &str = include_str!(
+    "../../../../conformance/excel-measurements/library-tranche.known-differences.txt"
+);
 
 fn lines(text: &str) -> BTreeMap<String, String> {
     text.lines()

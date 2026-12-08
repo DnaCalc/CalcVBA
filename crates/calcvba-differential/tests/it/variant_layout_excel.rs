@@ -16,11 +16,11 @@
 use calcvba_differential::{Canon, Executor, run_with_engine_setup};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MODULE: &str = include_str!("../../../conformance/excel-measurements/variant-layout.vba");
+const MODULE: &str = include_str!("../../../../conformance/excel-measurements/variant-layout.vba");
 const EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/variant-layout.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/variant-layout.excel.txt");
 const KNOWN: &str =
-    include_str!("../../../conformance/excel-measurements/variant-layout.known-differences.txt");
+    include_str!("../../../../conformance/excel-measurements/variant-layout.known-differences.txt");
 
 /// The probe's `CopyMemory` as the platform's C library has it (`RtlMoveMemory` on Windows,
 /// `memmove` in glibc), so the probe runs off Windows too.

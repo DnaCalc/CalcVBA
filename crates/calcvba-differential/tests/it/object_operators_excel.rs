@@ -14,12 +14,13 @@ use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
 const DIR: &str = "../../conformance/excel-measurements/object-operators";
 const DFLT: &str =
-    include_str!("../../../conformance/excel-measurements/object-operators/Dflt.cls");
+    include_str!("../../../../conformance/excel-measurements/object-operators/Dflt.cls");
 const SEVEN: &str =
-    include_str!("../../../conformance/excel-measurements/object-operators/Seven.cls");
+    include_str!("../../../../conformance/excel-measurements/object-operators/Seven.cls");
 /// Excel's lines CalcVBA still answers differently (the class-object operator behaviour).
-const KNOWN: &str =
-    include_str!("../../../conformance/excel-measurements/object-operators/known-differences.txt");
+const KNOWN: &str = include_str!(
+    "../../../../conformance/excel-measurements/object-operators/known-differences.txt"
+);
 
 fn known() -> std::collections::BTreeSet<&'static str> {
     KNOWN
@@ -85,12 +86,12 @@ macro_rules! probe {
         mod $name {
             use super::*;
             const SOURCE: &str = include_str!(concat!(
-                "../../../conformance/excel-measurements/object-operators/",
+                "../../../../conformance/excel-measurements/object-operators/",
                 $module,
                 ".bas"
             ));
             const EXPECTED: &str = include_str!(concat!(
-                "../../../conformance/excel-measurements/object-operators/",
+                "../../../../conformance/excel-measurements/object-operators/",
                 $module,
                 ".excel.txt"
             ));

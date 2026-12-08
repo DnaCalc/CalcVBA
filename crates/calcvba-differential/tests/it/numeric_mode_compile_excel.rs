@@ -8,7 +8,7 @@
 use calcvba_differential::{Executor, run};
 
 const EXCEL: &str =
-    include_str!("../../../conformance/excel-measurements/numeric-mode-compile.excel.txt");
+    include_str!("../../../../conformance/excel-measurements/numeric-mode-compile.excel.txt");
 
 /// Case ids the engine still decides differently from Excel.
 const KNOWN: &[&str] = &[

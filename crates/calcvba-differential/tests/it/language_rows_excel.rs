@@ -18,9 +18,10 @@ use calcvba_runtime::Variant;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const EXCEL: &str = include_str!("../../../conformance/excel-measurements/language-rows.excel.txt");
+const EXCEL: &str =
+    include_str!("../../../../conformance/excel-measurements/language-rows.excel.txt");
 const KNOWN: &str =
-    include_str!("../../../conformance/excel-measurements/language-rows.known-differences.txt");
+    include_str!("../../../../conformance/excel-measurements/language-rows.known-differences.txt");
 
 fn conformance(file: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

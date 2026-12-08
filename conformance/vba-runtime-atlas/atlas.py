@@ -12,7 +12,7 @@
   python -I atlas.py judge <report-dir> [--status] [--bank <dir> --lane <lane>]
                                               Excel's answers against CalcVBA's (the files written by
                                               VBA_ATLAS_REPORT=<report-dir> cargo test -p
-                                              calcvba-differential --test vba_runtime_atlas): counts per
+                                              calcvba-differential --test it vba_runtime_atlas::): counts per
                                               function and backend; --status rewrites status.tsv;
                                               --bank writes a WitnessSet per set and function for the
                                               rows that differ

@@ -47,7 +47,7 @@ fn check(modules: &[(&str, ModuleKind, &str)], excel: &str) {
 fn null_to_byval_parameters_matches_excel() {
     let main = format!(
         "Public result As String\nSub Main()\n  result = Run()\nEnd Sub\n{}",
-        include_str!("../../../conformance/excel-measurements/null-byval.vba")
+        include_str!("../../../../conformance/excel-measurements/null-byval.vba")
     );
     check(
         &[
@@ -55,10 +55,10 @@ fn null_to_byval_parameters_matches_excel() {
             (
                 "Target",
                 ModuleKind::Class,
-                include_str!("../../../conformance/excel-measurements/null-byval-target.clsvba"),
+                include_str!("../../../../conformance/excel-measurements/null-byval-target.clsvba"),
             ),
         ],
-        include_str!("../../../conformance/excel-measurements/null-byval.excel.txt"),
+        include_str!("../../../../conformance/excel-measurements/null-byval.excel.txt"),
     );
 }
 
@@ -66,7 +66,7 @@ fn null_to_byval_parameters_matches_excel() {
 fn callbyname_vblet_conversions_match_excel() {
     let main = format!(
         "Public result As String\nSub Main()\n  result = Run()\nEnd Sub\n{}",
-        include_str!("../../../conformance/excel-measurements/callbyname-vblet.vba")
+        include_str!("../../../../conformance/excel-measurements/callbyname-vblet.vba")
     );
     check(
         &[
@@ -74,9 +74,9 @@ fn callbyname_vblet_conversions_match_excel() {
             (
                 "Holder",
                 ModuleKind::Class,
-                include_str!("../../../conformance/excel-measurements/callbyname-holder.clsvba"),
+                include_str!("../../../../conformance/excel-measurements/callbyname-holder.clsvba"),
             ),
         ],
-        include_str!("../../../conformance/excel-measurements/callbyname-vblet.excel.txt"),
+        include_str!("../../../../conformance/excel-measurements/callbyname-vblet.excel.txt"),
     );
 }

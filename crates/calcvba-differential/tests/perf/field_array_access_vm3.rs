@@ -57,6 +57,7 @@ End Sub
         ("Main", ModuleKind::Procedural, main),
         ("Thing", ModuleKind::Class, cls.as_str()),
     ];
+    let _timing = crate::timing_lock();
     let start = Instant::now();
     let outcome = run_modules(Executor::Vm3, &modules, "Bench");
     let elapsed = start.elapsed();

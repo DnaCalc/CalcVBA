@@ -43,7 +43,8 @@ cfg(windows)-only failure, pull again before each push.
 
 5. dc-yqq0.14 (default flip done in 8b: TypeLibResolver::dictionary_source is
    DictionarySource::platform_default). Validation runs from the bead:
-     cargo test -p calcvba-differential --test validation_round4 --test capability_policy --no-fail-fast
+     cargo test -p calcvba-differential --test it --no-fail-fast validation_round4::
+     cargo test -p calcvba-differential --test capability_policy --no-fail-fast
      cargo test -p calcvba-engine --test vba_web_load_shapes --no-fail-fast
      cargo test -p calcvba-differential --lib --no-fail-fast -- golden_snapshot
 
@@ -99,7 +100,7 @@ cfg(windows)-only failure, pull again before each push.
     temporary holding the same object, copied back after the call (elaborator; VM3 and JIT).
     The Excel variant-layout comparison has no known differences left (BIND.TypedObjectVar
     fixed on Linux). Run:
-      cargo test -p calcvba-differential --test variant_layout_excel --no-fail-fast
+      cargo test -p calcvba-differential --test it --no-fail-fast variant_layout_excel::
         (expect 2/2 with an empty variant-layout.known-differences.txt)
       cargo test -p calcvba-engine --test byref_variant_references --test byref_element_references --no-fail-fast
 
@@ -173,7 +174,8 @@ cfg(windows)-only failure, pull again before each push.
       cargo test -p calcvba-com --no-fail-fast
       cargo test -p calcvba-hal --no-fail-fast
       cargo test -p calcvba-rt-abi --no-fail-fast
-      cargo test -p calcvba-differential --test err_object_value --test handle_balance --no-fail-fast
+      cargo test -p calcvba-differential --test it --no-fail-fast err_object_value::
+      cargo test -p calcvba-differential --test handle_balance --no-fail-fast
       cargo test -p calcvba-comhost --no-fail-fast
 
 17. dc-yqq0.9: portable `FADF_RECORD` `SAFEARRAY` support (`SafeArrayCreateEx`, `SafeArrayPutElement`,

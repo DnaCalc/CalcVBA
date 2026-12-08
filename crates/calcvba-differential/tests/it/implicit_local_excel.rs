@@ -8,31 +8,31 @@
 use calcvba_differential::{Canon, Executor, run_modules};
 use calcvba_symbol::manifest::ModuleKind::Procedural;
 
-const FMT: &str = include_str!("fixtures/implicit_local/ProbeFmt.bas");
+const FMT: &str = include_str!("../fixtures/implicit_local/ProbeFmt.bas");
 const MODULES: [(&str, &str); 6] = [
     (
         "P_ImplLocal1",
-        include_str!("fixtures/implicit_local/P_ImplLocal1.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal1.bas"),
     ),
     (
         "P_ImplLocal2",
-        include_str!("fixtures/implicit_local/P_ImplLocal2.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal2.bas"),
     ),
     (
         "P_ImplLocal3",
-        include_str!("fixtures/implicit_local/P_ImplLocal3.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal3.bas"),
     ),
     (
         "P_ImplLocal4",
-        include_str!("fixtures/implicit_local/P_ImplLocal4.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal4.bas"),
     ),
     (
         "P_ImplLocal5",
-        include_str!("fixtures/implicit_local/P_ImplLocal5.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal5.bas"),
     ),
     (
         "P_ImplLocal6",
-        include_str!("fixtures/implicit_local/P_ImplLocal6.bas"),
+        include_str!("../fixtures/implicit_local/P_ImplLocal6.bas"),
     ),
 ];
 

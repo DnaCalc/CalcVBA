@@ -82,7 +82,7 @@ fn parse_answers(text: &str) -> BTreeMap<String, String> {
 
 /// The words MathShape.bas captured (`sin <x> <y>` or `sin <x> ERR<n>`, upper-case hex) as a set.
 fn mathshape() -> Set {
-    let text = include_str!("../../../docs/research/math-shape/MathShape.excel.txt");
+    let text = include_str!("../../../../docs/research/math-shape/MathShape.excel.txt");
     let (mut rows, mut excel) = (Vec::new(), BTreeMap::new());
     for (i, line) in text.lines().enumerate() {
         let f: Vec<&str> = line.split_whitespace().collect();

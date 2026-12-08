@@ -11,16 +11,16 @@
 use calcvba_differential::{Canon, Executor, run_modules};
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 
-const SPECK: &str = include_str!("../../../conformance/excel-measurements/spec-pass/SpecK.cls");
+const SPECK: &str = include_str!("../../../../conformance/excel-measurements/spec-pass/SpecK.cls");
 const KNOWN: &str =
-    include_str!("../../../conformance/excel-measurements/spec-pass/known-differences.txt");
+    include_str!("../../../../conformance/excel-measurements/spec-pass/known-differences.txt");
 
 macro_rules! cases {
     ($($module:literal),* $(,)?) => {
         &[$((
             $module,
-            include_str!(concat!("../../../conformance/excel-measurements/spec-pass/", $module, ".bas")),
-            include_str!(concat!("../../../conformance/excel-measurements/spec-pass/", $module, ".excel.txt")),
+            include_str!(concat!("../../../../conformance/excel-measurements/spec-pass/", $module, ".bas")),
+            include_str!(concat!("../../../../conformance/excel-measurements/spec-pass/", $module, ".excel.txt")),
         )),*]
     };
 }

@@ -1,11 +1,10 @@
+use crate::typed_host as support;
 use calcvba_host::provider::Provider;
 use calcvba_host_api::{self as api, RuntimeProvider, SessionExt};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
-#[path = "support/typed_host.rs"]
-mod support;
 
 #[test]
 fn range_like_host_slots_execute_with_typed_arguments_and_ownership() {

@@ -187,8 +187,8 @@ Criterion benchmarks remain available with
 `crates/calcvba-host/tests/support/` contains source fixtures used by the native
 hosting and saved-XLSM tests. The `run-typed-*-oracle.ps1`,
 `run-automatic-events-oracle.ps1` and `run-xlsm-project-oracle.ps1` scripts compare
-those tests with real Excel. Build the matching test executable with
-`cargo test -p calcvba-host --test <name> --no-run`, then pass its path through
+those tests with real Excel. Build the host's test executable with
+`cargo test -p calcvba-host --test it --no-run`, then pass its path through
 `-RuntimeTestExecutable`. The scripts record owned process identities, start a
 PID-scoped UIA dialog handler before compiling/running, and compile through
 VBE Debug -> Compile. They do not change Trust Center, macro security, Excel
@@ -249,7 +249,7 @@ write-back are refused. Existing output paths are refused. See the
 
 `scripts/run-office-project-oracle.ps1` runs all 33 saved round 14–15 projects
 on VM3 and the JIT, then checks edited projects in all four Office formats and
-VBE form import. Pass a new `-Directory`, the built `xlsm_projects` test
+VBE form import. Pass a new `-Directory`, calcvba-host's built `it` test
 executable as `-RuntimeTestExecutable`, and the built CLI as `-CliPath`.
 The complete batch reuses one recorded, owned Excel process.
 

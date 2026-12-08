@@ -8,7 +8,7 @@ use calcvba_host::{Backend, ProcedureKind, provider::Provider};
 use calcvba_host_api as api;
 use calcvba_runtime::ObjectRefExt;
 use std::{rc::Rc, sync::Arc};
-#[path = "support/native_identity.rs"]
+#[path = "../support/native_identity.rs"]
 mod native_identity;
 
 #[test]
@@ -734,7 +734,7 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
     }
     .unwrap();
     let setup =
-        calcvba_host::Module::load("Setup", include_str!("support/prebound_excel_setup.bas"))
+        calcvba_host::Module::load("Setup", include_str!("../support/prebound_excel_setup.bas"))
             .unwrap()
             .with_host(host.clone())
             .into_session(Backend::Interpreter)
@@ -756,7 +756,8 @@ fn owned_excel_imported_version_and_build_use_typed_slots() {
         "refuse writes outside the supervisor's exact owned workbook"
     );
     for backend in backends() {
-        let mut project = api::Project::module("Api", include_str!("support/prebound_excel.bas"));
+        let mut project =
+            api::Project::module("Api", include_str!("../support/prebound_excel.bas"));
         project.references.push(api::TypeLibraryReference {
             name: "Excel".into(),
             libid: Some("{00020813-0000-0000-C000-000000000046}".into()),
@@ -2669,7 +2670,7 @@ fn native_double_boolean_aliases_remain_visible_during_prebound_and_native_callb
                     "Api",
                     format!(
                         "{}\n{}",
-                        include_str!("support/oracle/native-scalar-callback-bodies-run13.bas"),
+                        include_str!("../support/oracle/native-scalar-callback-bodies-run13.bas"),
                         r#"Public Function RunBoolean(ByVal root As NativeFixture.Calculator) As String
     Dim result As Boolean
     aliasFlag = False

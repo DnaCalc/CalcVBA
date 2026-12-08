@@ -10,7 +10,7 @@ use calcvba_hal::{
 use calcvba_host::{Backend, ProcedureKind, provider::Provider};
 use calcvba_host_api as api;
 use std::rc::Rc;
-#[path = "support/prebound_dispatch.rs"]
+#[path = "../support/prebound_dispatch.rs"]
 mod fixture;
 
 struct Types;

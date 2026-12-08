@@ -1,8 +1,7 @@
+use crate::typed_host as support;
 use calcvba_host::provider::Provider;
 use calcvba_host_api::{self as api, RuntimeProvider, SessionExt};
 use std::{cell::Cell, rc::Rc};
-#[path = "support/typed_host.rs"]
-mod support;
 
 fn project() -> api::Project {
     let mut project = support::project();

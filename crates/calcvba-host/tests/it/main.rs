@@ -1,0 +1,44 @@
+//! The crate's integration tests, one module per former file under `tests/`, linked as
+//! one binary. Add a new test file here and list it below:
+//! `cargo test -p calcvba-host --test it <module>::`.
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(dead_code)] // each module uses a different subset.
+#[path = "../support/owned_excel.rs"]
+mod owned_excel;
+#[allow(dead_code)] // each module uses a different subset.
+#[path = "../support/typed_host.rs"]
+mod typed_host;
+
+mod allocation;
+mod array_result;
+mod automatic_events;
+mod hosting;
+mod library_qualified;
+mod module_level_enum;
+mod native_host;
+mod object_default_arithmetic;
+mod office_projects;
+mod portability_references;
+mod portability_report;
+mod portability_schema;
+mod provider_api;
+mod service_early_binding;
+mod survey_files;
+mod suspended_invocation;
+mod typed_aggregates;
+mod typed_classes;
+mod typed_defaults;
+mod typed_dynamic_members;
+mod typed_enumeration;
+mod typed_excel_chains;
+mod typed_excel_events;
+mod typed_excel_surface;
+mod typed_host_callbacks;
+mod typed_identity;
+mod typed_incoming_byref;
+mod typed_native_com;
+mod typed_prebound_dispatch;
+mod typed_project_calls;
+mod typed_value_slots;
+mod xlsm_projects;

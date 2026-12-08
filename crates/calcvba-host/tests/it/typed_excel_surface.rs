@@ -1,4 +1,5 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
+use crate::owned_excel;
 use calcvba_hal::{
     adapters::builder::HostBuilder,
     model::{HalProfileId, HostPolicy},
@@ -6,11 +7,9 @@ use calcvba_hal::{
 use calcvba_host::{Backend, ProcedureKind, provider::Provider};
 use calcvba_host_api as api;
 use std::rc::Rc;
-#[path = "support/owned_excel.rs"]
-mod owned_excel;
 
 fn project() -> api::Project {
-    let mut project = api::Project::module("Api", include_str!("support/excel_surface.bas"));
+    let mut project = api::Project::module("Api", include_str!("../support/excel_surface.bas"));
     project.references.push(api::TypeLibraryReference {
         name: "Excel".into(),
         libid: Some("{00020813-0000-0000-C000-000000000046}".into()),

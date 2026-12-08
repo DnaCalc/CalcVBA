@@ -3,7 +3,7 @@
 
 use std::cell::OnceCell;
 
-use calcvba_bind::BindError;
+use calcvba_bind::{BindError, LocatedBindError};
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::{ResolutionEnvironment, SymbolModelError};
 
@@ -24,7 +24,7 @@ pub(crate) struct ProjectAnalysis {
 /// The compiler's first compile error for a project, and where it is.
 #[derive(Debug)]
 pub(crate) struct CompileFailure {
-    pub(crate) error: BindError,
+    pub(crate) error: LocatedBindError,
     pub(crate) module: Option<ModuleId>,
     pub(crate) range: Option<TextRange>,
 }
@@ -82,12 +82,12 @@ impl ProjectAnalysis {
         }
     }
 
-    /// The compiler's compile result for the current texts: the same call the
-    /// host makes when it loads the project.
+    /// The compiler's compile result for the current texts: the same binding
+    /// the host does when it loads the project, with the error's place.
     pub(crate) fn compile(&self, ws: &Workspace) -> Option<&CompileFailure> {
         self.compile
             .get_or_init(|| {
-                let error = calcvba_bind::bind_program_with_portability(
+                let error = calcvba_bind::bind_program_located(
                     &self.manifest,
                     ws.typelibs(),
                     ws.portability_mode(self.project),
@@ -103,8 +103,16 @@ impl ProjectAnalysis {
             .as_ref()
     }
 
-    fn locate(&self, ws: &Workspace, error: &BindError) -> (Option<ModuleId>, Option<TextRange>) {
-        match error {
+    fn locate(
+        &self,
+        ws: &Workspace,
+        located: &LocatedBindError,
+    ) -> (Option<ModuleId>, Option<TextRange>) {
+        if let Some(site) = &located.site {
+            let module = self.module_named(ws, &site.module);
+            return (module, Some(TextRange::new(site.span.start, site.span.end)));
+        }
+        match &located.error {
             BindError::Symbol(SymbolModelError::Parse { module, errors, .. }) => {
                 let module = ws.module_by_name(self.project, module);
                 let range = errors.first().map(|e| TextRange::new(e.offset, e.offset));
@@ -121,5 +129,16 @@ impl ProjectAnalysis {
             }
             _ => (None, None),
         }
+    }
+
+    /// The workspace module the compiler scanned under `name` (its VB_Name).
+    fn module_named(&self, ws: &Workspace, name: &str) -> Option<ModuleId> {
+        let by_scan = self.env.as_ref().ok().and_then(|env| {
+            env.all_modules()
+                .zip(&self.env_modules)
+                .find(|(m, _)| m.module_name.eq_ignore_ascii_case(name))
+                .and_then(|(_, id)| *id)
+        });
+        by_scan.or_else(|| ws.module_by_name(self.project, name))
     }
 }

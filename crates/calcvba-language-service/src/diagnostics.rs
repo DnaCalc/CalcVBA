@@ -1,8 +1,9 @@
 //! Diagnostics: the compiler's own, located in module text.
 //!
 //! A project's compile error is the error the compiler returns when the host
-//! loads the project (`calcvba_bind::bind_program_with_portability` on the
-//! same manifest), converted by the compiler's own `to_diagnostic`. The
+//! loads the project (the binder on the same manifest, through
+//! `calcvba_bind::bind_program_located`, which also names the module and span
+//! the error was raised at), converted by the compiler's own `to_diagnostic`. The
 //! compiler stops at its first error, as the VBE's Debug > Compile does.
 //! Every module that fails to parse is reported, each with the diagnostic the
 //! compiler gives when that module is the first to fail: its first parse
@@ -45,7 +46,7 @@ impl Workspace {
                 let compiler_reports_this = failure.is_some_and(|f| {
                     f.module == Some(module)
                         && matches!(
-                            f.error,
+                            f.error.error,
                             calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(_))
                         )
                 });
@@ -69,7 +70,7 @@ impl Workspace {
             let compiler_reports_this = failure.is_some_and(|f| {
                 f.module == Some(module)
                     && matches!(
-                        f.error,
+                        f.error.error,
                         calcvba_bind::BindError::Symbol(SymbolModelError::Parse { .. })
                     )
             });
@@ -90,7 +91,7 @@ impl Workspace {
         }
         if let Some(failure) = failure {
             let is_syntax = matches!(
-                failure.error,
+                failure.error.error,
                 calcvba_bind::BindError::Symbol(
                     SymbolModelError::Parse { .. } | SymbolModelError::Syntax(_)
                 )

@@ -10,7 +10,7 @@ fn compiler_diagnostic(
     project: calcvba_language_service::ProjectId,
 ) -> calcvba_diagnostics::Diagnostic {
     let manifest = ws.compiler_manifest(project);
-    calcvba_bind::bind_program_with_portability(
+    calcvba_bind::bind_program_located(
         &manifest,
         &CatalogTypeLibResolver,
         ws.portability_mode(project),
@@ -70,6 +70,41 @@ fn a_compile_error_is_the_compiler_diagnostic() {
     let compiler = compiler_diagnostic(&ws, project);
     assert_eq!(compiler.message, "Variable not defined: total");
     assert_eq!(diagnostics[0].diagnostic, compiler);
+    let module = module_id(&ws, project, "Module1");
+    assert_eq!(diagnostics[0].module, Some(module));
+    assert_eq!(text_of(&ws, module, diagnostics[0].range.unwrap()), "total");
+}
+
+#[test]
+fn a_compile_error_in_a_class_is_marked_in_that_class() {
+    let mut ws = Workspace::new();
+    let project = ws
+        .add_project(project(
+            "VBAProject",
+            vec![
+                module(
+                    "Module1",
+                    calcvba_language_service::ModuleKind::Procedural,
+                    "Sub Main()\r\n    Dim c As New Counter\r\n    c.Bump\r\nEnd Sub\r\n",
+                ),
+                module(
+                    "Counter",
+                    calcvba_language_service::ModuleKind::Class,
+                    "Option Explicit\r\nPrivate n As Long\r\nPublic Sub Bump()\r\n    n = n + stepSize\r\nEnd Sub\r\n",
+                ),
+            ],
+            &[],
+        ))
+        .unwrap();
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let counter = module_id(&ws, project, "Counter");
+    assert_eq!(diagnostics[0].module, Some(counter));
+    assert_eq!(
+        text_of(&ws, counter, diagnostics[0].range.unwrap()),
+        "stepSize"
+    );
+    assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
 }
 
 #[test]

@@ -44,6 +44,47 @@ fn excel_opens_projects_whose_metadata_the_reader_refused() {
     }
 }
 
+/// dc-0l66f: Excel keeps the dir name when the source VB_Name disagrees, so the reader rewrites
+/// the attribute line and the compiler (which names a module from it) agrees with the dir.
+#[test]
+fn the_dir_name_wins_over_the_source_vb_name() {
+    for name in ["vbname-other", "vbname-case"] {
+        let file = read(name);
+        let source = module1(&file);
+        assert!(
+            source.starts_with("Attribute VB_Name = \"Module1\"\r\n"),
+            "{name}: {source:?}"
+        );
+        let manifest = file.project.to_manifest().unwrap();
+        let unit = manifest
+            .modules
+            .iter()
+            .find(|m| m.module_name == "Module1")
+            .unwrap();
+        assert!(
+            unit.source
+                .starts_with("Attribute VB_Name = \"Module1\"\r\n")
+        );
+    }
+    let file = read("vbname-absent");
+    assert!(!module1(&file).contains("VB_Name"));
+    // The document fixture's Unicode dir name Лист1 (MBCS ????1) names its module.
+    let file = read("document-cp1251");
+    let sheet = file
+        .project
+        .modules
+        .iter()
+        .find(|m| m.name == "Лист1")
+        .unwrap();
+    assert!(
+        sheet
+            .source
+            .starts_with("Attribute VB_Name = \"Лист1\"\r\n"),
+        "{:?}",
+        sheet.source
+    );
+}
+
 #[test]
 fn mac_line_breaks_read_as_crlf() {
     let file = read("vbname-cr-lines");

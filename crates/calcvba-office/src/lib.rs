@@ -447,7 +447,8 @@ impl Project {
             // The dir names the module. Excel opens and runs a module whose Attribute VB_Name
             // is absent, another name, or the same name in other case (dc-711ye, Excel
             // 16.0.20625, 2026-12-08), and a Unicode dir name whose source attribute is its
-            // lossy code-page image (corpus 96f97327, ЭтаКнига / "????????").
+            // lossy code-page image (corpus 96f97327, ЭтаКнига / "????????"). The reader
+            // rewrites such a source line to the dir name (storage.rs vb_name_follows_dir).
         }
         Ok(())
     }

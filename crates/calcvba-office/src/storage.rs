@@ -391,6 +391,45 @@ fn crlf_lines(text: String) -> String {
     out
 }
 
+/// The dir names the module. Excel opens and runs a module whose `Attribute VB_Name` is another
+/// name, the same name in other case, or the lossy code-page image of a Unicode dir name (corpus
+/// 96f97327: ЭтаКнига / "????????"), and the module keeps its dir name (dc-711ye, dc-0l66f,
+/// Excel 16.0.20625, 2026-12-08). The source line is rewritten to the dir name so the compiler,
+/// which names a module from its source attribute, agrees with the dir. An absent line stays
+/// absent. `source` has CRLF breaks.
+fn vb_name_follows_dir(source: String, name: &str) -> String {
+    let mut start = 0;
+    for line in source.split_inclusive("\r\n") {
+        let text = line.trim_end_matches("\r\n");
+        let trimmed = text.trim_start();
+        if !trimmed
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("attribute"))
+        {
+            // The VB_Name line belongs to the attribute header at the top of the module.
+            break;
+        }
+        let rest = trimmed[9..].trim_start();
+        if let Some(value) = rest
+            .get(..7)
+            .filter(|key| key.eq_ignore_ascii_case("vb_name"))
+            .and_then(|_| rest[7..].trim_start().strip_prefix('='))
+        {
+            if value.trim().trim_matches('"') == name {
+                return source;
+            }
+            let end = start + text.len();
+            let mut out = String::with_capacity(source.len() + name.len());
+            out.push_str(&source[..start]);
+            out.push_str(&format!("Attribute VB_Name = \"{name}\""));
+            out.push_str(&source[end..]);
+            return out;
+        }
+        start += line.len();
+    }
+    source
+}
+
 pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project> {
     if bytes.len() > limits.project_bytes {
         return Err(Error::Limit("project bytes"));
@@ -443,7 +482,10 @@ pub(crate) fn read_project(bytes: &[u8], limits: &ReadLimits) -> Result<Project>
             .ok_or(Error::Limit("total source bytes"))?;
         // Mac Excel saved module source with CR alone between lines; Excel on Windows opens and
         // runs such projects (dc-711ye, 2026-12-08: nine corpus .xls with code page 10000 or 932).
-        module.source = crlf_lines(decode(&source, properties.codepage)?);
+        module.source = vb_name_follows_dir(
+            crlf_lines(decode(&source, properties.codepage)?),
+            &module.name,
+        );
         for line in project_header_lines(&project_stream) {
             if let Some(value) = line.strip_prefix("Document=") {
                 let (name, version) = value

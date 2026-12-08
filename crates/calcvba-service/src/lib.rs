@@ -7,8 +7,10 @@
 //! and the binary only moves lines.
 
 mod convert;
+mod listen;
 pub mod protocol;
 mod run;
 mod server;
 
-pub use server::{Reply, Server};
+pub use listen::listen;
+pub use server::{Client, Reply, Server};

@@ -431,3 +431,18 @@ fn procedures_record_their_spans_and_visible_variables() {
     assert_eq!(map.modules[0].revision, SourceRevision::of(module_source));
     assert_eq!(map.modules[1].name, "Class1");
 }
+
+#[test]
+fn a_module_renamed_by_its_vb_name_keeps_its_own_text_revision() {
+    // cvr1 finding 8: the module's text, not the compiler's preprocessed copy, gives the
+    // revision a breakpoint request carries.
+    let source = "Attribute VB_Name = \"LogicalName\"\r\nSub Main()\r\n    Dim x As Long\r\n#If DEBUGGING Then\r\n    x = 1\r\n#Else\r\n    x = 2\r\n#End If\r\nEnd Sub\r\n";
+    let (_, map) = compile(&[("FileName", ModuleKind::Procedural, source)]);
+    let revision = SourceRevision::of(source);
+    assert_eq!(map.modules[0].revision, revision);
+    let name = map.modules[0].name.clone();
+    assert_eq!(
+        bound_text(map.resolve_line(&name, revision, 7), source),
+        "x = 2"
+    );
+}

@@ -250,7 +250,12 @@ pub fn elaborate_with_source_map(
     };
     retype_compound_byref_temps(&mut ox_program);
     normalize_assigns(&mut ox_program);
+    let fingerprint = program
+        .source_map
+        .as_ref()
+        .map(|_| crate::source_map::ProgramFingerprint::of(&ox_program));
     let source_map = program.source_map.as_ref().map(|core| SourceMap {
+        program: fingerprint,
         unit_name: program.unit_name.clone(),
         modules: core.modules.clone(),
         funcs: core

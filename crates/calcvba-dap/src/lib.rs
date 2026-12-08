@@ -17,9 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit, ModuleInfo,
-    PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError,
-    new_token, read_line, read_message, revision_text, write_message,
+    Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit,
+    ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
+    WireError, new_token, read_line, read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -74,6 +74,10 @@ struct Adapter<W: Write> {
     terminated: bool,
     agent_connected: bool,
     config: AdapterConfig,
+    /// The Error Trapping option the client chose.
+    trapping: ErrorTrapping,
+    /// The run-time error VBA is stopped at.
+    error: Option<ErrorInfo>,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -128,6 +132,8 @@ pub fn serve(
         terminated: false,
         agent_connected: false,
         config,
+        trapping: ErrorTrapping::Off,
+        error: None,
     };
     adapter.run(receiver)
 }
@@ -263,6 +269,7 @@ impl<W: Write> Adapter<W> {
     fn resumed(&mut self) {
         self.frames.clear();
         self.references.clear();
+        self.error = None;
     }
 
     fn info(&self, id: u64) -> Option<&ModuleInfo> {
@@ -386,10 +393,17 @@ impl<W: Write> Adapter<W> {
                         "supportsSetVariable": false,
                         "supportsRestartRequest": false,
                         "supportsStepBack": false,
+                        "supportsExceptionInfoRequest": true,
+                        // The VBE's Error Trapping options (Tools > Options > General), worded
+                        // as the Options dialog's documentation words them. They are one
+                        // choice: with several filters set, the widest applies.
                         "exceptionBreakpointFilters": [
-                            {"filter": "all", "label": "Break on All Errors"},
-                            {"filter": "classModule", "label": "Break in Class Module"},
-                            {"filter": "unhandled", "label": "Break on Unhandled Errors"},
+                            {"filter": "all", "label": "Break on All Errors", "default": false,
+                             "description": "Any error causes the project to enter break mode, whether or not an error handler is active and whether or not the code is in a class module."},
+                            {"filter": "classModule", "label": "Break in Class Module", "default": false,
+                             "description": "Any unhandled error produced in a class module causes the project to enter break mode at the line of code in the class module which produced the error."},
+                            {"filter": "unhandled", "label": "Break on Unhandled Errors", "default": true,
+                             "description": "If an error handler is active, the error is trapped without entering break mode. If there is no active error handler, the error causes the project to enter break mode. An unhandled error in a class module, however, causes the project to enter break mode on the line of code that invoked the offending procedure of the class."},
                         ],
                     }),
                 )?;
@@ -477,6 +491,7 @@ impl<W: Write> Adapter<W> {
                 } else {
                     ErrorTrapping::Off
                 };
+                self.trapping = trapping;
                 self.forward(
                     seq,
                     &command,
@@ -487,6 +502,32 @@ impl<W: Write> Adapter<W> {
             "configurationDone" => {
                 self.forward(seq, &command, arguments, Command::ConfigurationDone)?;
             }
+            "exceptionInfo" => match self.error.clone() {
+                Some(error) => {
+                    let mode = if self.trapping == ErrorTrapping::BreakOnAllErrors {
+                        "always"
+                    } else {
+                        "unhandled"
+                    };
+                    self.respond(
+                        seq,
+                        &command,
+                        json!({
+                            "exceptionId": error.number.to_string(),
+                            "description": error.description,
+                            "breakMode": mode,
+                            "details": {
+                                "message": format!(
+                                    "Run-time error '{}':\n\n{}",
+                                    error.number, error.description
+                                ),
+                                "typeName": "Run-time error",
+                            },
+                        }),
+                    )?;
+                }
+                None => self.fail(seq, &command, "VBA is not stopped at a run-time error")?,
+            },
             "threads" => {
                 self.respond(
                     seq,
@@ -952,12 +993,13 @@ impl<W: Write> Adapter<W> {
                 if !stopped.breakpoints.is_empty() {
                     body["hitBreakpointIds"] = json!(stopped.breakpoints);
                 }
-                if let Some(error) = stopped.error {
+                if let Some(error) = &stopped.error {
                     body["text"] = json!(format!(
                         "Run-time error '{}': {}",
                         error.number, error.description
                     ));
                 }
+                self.error = stopped.error;
                 self.event("stopped", body)
             }
             Event::Continued => {

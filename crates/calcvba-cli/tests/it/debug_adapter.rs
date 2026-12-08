@@ -443,3 +443,134 @@ fn the_adapter_attaches_to_a_host_already_running_vba_and_pauses_it() {
     );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+const ERRS: &str = "Attribute VB_Name = \"Errs\"\r\nSub Main()\r\n    Dim c As New Calc\r\n    Dim r As Long\r\n    On Error Resume Next\r\n    r = 1 \\ 0\r\n    r = c.Divide(1, 0)\r\n    On Error GoTo 0\r\n    r = c.Divide(2, 0)\r\nEnd Sub\r\n";
+const CALC: &str = "Public Function Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\n";
+
+/// The stops one run makes with these exception filters, as `Module:line breakMode`, until
+/// the third stop (then terminate) or the end of the run.
+fn error_stops(filters: Value) -> (Vec<String>, Value) {
+    let path = demo_file("errors");
+    std::fs::write(&path, ERRS).unwrap();
+    let class = path.with_file_name("Calc.cls");
+    std::fs::write(&class, CALC).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "modules": [class.to_str().unwrap()]}),
+    );
+    client.event("initialized");
+    client.request("setExceptionBreakpoints", json!({"filters": filters}));
+    client.request("configurationDone", json!({}));
+    let mut stops = Vec::new();
+    let end = loop {
+        let message = client.next();
+        if message["type"] != "event" {
+            continue;
+        }
+        match message["event"].as_str().unwrap() {
+            "stopped" => {
+                assert_eq!(message["body"]["reason"], "exception");
+                let stack = client.request("stackTrace", json!({"threadId": 1}));
+                let top = &stack["stackFrames"][0];
+                let info = client.request("exceptionInfo", json!({"threadId": 1}));
+                assert_eq!(info["exceptionId"], "11");
+                assert_eq!(info["description"], "Division by zero");
+                assert_eq!(
+                    info["details"]["message"],
+                    "Run-time error '11':\n\nDivision by zero"
+                );
+                stops.push(format!(
+                    "{}:{} {}",
+                    top["name"].as_str().unwrap(),
+                    top["line"],
+                    info["breakMode"].as_str().unwrap()
+                ));
+                if stops.len() == 3 {
+                    client.request("terminate", json!({}));
+                } else {
+                    client.request("continue", json!({"threadId": 1}));
+                }
+            }
+            "exited" => break message["body"].clone(),
+            "output" => client.events.push(message),
+            _ => {}
+        }
+    };
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    (stops, end)
+}
+
+/// The VBE's Error Trapping options as exception filters (Tools > Options > General).
+#[test]
+fn exception_filters_are_the_vbe_error_trapping_options() {
+    let (stops, _) = error_stops(json!(["all"]));
+    assert_eq!(
+        stops,
+        [
+            "Errs.Main:6 always",
+            "Calc.Divide:2 always",
+            "Calc.Divide:2 always"
+        ]
+    );
+    let (stops, _) = error_stops(json!(["classModule"]));
+    assert_eq!(stops, ["Calc.Divide:2 unhandled"; 3]);
+    // A class's unhandled error stops at the line that called into the class.
+    let (stops, _) = error_stops(json!(["unhandled"]));
+    assert_eq!(stops, ["Errs.Main:9 unhandled"; 3]);
+    // Several filters: the widest option.
+    let (stops, _) = error_stops(json!(["unhandled", "all"]));
+    assert_eq!(stops[0], "Errs.Main:6 always");
+    // No filter: the error ends the run.
+    let (stops, exited) = error_stops(json!([]));
+    assert!(stops.is_empty());
+    assert_eq!(exited["exitCode"], 1);
+}
+
+#[test]
+fn the_error_trapping_filters_say_what_each_option_does() {
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsExceptionInfoRequest"], true);
+    let filters: Vec<(String, String, bool)> = capabilities["exceptionBreakpointFilters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["filter"].as_str().unwrap().to_string(),
+                f["label"].as_str().unwrap().to_string(),
+                f["default"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filters,
+        [
+            ("all".to_string(), "Break on All Errors".to_string(), false),
+            (
+                "classModule".to_string(),
+                "Break in Class Module".to_string(),
+                false
+            ),
+            (
+                "unhandled".to_string(),
+                "Break on Unhandled Errors".to_string(),
+                true
+            ),
+        ]
+    );
+    for filter in capabilities["exceptionBreakpointFilters"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(
+            filter["description"].as_str().unwrap().len() > 40,
+            "{filter}"
+        );
+    }
+    client.finish();
+}

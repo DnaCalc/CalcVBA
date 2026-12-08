@@ -1,0 +1,21 @@
+[package]
+name = "calcvba-language-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "VBA language service core: a workspace of projects with compiler diagnostics, outline, navigation, completion, rename, pretty listing and semantic tokens, as a Rust API."
+
+[dependencies]
+calcvba-diagnostics.workspace = true
+calcvba-syntax.workspace = true
+calcvba-symbol.workspace = true
+calcvba-bind.workspace = true
+calcvba-project.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+calcvba-diagnostics.workspace = true

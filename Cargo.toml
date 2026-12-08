@@ -29,6 +29,7 @@ members = [
     "crates/calcvba-vm3",
     "crates/calcvba-differential",
     "crates/calcvba-host",
+    "crates/calcvba-language-service",
     "tools/calcvba-udf",
     "tools/calcvba-excel",
 ]
@@ -85,6 +86,7 @@ calcvba-rt-abi = { path = "crates/calcvba-rt-abi" }
 calcvba-eval = { path = "crates/calcvba-eval" }
 calcvba-vm3 = { path = "crates/calcvba-vm3" }
 calcvba-host = { path = "crates/calcvba-host" }
+calcvba-language-service = { path = "crates/calcvba-language-service" }
 calcvba-differential = { path = "crates/calcvba-differential" }
 rkyv = "0.8"
 quick-xml = "0.37"

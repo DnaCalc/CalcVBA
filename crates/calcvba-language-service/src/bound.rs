@@ -82,6 +82,13 @@ impl Solution {
         })
     }
 
+    /// Whether a project's model has the symbol `key`.
+    pub(crate) fn has_bound_symbol(&self, key: &SymbolKey) -> bool {
+        self.projects()
+            .into_iter()
+            .any(|project| self.analysis(project).semantic(self).symbol(key).is_some())
+    }
+
     /// Every bound use of the symbol `key` in the workspace (not its
     /// declaration), in module and text order. Each project's own modules
     /// answer from that project's analysis.

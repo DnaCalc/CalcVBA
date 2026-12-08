@@ -5,6 +5,7 @@
 //! semantic model (what each written name binds to) does not answer;
 //! navigation, references, hover, rename and symbols answer from that model.
 
+use calcvba_bind::SymbolKey;
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_symbol::ResolutionContext;
 use calcvba_symbol::ResolutionEnvironment;
@@ -114,6 +115,8 @@ pub(crate) struct Resolved {
     pub(crate) target: Target,
     pub(crate) kind: NameKind,
     pub(crate) ty: Option<VarTypeRef>,
+    /// The binder's key for what the name resolved to, when it has one.
+    pub(crate) key: Option<SymbolKey>,
 }
 
 /// The kind of a resolved name, for hover, completion and semantic tokens.
@@ -238,6 +241,7 @@ impl<'a> Resolver<'a> {
                 .unwrap_or_else(|| Target::External(ExternalName::bare(name))),
             kind: self.kind_of(symbol),
             ty: self.type_of_symbol(symbol),
+            key: Some(SymbolKey::of_symbol(self.env, symbol)),
         }
     }
 
@@ -261,6 +265,7 @@ impl<'a> Resolver<'a> {
             ty: view
                 .is_class
                 .then(|| VarTypeRef::Object(view.name.to_string())),
+            key: None,
         })
     }
 
@@ -395,6 +400,7 @@ impl<'a> Resolver<'a> {
                         target: Target::External(ExternalName::bare(name)),
                         kind: external_kind(&binding.route),
                         ty: None,
+                        key: SymbolKey::of_binding(self.env, &binding, name),
                     },
                 })
             }
@@ -438,6 +444,7 @@ impl<'a> Resolver<'a> {
                             )),
                             kind: external_kind(&binding.route),
                             ty: None,
+                            key: SymbolKey::of_binding(self.env, &binding, name),
                         }
                     }
                 })
@@ -470,6 +477,7 @@ impl<'a> Resolver<'a> {
                             },
                             kind: NameKind::Field,
                             ty,
+                            key: None,
                         });
                     }
                 }

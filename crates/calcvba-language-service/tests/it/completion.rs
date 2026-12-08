@@ -265,3 +265,60 @@ fn members_of_a_referenced_type_library_interface() {
         "{items:?}"
     );
 }
+
+// Finding 14: a completion item names the same symbol, by the same id, as
+// navigation does, so a client goes from an item to its hover or
+// declaration by id.
+#[test]
+fn items_carry_the_id_navigation_uses() {
+    let mut ws = Workspace::new();
+    let text = MODULE1.replace("'@", "c.");
+    let project = ws
+        .add_project(project(
+            "VBAProject",
+            vec![
+                module("Module1", ModuleKind::Procedural, &text),
+                module("Counter", ModuleKind::Class, COUNTER),
+            ],
+            &[],
+        ))
+        .unwrap();
+    let m1 = module_id(&ws, project, "Module1");
+    let in_scope = ws.completions(m1, text.find("total = Twice").unwrap() as u32);
+    let id = |items: &[calcvba_language_service::CompletionItem], name: &str| {
+        items
+            .iter()
+            .find(|i| i.label == name)
+            .and_then(|i| i.symbol_id.clone())
+            .unwrap_or_else(|| panic!("no id for {name}"))
+    };
+    assert_eq!(
+        id(&in_scope, "total"),
+        "variable:vbaproject.module1.main.total"
+    );
+    assert_eq!(id(&in_scope, "Twice"), "function:vbaproject.module1.twice");
+    assert_eq!(id(&in_scope, "Red"), "enum_member:vbaproject.module1.red");
+    assert_eq!(id(&in_scope, "Counter"), "class:vbaproject.counter");
+    assert_eq!(
+        id(&in_scope, "MsgBox"),
+        "library_function:vba.interaction.msgbox"
+    );
+    let caret = text.find("c.\r\n").unwrap() as u32 + 2;
+    let members = ws.completions(m1, caret);
+    assert_eq!(id(&members, "Bump"), "sub:vbaproject.counter.bump");
+    assert_eq!(id(&members, "Value"), "property:vbaproject.counter.value");
+    // Every id an item carries is one navigation resolves to that symbol.
+    for item in in_scope.iter().chain(&members) {
+        if let Some(id) = &item.symbol_id {
+            let symbol = ws
+                .symbol_by_id(id)
+                .unwrap_or_else(|| panic!("{} has id {id} that resolves to nothing", item.label));
+            assert_eq!(&symbol.id, id, "{}", item.label);
+        }
+    }
+    // Twice's id is the one symbol.at gives at its declaration.
+    let (_, twice) = ws
+        .symbol_at(m1, text.find("Twice(ByVal").unwrap() as u32)
+        .unwrap();
+    assert_eq!(twice.id, id(&in_scope, "Twice"));
+}

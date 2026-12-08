@@ -324,10 +324,10 @@ parse left out), so a syntax error does not hide compile errors elsewhere.
 | `symbol.find` | `name`, `kind?`, `project?` | `{symbols: [Symbol]}`: declarations with that name |
 | `symbol.definition` | `symbol_id` or `module` + `position` | `{symbol: Symbol}` |
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
-| `completion` | `module`, `position` | `{items: [{label, kind}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope |
+| `completion` | `module`, `position` | `{items: [{label, kind, symbol_id?}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope; `symbol_id` is the id `symbol.at` and `symbol.definition` use for what the item names, when the binder knows it |
 | `hover` | `module`, `position` | `{range, kind, text}` |
 | `type.info` | `module`, `position` | `{range, type}`: the innermost expression the compiler typed at the position, or a declared name's type |
-| `type.members` | `type` (+ `project?`) or `module` + `position` | `{type, members: [{label, kind}]}`: a class's public members, a `Type`'s fields, an `Enum`'s members, a module's public members, a library object's or type-library interface's members; `[]` for a built-in type |
+| `type.members` | `type` (+ `project?`) or `module` + `position` | `{type, members: [{label, kind, symbol_id?}]}`: a class's public members, a `Type`'s fields, an `Enum`'s members, a module's public members, a library object's or type-library interface's members; `[]` for a built-in type |
 | `signature.help` | `module`, `position` | `{label, parameters: [{name, label, optional, param_array}], active_parameter}`: the call the position is in (`symbol_not_found` outside a call) |
 
 ### Edits

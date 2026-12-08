@@ -15,16 +15,21 @@ use calcvba_symbol::model::{ScopeKind, SymbolId, SymbolKind, Visibility, fold_id
 use calcvba_symbol::signature::VarTypeRef;
 use calcvba_syntax::SyntaxNode;
 
+use crate::bound::symbol_id;
 use crate::resolve::{
     ModuleView, NameKind, Receiver, Resolved, Resolver, Target, VBA_LIBRARY_MEMBERS,
 };
 use crate::workspace::{ModuleId, ProjectId, Solution};
+use calcvba_bind::SymbolKey;
 
 /// One completion candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
     pub kind: NameKind,
+    /// The id navigation gives what the item names (`symbol_by_id`,
+    /// `symbol_at`), when the binder's model has one for it.
+    pub symbol_id: Option<String>,
 }
 
 /// What the text before the caret asks for.
@@ -205,13 +210,43 @@ pub(crate) fn path_at(root: SyntaxNode<'_>, offset: u32) -> Vec<SyntaxNode<'_>> 
     path
 }
 
-fn add(items: &mut BTreeMap<String, CompletionItem>, label: &str, kind: NameKind) {
+fn add(
+    items: &mut BTreeMap<String, CompletionItem>,
+    label: &str,
+    kind: NameKind,
+    symbol_id: Option<String>,
+) {
     items
         .entry(fold_identifier(label))
         .or_insert_with(|| CompletionItem {
             label: label.to_string(),
             kind,
+            symbol_id,
         });
+}
+
+/// The id of what `resolved` names: a module's own id, a library member's
+/// key, or a source symbol's key when a project's model has it.
+fn resolved_id(resolver: &Resolver<'_>, resolved: &Resolved) -> Option<String> {
+    if let Target::Site { module, range } = resolved.target
+        && range.is_empty()
+    {
+        return resolver.ws.module_symbol(module).map(|s| s.id);
+    }
+    let key = resolved.key.as_ref()?;
+    let library = matches!(resolved.target, Target::External(_));
+    key_id(resolver, resolved.kind, key, library)
+}
+
+/// `key` as a symbol id of `kind`, when it names a library member or a
+/// symbol of a project's model.
+fn key_id(
+    resolver: &Resolver<'_>,
+    kind: NameKind,
+    key: &SymbolKey,
+    library: bool,
+) -> Option<String> {
+    (library || resolver.ws.has_bound_symbol(key)).then(|| symbol_id(kind, key))
 }
 
 fn symbol_label(resolver: &Resolver<'_>, symbol: SymbolId) -> Option<String> {
@@ -248,7 +283,10 @@ fn scope_items(
             .resolve(&context, &name.first_spelling)
             .is_some_and(|binding| binding.symbol == Some(symbol.id));
         if visible {
-            add(items, &name.first_spelling, resolver.kind_of(symbol.id));
+            let kind = resolver.kind_of(symbol.id);
+            let key = SymbolKey::of_symbol(env, symbol.id);
+            let id = key_id(resolver, kind, &key, false);
+            add(items, &name.first_spelling, kind, id);
         }
     }
     // Modules and classes of this and referenced projects.
@@ -261,6 +299,7 @@ fn scope_items(
             } else {
                 NameKind::Module
             },
+            resolver.ws.module_symbol(other.module).map(|s| s.id),
         );
     }
     // Library functions, objects and constants the compiler resolves by name.
@@ -271,7 +310,10 @@ fn scope_items(
         if let Some(binding) = env.resolve(&context, name)
             && binding.symbol.is_none()
         {
-            add(items, name, library_kind(&binding.route));
+            let kind = library_kind(&binding.route);
+            let id = SymbolKey::of_binding(env, &binding, name)
+                .and_then(|key| key_id(resolver, kind, &key, true));
+            add(items, name, kind, id);
         }
     }
     // Implicit locals already used in this procedure.
@@ -290,7 +332,12 @@ fn scope_items(
                 if !items.contains_key(&fold_identifier(name))
                     && env.resolve(&context, name).is_none()
                 {
-                    add(items, name, NameKind::Variable);
+                    // The model's implicit variable, from its use here.
+                    let id = resolver
+                        .ws
+                        .bound_at(view.module, crate::syntax::token_range(token).start)
+                        .map(|bound| resolver.ws.symbol_of(&bound.symbol).id);
+                    add(items, name, NameKind::Variable, id);
                 }
             }
         });
@@ -416,7 +463,8 @@ pub(crate) fn receiver_items(
         if let Some(resolved) = resolver.resolve_member(scope, receiver, &name)
             && member_is_reachable(&resolved, receiver)
         {
-            add(items, &name, resolved.kind);
+            let id = resolved_id(resolver, &resolved);
+            add(items, &name, resolved.kind, id);
         }
     }
 }
@@ -472,21 +520,24 @@ fn type_items(resolver: &Resolver<'_>, items: &mut BTreeMap<String, CompletionIt
         "Boolean", "Byte", "Currency", "Date", "Double", "Integer", "Long", "LongLong", "LongPtr",
         "Object", "Single", "String", "Variant",
     ] {
-        add(items, builtin, NameKind::Type);
+        add(items, builtin, NameKind::Type, None);
     }
     for view in resolver.views() {
         if view.is_class {
-            add(items, view.name, NameKind::Class);
+            let id = resolver.ws.module_symbol(view.module).map(|s| s.id);
+            add(items, view.name, NameKind::Class, id);
         }
     }
     for symbol in resolver.env.symbols.symbols() {
         if matches!(symbol.kind, SymbolKind::Type | SymbolKind::Enum)
             && let Some(label) = symbol_label(resolver, symbol.id)
         {
-            add(items, &label, resolver.kind_of(symbol.id));
+            let kind = resolver.kind_of(symbol.id);
+            let key = SymbolKey::of_symbol(resolver.env, symbol.id);
+            add(items, &label, kind, key_id(resolver, kind, &key, false));
         }
     }
-    add(items, "Collection", NameKind::LibraryObject);
+    add(items, "Collection", NameKind::LibraryObject, None);
 }
 
 /// The names of the VBA library's functions and predeclared objects.

@@ -621,7 +621,7 @@ fn type_info_and_type_members() {
     assert_eq!(members["type"], json!("Counter"));
     assert_eq!(
         members["members"],
-        json!([{"label": "Bump", "kind": "sub"}])
+        json!([{"label": "Bump", "kind": "sub", "symbol_id": "sub:vbaproject.counter.bump"}])
     );
     // The type of the expression at a position.
     let members = session.ok(

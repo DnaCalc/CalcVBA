@@ -6,9 +6,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use calcvba_language_service::{
-    Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind, Location,
-    ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit, TextRange,
-    Workspace, WorkspaceDiagnostic, WorkspaceError,
+    CompletionItem, Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind,
+    Location, ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit,
+    TextRange, Workspace, WorkspaceDiagnostic, WorkspaceError,
 };
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -791,8 +791,8 @@ impl Server {
         let items: Vec<Value> = self
             .ws
             .completions(module, offset)
-            .into_iter()
-            .map(|item| json!({"label": item.label, "kind": item.kind.as_str()}))
+            .iter()
+            .map(completion_item_json)
             .collect();
         Ok(json!({"items": items}))
     }
@@ -870,10 +870,7 @@ impl Server {
                 format!("`{type_name}` is not a type of the project"),
             )
         })?;
-        let members: Vec<Value> = members
-            .iter()
-            .map(|m| json!({"label": m.label, "kind": m.kind.as_str()}))
-            .collect();
+        let members: Vec<Value> = members.iter().map(completion_item_json).collect();
         Ok(json!({"type": type_name, "members": members}))
     }
 
@@ -1160,6 +1157,15 @@ fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, Failure> {
     args.get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| fail(codes::INVALID_ARGS, format!("missing `{name}` (a string)")))
+}
+
+/// A completion item: `label`, `kind`, and `symbol_id` when it has one.
+fn completion_item_json(item: &CompletionItem) -> Value {
+    let mut value = json!({"label": item.label, "kind": item.kind.as_str()});
+    if let Some(id) = &item.symbol_id {
+        value["symbol_id"] = json!(id);
+    }
+    value
 }
 
 fn module_kind(kind: Option<&str>) -> Result<ModuleKind, Failure> {

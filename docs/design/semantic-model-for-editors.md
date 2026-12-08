@@ -44,6 +44,10 @@ the same place.
 - Editor diagnostics are the model's errors; `compile` stays fail-fast.
 - Completion asks what could be written at a position, which the model
   does not record; it still walks the resolution environment's scopes.
+  Each item carries the id navigation uses for what it names: the binder
+  makes the key (`SymbolKey::of_symbol` for a symbol of the environment,
+  `SymbolKey::of_binding` for a resolved library member), and an item keeps
+  a source symbol's id only when a project's model has that key.
 
 ## Syntax
 

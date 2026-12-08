@@ -244,7 +244,7 @@ impl Solution {
         }
     }
 
-    fn module_symbol(&self, module: ModuleId) -> Option<Symbol> {
+    pub(crate) fn module_symbol(&self, module: ModuleId) -> Option<Symbol> {
         let project = self.module_project(module)?;
         let kind = match self.module_kind(module)? {
             calcvba_symbol::manifest::ModuleKind::Procedural => NameKind::Module,

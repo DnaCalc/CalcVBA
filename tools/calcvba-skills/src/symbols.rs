@@ -235,6 +235,11 @@ pub fn module_decl(session: &Session, module: ModuleId) -> Decl {
 /// The declarations `symbol` names. Several only for the accessors of one
 /// property; any other ambiguity is an error listing the candidates.
 pub fn resolve(session: &Session, symbol: &str) -> Result<Vec<Decl>, CommandError> {
+    // calcvba-service's symbol ids are `<kind>:<qualified name>`.
+    let symbol = match symbol.split_once(':') {
+        Some((kind, rest)) if kind.chars().all(|c| c.is_ascii_lowercase() || c == '_') => rest,
+        _ => symbol,
+    };
     let parts: Vec<&str> = symbol
         .split('.')
         .map(str::trim)

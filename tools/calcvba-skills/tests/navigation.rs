@@ -136,7 +136,7 @@ fn find_symbol_names_the_declaration_or_the_library_member() {
         "nav.find_symbol",
         json!({"file_path": main, "line": 19, "column": 2}),
     );
-    assert_eq!(error_code(&nothing), "no_symbol_at_position");
+    assert_eq!(error_code(&nothing), "symbol_not_found");
 }
 
 #[test]

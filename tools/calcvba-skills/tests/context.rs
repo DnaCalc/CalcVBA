@@ -364,14 +364,14 @@ fn input_errors_are_coded() {
         "ctx.outline",
         json!({"modul": "Main"}),
     );
-    assert_eq!(error_code(&bad_param), "invalid_input");
+    assert_eq!(error_code(&bad_param), "invalid_args");
     let bad_enum = run(
         &mut sessions,
         &sample(),
         "ctx.search_text",
         json!({"pattern": "x", "syntax_filter": "everything"}),
     );
-    assert_eq!(error_code(&bad_enum), "invalid_input");
+    assert_eq!(error_code(&bad_enum), "invalid_args");
     let no_module = run(
         &mut sessions,
         &sample(),

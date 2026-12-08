@@ -1250,3 +1250,40 @@ fn a_watch_can_call_a_library_function_the_program_does_not_use() {
     assert_eq!(printed.take(), ["ab"]);
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
 }
+
+#[test]
+fn a_compile_error_in_debugger_input_points_into_the_input() {
+    use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+    let compiled = module(FRAME_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    for (input, offset) in [
+        (FrameInput::Watch("r +"), 3),
+        (FrameInput::Immediate("  ? r *"), 7),
+        (FrameInput::Immediate("Print ("), 7),
+        (FrameInput::Immediate("r = = 2"), 4),
+        (FrameInput::Immediate("If r > 1 Then"), 13),
+        (FrameInput::Immediate(" Bump 1, 2"), 1),
+        (FrameInput::Watch("Twice(r, r)"), 0),
+        (FrameInput::Immediate("r = 1: Nope 1"), 7),
+    ] {
+        let Err(FrameCompileError::Compile(error)) = compiled.in_frame(&frame, input) else {
+            panic!("{input:?} compiled");
+        };
+        assert_eq!(error.offset, Some(offset), "{input:?}: {error:?}");
+        let message = error.to_string();
+        assert!(
+            !message.contains("offset") && !message.contains("Mod1"),
+            "{message}"
+        );
+        assert!(!message.is_empty());
+    }
+    vm.debug_abandon();
+}

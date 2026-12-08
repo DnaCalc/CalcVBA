@@ -216,28 +216,37 @@ pub fn bind_program_with_source_map(
     typelibs: &dyn TypeLibResolver,
 ) -> Result<CoreProgram, BindError> {
     bind_program_with_source_map_keeping_imports(manifest, typelibs, &[])
+        .map_err(|located| located.error)
 }
 
 /// [`bind_program_with_source_map`] for a recompilation of a running program: its import
 /// table starts as `imports` (the running program's), so every import keeps its index and code
-/// that adds one (a new library call) only appends to the table.
+/// that adds one (a new library call) only appends to the table. An error says where the binder
+/// raised it, as [`bind_program_located`] does.
 pub fn bind_program_with_source_map_keeping_imports(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,
     imports: &[BundleImport],
-) -> Result<CoreProgram, BindError> {
-    let manifest =
-        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = build_resolution_environment(manifest, typelibs)?;
-    bind_one_seeded(
-        &env,
-        manifest,
-        Mode::Native,
-        &ErrorSites::default(),
-        true,
-        None,
-        imports,
-    )
+) -> Result<CoreProgram, LocatedBindError> {
+    let effective =
+        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let in_own_text = |mut located: LocatedBindError| {
+        if let Some(site) = &mut located.site {
+            semantic::map_site(&semantic::text_maps(manifest, &effective), site);
+        }
+        located
+    };
+    let (env, mut errors) =
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+    let Some(env) = env else {
+        let error = errors.pop().expect("a build that stops has its error");
+        return Err(in_own_text(semantic::located_symbol_error(error)));
+    };
+    let sites = ErrorSites::default();
+    bind_one_seeded(&env, &effective, Mode::Native, &sites, true, None, imports).map_err(|error| {
+        let site = sites.take(&error);
+        in_own_text(LocatedBindError { error, site })
+    })
 }
 
 /// [`bind_projects`] for a debug compilation (see [`bind_program_with_source_map`]).

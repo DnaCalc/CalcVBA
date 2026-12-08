@@ -82,7 +82,10 @@ pub fn describe(value: &Variant, declared: &str) -> (String, String) {
         return describe(&value.clone(), declared);
     }
     if value.holds_array() {
-        let element = declared.strip_suffix("()").unwrap_or(declared);
+        let element = declared
+            .strip_suffix("()")
+            .filter(|element| !element.is_empty())
+            .unwrap_or("Variant");
         let text = format!("{element}{}", bounds_text(value));
         return (text.clone(), text);
     }
@@ -104,7 +107,9 @@ pub fn describe(value: &Variant, declared: &str) -> (String, String) {
         }
         _ => calcvba_runtime::print_display_text(value),
     };
-    let type_name = if declared == "Variant" {
+    let type_name = if declared.is_empty() {
+        runtime_type_name(value).to_string()
+    } else if declared == "Variant" {
         format!("Variant/{}", runtime_type_name(value))
     } else {
         declared.to_string()

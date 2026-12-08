@@ -1,0 +1,610 @@
+//! Edits: rename, and SHA-256-checked text transactions over module files.
+//! Every edit is made in memory first and checked by the compiler; with
+//! `apply` the files are written together (each through a temporary file
+//! renamed over it, restored if a later write fails), otherwise nothing is
+//! written (a dry run).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use calcvba_language_service::{
+    DiagnosticSeverity, LineIndex, ModuleId, Position, RenameError, TextEdit,
+};
+use serde_json::{Map, Value, json};
+
+use super::Args;
+use super::diag;
+use super::nav;
+use crate::envelope::{CommandError, code};
+use crate::session::{Session, display_path};
+use crate::sha256::sha256_hex;
+use crate::symbols::{self, Decl};
+
+fn not_editable(session: &Session, module: ModuleId) -> CommandError {
+    CommandError::new(
+        code::NOT_EDITABLE,
+        format!(
+            "module {} has no source file this tool can write",
+            session.module_name(module)
+        ),
+    )
+}
+
+fn rename_error(error: RenameError) -> CommandError {
+    let (reason, message) = match &error {
+        RenameError::NotRenamable => ("not_renamable", error.to_string()),
+        RenameError::InvalidName(m) => ("invalid_name", m.clone()),
+        RenameError::Conflict(m) if m.contains("no longer compile") => {
+            ("breaks_compile", m.clone())
+        }
+        RenameError::Conflict(m) => ("conflict", m.clone()),
+    };
+    CommandError::new(code::RENAME_REFUSED, message).with_details(json!({ "reason": reason }))
+}
+
+pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let new_name = args.str("new_name").unwrap_or_default().to_string();
+    let anchor = nav::anchor(session, args)?;
+    let mut edits: Vec<TextEdit> = Vec::new();
+    for offset in &anchor.offsets {
+        let found = session
+            .ws
+            .rename(anchor.module, *offset, &new_name)
+            .map_err(rename_error)?;
+        for edit in found {
+            if !edits.contains(&edit) {
+                edits.push(edit);
+            }
+        }
+    }
+    edits.sort();
+    let old_name = edits
+        .first()
+        .and_then(|e| {
+            session
+                .ws
+                .module_text(e.module)
+                .and_then(|t| t.get(e.range.start as usize..e.range.end as usize))
+        })
+        .unwrap_or_default()
+        .to_string();
+    let symbol = anchor.decls.first().map(|d| d.symbol(session));
+    let mut by_module: BTreeMap<ModuleId, Vec<&TextEdit>> = BTreeMap::new();
+    for edit in &edits {
+        by_module.entry(edit.module).or_default().push(edit);
+    }
+    let mut new_texts = BTreeMap::new();
+    let mut changes = Vec::new();
+    for (module, module_edits) in by_module {
+        let file = session
+            .file(module)
+            .ok_or_else(|| not_editable(session, module))?;
+        let mut text = file.text.clone();
+        let mut sites = Vec::new();
+        for edit in &module_edits {
+            let mut site = session.location(module, edit.range);
+            if let Some(fields) = site.as_object_mut() {
+                fields.remove("module");
+                fields.remove("file");
+            }
+            site["text"] = json!(session.line_text_at(module, edit.range.start).trim());
+            sites.push(site);
+        }
+        for edit in module_edits.iter().rev() {
+            let (Some(start), Some(end)) = (
+                session.file_offset(module, edit.range.start),
+                session.file_offset(module, edit.range.end),
+            ) else {
+                return Err(not_editable(session, module));
+            };
+            text.replace_range(start..end, &edit.new_text);
+        }
+        changes.push(json!({
+            "module": session.qualified_module(module),
+            "file": session.file_display(module),
+            "edits": sites,
+        }));
+        new_texts.insert(module, text);
+    }
+    let apply = args.flag("apply", false);
+    let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
+    let mut outcome = commit(session, new_texts, apply, true, max)?;
+    outcome["symbol"] = json!(symbol);
+    outcome["old_name"] = json!(old_name);
+    outcome["new_name"] = json!(new_name);
+    outcome["edit_count"] = json!(edits.len());
+    outcome["changes"] = json!(changes);
+    Ok(outcome)
+}
+
+/// Make `new_texts` the modules' file texts, compile, and write the files
+/// when `apply`; otherwise put the old texts back.
+fn commit(
+    session: &mut Session,
+    new_texts: BTreeMap<ModuleId, String>,
+    apply: bool,
+    include_diagnostics: bool,
+    max_diagnostics: usize,
+) -> Result<Value, CommandError> {
+    let errors = |session: &Session| {
+        diag::collect(session)
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .count()
+    };
+    let errors_before = include_diagnostics.then(|| errors(session));
+    let mut originals = BTreeMap::new();
+    for (module, text) in &new_texts {
+        let file = session
+            .file(*module)
+            .ok_or_else(|| not_editable(session, *module))?;
+        originals.insert(*module, file.text.clone());
+        session.set_file_text(*module, text.clone());
+    }
+    let diagnostics =
+        include_diagnostics.then(|| diag::summary(&diag::collect(session), max_diagnostics));
+    let files: Vec<Value> = new_texts
+        .iter()
+        .map(|(module, text)| {
+            json!({
+                "module": session.qualified_module(*module),
+                "file": session.file_display(*module),
+                "sha256_before": sha256_hex(originals[module].as_bytes()),
+                "sha256_after": sha256_hex(text.as_bytes()),
+            })
+        })
+        .collect();
+    let written = if apply {
+        write_all(session, &new_texts, &originals)
+    } else {
+        Ok(())
+    };
+    if !apply || written.is_err() {
+        for (module, text) in originals {
+            session.set_file_text(module, text);
+        }
+    }
+    written?;
+    if apply {
+        session.refresh_fingerprint();
+    }
+    let mut data = json!({
+        "applied": apply,
+        "files": files,
+    });
+    if let Some(before) = errors_before {
+        data["error_count_before"] = json!(before);
+    }
+    if let Some(diagnostics) = diagnostics {
+        data["diagnostics_after"] = diagnostics;
+    }
+    Ok(data)
+}
+
+/// Write every file; if one write fails, put back those already written.
+fn write_all(
+    session: &Session,
+    texts: &BTreeMap<ModuleId, String>,
+    originals: &BTreeMap<ModuleId, String>,
+) -> Result<(), CommandError> {
+    let mut done: Vec<(PathBuf, &String)> = Vec::new();
+    for (module, text) in texts {
+        let Some(file) = session.file(*module) else {
+            continue;
+        };
+        let path = file.path.clone();
+        if let Err(error) = write_file(&path, text) {
+            for (path, original) in &done {
+                let _ = write_file(path, original);
+            }
+            return Err(CommandError::new(
+                code::IO_ERROR,
+                format!(
+                    "cannot write {}: {error}; no file was changed",
+                    display_path(&path)
+                ),
+            ));
+        }
+        done.push((path, &originals[module]));
+    }
+    Ok(())
+}
+
+fn write_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".vbacli-tmp");
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+/// `text` with LF line breaks turned into the file's CRLF ones.
+fn adapt(text: &str, crlf: bool) -> String {
+    if crlf {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The byte ranges of a text's lines, without their line breaks.
+fn line_bounds(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (at, _) in text.match_indices('\n') {
+        let end = if at > start && text.as_bytes()[at - 1] == b'\r' {
+            at - 1
+        } else {
+            at
+        };
+        out.push((start, end));
+        start = at + 1;
+    }
+    if start < text.len() {
+        out.push((start, text.len()));
+    }
+    out
+}
+
+/// One transaction operation's fields.
+struct Op<'a> {
+    index: usize,
+    fields: &'a Map<String, Value>,
+}
+
+impl Op<'_> {
+    fn str(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).and_then(Value::as_str)
+    }
+    fn need(&self, key: &str) -> Result<&str, CommandError> {
+        self.str(key)
+            .ok_or_else(|| CommandError::invalid(format!("operation {} needs `{key}`", self.index)))
+    }
+    fn int(&self, key: &str) -> Result<i64, CommandError> {
+        let value = self.fields.get(key);
+        value
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                value
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.trim().parse().ok())
+            })
+            .ok_or_else(|| {
+                CommandError::invalid(format!("operation {} needs integer `{key}`", self.index))
+            })
+    }
+    fn flag(&self, key: &str) -> bool {
+        match self.fields.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+            _ => false,
+        }
+    }
+}
+
+const OP_KINDS: &[&str] = &[
+    "replace_text",
+    "insert_text",
+    "replace_span",
+    "set_content",
+    "replace_member",
+    "insert_member",
+    "delete_member",
+];
+
+pub fn transaction(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let Some(Value::Array(operations)) = args.value("operations") else {
+        return Err(CommandError::invalid(
+            "`operations` must be an array of objects",
+        ));
+    };
+    if operations.is_empty() {
+        return Err(CommandError::invalid("`operations` is empty"));
+    }
+    if let Some(Value::Object(expected)) = args.value("expected_file_hashes") {
+        for (key, sha) in expected {
+            let module = session.find_module(key)?;
+            check_hash(session, module, sha.as_str().unwrap_or_default())?;
+        }
+    }
+    let mut texts: BTreeMap<ModuleId, String> = BTreeMap::new();
+    let mut reports = Vec::new();
+    for (index, operation) in operations.iter().enumerate() {
+        let Some(fields) = operation.as_object() else {
+            return Err(CommandError::invalid(format!(
+                "operation {index} is not an object"
+            )));
+        };
+        let op = Op { index, fields };
+        let report = apply_op(session, &mut texts, &op).map_err(|mut e| {
+            let mut details = e.details.take().unwrap_or_else(|| json!({}));
+            details["operation"] = json!(index);
+            e.message = format!("operation {index}: {}", e.message);
+            e.with_details(details)
+        })?;
+        reports.push(report);
+    }
+    texts.retain(|module, text| session.file(*module).is_some_and(|f| &f.text != text));
+    let apply = args.flag("apply", true);
+    let include = args.flag("include_diagnostics", true);
+    let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
+    let mut outcome = commit(session, texts, apply, include, max)?;
+    outcome["operations"] = json!(reports);
+    Ok(outcome)
+}
+
+fn check_hash(session: &Session, module: ModuleId, expected: &str) -> Result<(), CommandError> {
+    let file = session
+        .file(module)
+        .ok_or_else(|| not_editable(session, module))?;
+    let actual = file.sha256();
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        return Err(CommandError::new(
+            code::HASH_MISMATCH,
+            format!(
+                "{} changed since it was read (sha256 {actual}, expected {expected}); read it again",
+                display_path(&file.path)
+            ),
+        )
+        .with_details(json!({
+            "file": display_path(&file.path),
+            "expected": expected,
+            "actual": actual,
+        })));
+    }
+    Ok(())
+}
+
+/// The single declaration a member operation names; `member_kind` picks one
+/// accessor of a property.
+fn member(session: &Session, op: &Op<'_>) -> Result<Decl, CommandError> {
+    let symbol = op.need("symbol")?;
+    let mut decls = symbols::resolve(session, symbol)?;
+    if let Some(kind) = op.str("member_kind") {
+        decls.retain(|d| d.kind.eq_ignore_ascii_case(kind));
+    }
+    match decls.len() {
+        1 if decls[0].kind != "module" => Ok(decls.remove(0)),
+        1 => Err(CommandError::invalid(format!(
+            "`{symbol}` is a module; name a member"
+        ))),
+        0 => Err(CommandError::new(
+            code::SYMBOL_NOT_FOUND,
+            format!(
+                "`{symbol}` has no {} accessor",
+                op.str("member_kind").unwrap_or("")
+            ),
+        )),
+        _ => Err(CommandError::new(
+            code::SYMBOL_AMBIGUOUS,
+            format!("`{symbol}` has several accessors; add member_kind"),
+        )
+        .with_details(json!({
+            "candidates": decls.iter().map(|d| symbols::candidate(session, d)).collect::<Vec<_>>()
+        }))),
+    }
+}
+
+/// A member's whole lines in its file's original text.
+fn member_text(session: &Session, decl: &Decl) -> Result<String, CommandError> {
+    let file = session
+        .file(decl.module)
+        .ok_or_else(|| not_editable(session, decl.module))?;
+    let (first, _) = session.file_position(decl.module, decl.range.start);
+    let (last, _) = session.file_position(decl.module, decl.range.end);
+    let bounds = line_bounds(&file.text);
+    let start = bounds.get(first as usize - 1).map(|b| b.0).unwrap_or(0);
+    let end = bounds
+        .get(last as usize - 1)
+        .map(|b| b.1)
+        .unwrap_or(file.text.len());
+    Ok(file.text[start..end].to_string())
+}
+
+/// The one place `needle` occurs in `text`.
+fn find_unique(text: &str, needle: &str, what: &str) -> Result<usize, CommandError> {
+    if needle.is_empty() {
+        return Err(CommandError::invalid(format!("{what} is empty")));
+    }
+    let found: Vec<usize> = text.match_indices(needle).map(|(at, _)| at).collect();
+    match found.len() {
+        1 => Ok(found[0]),
+        0 => Err(CommandError::new(
+            code::TEXT_NOT_FOUND,
+            format!("{what} is not in the file; read it again (ctx.member_source, ctx.read_window) and copy it exactly"),
+        )),
+        n => Err(CommandError::new(
+            code::TEXT_AMBIGUOUS,
+            format!("{what} occurs {n} times; include more context or set replace_all"),
+        )
+        .with_details(json!({
+            "lines": found.iter().map(|at| text[..*at].matches('\n').count() + 1).collect::<Vec<_>>()
+        }))),
+    }
+}
+
+fn apply_op(
+    session: &Session,
+    texts: &mut BTreeMap<ModuleId, String>,
+    op: &Op<'_>,
+) -> Result<Value, CommandError> {
+    let kind = op
+        .str("kind")
+        .or_else(|| op.str("operation"))
+        .or_else(|| op.str("type"))
+        .unwrap_or("");
+    if !OP_KINDS.contains(&kind) {
+        return Err(CommandError::invalid(format!(
+            "`kind` must be one of {}, not `{kind}`",
+            OP_KINDS.join(", ")
+        )));
+    }
+    let decl = if matches!(kind, "replace_member" | "delete_member") {
+        Some(member(session, op)?)
+    } else {
+        None
+    };
+    let module = match &decl {
+        Some(decl) => decl.module,
+        None => {
+            let target = op
+                .str("file_path")
+                .or_else(|| op.str("file"))
+                .or_else(|| op.str("module"))
+                .ok_or_else(|| {
+                    CommandError::invalid(format!("operation {} needs `file_path`", op.index))
+                })?;
+            session.find_module(target)?
+        }
+    };
+    let file = session
+        .file(module)
+        .ok_or_else(|| not_editable(session, module))?;
+    if let Some(expected) = op.str("expected_sha256") {
+        check_hash(session, module, expected)?;
+    }
+    let crlf = file.text.contains("\r\n");
+    let mut text = texts
+        .get(&module)
+        .cloned()
+        .unwrap_or_else(|| file.text.clone());
+    let eol = if crlf { "\r\n" } else { "\n" };
+    let mut changed_at = 0usize;
+    let mut count = 1usize;
+    match kind {
+        "replace_text" => {
+            let old = adapt(op.need("old_text")?, crlf);
+            let new = adapt(op.need("new_text")?, crlf);
+            if op.flag("replace_all") {
+                count = text.matches(&old).count();
+                if count == 0 || old.is_empty() {
+                    return Err(CommandError::new(
+                        code::TEXT_NOT_FOUND,
+                        "old_text is not in the file; read it again and copy it exactly",
+                    ));
+                }
+                changed_at = text.find(&old).unwrap_or(0);
+                text = text.replace(&old, &new);
+            } else {
+                let at = find_unique(&text, &old, "old_text")?;
+                text.replace_range(at..at + old.len(), &new);
+                changed_at = at;
+            }
+        }
+        "insert_text" => {
+            let anchor = adapt(op.need("anchor_text")?, crlf);
+            let insert = adapt(op.need("insert_text")?, crlf);
+            let at = find_unique(&text, &anchor, "anchor_text")?;
+            let at = if op.str("position") == Some("before") {
+                at
+            } else {
+                at + anchor.len()
+            };
+            text.insert_str(at, &insert);
+            changed_at = at;
+        }
+        "replace_span" => {
+            let index = LineIndex::new(&text);
+            let offset = |line: i64, column: i64| -> Result<usize, CommandError> {
+                if line < 1 || column < 1 || line > index.line_count() as i64 + 1 {
+                    return Err(CommandError::new(
+                        code::POSITION_OUT_OF_RANGE,
+                        format!("line {line}, column {column} is outside the file"),
+                    ));
+                }
+                Ok(index.offset(Position::new(line as u32 - 1, column as u32 - 1)) as usize)
+            };
+            let start = offset(op.int("start_line")?, op.int("start_column")?)?;
+            let end = offset(op.int("end_line")?, op.int("end_column")?)?;
+            if end < start {
+                return Err(CommandError::invalid("the span ends before it starts"));
+            }
+            if let Some(expected) = op.str("expected_text")
+                && text[start..end] != adapt(expected, crlf)
+            {
+                return Err(CommandError::new(
+                    code::TEXT_NOT_FOUND,
+                    format!("the span holds `{}`, not expected_text", &text[start..end]),
+                ));
+            }
+            text.replace_range(start..end, &adapt(op.need("new_text")?, crlf));
+            changed_at = start;
+        }
+        "set_content" => {
+            text = adapt(op.need("new_content")?, crlf);
+        }
+        "replace_member" | "delete_member" => {
+            let decl = decl
+                .as_ref()
+                .expect("member operations resolve a declaration");
+            let old = member_text(session, decl)?;
+            let at = find_unique(&text, &old, "the member's text")?;
+            if kind == "replace_member" {
+                let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), crlf);
+                text.replace_range(at..at + old.len(), &new);
+            } else {
+                // The member's lines, their line break and one blank line after.
+                let mut end = at + old.len();
+                if text[end..].starts_with(eol) {
+                    end += eol.len();
+                }
+                if text[end..].starts_with(eol) {
+                    end += eol.len();
+                }
+                text.replace_range(at..end, "");
+            }
+            changed_at = at;
+        }
+        "insert_member" => {
+            let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), crlf);
+            let place = op
+                .str("after")
+                .map(|s| (s, true))
+                .or(op.str("before").map(|s| (s, false)));
+            match place {
+                Some((symbol, after)) => {
+                    let mut decls = symbols::resolve(session, symbol)?;
+                    decls.retain(|d| d.module == module);
+                    let Some(anchor) = (if after { decls.last() } else { decls.first() }) else {
+                        return Err(CommandError::new(
+                            code::SYMBOL_NOT_FOUND,
+                            format!("`{symbol}` is not in this module"),
+                        ));
+                    };
+                    let old = member_text(session, anchor)?;
+                    let at = find_unique(&text, &old, "the anchor member's text")?;
+                    if after {
+                        let insert = format!("{eol}{eol}{new}");
+                        text.insert_str(at + old.len(), &insert);
+                        changed_at = at + old.len() + 2 * eol.len();
+                    } else {
+                        text.insert_str(at, &format!("{new}{eol}{eol}"));
+                        changed_at = at;
+                    }
+                }
+                None => {
+                    let trimmed = text.trim_end_matches(['\r', '\n']).len();
+                    text.truncate(trimmed);
+                    changed_at = trimmed + 2 * eol.len();
+                    text.push_str(&format!("{eol}{eol}{new}{eol}"));
+                }
+            }
+        }
+        _ => unreachable!("kinds are checked above"),
+    }
+    let line = text[..changed_at.min(text.len())].matches('\n').count() + 1;
+    texts.insert(module, text);
+    let mut report = json!({
+        "index": op.index,
+        "kind": kind,
+        "module": session.qualified_module(module),
+        "file": session.file_display(module),
+        "line": line,
+    });
+    if count != 1 {
+        report["replacements"] = json!(count);
+    }
+    Ok(report)
+}

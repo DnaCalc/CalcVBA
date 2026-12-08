@@ -3,6 +3,7 @@
 
 mod ctx;
 mod diag;
+mod edit;
 mod info;
 mod nav;
 
@@ -100,6 +101,8 @@ fn execute(id: &str, session: &mut Session, args: &Args) -> Result<Value, Comman
         "nav.find_symbol" => nav::find_symbol(session, args),
         "nav.find_references" => nav::find_references(session, args),
         "ctx.symbol_context" => nav::symbol_context(session, args),
+        "edit.rename_symbol" => edit::rename_symbol(session, args),
+        "edit.transaction" => edit::transaction(session, args),
         _ => Err(CommandError::new(
             code::UNKNOWN_COMMAND,
             format!("`{id}` is in the catalog but has no implementation"),

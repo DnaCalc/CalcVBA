@@ -31,7 +31,7 @@ fn positionals_follow_the_command_forms() {
     let (_, input) = cli::parse("ctx.search_text", &args(&["--whole-word", "Total"])).unwrap();
     assert_eq!(input, json!({"pattern": "Total", "whole_word": "true"}));
     let error = cli::parse("ctx.read_window", &args(&["a", "b", "c", "d"])).unwrap_err();
-    assert_eq!(error.code, "invalid_input");
+    assert_eq!(error.code, "invalid_args");
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub(crate) fn anchor(session: &Session, args: &Args) -> Result<Anchor, CommandEr
         if first.kind == "module" {
             let (module, offset) = module_name_use(session, first.module).ok_or_else(|| {
                 CommandError::new(
-                    code::NO_SYMBOL_AT_POSITION,
+                    code::SYMBOL_NOT_FOUND,
                     format!("module {} is not named anywhere in code", first.name),
                 )
             })?;
@@ -139,7 +139,7 @@ pub fn find_symbol(session: &mut Session, args: &Args) -> Result<Value, CommandE
     let hover = session.ws.hover(anchor.module, offset);
     if anchor.decls.is_empty() && hover.is_none() {
         return Err(CommandError::new(
-            code::NO_SYMBOL_AT_POSITION,
+            code::SYMBOL_NOT_FOUND,
             "no name the compiler resolves at this position",
         ));
     }
@@ -212,7 +212,7 @@ pub fn find_references(session: &mut Session, args: &Args) -> Result<Value, Comm
     let anchor = anchor(session, args)?;
     if anchor.decls.is_empty() && session.ws.hover(anchor.module, anchor.offsets[0]).is_none() {
         return Err(CommandError::new(
-            code::NO_SYMBOL_AT_POSITION,
+            code::SYMBOL_NOT_FOUND,
             "no name the compiler resolves at this position",
         ));
     }
@@ -286,7 +286,7 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
             Some(decl) => vec![decl],
             None => {
                 return Err(CommandError::new(
-                    code::NO_SYMBOL_AT_POSITION,
+                    code::SYMBOL_NOT_FOUND,
                     "no source declaration for the name at this position",
                 ));
             }

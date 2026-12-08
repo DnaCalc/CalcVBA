@@ -7,20 +7,21 @@ use serde_json::{Map, Value, json};
 /// The envelope's schema version.
 pub const ENVELOPE_VERSION: &str = "1";
 
-/// Error codes. Agents branch on these, so they are stable strings.
+/// Error codes. Agents branch on these, so they are stable strings; the
+/// codes calcvba-service also has (docs/design/calcvba-service-protocol.md)
+/// are spelled as it spells them.
 pub mod code {
-    pub const INVALID_INPUT: &str = "invalid_input";
+    pub const INVALID_ARGS: &str = "invalid_args";
     pub const UNKNOWN_COMMAND: &str = "unknown_command";
     pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
-    pub const WORKSPACE_LOAD_FAILED: &str = "workspace_load_failed";
+    pub const LOAD_FAILED: &str = "load_failed";
     pub const MODULE_NOT_FOUND: &str = "module_not_found";
+    /// Nothing resolves at the position, or no declaration has the name.
     pub const SYMBOL_NOT_FOUND: &str = "symbol_not_found";
     pub const SYMBOL_AMBIGUOUS: &str = "symbol_ambiguous";
     pub const POSITION_OUT_OF_RANGE: &str = "position_out_of_range";
-    pub const NO_SYMBOL_AT_POSITION: &str = "no_symbol_at_position";
-    pub const NOT_RENAMABLE: &str = "not_renamable";
-    pub const INVALID_NAME: &str = "invalid_name";
-    pub const RENAME_CONFLICT: &str = "rename_conflict";
+    /// `details.reason`: not_renamable, invalid_name, conflict or breaks_compile.
+    pub const RENAME_REFUSED: &str = "rename_refused";
     pub const HASH_MISMATCH: &str = "hash_mismatch";
     pub const TEXT_NOT_FOUND: &str = "text_not_found";
     pub const TEXT_AMBIGUOUS: &str = "text_ambiguous";
@@ -51,7 +52,7 @@ impl CommandError {
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new(code::INVALID_INPUT, message)
+        Self::new(code::INVALID_ARGS, message)
     }
 
     pub fn to_json(&self) -> Value {

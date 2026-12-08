@@ -220,9 +220,15 @@ renamed copy), compile 6.1; 36 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `workspace.open` | `path`: a `.basproj` or `.vbp` | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.close` | `project` | `{}`; its modules leave the workspace and projects referencing it no longer find it |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
+
+An Office file's project is read through `calcvba-office`; each module's
+text is its stream's source as the compiler compiles it, `Attribute` lines
+included (the VBE's code pane hides them). Edits stay in the workspace; the
+file is not written.
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
@@ -324,9 +330,6 @@ stops at the first). `ok` is `false` when there is an error.
 Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
-- `workspace.close`.
-- `workspace.open` of Office files (`.xlsm`, `.xlam`, `.xls`, `.docm`)
-  through `calcvba-ovba`.
 - `type.info`, `type.members`.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
 - `run`: run a procedure of a compiled project and return its

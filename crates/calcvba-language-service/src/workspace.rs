@@ -47,6 +47,8 @@ pub enum WorkspaceError {
     DuplicateProject(String),
     DuplicateModule(String),
     UnknownModule,
+    /// The project is not open (or was closed).
+    UnknownProject,
     /// A text range that is reversed, runs past the end of the module's
     /// text, or splits a character.
     InvalidRange {
@@ -71,6 +73,7 @@ impl std::fmt::Display for WorkspaceError {
                 write!(f, "the project already has a module named `{name}`")
             }
             WorkspaceError::UnknownModule => f.write_str("unknown module"),
+            WorkspaceError::UnknownProject => f.write_str("unknown project"),
             WorkspaceError::InvalidRange { start, end } => write!(
                 f,
                 "the range {start}..{end} is not a range of the module's text on character boundaries"
@@ -102,6 +105,8 @@ pub(crate) struct ProjectState {
     /// [`ModuleState`]s and are put back by [`Solution::compiler_manifest`].
     pub(crate) manifest: SymbolProjectManifest,
     pub(crate) modules: Vec<ModuleId>,
+    /// Closed: kept so ids stay put, but no longer part of the solution.
+    pub(crate) closed: bool,
 }
 
 pub(crate) struct ModuleState {
@@ -330,6 +335,7 @@ impl Solution {
         self.projects.push(Arc::new(ProjectState {
             manifest,
             modules: Vec::new(),
+            closed: false,
         }));
         for unit in units {
             self.add_module_unit(id, unit)?;
@@ -396,6 +402,35 @@ impl Solution {
         Ok(id)
     }
 
+    fn close_project(&mut self, project: ProjectId) -> Result<(), WorkspaceError> {
+        let state = self
+            .projects
+            .get_mut(project.0 as usize)
+            .filter(|p| !p.closed)
+            .ok_or(WorkspaceError::UnknownProject)?;
+        let state = Arc::make_mut(state);
+        state.closed = true;
+        for module in std::mem::take(&mut state.modules) {
+            self.modules[module.0 as usize] = None;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+        let office = calcvba_office::OfficeFile::open(path).map_err(|error| {
+            WorkspaceError::Load(format!(
+                "cannot read the VBA project of `{}`: {error}",
+                path.display()
+            ))
+        })?;
+        let manifest = office
+            .project
+            .to_manifest()
+            .map_err(|error| WorkspaceError::Load(format!("`{}`: {error}", path.display())))?;
+        self.add_project(manifest)
+    }
+
     fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
         let removed = self
             .modules
@@ -459,8 +494,12 @@ impl Solution {
 
     // ---- Reading a snapshot -----------------------------------------------
 
+    /// The open projects, in the order they were opened.
     pub fn projects(&self) -> Vec<ProjectId> {
-        (0..self.projects.len() as u32).map(ProjectId).collect()
+        (0..self.projects.len() as u32)
+            .filter(|i| !self.projects[*i as usize].closed)
+            .map(ProjectId)
+            .collect()
     }
 
     pub fn project_name(&self, project: ProjectId) -> &str {
@@ -471,7 +510,7 @@ impl Solution {
         let folded = fold_identifier(name);
         self.projects
             .iter()
-            .position(|p| fold_identifier(&p.manifest.project_name) == folded)
+            .position(|p| !p.closed && fold_identifier(&p.manifest.project_name) == folded)
             .map(|i| ProjectId(i as u32))
     }
 
@@ -696,6 +735,24 @@ impl Workspace {
         let ids = next.load_project_file(path)?;
         self.current = next;
         Ok(ids)
+    }
+
+    /// Open the VBA project stored in an Office file (`.xlsm`, `.xlam`,
+    /// `.xls`, `.docm`, ...), read through `calcvba-office`. Each module's
+    /// text is its stream's source as the compiler compiles it, `Attribute`
+    /// lines included (the VBE's code pane hides them; procedure attributes
+    /// such as `VB_UserMemId` change what the code means).
+    pub fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+        let mut next = self.current.clone();
+        let id = next.load_office_file(path)?;
+        self.current = next;
+        Ok(id)
+    }
+
+    /// Close a project: its modules leave the workspace, and projects that
+    /// reference it no longer find it. Its id is not reused.
+    pub fn close_project(&mut self, project: ProjectId) -> Result<(), WorkspaceError> {
+        self.current.close_project(project)
     }
 
     /// Add a module to a project.

@@ -14,6 +14,7 @@ calcvba-symbol.workspace = true
 calcvba-bind.workspace = true
 calcvba-bundle.workspace = true
 calcvba-project.workspace = true
+calcvba-office.workspace = true
 
 [lints]
 workspace = true

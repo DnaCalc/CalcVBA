@@ -577,3 +577,34 @@ fn signature_help_names_the_callee_and_the_current_parameter() {
     );
     assert_eq!(error["code"], json!("symbol_not_found"));
 }
+
+#[test]
+fn an_office_file_opens_and_a_project_closes() {
+    let mut session = Session::new();
+    session.ok(
+        "initialize",
+        json!({"protocol": "1.0", "client": {"name": "test"}}),
+    );
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../calcvba-office/tests/fixtures/collection/workbook.xlsm"
+    );
+    let opened = session.ok("workspace.open", json!({"path": path}));
+    let projects = opened["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    let name = projects[0]["name"].as_str().unwrap().to_string();
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 1);
+    // The second open of the same project is refused.
+    let error = session.error("workspace.open", json!({"path": path}));
+    assert_eq!(error["code"], json!("duplicate_project"));
+
+    assert_eq!(
+        session.ok("workspace.close", json!({"project": name})),
+        json!({})
+    );
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"], json!([]));
+    let error = session.error("workspace.close", json!({"project": name}));
+    assert_eq!(error["code"], json!("project_not_found"));
+}

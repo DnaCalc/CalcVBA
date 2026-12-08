@@ -125,7 +125,7 @@ pub fn bind_program_located(
         return Err(in_own_text(semantic::located_symbol_error(error)));
     };
     let sites = ErrorSites::default();
-    bind_one_with(&env, &effective, mode, &sites, false, None).map_err(|error| {
+    bind_one_with(&env, &effective, mode, &sites, None, None).map_err(|error| {
         let site = sites.take(&error);
         in_own_text(LocatedBindError { error, site })
     })
@@ -243,7 +243,16 @@ pub fn bind_program_with_source_map_keeping_imports(
         return Err(in_own_text(semantic::located_symbol_error(error)));
     };
     let sites = ErrorSites::default();
-    bind_one_seeded(&env, &effective, Mode::Native, &sites, true, None, imports).map_err(|error| {
+    bind_one_seeded(
+        &env,
+        &effective,
+        Mode::Native,
+        &sites,
+        Some(manifest),
+        None,
+        imports,
+    )
+    .map_err(|error| {
         let site = sites.take(&error);
         in_own_text(LocatedBindError { error, site })
     })
@@ -383,7 +392,7 @@ fn bind_project_units_with<T>(
             effective,
             mode,
             &ErrorSites::default(),
-            source_map,
+            source_map.then_some(manifest),
             None,
         )?;
         programs.push(finish(core, &env, effective, manifest));
@@ -397,7 +406,7 @@ fn bind_one(
     manifest: &SymbolProjectManifest,
     mode: Mode,
 ) -> Result<CoreProgram, BindError> {
-    bind_one_with(env, manifest, mode, &ErrorSites::default(), false, None)
+    bind_one_with(env, manifest, mode, &ErrorSites::default(), None, None)
 }
 
 /// Bind one project. With a `collector` (an analysis, not a compile) a
@@ -409,7 +418,7 @@ fn bind_one_with(
     manifest: &SymbolProjectManifest,
     mode: Mode,
     sites: &ErrorSites,
-    source_map: bool,
+    source_map: Option<&SymbolProjectManifest>,
     collector: Option<&semantic::Collector>,
 ) -> Result<CoreProgram, BindError> {
     bind_one_seeded(env, manifest, mode, sites, source_map, collector, &[])
@@ -417,12 +426,16 @@ fn bind_one_with(
 
 /// [`bind_one_with`] whose import table starts as `imports`: an import already there keeps
 /// its index, and the ones the project adds come after it.
+///
+/// With `source_map`, a debug compilation: `source_map` is the project as written, whose
+/// module texts the map describes. `manifest` may be a copy the compiler rewrote (its
+/// built-in Scripting support); spans are mapped back to the written text.
 fn bind_one_seeded(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,
     mode: Mode,
     sites: &ErrorSites,
-    source_map: bool,
+    source_map: Option<&SymbolProjectManifest>,
     collector: Option<&semantic::Collector>,
     imports: &[BundleImport],
 ) -> Result<CoreProgram, BindError> {
@@ -441,6 +454,9 @@ fn bind_one_seeded(
         sites,
         collector,
         proc_modules: collect_proc_decl_modules(env),
+        own_texts: source_map
+            .map(|own| source::OwnTexts::new(env, manifest, own))
+            .unwrap_or_default(),
     };
 
     // Proc decl nodes in the same order `ids.procs` was built (ProcId order). The
@@ -475,7 +491,7 @@ fn bind_one_seeded(
         .zip(&unavailable)
         .zip(&decl_modules)
     {
-        let source_module = (source_map && unavailable.is_none()).then_some(module);
+        let source_module = (source_map.is_some() && unavailable.is_none()).then_some(module);
         let bound_body = if let Some(description) = unavailable {
             proc::BoundProcBody {
                 body: vec![CoreStmt::Error(ErrorOp::Raise {
@@ -518,7 +534,7 @@ fn bind_one_seeded(
             sites.enter_module(None);
             bound
         };
-        if source_map {
+        if source_map.is_some() {
             proc_sources.push(Some(source::proc_source(
                 env,
                 &ids,
@@ -526,6 +542,7 @@ fn bind_one_seeded(
                 *decl,
                 module,
                 &bound_body,
+                &lower.own_texts,
             )));
         }
         procs.push(CoreProc {
@@ -710,8 +727,16 @@ fn bind_one_seeded(
     }
 
     let external_calls = build_external_calls(env, &record_types);
-    let source_map = source_map
-        .then(|| source::program_source_map(env, manifest, &ids, proc_sources, procs.len()));
+    let source_map = source_map.map(|_| {
+        source::program_source_map(
+            env,
+            manifest,
+            &ids,
+            proc_sources,
+            procs.len(),
+            &lower.own_texts,
+        )
+    });
     Ok(CoreProgram {
         record_types,
         record_display_names,
@@ -1272,6 +1297,9 @@ struct Lower<'a> {
     collector: Option<&'a semantic::Collector>,
     /// The module of each procedure, in `ids.procs` order.
     proc_modules: Vec<&'a str>,
+    /// In a debug compilation, each module's text as written, when the compiler bound a
+    /// rewritten copy.
+    own_texts: source::OwnTexts,
 }
 
 /// The place of the error the binder is returning: the module being bound and
@@ -1781,6 +1809,8 @@ struct ProcLower<'a> {
     /// Debug compilations: the module (source-map index) whose statements this
     /// procedure binds; each bound statement list then carries `CoreStmt::Source` spans.
     source_module: Option<u32>,
+    /// Debug compilations: the span of the statement being bound (`Debug.Assert` marks it).
+    statement_span: Option<calcvba_bundle::source::SourceSpan>,
 }
 
 struct LowerContext {

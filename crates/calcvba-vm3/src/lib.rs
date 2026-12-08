@@ -1445,6 +1445,7 @@ impl<'h> Vm3<'h> {
                 && self.param_array_aliases.is_empty()
                 && self.exec.events.withevents.is_empty()
                 && self.frames[top].local_alias_mask == 0;
+            let debugging = self.debugger.is_some();
 
             macro_rules! try_vm {
                 ($expr:expr) => {
@@ -1459,6 +1460,28 @@ impl<'h> Vm3<'h> {
                             continue 'dispatch;
                         }
                         Err(other) => return Err(other),
+                    }
+                };
+            }
+
+            // While debugging, a pause is also taken at a loop's back edge: a loop whose body
+            // has no statement never reaches a statement entry (cvr1 finding 6).
+            macro_rules! back_edge {
+                ($from:expr) => {
+                    if debugging && cur_block <= $from && self.debug_pause_requested() {
+                        let fr = &mut self.frames[top];
+                        fr.block = BlockId(cur_block as usize);
+                        fr.pc = pc;
+                        fr.at_block_start = false;
+                        if self.debug_pause_at_back_edge(cur_prog, cur_func, cur_block as usize) {
+                            match self.debug_stop_in_place() {
+                                None => return Err(Vm3Error::DebugBreak),
+                                Some(debug::DebugResume::Terminate) => {
+                                    return Err(Vm3Error::Halted);
+                                }
+                                Some(debug::DebugResume::Step(_)) => continue 'dispatch,
+                            }
+                        }
                     }
                 };
             }
@@ -1971,6 +1994,7 @@ impl<'h> Vm3<'h> {
                                 try_vm!(arith::is_truthy(&cmp_val).map_err(arith_fault))
                             }
                         };
+                        let from = cur_block;
                         let steps = if taken {
                             cur_block = data.then_block;
                             pc = data.then_pc as usize;
@@ -1983,6 +2007,7 @@ impl<'h> Vm3<'h> {
                         if !self.exec.consume_execution_steps(steps) {
                             return Err(Vm3Error::BudgetExceeded);
                         }
+                        back_edge!(from);
                     }
                     VmOp::ForCheck(idx) => {
                         let data = &code.for_checks[idx as usize];
@@ -2058,6 +2083,7 @@ impl<'h> Vm3<'h> {
                                 if let Some(next_v) = v.checked_add(s) {
                                     slots[vi].set_i32_over_scalar(next_v);
                                     let cont = if nn { next_v <= lim } else { next_v >= lim };
+                                    let from = cur_block;
                                     let steps = if cont {
                                         cur_block = data.body_block;
                                         pc = data.body_pc as usize;
@@ -2068,6 +2094,7 @@ impl<'h> Vm3<'h> {
                                         u64::from(data.exit_steps)
                                     };
                                     let _ = self.exec.consume_execution_steps(steps);
+                                    back_edge!(from);
                                     continue;
                                 }
                                 if data.to_step_steps > 0
@@ -2107,6 +2134,7 @@ impl<'h> Vm3<'h> {
                                 {
                                     slot.set_i32(next_v);
                                     let cont = if nn { next_v <= lim } else { next_v >= lim };
+                                    let from = cur_block;
                                     let steps = if cont {
                                         cur_block = data.body_block;
                                         pc = data.body_pc as usize;
@@ -2117,6 +2145,7 @@ impl<'h> Vm3<'h> {
                                         u64::from(data.exit_steps)
                                     };
                                     let _ = self.exec.consume_execution_steps(steps);
+                                    back_edge!(from);
                                     continue;
                                 }
                             } else {
@@ -2762,11 +2791,13 @@ impl<'h> Vm3<'h> {
                         block: target_block,
                         steps,
                     } => {
+                        let from = cur_block;
                         cur_block = target_block;
                         pc = target_pc as usize;
                         if !self.exec.consume_execution_steps(u64::from(steps)) {
                             return Err(Vm3Error::BudgetExceeded);
                         }
+                        back_edge!(from);
                     }
                     VmOp::Branch(idx) => {
                         let data = &code.branches[idx as usize];
@@ -2785,6 +2816,7 @@ impl<'h> Vm3<'h> {
                                 })?
                             }
                         };
+                        let from = cur_block;
                         let steps = if taken {
                             cur_block = data.then_block;
                             pc = data.then_pc as usize;
@@ -2797,6 +2829,7 @@ impl<'h> Vm3<'h> {
                         if !self.exec.consume_execution_steps(steps) {
                             return Err(Vm3Error::BudgetExceeded);
                         }
+                        back_edge!(from);
                     }
                     VmOp::Return => {
                         if self.frames.len() == base + 1 {

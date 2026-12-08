@@ -87,13 +87,18 @@ return values and ByRef writebacks. Defer a requested pause there until control
 reaches a resumable boundary. A retained stop inside a VBA callback will need
 resumable call state for the entire chain. For explicit VBA breaks, preserve
 `Stop` during binding and retain the already evaluated `Debug.Assert`
-condition so a break decision can use it. Today `Stop` binds away and
-`Debug.Assert` evaluates its arguments for effects. [Statement binding](../../crates/calcvba-bind/src/stmt.rs)
+condition so a break decision can use it. [Statement binding](../../crates/calcvba-bind/src/stmt.rs)
 
 Built so far ([debug runtime](../../crates/calcvba-vm3/src/debug.rs)): each
 frame has an activation id, and Over and Out watch a list of live
 activations. A debug compilation binds `Stop` to an effect-free statement
-whose entry is a stop site. A front end handles stops in one of two ways. An
+whose entry is a stop site. It binds `Debug.Assert` with a Boolean condition
+to the condition followed, when it is False, by an assert stop entry inside the
+statement (same span; not a statement for breakpoints), so the run suspends at
+the Assert line and goes on after it. Other arguments are evaluated and never
+stop until the VBE's coercion is observed. A pause also stops at a loop's back
+edge when the loop body runs no statement; that stop is in the loop's statement
+but not at its entry. A front end handles stops in one of two ways. An
 in-place `DebugHost` is called at the stop in whatever dispatch loop reached
 it (host entry, event handler, callback, `Class_Initialize`); it answers
 `Step` or `Terminate`, and `Terminate` ends the run as `End` does. Without a

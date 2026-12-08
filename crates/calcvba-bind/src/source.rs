@@ -12,6 +12,7 @@ use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
 use crate::ids::{IdAllocator, ProcInfo};
 use crate::proc::BoundProcBody;
+use crate::semantic::TextMap;
 
 /// The span of a statement as a debugger shows it: its significant tokens up to the end of
 /// its first line. A block statement (`If … Then`, `For …`, `Select Case …`, `With …`) stops
@@ -79,17 +80,15 @@ pub(crate) fn proc_source(
     decl: SyntaxNode<'_>,
     module: u32,
     bound: &BoundProcBody,
+    own: &OwnTexts,
 ) -> ProcSource {
-    let span = |(start, end): (u32, u32)| SourceSpan { module, start, end };
+    let span = |(start, end): (u32, u32)| {
+        let (start, end) = own.span(module, start, end);
+        SourceSpan { module, start, end }
+    };
     let (start, _) = decl.text_range();
-    let header = statement_span(decl).map_or(
-        SourceSpan {
-            module,
-            start,
-            end: start,
-        },
-        span,
-    );
+    let header = statement_span(decl).unwrap_or((start, start));
+    let header = span(header);
     let param_count = info.params.len();
     let local_name = |local: usize| {
         local
@@ -170,12 +169,55 @@ pub(crate) fn proc_source(
     }
 }
 
+/// In a debug compilation, each module's text as written and the map from the text the
+/// compiler bound back to it, for the modules the compiler rewrote (its built-in Scripting
+/// support replaces `CreateObject` calls), by module index.
+#[derive(Default)]
+pub(crate) struct OwnTexts(Vec<Option<(String, TextMap)>>);
+
+impl OwnTexts {
+    /// `bound` is the project the compiler bound (`env` was built from it), `own` the project
+    /// as written.
+    pub(crate) fn new(
+        env: &ResolutionEnvironment,
+        bound: &SymbolProjectManifest,
+        own: &SymbolProjectManifest,
+    ) -> Self {
+        Self(
+            env.modules()
+                .map(|module| {
+                    let bound = bound.modules.get(module.source_index)?;
+                    let own = own.modules.get(module.source_index)?;
+                    if !own.module_name.eq_ignore_ascii_case(&bound.module_name) {
+                        return None;
+                    }
+                    let map = TextMap::between(&own.source, &bound.source)?;
+                    Some((own.source.clone(), map))
+                })
+                .collect(),
+        )
+    }
+
+    /// The written-text span of `start..end` in the bound text of module `module`.
+    pub(crate) fn span(&self, module: u32, start: u32, end: u32) -> (u32, u32) {
+        match self.0.get(module as usize) {
+            Some(Some((_, map))) => map.span(start, end),
+            _ => (start, end),
+        }
+    }
+
+    fn text(&self, module: usize) -> Option<&str> {
+        self.0.get(module)?.as_ref().map(|(text, _)| text.as_str())
+    }
+}
+
 pub(crate) fn program_source_map(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,
     ids: &IdAllocator,
     mut procs: Vec<Option<ProcSource>>,
     proc_count: usize,
+    own: &OwnTexts,
 ) -> CoreSourceMap {
     procs.resize(proc_count, None);
     let symbols = &env.symbols;
@@ -214,6 +256,13 @@ pub(crate) fn program_source_map(
             .get(module.source_index)
             .map_or(active.as_str(), |unit| unit.source.as_str());
         let mut source_module = SourceModule::new(module.module_name, original, &active);
+        // A module the compiler rewrote keeps its lines (the text map needs them), so its
+        // inactive lines stand; the revision and line starts are the written text's.
+        if let Some(written) = own.text(index) {
+            let written = SourceModule::new(module.module_name, written, written);
+            source_module.revision = written.revision;
+            source_module.line_starts = written.line_starts;
+        }
         source_module.class_module = matches!(
             module.module_kind,
             ModuleKind::Class | ModuleKind::Document | ModuleKind::Form

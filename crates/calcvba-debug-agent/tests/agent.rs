@@ -617,6 +617,33 @@ fn a_pause_request_stops_a_running_loop_and_terminate_ends_it() {
     assert_eq!(outcome, RunOutcome::Terminated);
 }
 
+#[test]
+fn a_pause_in_a_loop_with_no_statements_shows_the_loop_line() {
+    // cvr1 finding 6: the VM stops at the loop's back edge, a block that starts no statement.
+    const EMPTY_LOOP: &str =
+        "Public n As Long\r\nSub Main()\r\n    Do While n = 0\r\n    Loop\r\nEnd Sub\r\n";
+    let (lines, outcome) = debug(EMPTY_LOOP, |adapter| {
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(adapter.call(Command::Pause), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Pause);
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let lines = (
+            stopped.location.as_ref().map(|range| range.line),
+            frames[0].range.as_ref().map(|range| range.line),
+        );
+        assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+        lines
+    });
+    assert_eq!(lines, (Some(3), Some(3)));
+    assert_eq!(outcome, RunOutcome::Terminated);
+}
+
 fn children(adapter: &mut Adapter, reference: u64) -> Vec<String> {
     let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables { reference }) else {
         panic!("variables")

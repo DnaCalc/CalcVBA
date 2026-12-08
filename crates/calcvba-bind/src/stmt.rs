@@ -29,6 +29,11 @@ impl<'a> ProcLower<'a> {
         let mut out = Vec::new();
         for stmt in block.statements() {
             let (with_depth, loop_depth) = (self.with_stack.len(), self.loop_stack.len());
+            self.statement_span = self.source_module.and_then(|module| {
+                let (start, end) = crate::source::statement_span(stmt)?;
+                let (start, end) = self.g.own_texts.span(module, start, end);
+                Some(SourceSpan { module, start, end })
+            });
             let mut bound = match self.bind_stmt(stmt) {
                 Ok(bound) => bound,
                 Err(error) => {
@@ -56,6 +61,7 @@ impl<'a> ProcLower<'a> {
                 && stmt.kind() != SyntaxKind::LabelStmt
                 && let Some((start, end)) = crate::source::statement_span(stmt)
             {
+                let (start, end) = self.g.own_texts.span(module, start, end);
                 out.push(CoreStmt::Source(SourceMark {
                     span: SourceSpan { module, start, end },
                     kind,
@@ -739,10 +745,34 @@ impl<'a> ProcLower<'a> {
                 })])
             }
             "assert" => {
-                let values = match arglist {
-                    Some(a) => self.bind_positional_values(a)?,
-                    None => Vec::new(),
+                let Some(arglist) = arglist else {
+                    return Ok(Vec::new());
                 };
+                // A debug compilation suspends at the statement when a Boolean condition is
+                // False (the Office VBA reference's Assert method). How the VBE coerces other
+                // values is not observed yet: they are evaluated and never stop.
+                if let (Some(span), [ArgItem::Positional(expr, _)]) =
+                    (self.statement_span, arglist.arg_items().as_slice())
+                {
+                    let condition = self.bind_expr(*expr)?;
+                    if condition.ty != VarTypeRef::Builtin(BuiltinType::Boolean) {
+                        return Ok(vec![CoreStmt::Eval(condition.value)]);
+                    }
+                    return Ok(vec![CoreStmt::If {
+                        arms: vec![CoreIfArm {
+                            condition: condition.value,
+                            body: Vec::new(),
+                        }],
+                        else_body: vec![
+                            CoreStmt::Source(calcvba_bundle::source::SourceMark {
+                                span,
+                                kind: calcvba_bundle::source::StatementKind::Assert,
+                            }),
+                            CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)),
+                        ],
+                    }]);
+                }
+                let values = self.bind_positional_values(arglist)?;
                 Ok(values.into_iter().map(CoreStmt::Eval).collect())
             }
             other => Err(BindError::Unsupported(format!("Debug.{other}"))),

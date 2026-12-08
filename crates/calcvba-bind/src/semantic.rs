@@ -260,7 +260,7 @@ pub fn analyze_program(
     };
     let sites = ErrorSites::default();
     let collector = Collector::default();
-    if let Err(error) = bind_one_with(&env, &effective, mode, &sites, false, Some(&collector)) {
+    if let Err(error) = bind_one_with(&env, &effective, mode, &sites, None, Some(&collector)) {
         let site = sites.take(&error);
         collector.push(LocatedBindError { error, site });
     }

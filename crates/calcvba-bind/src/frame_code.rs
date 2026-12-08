@@ -18,7 +18,7 @@ use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::provider::TypeLibResolver;
 
-use crate::{BindError, bind_program_with_source_map};
+use crate::{BindError, bind_program_with_source_map_keeping_imports};
 
 /// Debugger input for [`compile_in_frame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +144,10 @@ pub fn compile_in_frame(
     let at = source.proc.header.end as usize;
     let mut copy = manifest.clone();
     copy.modules[unit].source = format!("{}\r\n{statements}\r\n{exit}{}", &text[..at], &text[at..]);
-    let core = bind_program_with_source_map(&copy, typelibs).map_err(FrameCompileError::Compile)?;
+    // Imports are numbered by first use: keep the linked program's numbering, so a library
+    // call only the input makes appends one instead of shifting every later procedure's.
+    let core = bind_program_with_source_map_keeping_imports(&copy, typelibs, &linked.imports)
+        .map_err(FrameCompileError::Compile)?;
     let (mut program, copy_map) = elaborate_with_source_map(&core, options)
         .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
     let copy_map = copy_map.ok_or_else(|| unsupported("no source map for the input"))?;
@@ -160,11 +163,16 @@ pub fn compile_in_frame(
         return Err(unsupported("the input changes the project's procedures"));
     }
     let code = std::mem::replace(&mut program.funcs[func.0], paused.clone());
+    if program.imports.len() < linked.imports.len() {
+        return Err(unsupported("the input's compilation lost imports"));
+    }
+    let added_imports = program.imports.split_off(linked.imports.len());
     if program != *linked {
         return Err(unsupported(
             "the input needs more of the project to change than its procedure",
         ));
     }
+    program.imports.extend(added_imports);
     let mut aliases = Vec::new();
     let mut value = None;
     for (variable, local) in local_variables(&copy_source.proc.variables) {

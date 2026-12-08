@@ -196,6 +196,7 @@ impl Server {
             "symbol.references" => self.symbol_references(args),
             "completion" => self.completion(args),
             "hover" => self.hover(args),
+            "signature.help" => self.signature_help(args),
             "edit.rename" => self.rename(args, snapshot),
             "compile" => self.compile(args),
             _ => Err(fail(
@@ -660,6 +661,31 @@ impl Server {
             "range": self.range_json(module, hover.range),
             "kind": hover.kind.as_str(),
             "text": hover.text,
+        }))
+    }
+
+    fn signature_help(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let help = self
+            .ws
+            .signature_help(module, offset)
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, "the position is not in a call"))?;
+        let parameters: Vec<Value> = help
+            .parameters
+            .iter()
+            .map(|p| {
+                json!({
+                    "name": p.name,
+                    "label": p.label,
+                    "optional": p.optional,
+                    "param_array": p.param_array,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "label": help.label,
+            "parameters": parameters,
+            "active_parameter": help.active_parameter,
         }))
     }
 

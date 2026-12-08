@@ -290,6 +290,7 @@ parse left out), so a syntax error does not hide compile errors elsewhere.
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
 | `completion` | `module`, `position` | `{items: [{label, kind}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope |
 | `hover` | `module`, `position` | `{range, kind, text}` |
+| `signature.help` | `module`, `position` | `{label, parameters: [{name, label, optional, param_array}], active_parameter}`: the call the position is in (`symbol_not_found` outside a call) |
 
 ### Edits
 
@@ -326,7 +327,7 @@ Planned for this protocol, not served yet (`unknown_command` today):
 - `workspace.close`.
 - `workspace.open` of Office files (`.xlsm`, `.xlam`, `.xls`, `.docm`)
   through `calcvba-ovba`.
-- `type.info`, `type.members`, `signature.help`.
+- `type.info`, `type.members`.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
 - `run`: run a procedure of a compiled project and return its
   `Debug.Print` output and result.

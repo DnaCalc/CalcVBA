@@ -22,8 +22,8 @@ compile errors the compiler reports.
 - In the CalcVBA checkout: `scripts/vbacli <command> ...` (builds
   `target/release/vbacli` once). Elsewhere: `vbacli` on PATH.
 - Workspace: `--workspace <.basproj|.vbp|folder|Office file>`; default
-  `CALCVBA_WORKSPACE` or the current folder (one project file there, or its
-  .bas/.cls/.frm files).
+  `CALCVBA_WORKSPACE` or the current folder (one project file there, its
+  .bas/.cls/.frm files, or its one Office file).
 - An Office file's modules have paths inside it (`Book.xlsm/Module1.bas`,
   lines as an exported file without the class header). Edits are written back
   into the file (close it in Office first); a module's `Attribute` lines

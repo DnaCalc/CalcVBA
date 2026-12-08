@@ -52,12 +52,25 @@ impl Target {
                 })?,
             },
         };
-        let path = raw.canonicalize().map_err(|_| {
-            CommandError::new(
-                code::WORKSPACE_NOT_FOUND,
-                format!("workspace path `{}` does not exist", raw.display()),
-            )
-        })?;
+        let path = match raw.canonicalize() {
+            Ok(path) => path,
+            // A module inside an Office file (`Book.xlsm/Module1.bas`): the file.
+            Err(_) => match raw.parent().and_then(|p| p.canonicalize().ok()) {
+                Some(container)
+                    if container.is_file()
+                        && extension(&container)
+                            .is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str())) =>
+                {
+                    container
+                }
+                _ => {
+                    return Err(CommandError::new(
+                        code::WORKSPACE_NOT_FOUND,
+                        format!("workspace path `{}` does not exist", raw.display()),
+                    ));
+                }
+            },
+        };
         if path.is_file() {
             return match extension(&path).as_deref() {
                 Some("basproj" | "vbp") => Ok(Target::ProjectFile(path)),
@@ -102,11 +115,29 @@ impl Target {
             }
         }
         if module_files_under(&path).is_empty() {
+            // A folder holding one Office file and no module files: that file.
+            let mut office: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map_err(|e| CommandError::new(code::IO_ERROR, e.to_string()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && extension(p).is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str()))
+                })
+                .collect();
+            if office.len() == 1 {
+                return Ok(Target::OfficeFile(office.remove(0)));
+            }
             return Err(CommandError::new(
                 code::WORKSPACE_NOT_FOUND,
                 format!(
-                    "`{}` has no .basproj, .vbp or VBA module files; pass workspace_path",
-                    path.display()
+                    "`{}` has no .basproj, .vbp or VBA module files{}; pass workspace_path",
+                    path.display(),
+                    if office.is_empty() {
+                        ""
+                    } else {
+                        " and several Office files"
+                    }
                 ),
             ));
         }

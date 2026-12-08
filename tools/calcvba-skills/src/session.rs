@@ -1,0 +1,733 @@
+//! A loaded workspace: the language service's [`Workspace`] over the
+//! project's modules, plus where each module lives on disk.
+//!
+//! Commands speak in file coordinates (1-based lines and columns of the
+//! file an agent reads). The compiler sees a class file without its
+//! `VERSION`/`BEGIN … END` header, so each module records how many file
+//! lines precede its first compiled line; columns are the same on both
+//! sides. A module with no file (the loader's startup shim) is read-only.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use calcvba_language_service::{
+    LineIndex, ModuleId, ModuleKind, Position, ProjectId, TextRange, Workspace,
+};
+use calcvba_symbol::manifest::{ModuleAttributes, ModuleUnit, ProjectKind, SymbolProjectManifest};
+use serde_json::{Value, json};
+
+use crate::envelope::{CommandError, code};
+use crate::sha256::sha256_hex;
+
+/// What a workspace path names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// A `.basproj` or `.vbp` file.
+    ProjectFile(PathBuf),
+    /// A folder of `.bas`/`.cls`/`.frm` files without a project file.
+    Folder(PathBuf),
+}
+
+impl Target {
+    /// Resolve a workspace path: a project file, a folder with one project
+    /// file, a folder of module files, or a module file (its folder). With no
+    /// path, `CALCVBA_WORKSPACE` or the current folder.
+    pub fn resolve(path: Option<&str>) -> Result<Target, CommandError> {
+        let raw = match path {
+            Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+            _ => match std::env::var("CALCVBA_WORKSPACE") {
+                Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
+                _ => std::env::current_dir().map_err(|e| {
+                    CommandError::new(code::WORKSPACE_NOT_FOUND, format!("no current folder: {e}"))
+                })?,
+            },
+        };
+        let path = raw.canonicalize().map_err(|_| {
+            CommandError::new(
+                code::WORKSPACE_NOT_FOUND,
+                format!("workspace path `{}` does not exist", raw.display()),
+            )
+        })?;
+        if path.is_file() {
+            return match extension(&path).as_deref() {
+                Some("basproj" | "vbp") => Ok(Target::ProjectFile(path)),
+                Some("bas" | "cls" | "frm") => {
+                    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                    Target::resolve(Some(&dir.to_string_lossy()))
+                }
+                _ => Err(CommandError::new(
+                    code::WORKSPACE_NOT_FOUND,
+                    format!(
+                        "`{}` is not a .basproj, .vbp or VBA module file",
+                        path.display()
+                    ),
+                )),
+            };
+        }
+        for ext in ["basproj", "vbp"] {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map_err(|e| CommandError::new(code::IO_ERROR, e.to_string()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && extension(p).as_deref() == Some(ext))
+                .collect();
+            found.sort();
+            match found.len() {
+                0 => {}
+                1 => return Ok(Target::ProjectFile(found.remove(0))),
+                _ => {
+                    return Err(CommandError::new(
+                        code::WORKSPACE_NOT_FOUND,
+                        format!(
+                            "`{}` has {} .{ext} files; pass one as workspace_path",
+                            path.display(),
+                            found.len()
+                        ),
+                    )
+                    .with_details(json!({
+                        "candidates": found.iter().map(|p| display_path(p)).collect::<Vec<_>>()
+                    })));
+                }
+            }
+        }
+        if module_files_under(&path).is_empty() {
+            return Err(CommandError::new(
+                code::WORKSPACE_NOT_FOUND,
+                format!(
+                    "`{}` has no .basproj, .vbp or VBA module files; pass workspace_path",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(Target::Folder(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        match self {
+            Target::ProjectFile(p) | Target::Folder(p) => p,
+        }
+    }
+}
+
+/// Where a module's text lives on disk.
+pub struct ModuleFile {
+    pub path: PathBuf,
+    /// The file's text as last read or written.
+    pub text: String,
+    /// File lines before the module's first compiled line (a class header).
+    pub header_lines: u32,
+    pub index: LineIndex,
+}
+
+impl ModuleFile {
+    pub fn sha256(&self) -> String {
+        sha256_hex(self.text.as_bytes())
+    }
+
+    /// The module text the compiler sees for `file_text`: the text itself,
+    /// or the lines after the header joined with LF, as the loader does.
+    pub fn module_text_of(&self, file_text: &str) -> String {
+        module_text_from_file(file_text, self.header_lines)
+    }
+}
+
+pub(crate) fn module_text_from_file(file_text: &str, header_lines: u32) -> String {
+    if header_lines == 0 {
+        file_text.to_string()
+    } else {
+        file_text
+            .lines()
+            .skip(header_lines as usize)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+type Fingerprint = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
+/// A loaded workspace.
+pub struct Session {
+    pub target: Target,
+    pub ws: Workspace,
+    /// Projects in load order; the requested project is last.
+    pub projects: Vec<ProjectId>,
+    pub files: BTreeMap<ModuleId, ModuleFile>,
+    project_files: Vec<PathBuf>,
+    scan_dirs: Vec<PathBuf>,
+    fingerprint: Fingerprint,
+}
+
+impl Session {
+    pub fn load(target: Target) -> Result<Session, CommandError> {
+        let mut ws = Workspace::new();
+        let (projects, project_files, scan_dirs) = match &target {
+            Target::ProjectFile(path) => {
+                let projects = ws.load_project_file(path).map_err(|e| {
+                    CommandError::new(
+                        code::WORKSPACE_LOAD_FAILED,
+                        format!("cannot load `{}`: {e}", display_path(path)),
+                    )
+                })?;
+                let project_files = project_graph(path);
+                let dirs = project_files
+                    .iter()
+                    .filter_map(|p| p.parent().map(Path::to_path_buf))
+                    .collect::<Vec<_>>();
+                (projects, project_files, dedup_dirs(dirs))
+            }
+            Target::Folder(dir) => {
+                let manifest = folder_manifest(dir)?;
+                let project = ws
+                    .add_project(manifest)
+                    .map_err(|e| CommandError::new(code::WORKSPACE_LOAD_FAILED, e.to_string()))?;
+                (vec![project], Vec::new(), vec![dir.clone()])
+            }
+        };
+        let mut session = Session {
+            target,
+            ws,
+            projects,
+            files: BTreeMap::new(),
+            project_files,
+            scan_dirs,
+            fingerprint: Vec::new(),
+        };
+        session.map_files();
+        session.fingerprint = session.compute_fingerprint();
+        Ok(session)
+    }
+
+    /// Whether files changed on disk since the session was loaded or last
+    /// wrote them.
+    pub fn is_stale(&self) -> bool {
+        self.compute_fingerprint() != self.fingerprint
+    }
+
+    /// Record the current state of the files after this session wrote them.
+    pub fn refresh_fingerprint(&mut self) {
+        self.fingerprint = self.compute_fingerprint();
+    }
+
+    fn compute_fingerprint(&self) -> Fingerprint {
+        let mut paths: Vec<PathBuf> = self.project_files.clone();
+        for dir in &self.scan_dirs {
+            paths.extend(module_files_under(dir));
+        }
+        paths.extend(self.files.values().map(|f| f.path.clone()));
+        paths.sort();
+        paths.dedup();
+        paths
+            .into_iter()
+            .map(|p| {
+                let meta = std::fs::metadata(&p).ok();
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(u64::MAX);
+                let modified = meta.and_then(|m| m.modified().ok());
+                (p, len, modified)
+            })
+            .collect()
+    }
+
+    /// Pair each module with the file whose text the loader made it from.
+    fn map_files(&mut self) {
+        let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+        for dir in &self.scan_dirs {
+            for path in module_files_under(dir) {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    candidates.push((path, text));
+                }
+            }
+        }
+        let mut used = HashSet::new();
+        for project in self.projects.clone() {
+            for module in self.ws.modules(project) {
+                let (Some(name), Some(text)) =
+                    (self.ws.module_name(module), self.ws.module_text(module))
+                else {
+                    continue;
+                };
+                if let Some((index, header_lines)) = match_file(name, text, &candidates, &used) {
+                    used.insert(index);
+                    let (path, file_text) = &candidates[index];
+                    self.files.insert(
+                        module,
+                        ModuleFile {
+                            path: path.clone(),
+                            index: LineIndex::new(file_text),
+                            text: file_text.clone(),
+                            header_lines,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every module an agent works with, projects in load order: modules
+    /// with a file, and any others that are not loader-generated shims.
+    pub fn modules(&self) -> Vec<ModuleId> {
+        self.projects
+            .iter()
+            .flat_map(|p| self.ws.modules(*p))
+            .filter(|m| !self.is_synthetic(*m))
+            .collect()
+    }
+
+    fn is_synthetic(&self, module: ModuleId) -> bool {
+        !self.files.contains_key(&module)
+            && self
+                .ws
+                .module_name(module)
+                .is_some_and(|n| n.starts_with("__"))
+    }
+
+    pub fn module_name(&self, module: ModuleId) -> &str {
+        self.ws.module_name(module).unwrap_or("?")
+    }
+
+    /// `Project.Module`, or just `Module` in a one-project workspace.
+    pub fn qualified_module(&self, module: ModuleId) -> String {
+        let name = self.module_name(module);
+        match self.ws.module_project(module) {
+            Some(project) if self.projects.len() > 1 => {
+                format!("{}.{name}", self.ws.project_name(project))
+            }
+            _ => name.to_string(),
+        }
+    }
+
+    pub fn module_kind_name(&self, module: ModuleId) -> &'static str {
+        match self.ws.module_kind(module) {
+            Some(ModuleKind::Procedural) => "module",
+            Some(ModuleKind::Class) => "class",
+            Some(ModuleKind::Document) => "document",
+            Some(ModuleKind::Form) => "form",
+            Some(ModuleKind::Extension) => "extension",
+            None => "unknown",
+        }
+    }
+
+    pub fn file(&self, module: ModuleId) -> Option<&ModuleFile> {
+        self.files.get(&module)
+    }
+
+    pub fn file_display(&self, module: ModuleId) -> Value {
+        match self.file(module) {
+            Some(f) => json!(display_path(&f.path)),
+            None => Value::Null,
+        }
+    }
+
+    /// The module named `name` (`Module` or `Project.Module`) or the module
+    /// read from the file at `name`.
+    pub fn find_module(&self, name: &str) -> Result<ModuleId, CommandError> {
+        let candidate = Path::new(name);
+        if (candidate.extension().is_some() || name.contains(['/', '\\']))
+            && let Ok(path) = candidate.canonicalize()
+        {
+            if let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == path) {
+                return Ok(*module);
+            }
+            return Err(CommandError::new(
+                code::MODULE_NOT_FOUND,
+                format!("`{name}` is not a module file of this workspace"),
+            ));
+        }
+        let (project, module_name) = match name.split_once('.') {
+            Some((project, module)) if self.ws.project_by_name(project).is_some() => {
+                (self.ws.project_by_name(project), module)
+            }
+            _ => (None, name),
+        };
+        let projects: Vec<ProjectId> = match project {
+            Some(p) => vec![p],
+            None => self.projects.iter().rev().copied().collect(),
+        };
+        for project in projects {
+            if let Some(module) = self.ws.module_by_name(project, module_name)
+                && !self.is_synthetic(module)
+            {
+                return Ok(module);
+            }
+        }
+        Err(CommandError::new(
+            code::MODULE_NOT_FOUND,
+            format!("no module or module file `{name}` in this workspace"),
+        )
+        .with_details(json!({
+            "modules": self.modules().iter().map(|m| self.qualified_module(*m)).collect::<Vec<_>>()
+        })))
+    }
+
+    /// The module text's line index.
+    pub fn module_index(&self, module: ModuleId) -> std::rc::Rc<LineIndex> {
+        self.ws
+            .line_index(module)
+            .unwrap_or_else(|| std::rc::Rc::new(LineIndex::new("")))
+    }
+
+    /// The 1-based file line and column of a module offset.
+    pub fn file_position(&self, module: ModuleId, offset: u32) -> (u32, u32) {
+        let pos = self.module_index(module).position(offset);
+        let header = self.file(module).map(|f| f.header_lines).unwrap_or(0);
+        (pos.line + header + 1, pos.character + 1)
+    }
+
+    /// The module offset of a 1-based file line and column.
+    pub fn module_offset(
+        &self,
+        module: ModuleId,
+        line: i64,
+        column: i64,
+    ) -> Result<u32, CommandError> {
+        let header = self.file(module).map(|f| f.header_lines).unwrap_or(0) as i64;
+        let index = self.module_index(module);
+        let module_line = line - 1 - header;
+        if line < 1 || column < 1 || module_line < 0 || module_line >= index.line_count() as i64 {
+            return Err(CommandError::new(
+                code::POSITION_OUT_OF_RANGE,
+                format!(
+                    "line {line}, column {column} is outside the compiled text of {} (lines {}..={})",
+                    self.module_name(module),
+                    header + 1,
+                    header + index.line_count() as i64
+                ),
+            ));
+        }
+        Ok(index.offset(Position::new(module_line as u32, (column - 1) as u32)))
+    }
+
+    /// The file byte offset of a module offset.
+    pub fn file_offset(&self, module: ModuleId, offset: u32) -> Option<usize> {
+        let file = self.file(module)?;
+        let pos = self.module_index(module).position(offset);
+        Some(
+            file.index
+                .offset(Position::new(pos.line + file.header_lines, pos.character))
+                as usize,
+        )
+    }
+
+    /// A location as agents see it.
+    pub fn location(&self, module: ModuleId, range: TextRange) -> Value {
+        let (line, column) = self.file_position(module, range.start);
+        let (end_line, end_column) = self.file_position(module, range.end);
+        json!({
+            "module": self.qualified_module(module),
+            "file": self.file_display(module),
+            "line": line,
+            "column": column,
+            "end_line": end_line,
+            "end_column": end_column,
+        })
+    }
+
+    /// The module text of the module line holding `offset`, without its line
+    /// break.
+    pub fn line_text_at(&self, module: ModuleId, offset: u32) -> String {
+        let index = self.module_index(module);
+        let line = index.position(offset).line;
+        self.module_line_text(module, line)
+    }
+
+    /// The text of 0-based module line `line`, without its line break.
+    pub fn module_line_text(&self, module: ModuleId, line: u32) -> String {
+        let index = self.module_index(module);
+        let (Some(range), Some(text)) = (index.line_range(line), self.ws.module_text(module))
+        else {
+            return String::new();
+        };
+        text.get(range.start as usize..range.end as usize)
+            .unwrap_or("")
+            .trim_end_matches(['\r', '\n'])
+            .to_string()
+    }
+
+    /// Replace a module's file text (in memory only) and its compiled text.
+    pub fn set_file_text(&mut self, module: ModuleId, file_text: String) {
+        let Some(file) = self.files.get_mut(&module) else {
+            return;
+        };
+        let module_text = file.module_text_of(&file_text);
+        file.index = LineIndex::new(&file_text);
+        file.text = file_text;
+        let version = self.ws.module_version(module).unwrap_or(0) + 1;
+        let _ = self.ws.set_module_text(module, &module_text, version);
+    }
+}
+
+/// The modules sessions are cached by.
+#[derive(Default)]
+pub struct Sessions {
+    map: HashMap<Target, Session>,
+}
+
+/// How a session was obtained for a call.
+pub struct Acquired<'a> {
+    pub session: &'a mut Session,
+    pub state: &'static str,
+    pub load_ms: f64,
+}
+
+impl Sessions {
+    pub fn acquire(&mut self, path: Option<&str>) -> Result<Acquired<'_>, CommandError> {
+        let start = Instant::now();
+        let target = Target::resolve(path)?;
+        let state = match self.map.get(&target) {
+            Some(session) if !session.is_stale() => "warm",
+            Some(_) => {
+                self.map.remove(&target);
+                "reloaded"
+            }
+            None => "cold",
+        };
+        if !self.map.contains_key(&target) {
+            let session = Session::load(target.clone())?;
+            self.map.insert(target.clone(), session);
+        }
+        let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let session = self.map.get_mut(&target).expect("inserted above");
+        Ok(Acquired {
+            session,
+            state,
+            load_ms,
+        })
+    }
+}
+
+/// The project file and the files of every project it references.
+fn project_graph(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    let mut seen = HashSet::new();
+    while let Some(path) = pending.pop() {
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        out.push(path.clone());
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let xml = if extension(&path).as_deref() == Some("vbp") {
+            match calcvba_project::parse_vbp(&text)
+                .and_then(|vbp| calcvba_project::generate_basproj_from_vbp(&vbp))
+            {
+                Ok(xml) => xml,
+                Err(_) => continue,
+            }
+        } else {
+            text
+        };
+        let Ok(project) = calcvba_project::parse_basproj_xml(&xml) else {
+            continue;
+        };
+        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        for reference in project.project_references {
+            pending.push(dir.join(reference.include.replace('\\', "/")));
+        }
+    }
+    out
+}
+
+fn dedup_dirs(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    dirs.sort();
+    dirs.dedup();
+    // A folder inside another is scanned with it.
+    let all = dirs.clone();
+    dirs.retain(|d| !all.iter().any(|other| other != d && d.starts_with(other)));
+    dirs
+}
+
+/// `.bas`, `.cls` and `.frm` files under `dir`, skipping build output and
+/// hidden folders.
+pub(crate) fn module_files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !name.starts_with('.')
+                    && !matches!(name.as_str(), "target" | "node_modules" | "bin" | "obj")
+                {
+                    pending.push(path);
+                }
+            } else if matches!(extension(&path).as_deref(), Some("bas" | "cls" | "frm")) {
+                out.push(path);
+            }
+            if out.len() > 10_000 {
+                return out;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+/// The candidate file `text` was loaded from, and its header line count.
+fn match_file(
+    name: &str,
+    text: &str,
+    candidates: &[(PathBuf, String)],
+    used: &HashSet<usize>,
+) -> Option<(usize, u32)> {
+    let stem_matches = |path: &Path| {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+    };
+    let order = candidates
+        .iter()
+        .enumerate()
+        .filter(|(i, (path, _))| !used.contains(i) && stem_matches(path))
+        .chain(
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(i, (path, _))| !used.contains(i) && !stem_matches(path)),
+        );
+    let first_line = text.lines().next().unwrap_or("");
+    for (index, (_, file_text)) in order {
+        if file_text == text {
+            return Some((index, 0));
+        }
+        for (header, line) in file_text.lines().enumerate().take(64).skip(1) {
+            if line == first_line && module_text_from_file(file_text, header as u32) == text {
+                return Some((index, header as u32));
+            }
+        }
+    }
+    None
+}
+
+/// A project made of the module files in a folder, as the loader makes a
+/// project without a project file.
+fn folder_manifest(dir: &Path) -> Result<SymbolProjectManifest, CommandError> {
+    let mut modules: Vec<ModuleUnit> = Vec::new();
+    for path in module_files_under(dir) {
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            CommandError::new(
+                code::WORKSPACE_LOAD_FAILED,
+                format!("cannot read `{}`: {e}", display_path(&path)),
+            )
+        })?;
+        let kind = match extension(&path).as_deref() {
+            Some("cls") => ModuleKind::Class,
+            Some("frm") => ModuleKind::Form,
+            _ => ModuleKind::Procedural,
+        };
+        let header = class_header_lines(kind, &text);
+        let source = module_text_from_file(&text, header);
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Module")
+            .to_string();
+        let mut attributes = ModuleAttributes::named(stem);
+        for line in source.lines() {
+            let line = line.trim();
+            let Some((key, value)) = line
+                .get(..10)
+                .filter(|p| p.eq_ignore_ascii_case("attribute "))
+                .and_then(|_| line[10..].split_once('='))
+            else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            let flag = value.eq_ignore_ascii_case("true");
+            match key.trim().to_ascii_lowercase().as_str() {
+                "vb_name" => attributes.vb_name = value.to_string(),
+                "vb_globalnamespace" => attributes.vb_global_namespace = flag,
+                "vb_creatable" => attributes.vb_creatable = flag,
+                "vb_predeclaredid" => attributes.vb_predeclared_id = flag,
+                "vb_exposed" => attributes.vb_exposed = flag,
+                _ => {}
+            }
+        }
+        if modules
+            .iter()
+            .any(|m| m.module_name.eq_ignore_ascii_case(&attributes.vb_name))
+        {
+            continue;
+        }
+        modules.push(ModuleUnit {
+            module_name: attributes.vb_name.clone(),
+            module_kind: kind,
+            attributes,
+            source,
+        });
+    }
+    Ok(SymbolProjectManifest {
+        project_name: calcvba_project::infer_project_name_from_path(dir),
+        project_kind: ProjectKind::Source,
+        modules,
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    })
+}
+
+/// The header lines the loader drops from a class or form file: the
+/// `VERSION … CLASS` line and its `BEGIN … END` block, or everything before
+/// `Attribute VB_Name`.
+fn class_header_lines(kind: ModuleKind, text: &str) -> u32 {
+    if !matches!(
+        kind,
+        ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+    ) {
+        return 0;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(first) = lines.first().map(|l| l.trim().to_ascii_lowercase()) else {
+        return 0;
+    };
+    if !first.starts_with("version ") {
+        return 0;
+    }
+    if let Some(at) = lines.iter().position(|l| {
+        l.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("attribute vb_name")
+    }) {
+        return at as u32;
+    }
+    if !first.ends_with(" class") {
+        return 0;
+    }
+    let mut index = 1;
+    if index < lines.len() && lines[index].trim().eq_ignore_ascii_case("BEGIN") {
+        index += 1;
+        while index < lines.len() && !lines[index].trim().eq_ignore_ascii_case("END") {
+            index += 1;
+        }
+        if index < lines.len() {
+            index += 1;
+        }
+    }
+    index as u32
+}
+
+/// A path relative to the current folder when it is inside it.
+pub fn display_path(path: &Path) -> String {
+    if let Ok(cwd) = std::env::current_dir().and_then(|c| c.canonicalize())
+        && let Ok(relative) = path.strip_prefix(&cwd)
+    {
+        return relative.to_string_lossy().replace('\\', "/");
+    }
+    path.to_string_lossy().to_string()
+}

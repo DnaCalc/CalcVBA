@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ProjectName>Orders</ProjectName>
+    <EntryPoint>Main.Main</EntryPoint>
+  </PropertyGroup>
+  <ItemGroup>
+    <Module Include="Main.bas"/>
+    <Module Include="Pricing.bas"/>
+    <ClassModule Include="Order.cls"/>
+  </ItemGroup>
+</Project>

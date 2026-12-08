@@ -2511,7 +2511,7 @@ impl<'a> Parser<'a> {
             self.parse_expr();
         }
         self.eat_whitespace();
-        if self.is_expr_start() || self.at(SyntaxKind::Comma) {
+        if self.is_expr_start() || self.at(SyntaxKind::Comma) || self.at_named_arg() {
             self.parse_bare_arg_list(false);
         }
         self.eat_to_statement_end();
@@ -2528,7 +2528,11 @@ impl<'a> Parser<'a> {
         // Bare argument list (e.g. Debug.Print x, y). `;` is a valid item
         // separator here (Debug.Print a; b); it used to drop everything after it.
         self.eat_whitespace();
-        if self.is_expr_start() || self.at(SyntaxKind::Comma) || self.at(SyntaxKind::Semicolon) {
+        if self.is_expr_start()
+            || self.at(SyntaxKind::Comma)
+            || self.at(SyntaxKind::Semicolon)
+            || self.at_named_arg()
+        {
             self.parse_bare_arg_list(true);
         }
         self.eat_to_statement_end();
@@ -2807,7 +2811,7 @@ impl<'a> Parser<'a> {
         self.eat_whitespace();
         if self.at(SyntaxKind::LParen) {
             self.parse_arg_list();
-        } else if self.is_expr_start() || self.at(SyntaxKind::Comma) {
+        } else if self.is_expr_start() || self.at(SyntaxKind::Comma) || self.at_named_arg() {
             self.parse_bare_arg_list(false);
         }
         self.eat_to_statement_end();
@@ -3216,6 +3220,8 @@ impl<'a> Parser<'a> {
             || self.at(SyntaxKind::Comma)
             || self.at(SyntaxKind::KwByVal)
             || self.at(SyntaxKind::KwByRef)
+            // A keyword-named argument (`.ApplyDataLabels Type:=..`, `.Select Replace:=..`).
+            || self.at_named_arg()
     }
 
     /// Peek ahead to determine if the current line is an assignment (`x = ...`)
@@ -4101,6 +4107,29 @@ End Property
         assert_eq!(p.syntax().text(), src);
         assert!(p.errors().is_empty(), "unexpected errors: {:?}", p.errors());
         assert!(has_node_kind(&p.syntax(), SyntaxKind::ArgList));
+    }
+
+    /// dc-utbqp: macro-recorder lines Excel compiles; `Type:=` (and `Replace:=`) after a member
+    /// call without parentheses (corpus 27c3e1cd, 5be7af24, 08b6e7a5, 8839057408891300,
+    /// a4ea638a and others).
+    #[test]
+    fn parses_type_named_argument_after_a_bare_member_call() {
+        for line in [
+            "ActiveChart.ApplyDataLabels Type:=xlDataLabelsShowNone, LegendKey:=False",
+            "fill_range.DataSeries Type:=xlAutoFill",
+            "wb.ExportAsFixedFormat Type:=xlTypePDF, Filename:=\"a.pdf\"",
+            "Selection.FormatConditions.Add Type:=xlCellValue, Operator:=xlEqual, _\n        Formula1:=\"=1\"",
+            "cell.Offset(0, 1).Validation.Add Type:=xlValidateList, Formula1:=\"a,b\"",
+            "With x\n    .ApplyDataLabels Type:=xlDataLabelsShowNone\n    .Add Type:=1, AlertStyle:=2\nEnd With",
+            "ws.Range(\"A1\").Select Replace:=False",
+            "Sheets(\"a\").Select Replace:=False",
+            "PrintOut Type:=1",
+        ] {
+            let src = format!("Sub T()\n    {line}\nEnd Sub\n");
+            let p = parse(&src);
+            assert_eq!(p.syntax().text(), src.as_str());
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+        }
     }
 
     #[test]

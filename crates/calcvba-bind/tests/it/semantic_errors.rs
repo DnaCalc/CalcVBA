@@ -4,7 +4,7 @@
 
 use calcvba_bind::{analyze_program, bind_program_located};
 use calcvba_symbol::manifest::{
-    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
 };
 use calcvba_symbol::portability::Mode;
 use calcvba_symbol::provider::TypeLibResolver;
@@ -541,4 +541,56 @@ fn the_body_of_a_control_statement_whose_header_fails_is_still_bound() {
     let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
     assert_eq!(model.errors[0].error.to_string(), compile.error.to_string());
     assert_eq!(model.errors[0].site, compile.site);
+}
+
+#[test]
+fn userform_code_binds_me_to_the_form_instance() {
+    let source = "Option Explicit\r\n\
+                  Private total As Long\r\n\
+                  Public Function ReadTotal() As Long\r\n\
+                      ReadTotal = Me.total\r\n\
+                  End Function\r\n";
+    let mut manifest = manifest(&[("ProbePanel", source)]);
+    manifest.project_kind = ProjectKind::Host;
+    manifest.modules[0].module_kind = ModuleKind::Form;
+    manifest.modules[0].attributes.vb_predeclared_id = true;
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "FormsLibrary".into(),
+        guid: None,
+        version_major: None,
+        version_minor: None,
+        lcid: None,
+        import_lib: None,
+    });
+
+    let mode = Mode::for_project(&manifest);
+    let model = analyze_program(&manifest, &NullTypeLibs, mode);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let at = source.find(".total").unwrap() as u32 + 1;
+    let field = model.symbol_at("VBAProject", "ProbePanel", at).unwrap();
+    assert_eq!(field.key.as_str(), "vbaproject.probepanel.total");
+
+    let program = bind_program_located(&manifest, &NullTypeLibs, mode)
+        .expect("internal UserForm code should bind");
+    assert_eq!(program.classes[0].name, "ProbePanel");
+    assert!(program.globals.is_empty());
+}
+
+#[test]
+fn creating_a_userform_still_requires_a_forms_host() {
+    let mut manifest = manifest(&[
+        ("ProbePanel", "Option Explicit\r\n"),
+        (
+            "Module1",
+            "Sub Run()\r\n    Dim panel As Object\r\n    Set panel = New ProbePanel\r\nEnd Sub\r\n",
+        ),
+    ]);
+    manifest.modules[0].module_kind = ModuleKind::Form;
+
+    let error = bind_program_located(&manifest, &NullTypeLibs, Mode::Native)
+        .expect_err("creating a form requires the forms host");
+    assert!(matches!(
+        error.error,
+        calcvba_bind::BindError::Unsupported(_)
+    ));
 }

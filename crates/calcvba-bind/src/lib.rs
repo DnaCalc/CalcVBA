@@ -1510,6 +1510,14 @@ impl Lower<'_> {
     ) -> Result<(CoreValue, calcvba_symbol::signature::VarTypeRef), BindError> {
         let folded = calcvba_symbol::model::fold_identifier(name);
         if let Some(&class_id) = self.ids.class_of.get(&folded) {
+            if self.env.modules().any(|module| {
+                module.module_kind == ModuleKind::Form
+                    && fold_identifier(module.module_name) == folded
+            }) {
+                return Err(BindError::Unsupported(format!(
+                    "New {name} requires UserForm host support"
+                )));
+            }
             return Ok((
                 CoreValue::New(class_id),
                 VarTypeRef::Object(name.to_string()),

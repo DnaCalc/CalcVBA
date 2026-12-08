@@ -1259,7 +1259,10 @@ pub(crate) fn class_name_for(
             &m.attributes.vb_name
         };
         (fold_identifier(name) == folded
-            && matches!(m.module_kind, ModuleKind::Class | ModuleKind::Document))
+            && matches!(
+                m.module_kind,
+                ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+            ))
         .then(|| name.clone())
     })
 }

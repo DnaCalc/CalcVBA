@@ -983,8 +983,16 @@ fn a_hover_shows_a_variable_and_runs_no_code() {
     assert_eq!(
         tips,
         [
-            "r 5", "p.x 3", "a(2) 7", "a(i) 7", "c.total 4", "calls 0", "Bump() -", "Bump -",
-            "r + 1 -", "calls 0",
+            "r 5",
+            "p.x 3",
+            "a(2) 7",
+            "a(i) 7",
+            "c.total 4",
+            "calls 0",
+            "Bump() -",
+            "Bump -",
+            "r + 1 -",
+            "calls 0",
         ]
     );
     // A watch runs the call.
@@ -1064,7 +1072,12 @@ fn data_breakpoints_are_the_vbe_break_watches() {
         .map(|b| b["verified"].as_bool().unwrap())
         .collect();
     assert_eq!(verified, [true, false, false]);
-    assert!(set["breakpoints"][1]["message"].as_str().unwrap().starts_with("Compile error"));
+    assert!(
+        set["breakpoints"][1]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Compile error")
+    );
     client.request("continue", json!({"threadId": 1}));
     assert_eq!(client.event("stopped")["reason"], "data breakpoint");
     assert_eq!(total(&mut client), "10");

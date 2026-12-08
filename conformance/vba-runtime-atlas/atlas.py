@@ -521,6 +521,17 @@ def conv_edges():
                   (bstr("1E400"), "i2:0001"), (bstr("$1"), "i2:0001"), (bstr("(1)"), "i2:0001")]
     for op in ("+", "-", "*", "/", "\\", "Mod", "^"):
         calls += [(op, a + " " + b) for a, b in text_pairs]
+    # Let to a typed variable ("t = a(1)"): the implicit coercion, over the number texts, ties
+    # and every other subtype.
+    let_values = [bstr(s) for s in NUMBER_TEXTS]
+    let_values += [r8(x) for x in (0.5, 1.5, 2.5, -0.5, -1.5, 254.5, 255.5, 32767.5, -32768.5, 2147483647.5,
+                                   -2147483648.5, 1e15 + 0.5, 0.1, 1 / 3, 3.4028235677973366e38, 1e-46, -0.0, 1e300)]
+    let_values += ["empty", "null", "bool:ffff", "bool:0000", "i2:8000", "i4:7fffffff", "ui1:ff", "error:0000000d",
+                   "i8:7fffffffffffffff", r4(2.5), cy(25000), cy(-5), date(36526.75), date(-0.5),
+                   bstr("2020/01/02"), bstr("13:30"), bstr("True")]
+    for fn in ("LetByte", "LetInteger", "LetLong", "LetLongLong", "LetSingle", "LetDouble", "LetCurrency",
+               "LetDate", "LetBoolean", "LetString"):
+        calls += [(fn, v) for v in let_values]
     return [(f"conv-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
@@ -672,6 +683,25 @@ def text_edges():
     for s0, v in (("abcdef", "XY"), ("ab", "XYZ"), ("abc", ""), ("", "X"), ("abcd", r8(1.5)), ("abcd", "null")):
         val = v if v == "null" or v.startswith("r8:") else bstr(v)
         calls += [("LSet", bstr(s0) + " " + val), ("RSet", bstr(s0) + " " + val)]
+    # The $ forms (String results; Null is error 94 where the Variant form gives Null) beside
+    # their Variant forms, over Null, Empty, numbers, Boolean, Date, Error and text.
+    dollar_args = ["null", "empty", r8(1.5), r8(-0.0), "bool:ffff", date(36526.75), "error:0000000d", cy(15),
+                   bstr(" aB c "), bstr(""), bstr("\u00e9\u00df")]
+    for fn in ("LCase", "UCase", "Trim", "LTrim", "RTrim", "Hex", "Oct", "Str"):
+        calls += [(f, c) for c in dollar_args for f in (fn, fn + "$")]
+    for fn in ("Chr", "ChrW", "ChrB", "Space"):
+        calls += [(f, c) for c in ("null", "empty", r8(65.5), bstr("66"), "bool:0000")
+                  for f in (fn, fn + "$")]
+    for fn in ("Left", "Right", "LeftB", "RightB"):
+        calls += [(f, a + " " + b) for a, b in (("null", r8(1)), (bstr("abc"), "null"), (r8(1.5), r8(2)),
+                                               ("bool:ffff", r8(3)), ("empty", r8(1)))
+                  for f in (fn, fn + "$")]
+    calls += [(f, a + " " + b) for a, b in ((r8(3), bstr("ab")), (r8(2), "null"), ("null", bstr("x")),
+                                           (r8(2), r8(65)), (r8(2), "bool:ffff"))
+              for f in ("String", "String$")]
+    calls += [(f, a + " " + b + " " + c) for a, b, c in (("null", r8(1), r8(1)), (bstr("abc"), r8(2), "null"),
+                                                        (r8(12.5), r8(2), r8(2)), (bstr("abc"), r8(4), r8(1)))
+              for f in ("MidB", "MidB$")]
     return [(f"text-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 

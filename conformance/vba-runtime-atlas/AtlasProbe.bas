@@ -371,6 +371,22 @@ Private Function ApplyText(ByVal fn As String, a() As Variant, ByVal n As Long) 
         Case "1 Space": ApplyText = Space(a(1))
         Case "2 String": ApplyText = String(a(1), a(2))
         Case "1 StrReverse": ApplyText = StrReverse(a(1))
+        Case "1 LCase$": ApplyText = LCase$(a(1))
+        Case "1 UCase$": ApplyText = UCase$(a(1))
+        Case "1 Trim$": ApplyText = Trim$(a(1))
+        Case "1 LTrim$": ApplyText = LTrim$(a(1))
+        Case "1 RTrim$": ApplyText = RTrim$(a(1))
+        Case "1 Hex$": ApplyText = Hex$(a(1))
+        Case "1 Oct$": ApplyText = Oct$(a(1))
+        Case "1 Chr$": ApplyText = Chr$(a(1))
+        Case "1 ChrW$": ApplyText = ChrW$(a(1))
+        Case "1 ChrB$": ApplyText = ChrB$(a(1))
+        Case "1 Space$": ApplyText = Space$(a(1))
+        Case "2 Right$": ApplyText = Right$(a(1), a(2))
+        Case "2 LeftB$": ApplyText = LeftB$(a(1), a(2))
+        Case "2 RightB$": ApplyText = RightB$(a(1), a(2))
+        Case "2 String$": ApplyText = String$(a(1), a(2))
+        Case "3 MidB$": ApplyText = MidB$(a(1), a(2), a(3))
         Case "2 Split": ApplyText = ArrayText(Split(a(1), a(2)))
         Case "4 Split": ApplyText = ArrayText(Split(a(1), a(2), a(3), a(4)))
         Case "4 Filter": ApplyText = ArrayText(Filter(Split(a(1), ","), a(2), a(3), a(4)))
@@ -424,7 +440,31 @@ Private Function ApplyDate(ByVal fn As String, a() As Variant, ByVal n As Long) 
         Case "2 MonthName": ApplyDate = MonthName(a(1), a(2))
         Case "1 WeekdayName": ApplyDate = WeekdayName(a(1))
         Case "3 WeekdayName": ApplyDate = WeekdayName(a(1), a(2), a(3))
-        Case Else: ApplyDate = ApplyFinancial(fn, a, n)
+        Case Else: ApplyDate = ApplyLet(fn, a, n)
+    End Select
+End Function
+
+' Let to a typed variable (dc-759hh.4): the value the variable holds after "t = a(1)".
+Private Function ApplyLet(ByVal fn As String, a() As Variant, ByVal n As Long) As Variant
+    Dim y As Byte, i As Integer, l As Long, f As Single, d As Double, c As Currency
+    Dim t As Date, b As Boolean, s As String
+#If Win64 Then
+    Dim q As LongLong
+#End If
+    Select Case n & " " & fn
+        Case "1 LetByte": y = a(1): ApplyLet = y
+        Case "1 LetInteger": i = a(1): ApplyLet = i
+        Case "1 LetLong": l = a(1): ApplyLet = l
+#If Win64 Then
+        Case "1 LetLongLong": q = a(1): ApplyLet = q
+#End If
+        Case "1 LetSingle": f = a(1): ApplyLet = f
+        Case "1 LetDouble": d = a(1): ApplyLet = d
+        Case "1 LetCurrency": c = a(1): ApplyLet = c
+        Case "1 LetDate": t = a(1): ApplyLet = t
+        Case "1 LetBoolean": b = a(1): ApplyLet = b
+        Case "1 LetString": s = a(1): ApplyLet = s
+        Case Else: ApplyLet = ApplyFinancial(fn, a, n)
     End Select
 End Function
 

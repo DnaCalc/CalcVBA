@@ -53,14 +53,39 @@ fn found(
     }
 }
 
+/// Errors a name from a library this tool cannot load would raise.
+const LIBRARY_NAME_CODES: &[&str] = &[
+    "BIND-E-UNRESOLVED-NAME",
+    "BIND-E-VARIABLE-NOT-DEFINED",
+    "BIND-E-SUB-OR-FUNCTION-NOT-DEFINED",
+];
+
+/// Mark the errors of `project` that may name a member of a library this
+/// tool cannot load (they need not be errors in Office).
+fn mark_library_names(session: &Session, project: ProjectId, found: &mut [Found]) {
+    if session.unavailable_libraries(project).is_empty() {
+        return;
+    }
+    for d in found {
+        if d.json["code"]
+            .as_str()
+            .is_some_and(|c| LIBRARY_NAME_CODES.contains(&c))
+        {
+            d.json["possible_library_name"] = json!(true);
+        }
+    }
+}
+
 /// Every diagnostic of every project in the workspace, as Debug > Compile
 /// reports them: each module's syntax error, then the first compile error.
 pub(crate) fn collect(session: &Session) -> Vec<Found> {
     let mut out = Vec::new();
     for project in &session.projects {
+        let start = out.len();
         for d in session.ws.compile_diagnostics(*project) {
             out.push(found(session, *project, d.module, d.range, &d.diagnostic));
         }
+        mark_library_names(session, *project, &mut out[start..]);
     }
     out
 }
@@ -71,37 +96,43 @@ pub(crate) fn collect(session: &Session) -> Vec<Found> {
 pub(crate) fn collect_all(session: &Session) -> Vec<Found> {
     let mut out = Vec::new();
     for project in &session.projects {
-        let first = session.ws.compile_diagnostics(*project);
-        if first
-            .iter()
-            .any(|d| d.diagnostic.phase == DiagnosticPhase::Syntax)
-        {
-            for d in first {
-                out.push(found(session, *project, d.module, d.range, &d.diagnostic));
-            }
-            continue;
-        }
-        let model = session.model(*project);
-        for error in &model.errors {
-            let (module, range) = match &error.site {
-                Some(site) => {
-                    let module = session.ws.module_by_name(*project, &site.module);
-                    let range =
-                        module.map(|m| name_range(session, m, site.span.start, site.span.end));
-                    (module, range)
-                }
-                None => (None, None),
-            };
-            out.push(found(
-                session,
-                *project,
-                module,
-                range,
-                &error.to_diagnostic(),
-            ));
-        }
+        let start = out.len();
+        collect_all_of(session, *project, &mut out);
+        mark_library_names(session, *project, &mut out[start..]);
     }
     out
+}
+
+/// `collect_all` for one project.
+fn collect_all_of(session: &Session, project: ProjectId, out: &mut Vec<Found>) {
+    let first = session.ws.compile_diagnostics(project);
+    if first
+        .iter()
+        .any(|d| d.diagnostic.phase == DiagnosticPhase::Syntax)
+    {
+        for d in first {
+            out.push(found(session, project, d.module, d.range, &d.diagnostic));
+        }
+        return;
+    }
+    let model = session.model(project);
+    for error in &model.errors {
+        let (module, range) = match &error.site {
+            Some(site) => {
+                let module = session.ws.module_by_name(project, &site.module);
+                let range = module.map(|m| name_range(session, m, site.span.start, site.span.end));
+                (module, range)
+            }
+            None => (None, None),
+        };
+        out.push(found(
+            session,
+            project,
+            module,
+            range,
+            &error.to_diagnostic(),
+        ));
+    }
 }
 
 /// A site's span, or the name starting at an empty one.
@@ -150,10 +181,21 @@ pub fn get_diagnostics(session: &mut Session, args: &Args) -> Result<Value, Comm
     }
     let max = args.int("max_diagnostics").unwrap_or(50).max(1) as usize;
     let mut data = summary(&found, max);
+    let unavailable: Vec<String> = session
+        .projects
+        .iter()
+        .flat_map(|p| session.unavailable_libraries(*p))
+        .collect();
     data["note"] = json!(if all {
         "Every compile error the binder finds (all=true); the VBE's Debug > Compile stops at the first. A project with a syntax error lists its syntax errors only."
     } else {
         "Each module's syntax errors, then the first compile error of each project, as Debug > Compile stops at it; fix and re-run to see the next, or pass all=true."
     });
+    if !unavailable.is_empty() {
+        data["unavailable_libraries"] = json!(unavailable);
+        data["library_note"] = json!(
+            "These libraries cannot be loaded here, so names from them do not bind: an error marked possible_library_name may name one of their members and compile in Office. Check new_errors after an edit instead."
+        );
+    }
     Ok(data)
 }

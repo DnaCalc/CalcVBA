@@ -8,8 +8,9 @@ use calcvba_language_service::{LineIndex, Position, TextRange};
 use serde_json::{Value, json};
 
 /// What `column` and `offset` count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Encoding {
+    #[default]
     Utf16,
     Utf8,
 }

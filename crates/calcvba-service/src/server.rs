@@ -42,12 +42,21 @@ pub(crate) fn fail(code: &'static str, message: impl Into<String>) -> Failure {
 
 type Outcome = Result<Value, Failure>;
 
-/// The service state: the workspace and the session's settings.
+/// The service state: the workspace, the `run` session and the current
+/// client's session.
 pub struct Server {
     ws: Workspace,
+    runner: Runner,
+    client: Client,
+}
+
+/// One client session's settings: what `initialize` set, and the
+/// diagnostics events it was last sent. Clients connected to one service
+/// share its workspace; each has its own `Client`.
+#[derive(Default)]
+pub struct Client {
     initialized: bool,
     encoding: Encoding,
-    runner: Runner,
     /// Whether the client asked for diagnostics events.
     diagnostics_events: bool,
     /// The snapshot the last events were for.
@@ -72,13 +81,15 @@ impl Server {
     pub fn with_workspace(ws: Workspace) -> Self {
         Self {
             ws,
-            initialized: false,
-            encoding: Encoding::Utf16,
             runner: Runner::default(),
-            diagnostics_events: false,
-            published_snapshot: None,
-            published: BTreeMap::new(),
+            client: Client::default(),
         }
+    }
+
+    /// Make `client` the session the next requests and [`Self::events`]
+    /// are for, and hand back the one that was current.
+    pub fn swap_client(&mut self, client: &mut Client) {
+        std::mem::swap(&mut self.client, client);
     }
 
     /// The workspace the service holds.
@@ -106,7 +117,7 @@ impl Server {
         let args = request.get("args").unwrap_or(&empty).clone();
         let started = Instant::now();
         let mut snapshot = None;
-        let outcome = if command != "initialize" && !self.initialized {
+        let outcome = if command != "initialize" && !self.client.initialized {
             Err(fail(
                 codes::NOT_INITIALIZED,
                 "the first request of a session is `initialize`",
@@ -116,7 +127,7 @@ impl Server {
                 Err(failure) => Err(failure),
                 Ok(()) => {
                     let outcome = self.dispatch(&command, &args, &mut snapshot);
-                    if self.initialized && snapshot.is_none() {
+                    if self.client.initialized && snapshot.is_none() {
                         snapshot = Some(self.ws.snapshot());
                     }
                     outcome
@@ -161,10 +172,10 @@ impl Server {
     /// project whose diagnostics changed (empty for a closed project).
     pub fn events(&mut self) -> Vec<String> {
         let snapshot = self.ws.snapshot();
-        if !self.diagnostics_events || self.published_snapshot == Some(snapshot) {
+        if !self.client.diagnostics_events || self.client.published_snapshot == Some(snapshot) {
             return Vec::new();
         }
-        self.published_snapshot = Some(snapshot);
+        self.client.published_snapshot = Some(snapshot);
         let mut current = BTreeMap::new();
         for project in self.ws.projects() {
             let name = self.ws.project_name(project).to_string();
@@ -186,16 +197,16 @@ impl Server {
             .to_string()
         };
         for (key, (name, diagnostics)) in &current {
-            if self.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
+            if self.client.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
                 lines.push(event(name, diagnostics));
             }
         }
-        for (key, (name, _)) in &self.published {
+        for (key, (name, _)) in &self.client.published {
             if !current.contains_key(key) {
                 lines.push(event(name, "[]"));
             }
         }
-        self.published = current;
+        self.client.published = current;
         lines
     }
 
@@ -308,11 +319,11 @@ impl Server {
             }
             Some(_) => return Err(fail(codes::INVALID_ARGS, "`events` is an array")),
         }
-        self.encoding = encoding;
-        self.initialized = true;
-        self.diagnostics_events = events.contains(&"diagnostics");
-        self.published_snapshot = None;
-        self.published.clear();
+        self.client.encoding = encoding;
+        self.client.initialized = true;
+        self.client.diagnostics_events = events.contains(&"diagnostics");
+        self.client.published_snapshot = None;
+        self.client.published.clear();
         Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
@@ -473,7 +484,7 @@ impl Server {
                     .iter()
                     .map(|line| {
                         json!({
-                            "range": range_json(&index, self.encoding, line.range),
+                            "range": range_json(&index, self.client.encoding, line.range),
                             "kind": match line.kind {
                                 ExcludedKind::Directive => "directive",
                                 ExcludedKind::Inactive => "inactive",
@@ -514,14 +525,14 @@ impl Server {
                     children.push(json!({
                         "kind": token.kind.name(),
                         "text": text.get(token.range.start as usize..token.range.end as usize),
-                        "range": range_json(index, self.encoding, token.range),
+                        "range": range_json(index, self.client.encoding, token.range),
                     }));
                 }
             }
         }
         json!({
             "kind": format!("{:?}", node.kind),
-            "range": range_json(index, self.encoding, node.range),
+            "range": range_json(index, self.client.encoding, node.range),
             "children": children,
         })
     }
@@ -547,14 +558,14 @@ impl Server {
                     children.push(json!({
                         "kind": format!("{:?}", token.kind),
                         "text": token.text,
-                        "range": range_json(index, self.encoding, range),
+                        "range": range_json(index, self.client.encoding, range),
                     }));
                 }
             }
         }
         json!({
             "kind": format!("{:?}", node.kind()),
-            "range": range_json(index, self.encoding, TextRange::new(start, end)),
+            "range": range_json(index, self.client.encoding, TextRange::new(start, end)),
             "children": children,
         })
     }
@@ -572,7 +583,7 @@ impl Server {
             .into_iter()
             .map(|span| {
                 json!({
-                    "range": range_json(&index, self.encoding, span.range),
+                    "range": range_json(&index, self.client.encoding, span.range),
                     "class": span.class.as_str(),
                 })
             })
@@ -601,7 +612,7 @@ impl Server {
             .ws
             .outline(module)
             .iter()
-            .map(|i| item(&index, self.encoding, i))
+            .map(|i| item(&index, self.client.encoding, i))
             .collect();
         Ok(json!({"items": items}))
     }
@@ -688,7 +699,7 @@ impl Server {
                     out["project"] = json!(self.project_of(module));
                     out["module"] = json!(self.ws.module_name(module));
                     if let (Some(range), Some(index)) = (d.range, self.ws.line_index(module)) {
-                        out["range"] = range_json(&index, self.encoding, range);
+                        out["range"] = range_json(&index, self.client.encoding, range);
                     }
                 }
                 out
@@ -914,7 +925,7 @@ impl Server {
                 continue;
             };
             let edit_json = json!({
-                "range": range_json(&index, self.encoding, edit.range),
+                "range": range_json(&index, self.client.encoding, edit.range),
                 "new_text": edit.new_text,
             });
             if current == Some(edit.module)
@@ -1006,7 +1017,7 @@ impl Server {
     ) -> Result<u32, Failure> {
         let index = solution.line_index(module).ok_or_else(unknown_module)?;
         let text = solution.module_text(module).ok_or_else(unknown_module)?;
-        offset_of(&index, text, self.encoding, position).map_err(|error| match error {
+        offset_of(&index, text, self.client.encoding, position).map_err(|error| match error {
             PositionError::Malformed => fail(
                 codes::INVALID_ARGS,
                 "a position is {\"line\", \"column\"} or {\"offset\"}",
@@ -1071,7 +1082,7 @@ impl Server {
 
     fn range_json(&self, module: ModuleId, range: TextRange) -> Value {
         match self.ws.line_index(module) {
-            Some(index) => range_json(&index, self.encoding, range),
+            Some(index) => range_json(&index, self.client.encoding, range),
             None => Value::Null,
         }
     }

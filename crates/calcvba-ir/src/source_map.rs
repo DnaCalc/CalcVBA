@@ -15,6 +15,33 @@ pub use calcvba_bundle::source::{
 };
 
 use crate::ids::{BlockId, FuncId};
+use crate::program::CalcProgram;
+
+/// Which compilation a [`SourceMap`] describes: an FNV-1a hash of the program's serialized
+/// form. A map's block, local and global numbers mean something only in its own program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProgramFingerprint(pub u64);
+
+impl ProgramFingerprint {
+    pub fn of(program: &CalcProgram) -> Self {
+        struct Fnv(u64);
+        impl std::io::Write for Fnv {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                for byte in bytes {
+                    self.0 ^= u64::from(*byte);
+                    self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+        serde_json::to_writer(&mut hash, program).expect("a program serializes");
+        Self(hash.0)
+    }
+}
 
 /// One executable source statement and the block whose `StmtBoundary` begins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +121,9 @@ pub enum SourceResolution {
 /// The source map of one compiled program (one project unit).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SourceMap {
+    /// The program the map was elaborated with.
+    #[serde(default)]
+    pub program: Option<ProgramFingerprint>,
     pub unit_name: String,
     pub modules: Vec<SourceModule>,
     /// Parallel to the program's functions; `None` for compiler-generated ones.
@@ -106,6 +136,12 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
+    /// Whether this map was elaborated with `program` (a recompiled program numbers its blocks,
+    /// locals and globals anew).
+    pub fn describes(&self, program: &CalcProgram) -> bool {
+        self.program == Some(ProgramFingerprint::of(program))
+    }
+
     /// The module named `name` (VBA names compare without case).
     pub fn module_index(&self, name: &str) -> Option<u32> {
         self.modules

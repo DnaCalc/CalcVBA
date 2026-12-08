@@ -56,6 +56,7 @@ impl<'a> ProcLower<'a> {
                 && stmt.kind() != SyntaxKind::LabelStmt
                 && let Some((start, end)) = crate::source::statement_span(stmt)
             {
+                let (start, end) = self.g.own_texts.span(module, start, end);
                 out.push(CoreStmt::Source(SourceMark {
                     span: SourceSpan { module, start, end },
                     kind,

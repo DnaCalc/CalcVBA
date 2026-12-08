@@ -133,20 +133,40 @@ pub fn base_cc_constants_for_target(
 /// byte length as `source` (stripped content → spaces), so parse-error offsets stay
 /// aligned with the original. Errors on unbalanced directives.
 pub fn preprocess(source: &str, base: &CcConstants) -> Result<String, String> {
+    let (out, errors) = preprocess_collecting(source, base);
+    match errors.into_iter().next() {
+        Some((message, _)) => Err(message),
+        None => Ok(out),
+    }
+}
+
+/// A directive error's message and the byte range of the directive.
+pub type DirectiveError = (String, (u32, u32));
+
+/// [`preprocess`], going on past each directive error: a misplaced or
+/// duplicate directive is ignored, a condition that does not evaluate
+/// selects no branch, and an `#If` left open runs to the end. Each error
+/// comes, in text order, with the byte range of its directive (an open
+/// `#If`: the `#If`).
+pub fn preprocess_collecting(source: &str, base: &CcConstants) -> (String, Vec<DirectiveError>) {
     let lines: Vec<&str> = source.split_inclusive('\n').collect();
     let mut cc = base.clone();
     let mut stack: Vec<Frame> = Vec::new();
     let mut defined: HashSet<String> = HashSet::new();
     let mut out = String::with_capacity(source.len());
+    let mut errors = Vec::new();
 
     let mut i = 0;
+    let mut offset = 0;
     while i < lines.len() {
         // Gather one logical line (joining `_` continuations) for directive parsing.
         let start = i;
+        let start_offset = offset;
         let mut logical = String::new();
         loop {
             let line = lines[i];
             logical.push_str(line_body(line, continues(line)));
+            offset += line.len();
             i += 1;
             if i >= lines.len() || !continues(lines[i - 1]) {
                 break;
@@ -154,9 +174,25 @@ pub fn preprocess(source: &str, base: &CcConstants) -> Result<String, String> {
             logical.push(' ');
         }
         let physical = &lines[start..i];
+        let text = &source[start_offset..offset];
+        let range = (
+            (start_offset + text.len() - text.trim_start().len()) as u32,
+            (start_offset + text.trim_end().len()) as u32,
+        );
 
-        let is_directive =
-            process_logical(logical.trim_start(), &mut stack, &mut cc, &mut defined)?;
+        let is_directive = match process_logical(
+            logical.trim_start(),
+            &mut stack,
+            &mut cc,
+            &mut defined,
+            range,
+        ) {
+            Ok(is_directive) => is_directive,
+            Err(message) => {
+                errors.push((message, range));
+                true
+            }
+        };
         let keep = !is_directive && emitting(&stack);
         for line in physical {
             if keep {
@@ -167,10 +203,13 @@ pub fn preprocess(source: &str, base: &CcConstants) -> Result<String, String> {
         }
     }
 
-    if !stack.is_empty() {
-        return Err("conditional compilation: `#If` without a matching `#End If`".to_string());
+    if let Some(open) = stack.last() {
+        errors.push((
+            "conditional compilation: `#If` without a matching `#End If`".to_string(),
+            open.opened_at,
+        ));
     }
-    Ok(out)
+    (out, errors)
 }
 
 /// One `#If` block frame. `parent_active` is whether the enclosing context emitted
@@ -181,6 +220,8 @@ struct Frame {
     taken: bool,
     branch_active: bool,
     seen_else: bool,
+    /// The range of the `#If` directive.
+    opened_at: (u32, u32),
 }
 
 /// Whether the current point emits code (all enclosing branches active).
@@ -195,6 +236,7 @@ fn process_logical(
     stack: &mut Vec<Frame>,
     cc: &mut CcConstants,
     defined: &mut HashSet<String>,
+    range: (u32, u32),
 ) -> Result<bool, String> {
     let lower = text.to_ascii_lowercase();
 
@@ -222,10 +264,16 @@ fn process_logical(
                 return Err("conditional compilation: `#ElseIf` after `#Else`".to_string());
             }
             Some(frame) => {
-                let active =
-                    frame.parent_active && !frame.taken && truthy(&evaluate(condition, cc))?;
+                // A condition that does not evaluate selects no branch.
+                let truth = if frame.parent_active && !frame.taken {
+                    truthy(&evaluate(condition, cc))
+                } else {
+                    Ok(false)
+                };
+                let active = truth.as_ref().is_ok_and(|truth| *truth);
                 frame.branch_active = active;
                 frame.taken |= active;
+                truth?;
             }
             None => return Err("conditional compilation: `#ElseIf` without `#If`".to_string()),
         }
@@ -256,13 +304,22 @@ fn process_logical(
     if directive_at(&lower, "#if") {
         let condition = directive_condition(&text["#if".len()..]);
         let parent_active = emitting(stack);
-        let active = parent_active && truthy(&evaluate(condition, cc))?;
+        // A condition that does not evaluate opens a block with no branch
+        // taken yet.
+        let truth = if parent_active {
+            truthy(&evaluate(condition, cc))
+        } else {
+            Ok(false)
+        };
+        let active = truth.as_ref().is_ok_and(|truth| *truth);
         stack.push(Frame {
             parent_active,
             taken: active,
             branch_active: active,
             seen_else: false,
+            opened_at: range,
         });
+        truth?;
         return Ok(true);
     }
     Ok(false)

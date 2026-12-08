@@ -1458,3 +1458,117 @@ fn debugger_input_runs_in_a_module_renamed_by_its_vb_name() {
     assert_eq!(error.offset, Some(3));
     vm.debug_abandon();
 }
+
+#[test]
+fn a_source_map_from_another_compilation_is_refused() {
+    // cvr1 finding 7: an old map on a recompiled program would put breakpoints on other code.
+    let compiled = module(EDIT_PROGRAM);
+    let inserted = module(&EDIT_PROGRAM.replace(
+        "    total = Twice(1)\r\n",
+        "    total = Twice(1)\r\n    total = total + 1\r\n",
+    ));
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&inserted.program], &services).unwrap();
+    assert!(vm.enable_debugging(&[Some(&compiled.map)]).is_err());
+    vm.enable_debugging(&[Some(&inserted.map)]).unwrap();
+    // An edit's map must be the edited program's too.
+    let edited = module(&EDIT_PROGRAM.replace("v * 2", "v * 3"));
+    let error = vm
+        .debug_replace_program(0, edited.program.clone(), &inserted.map)
+        .unwrap_err();
+    assert!(
+        matches!(error, calcvba_vm3::debug::EditError::Malformed(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_pause_interrupts_a_loop_with_no_statements() {
+    // cvr1 finding 6: the loop's back edge never reaches a statement entry.
+    for (source, statement) in [
+        ("Do While True\r\n    Loop", "Do While True"),
+        ("Do\r\n    Loop Until n = 0", "Do"),
+        ("While n > 0\r\n    Wend", "While n > 0"),
+        (
+            "For i = 1 To 2000000000\r\n    Next i",
+            "For i = 1 To 2000000000",
+        ),
+    ] {
+        let source = format!(
+            "Public n As Long\r\nSub Main()\r\n    Dim i As Long\r\n    n = 1\r\n    {source}\r\nEnd Sub\r\n"
+        );
+        let compiled = module(&source);
+        let services = NullHostServices::new(HostPolicy::default());
+        // The budget ends the run if the pause is never taken.
+        let mut vm =
+            Vm3::link_with_budget(&[&compiled.program], &services, Some(100_000_000)).unwrap();
+        let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+        let request_later = || {
+            let pause = pause.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                pause.request();
+            })
+        };
+        let requester = request_later();
+        let outcome = vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue);
+        requester.join().unwrap();
+        let stop = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
+        assert_eq!(stop.reason, StopReason::Pause, "{source}");
+        assert_eq!(compiled.text(stop.at), statement, "{source}");
+        assert_eq!(vm.debug_frames()[0].at, stop.at);
+        // Continuing runs the loop on from there until the next pause.
+        let requester = request_later();
+        let outcome = vm.debug_resume(DebugStep::Continue);
+        requester.join().unwrap();
+        let again = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
+        assert_eq!(again.reason, StopReason::Pause, "{source}");
+        assert_eq!(compiled.text(again.at), statement, "{source}");
+        vm.debug_abandon();
+    }
+    // A loop that runs a statement takes the pause at a statement entry, as before.
+    let compiled = module(
+        "Public n As Long\r\nSub Main()\r\n    Do\r\n        n = (n + 1) Mod 7\r\n    Loop\r\nEnd Sub\r\n",
+    );
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link_with_budget(&[&compiled.program], &services, Some(100_000_000)).unwrap();
+    let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let requester = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pause.request();
+    });
+    let outcome = vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue);
+    requester.join().unwrap();
+    let stop = stopped(outcome.unwrap());
+    assert_eq!(stop.reason, StopReason::Pause);
+    assert_eq!(compiled.stop_text(&stop), "n = (n + 1) Mod 7");
+    vm.debug_abandon();
+}
+
+#[test]
+fn breakpoints_and_watches_work_in_a_module_the_compiler_rewrites() {
+    // The built-in Scripting support binds a rewritten copy of a module that calls
+    // CreateObject; the debugger still works on the module's own text.
+    let source = "Public total As Long\r\nSub Main()\r\n    Dim d As Object\r\n    Set d = CreateObject(\"Scripting.Dictionary\")\r\n    d.Add \"k\", 1\r\n    total = d.Count\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    assert_eq!(
+        compiled.map.modules[0].revision,
+        calcvba_ir::source_map::SourceRevision::of(source)
+    );
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "total = d.Count")));
+    let stop = stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(compiled.stop_text(&stop), "total = d.Count");
+    let frame = vm.debug_frames()[0];
+    assert_eq!(
+        compiled.watch(&mut vm, &frame, "d.Count + 10").as_i32(),
+        Some(11)
+    );
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
+}

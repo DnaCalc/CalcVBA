@@ -68,6 +68,26 @@ pub fn fold_const_values(
         target,
         external_projects,
         EnumInitializerPolicy::RejectInvalid,
+        &mut InvalidConsts::default(),
+    )
+}
+
+/// [`fold_const_values`], noting each constant that folds but cannot be
+/// coerced in `invalid`.
+pub(crate) fn fold_const_values_noting(
+    symbols: &SymbolTable,
+    module_roots: &[(ScopeId, SyntaxNode<'_>)],
+    target: ConditionalCompilationTarget,
+    external_projects: &[ExternalConstProject],
+    invalid: &mut InvalidConsts,
+) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
+    fold_const_values_with_enum_policy(
+        symbols,
+        module_roots,
+        target,
+        external_projects,
+        EnumInitializerPolicy::RejectInvalid,
+        invalid,
     )
 }
 
@@ -76,6 +96,7 @@ pub(crate) fn fold_const_values_deferring_enum_diagnostics(
     module_roots: &[(ScopeId, SyntaxNode<'_>)],
     target: ConditionalCompilationTarget,
     external_projects: &[ExternalConstProject],
+    invalid: &mut InvalidConsts,
 ) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
     fold_const_values_with_enum_policy(
         symbols,
@@ -83,7 +104,33 @@ pub(crate) fn fold_const_values_deferring_enum_diagnostics(
         target,
         external_projects,
         EnumInitializerPolicy::DeferInvalid,
+        invalid,
     )
+}
+
+/// Constants whose value folds but cannot be coerced to their type (an
+/// `Integer` constant of 70000, an `Enum` member past `Long`). Without
+/// `collect` the first stops the fold; with it each is noted once, in the
+/// order met, and left unfolded, as an unresolved constant is.
+#[derive(Debug, Default)]
+pub(crate) struct InvalidConsts {
+    pub(crate) collect: bool,
+    /// The constants rejected; without `collect`, the one that stopped the fold.
+    pub(crate) found: Vec<SymbolId>,
+}
+
+impl InvalidConsts {
+    fn reject(&mut self, symbols: &SymbolTable, sym: SymbolId) -> Result<(), SymbolModelError> {
+        if !self.found.contains(&sym) {
+            self.found.push(sym);
+        }
+        if self.collect {
+            return Ok(());
+        }
+        Err(SymbolModelError::InvalidConstValue {
+            name: const_symbol_name(symbols, sym),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +145,7 @@ fn fold_const_values_with_enum_policy(
     target: ConditionalCompilationTarget,
     external_projects: &[ExternalConstProject],
     enum_policy: EnumInitializerPolicy,
+    invalid: &mut InvalidConsts,
 ) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
     // The string comparison/`Like` regime is the declaring module's `Option Compare`.
     let module_modes: HashMap<ScopeId, StringCompareMode> = module_roots
@@ -120,6 +168,7 @@ fn fold_const_values_with_enum_policy(
         target,
         external_projects,
         &mut values,
+        invalid,
     )?;
     // 3) Fold `Enum` members (sequential auto-increment, reading earlier values). A member may
     // name a member or `Const` of a module declared later (VbaRegex's `PSF_NONE =
@@ -140,6 +189,7 @@ fn fold_const_values_with_enum_policy(
                 external_projects,
                 mode,
                 EnumInitializerPolicy::DeferInvalid,
+                invalid,
             )?;
         }
         resolve_const_worklist(
@@ -150,6 +200,7 @@ fn fold_const_values_with_enum_policy(
             target,
             external_projects,
             &mut values,
+            invalid,
         )?;
         if values.len() == before {
             break;
@@ -168,6 +219,7 @@ fn fold_const_values_with_enum_policy(
             external_projects,
             mode,
             enum_policy,
+            invalid,
         )?;
     }
     // 4) Retry `Const` entries that referenced enum members now available as
@@ -180,6 +232,7 @@ fn fold_const_values_with_enum_policy(
         target,
         external_projects,
         &mut values,
+        invalid,
     )?;
     Ok(values)
 }
@@ -237,13 +290,46 @@ pub fn fold_optional_defaults(
     external_projects: &[ExternalConstProject],
     target: ConditionalCompilationTarget,
 ) -> Result<FoldedOptionalDefaults, SymbolModelError> {
+    let mut found = Vec::new();
+    fold_optional_defaults_located(
+        symbols,
+        module_roots,
+        values,
+        external_projects,
+        target,
+        false,
+        &mut found,
+    )
+    .map_err(|(_, error, _)| error)
+}
+
+/// An error and where: the index of its module in `module_roots` and the
+/// range of the default it rejects.
+pub(crate) type RootError = (usize, SymbolModelError, Option<(u32, u32)>);
+
+/// [`fold_optional_defaults`]; with `collect`, a default that is no
+/// constant (or does not fit its parameter) is recorded in `errors` and left
+/// out, as if the parameter had none.
+pub(crate) fn fold_optional_defaults_located(
+    symbols: &SymbolTable,
+    module_roots: &[(ScopeId, SyntaxNode<'_>)],
+    values: &HashMap<SymbolId, CoreConst>,
+    external_projects: &[ExternalConstProject],
+    target: ConditionalCompilationTarget,
+    collect: bool,
+    errors: &mut Vec<RootError>,
+) -> Result<FoldedOptionalDefaults, RootError> {
     let module_modes: HashMap<ScopeId, StringCompareMode> = module_roots
         .iter()
         .map(|(scope, root)| (*scope, module_compare_mode(*root)))
         .collect();
     let mut out = FoldedOptionalDefaults::default();
-    for (module_scope, root) in module_roots {
+    for (index, (module_scope, root)) in module_roots.iter().enumerate() {
         let mode = mode_for_scope(symbols, *module_scope, &module_modes);
+        let mut found = crate::scanner::ScanErrors {
+            collect,
+            ..crate::scanner::ScanErrors::default()
+        };
         OptionalDefaultFoldContext {
             symbols,
             module_scope: *module_scope,
@@ -252,7 +338,14 @@ pub fn fold_optional_defaults(
             mode,
             target,
         }
-        .collect(*root, &mut out)?;
+        .collect(*root, &mut out, &mut found)
+        .map_err(|error| (index, error, found.failed_at))?;
+        errors.extend(
+            found
+                .errors
+                .into_iter()
+                .map(|(error, range)| (index, error, range)),
+        );
     }
     Ok(out)
 }
@@ -271,6 +364,7 @@ impl OptionalDefaultFoldContext<'_> {
         &self,
         node: SyntaxNode<'_>,
         out: &mut FoldedOptionalDefaults,
+        found: &mut crate::scanner::ScanErrors,
     ) -> Result<(), SymbolModelError> {
         if matches!(
             node.kind(),
@@ -299,26 +393,25 @@ impl OptionalDefaultFoldContext<'_> {
                             self.mode,
                         ),
                     };
-                    let default = match evaluated {
+                    let coerced = match evaluated {
                         ConstEval::Value(c) => coerce_param_default_value(
                             self.symbols,
                             proc_scope,
                             *param,
                             c,
                             self.target,
-                        )
-                        .ok_or_else(|| {
+                        ),
+                        ConstEval::Pending | ConstEval::Unresolvable => None,
+                    };
+                    let Some(default) = coerced else {
+                        found.reject(
                             SymbolModelError::InvalidOptionalDefault {
                                 procedure: name.text.to_string(),
-                                parameter: parameter.clone(),
-                            }
-                        })?,
-                        ConstEval::Pending | ConstEval::Unresolvable => {
-                            return Err(SymbolModelError::InvalidOptionalDefault {
-                                procedure: name.text.to_string(),
                                 parameter,
-                            });
-                        }
+                            },
+                            def.significant_range(),
+                        )?;
+                        continue;
                     };
                     if matches!(
                         property_accessor_kind(node),
@@ -335,7 +428,7 @@ impl OptionalDefaultFoldContext<'_> {
             }
         }
         for child in node.child_nodes() {
-            self.collect(child, out)?;
+            self.collect(child, out, found)?;
         }
         Ok(())
     }
@@ -579,6 +672,7 @@ fn symbol_is_enum(symbols: &SymbolTable, sym: SymbolId) -> bool {
 /// Fold `Enum` members in source order: a member with an explicit initializer takes
 /// that folded value (and resets the running counter); an implicit member is
 /// `previous + 1` (first implicit = 0). Enum members are `Long` → `CoreConst::I32`.
+#[allow(clippy::too_many_arguments)]
 fn fold_enums(
     symbols: &SymbolTable,
     module_scope: ScopeId,
@@ -587,6 +681,7 @@ fn fold_enums(
     external_projects: &[ExternalConstProject],
     mode: StringCompareMode,
     enum_policy: EnumInitializerPolicy,
+    invalid: &mut InvalidConsts,
 ) -> Result<(), SymbolModelError> {
     if node.kind() == SyntaxKind::EnumBlock {
         let mut next = 0i32;
@@ -616,18 +711,16 @@ fn fold_enums(
                         None => match enum_policy {
                             EnumInitializerPolicy::DeferInvalid => break,
                             EnumInitializerPolicy::RejectInvalid => {
-                                return Err(SymbolModelError::InvalidConstValue {
-                                    name: const_symbol_name(symbols, sym),
-                                });
+                                invalid.reject(symbols, sym)?;
+                                break;
                             }
                         },
                     },
                     ConstEval::Pending | ConstEval::Unresolvable => match enum_policy {
                         EnumInitializerPolicy::DeferInvalid => break,
                         EnumInitializerPolicy::RejectInvalid => {
-                            return Err(SymbolModelError::InvalidConstValue {
-                                name: const_symbol_name(symbols, sym),
-                            });
+                            invalid.reject(symbols, sym)?;
+                            break;
                         }
                     },
                 },
@@ -646,6 +739,7 @@ fn fold_enums(
             external_projects,
             mode,
             enum_policy,
+            invalid,
         )?;
     }
     Ok(())
@@ -695,6 +789,7 @@ enum ConstEval {
 /// when a pass makes no progress (a cycle / unresolvable ref — those are simply
 /// left absent). Distinguishing `Pending` from `Unresolvable` stops an overflow
 /// being misread as a cycle.
+#[allow(clippy::too_many_arguments)]
 fn resolve_const_worklist(
     symbols: &SymbolTable,
     pending: &[(ScopeId, SymbolId, SyntaxNode<'_>)],
@@ -703,6 +798,7 @@ fn resolve_const_worklist(
     target: ConditionalCompilationTarget,
     external_projects: &[ExternalConstProject],
     values: &mut HashMap<SymbolId, CoreConst>,
+    invalid: &mut InvalidConsts,
 ) -> Result<(), SymbolModelError> {
     let mut remaining = pending.to_vec();
     loop {
@@ -724,9 +820,8 @@ fn resolve_const_worklist(
             ) {
                 ConstEval::Value(v) => {
                     let Some(v) = coerce_declared_const_value(symbols, sym, v, target) else {
-                        return Err(SymbolModelError::InvalidConstValue {
-                            name: const_symbol_name(symbols, sym),
-                        });
+                        invalid.reject(symbols, sym)?;
+                        continue;
                     };
                     values.insert(sym, v);
                     progress = true;
@@ -742,7 +837,7 @@ fn resolve_const_worklist(
     }
 }
 
-fn const_symbol_name(symbols: &SymbolTable, sym: SymbolId) -> String {
+pub(crate) fn const_symbol_name(symbols: &SymbolTable, sym: SymbolId) -> String {
     symbols
         .symbol(sym)
         .and_then(|symbol| symbols.name(symbol.name))

@@ -241,7 +241,7 @@ pub fn analyze_program(
     };
     let sites = ErrorSites::default();
     let collector = Collector::default();
-    if let Err(error) = bind_one_with(&env, &effective, mode, &sites, false, Some(&collector)) {
+    if let Err(error) = bind_one_with(&env, &effective, mode, &sites, None, Some(&collector)) {
         let site = sites.take(&error);
         collector.push(LocatedBindError { error, site });
     }
@@ -671,7 +671,7 @@ impl Collector {
                 module: index.modules[module].1.clone(),
                 span: SourceSpan::new(offset, offset + len),
             };
-            let name = index.text(module, offset, len);
+            let name = index.text(module, offset);
             let key = keys.target(&link.target);
             if model.symbol(&key).is_none() {
                 let (kind, ty) = match &link.target {
@@ -1091,11 +1091,18 @@ impl<'e> TokenIndex<'e> {
         (address < start + len as usize).then_some((module, offset, len))
     }
 
-    fn text(&self, module: usize, offset: u32, len: u32) -> String {
-        match self.roots[module].token_at_offset(offset + len / 2) {
-            calcvba_syntax::red::TokenAtOffset::Single(token)
-            | calcvba_syntax::red::TokenAtOffset::Between(token, _) => token.text.to_string(),
-            calcvba_syntax::red::TokenAtOffset::None => String::new(),
+    /// The text of the token at `offset` (its start) of `module`.
+    fn text(&self, module: usize, offset: u32) -> String {
+        use calcvba_syntax::red::TokenAtOffset;
+        match self.roots[module].token_at_offset(offset) {
+            TokenAtOffset::Single(token) => token.text.to_string(),
+            // The offset is where the previous token ends and this one starts.
+            TokenAtOffset::Between(left, right) => {
+                if right.offset == offset { right } else { left }
+                    .text
+                    .to_string()
+            }
+            TokenAtOffset::None => String::new(),
         }
     }
 }

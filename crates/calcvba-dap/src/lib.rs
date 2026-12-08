@@ -17,9 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorTrapping, EvaluateContext, Event, Message, ModuleEdit, ModuleInfo, PROTOCOL,
-    Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError, new_token,
-    read_message, revision_text, write_message,
+    Command, ErrorTrapping, EvaluateContext, Event, Line, Message, ModuleEdit, ModuleInfo,
+    PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError,
+    new_token, read_line, read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -38,6 +38,8 @@ enum Input {
     Dap(Value),
     DapClosed,
     Agent(Message),
+    /// A response a newer agent sent that this adapter cannot read: fail its request.
+    AgentUnreadable(u64, String),
     AgentClosed,
     Output(&'static str, String),
 }
@@ -144,6 +146,14 @@ impl<W: Write> Adapter<W> {
                     return Ok(());
                 }
                 Ok(Input::Agent(message)) => self.agent_message(message)?,
+                Ok(Input::AgentUnreadable(id, error)) => {
+                    if let Some(pending) = self.pending.remove(&id) {
+                        let message = format!(
+                            "the CalcVBA host sent a reply this adapter cannot read (a newer host?): {error}"
+                        );
+                        self.fail(pending.seq, &pending.command, &message)?;
+                    }
+                }
                 Ok(Input::AgentClosed) => {
                     self.agent = None;
                     if self.mode == Some(Mode::Attach) {
@@ -608,8 +618,21 @@ impl<W: Write> Adapter<W> {
             .name("calcvba-dap-agent".into())
             .spawn(move || {
                 let mut input = BufReader::new(read_half);
-                while let Ok(Some(message)) = read_message(&mut input) {
-                    if inputs.send(Input::Agent(message)).is_err() {
+                loop {
+                    let input = match read_line(&mut input) {
+                        Ok(Some(Line::Message(message))) => Input::Agent(message),
+                        Ok(Some(Line::Unreadable {
+                            kind,
+                            id: Some(id),
+                            error,
+                        })) if kind.as_deref() == Some("response") => {
+                            Input::AgentUnreadable(id, error)
+                        }
+                        // An event a newer agent added.
+                        Ok(Some(Line::Unreadable { .. })) => continue,
+                        Ok(None) | Err(_) => break,
+                    };
+                    if inputs.send(input).is_err() {
                         return;
                     }
                 }

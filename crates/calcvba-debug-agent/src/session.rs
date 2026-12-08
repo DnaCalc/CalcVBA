@@ -556,6 +556,16 @@ impl<'p> Session<'p> {
     fn dispatch(&mut self, vm: &mut Vm3<'_>, inbound: Inbound) -> Flow {
         match inbound {
             Inbound::Request(request) => self.request(vm, request),
+            Inbound::Unknown { id, error } => {
+                self.respond(
+                    id,
+                    Err((
+                        ErrorCode::Unsupported,
+                        format!("this agent does not know the request: {error}"),
+                    )),
+                );
+                Flow::Stay
+            }
             Inbound::Closed => {
                 self.detach(vm);
                 Flow::Resume(Resume::Step(DebugStep::Continue))

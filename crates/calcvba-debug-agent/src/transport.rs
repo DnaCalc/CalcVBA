@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calcvba_debug_wire::{
-    ErrorCode, Event, EventMessage, Hello, Message, PROTOCOL, Reply, Request, Response,
-    read_message, write_message,
+    ErrorCode, Event, EventMessage, Hello, Line, Message, PROTOCOL, Reply, Request, Response,
+    read_line, read_message, write_message,
 };
 
 /// Called by the reader thread after it queues a request (or sees the link close).
@@ -21,6 +21,11 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inbound {
     Request(Request),
+    /// A request this agent cannot read (a newer adapter's command), to refuse.
+    Unknown {
+        id: u64,
+        error: String,
+    },
     /// The adapter went away.
     Closed,
 }
@@ -117,9 +122,20 @@ impl Link {
             .spawn(move || {
                 let mut input = BufReader::new(read_half);
                 loop {
-                    match read_message(&mut input) {
-                        Ok(Some(Message::Request(request))) => {
+                    match read_line(&mut input) {
+                        Ok(Some(Line::Message(Message::Request(request)))) => {
                             if in_tx.send(Inbound::Request(request)).is_err() {
+                                return;
+                            }
+                            waker();
+                        }
+                        // A newer adapter's command: the session refuses it.
+                        Ok(Some(Line::Unreadable {
+                            kind,
+                            id: Some(id),
+                            error,
+                        })) if kind.as_deref() == Some("request") => {
+                            if in_tx.send(Inbound::Unknown { id, error }).is_err() {
                                 return;
                             }
                             waker();

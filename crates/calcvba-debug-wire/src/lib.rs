@@ -455,9 +455,35 @@ pub fn write_message(out: &mut impl Write, message: &Message) -> io::Result<()> 
     out.flush()
 }
 
+/// One line of the wire as read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Line {
+    Message(Message),
+    /// JSON this side cannot read: a command, reply or event a newer peer added. `id` is the
+    /// line's `id`, so an agent can refuse an unknown request and an adapter can fail the
+    /// request an unreadable response answers; the link goes on.
+    Unreadable {
+        kind: Option<String>,
+        id: Option<u64>,
+        error: String,
+    },
+}
+
 /// Read one message; `Ok(None)` at end of stream. A line longer than [`MAX_FRAME`] is
 /// refused as invalid data without reading past the limit.
 pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
+    match read_line(input)? {
+        None => Ok(None),
+        Some(Line::Message(message)) => Ok(Some(message)),
+        Some(Line::Unreadable { error, .. }) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, error))
+        }
+    }
+}
+
+/// Read one line as [`read_message`] does, but give a well-formed JSON object this side cannot
+/// read as [`Line::Unreadable`] rather than as an error. Text that is no JSON object is an error.
+pub fn read_line(input: &mut impl BufRead) -> io::Result<Option<Line>> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -475,9 +501,22 @@ pub fn read_message(input: &mut impl BufRead) -> io::Result<Option<Message>> {
             break;
         }
     }
-    serde_json::from_slice(&line)
-        .map(Some)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    match serde_json::from_slice(&line) {
+        Ok(message) => Ok(Some(Line::Message(message))),
+        Err(error) => {
+            let Ok(serde_json::Value::Object(object)) = serde_json::from_slice(&line) else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            };
+            Ok(Some(Line::Unreadable {
+                kind: object
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                id: object.get("id").and_then(serde_json::Value::as_u64),
+                error: error.to_string(),
+            }))
+        }
+    }
 }
 
 /// Where a listening agent tells local adapters how to attach to it: the host process id, the

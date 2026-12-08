@@ -17,9 +17,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    Command, ErrorTrapping, EvaluateContext, Event, Message, ModuleInfo, PROTOCOL, Rendezvous,
-    Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError, new_token, read_message,
-    revision_text, write_message,
+    Command, ErrorTrapping, EvaluateContext, Event, Message, ModuleEdit, ModuleInfo, PROTOCOL,
+    Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint, StopReason, WireError, new_token,
+    read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -319,6 +319,32 @@ impl<W: Write> Adapter<W> {
             .then(|| (info.id, info.revision.clone()))
     }
 
+    fn edits_of(&self, arguments: &Value) -> Result<Vec<ModuleEdit>, String> {
+        let items = arguments
+            .get("edits")
+            .and_then(Value::as_array)
+            .ok_or("applyEdits needs edits")?;
+        items
+            .iter()
+            .map(|item| {
+                let source = item.get("source").cloned().unwrap_or(json!({}));
+                let (module, _) = self
+                    .module_of(&source)
+                    .ok_or_else(|| format!("unknown source {source}"))?;
+                let text = match str_arg(item, "text") {
+                    Some(text) => text.to_string(),
+                    None => {
+                        let path = str_arg(&source, "path")
+                            .ok_or("an edit without text needs a source path")?;
+                        std::fs::read_to_string(path)
+                            .map_err(|error| format!("cannot read {path}: {error}"))?
+                    }
+                };
+                Ok(ModuleEdit { module, text })
+            })
+            .collect()
+    }
+
     fn handle_id(list: &mut Vec<u64>, agent: u64) -> u64 {
         list.push(agent);
         list.len() as u64
@@ -531,6 +557,15 @@ impl<W: Write> Adapter<W> {
                 };
                 self.forward(seq, &command, arguments, wire)?;
             }
+            // Edit and continue, a CalcVBA request (DAP has none):
+            // `{edits: [{source, text?}]}`, the text of the file at the source's path when
+            // `text` is absent. After it the client sets the edited sources' breakpoints again.
+            "applyEdits" => match self.edits_of(&arguments) {
+                Ok(edits) => {
+                    self.forward(seq, &command, arguments, Command::ApplyEdits { edits })?;
+                }
+                Err(message) => self.fail(seq, &command, &message)?,
+            },
             "terminate" => self.forward(seq, &command, arguments, Command::Terminate)?,
             "disconnect" => {
                 let terminate = arguments
@@ -856,6 +891,10 @@ impl<W: Write> Adapter<W> {
                 json!({"result": value.value, "type": value.type_name, "variablesReference": reference})
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
+            Reply::Edited { changed, modules } => {
+                self.modules = modules;
+                json!({"changed": changed})
+            }
             Reply::Modules { .. } | Reply::Done => {
                 if matches!(command.as_str(), "continue" | "next" | "stepIn" | "stepOut") {
                     self.resumed();

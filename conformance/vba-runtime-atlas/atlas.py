@@ -335,6 +335,39 @@ def logic_edges():
     return [(f"logic-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+def typed_values():
+    """Operand values per typed variable kind (typed_shape)."""
+    return {
+    "S": [bstr(t) for t in ("-0", "2.5", " 3 ", "&HFFFF", "1d2", "x", "", "2147483648", "0.1", "True")],
+    "D": [r8(x) for x in (0.0, -0.0, 1.5, 2.5, -2.5, 0.1, 1e300, 32767.5)],
+    "L": [i4(n) for n in (0, 1, -1, 3, 2147483647, -2147483648)],
+    "I": [i2(n) for n in (0, 1, -1, 3, 32767, -32768)],
+    "C": [cy(u) for u in (0, 15000, -25000, 1, 9223372036854775807)],
+    "Y": ["ui1:00", "ui1:01", "ui1:03", "ui1:ff"],
+    "F": [r4(x) for x in (0.0, 1.5, 2.5, 0.1, 3.4e38)],
+    "T": [date(x) for x in (0.0, 1.5, -0.5, 36526.75)],
+    "B": ["bool:0000", "bool:ffff"],
+    }
+
+
+TYPED_OPS = ["+", "-", "*", "/", "\\", "Mod", "^", "&", "=", "<"]
+
+
+def typed_shape():
+    """Operators on typed variables (dc-759hh.4): String with each numeric type in both orders and
+    each type with itself; both operands are Let into typed variables first (AtlasProbe.ApplyTyped)."""
+    pairs = [("S", t) for t in "DLICYFTB"] + [(t, "S") for t in "DLICYFTB"] + [(t, t) for t in "SDLICYFTB"]
+    calls, values = [], typed_values()
+    for x, y in pairs:
+        for op in TYPED_OPS:
+            # Against a String, three values of the other type; a type with itself, every pair
+            # (five Strings).
+            xs = values[x][:3] if y == "S" and x != "S" else values[x][:5] if x == y == "S" else values[x]
+            ys = values[y][:3] if x == "S" and y != "S" else values[y][:5] if x == y == "S" else values[y]
+            calls += [(f"{op}:{x}{y}", a + " " + b) for a in xs for b in ys]
+    return [(f"typed-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 def probe_cells():
     """CVar of every cell kind: Excel's answers must repeat the arguments (the probe's own check)."""
     rows = [(f"probe-cells.{i + 1}", "CVar", c) for i, c in enumerate(PROBE_CELLS)]
@@ -1018,6 +1051,8 @@ def cmd_rows():
                "integer parameters at the edges of the type VBE7's type library declares (I2, I4, INT, UI1)")
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
+    write_rows("typed-shape", typed_shape(),
+               "operators on typed variables: String with each numeric type both ways, each type with itself")
     write_rows("logic-edges", logic_edges(),
                "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
                " IsObject IsMissing of every cell")
@@ -1299,7 +1334,7 @@ def cmd_judge(report_dir, *opts):
             for rid, fn, args in rows:
                 if rid not in answers:
                     continue
-                key = (by_token.get(fn, fn), backend)
+                key = (by_token.get(fn) or by_token.get(fn.partition(":")[0], fn), backend)
                 s = stats.setdefault(key, {"rows": 0, "matched": 0, "differing": 0, "refused": 0,
                                            "worst_ulp": 0, "class": "exact", "builds": set()})
                 s["rows"] += 1

@@ -237,6 +237,10 @@ fn build() -> Vec<Command> {
                     "Only diagnostics located in this module (name or file).",
                 )
                 .alias(&["file_path", "file"]),
+                b(
+                    "all",
+                    "Every compile error the binder finds, not only the first that Debug > Compile shows (default false).",
+                ),
                 i("max_diagnostics", "Maximum diagnostics (default 50)."),
             ]),
             positional: &[&[], &["module"]],

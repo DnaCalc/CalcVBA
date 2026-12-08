@@ -406,6 +406,13 @@ pub struct Vm3<'h> {
     next_activation: u64,
     /// Source-level debugging state, when a debugger is attached.
     debugger: Option<Box<debug::Debugger<'h>>>,
+    /// Programs an edit swapped in ([`Vm3::debug_replace_program`]). They live as long as the
+    /// VM: an outer dispatch loop may still hold a reference to a program an edit replaced.
+    #[expect(
+        clippy::vec_box,
+        reason = "linked units point into these programs; a Vec<CalcProgram> would move them"
+    )]
+    debug_programs: Vec<Box<CalcProgram>>,
 }
 
 impl<'h> Vm3<'h> {
@@ -427,6 +434,7 @@ impl<'h> Vm3<'h> {
             run_depth: 0,
             next_activation: 0,
             debugger: None,
+            debug_programs: Vec::new(),
         }
     }
 
@@ -689,6 +697,7 @@ impl<'h> Vm3<'h> {
             run_depth: 0,
             next_activation: 0,
             debugger: None,
+            debug_programs: Vec::new(),
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;

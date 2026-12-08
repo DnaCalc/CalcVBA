@@ -105,6 +105,15 @@ impl<'a> ProcLower<'a> {
                     .ok_or_else(|| BindError::Malformed("label".into()))?;
                 let name = token.text;
                 let id = self.label_id(name);
+                if let Some(collector) = self.g.collector {
+                    collector.declare(
+                        token,
+                        crate::semantic::LinkTarget::Label {
+                            scope: self.info.proc_scope,
+                            name: fold_identifier(name),
+                        },
+                    );
+                }
                 // A label may be *referenced* any number of times, but defining it
                 // twice in one procedure is a VBA compile error ("Duplicate
                 // declaration in current scope"). Reject it here so vm2 and vm3 agree
@@ -1399,8 +1408,7 @@ impl<'a> ProcLower<'a> {
             // we only reach `Udt` after descending into a record field, or from
             // a UDT-typed leading variable.)
             if let VarTypeRef::Udt(udt) = &ty
-                && let Some((index, field_ty)) =
-                    self.g.env.udt_field(udt, seg).map(|(i, t)| (i, t.clone()))
+                && let Some((index, field_ty)) = self.udt_field_of(udt, seg)
             {
                 let base = match &recv {
                     CoreValue::Load(p) => p.clone(),

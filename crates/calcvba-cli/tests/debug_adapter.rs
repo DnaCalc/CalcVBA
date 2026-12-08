@@ -271,6 +271,7 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
         "setBreakpoints",
         json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": []}),
     );
+    client.request("setExceptionBreakpoints", json!({"filters": ["unhandled"]}));
     client.request("configurationDone", json!({}));
     let stopped = client.event("stopped");
     assert_eq!(stopped["reason"], "entry");

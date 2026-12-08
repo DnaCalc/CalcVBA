@@ -5,18 +5,19 @@
 use std::collections::HashMap;
 
 use calcvba_debug_wire::{
-    BreakpointState, Command, ErrorCode, ErrorInfo, Event, Frame, ModuleInfo, Range, Reply,
-    Request, RunOutcome, Scope, SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable,
-    revision_text,
+    BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, Event, Frame,
+    ModuleInfo, Range, Reply, Request, RunOutcome, Scope, SourceBreakpoint,
+    StopReason as WireStopReason, Stopped, Variable, revision_text,
 };
 use calcvba_ir::CalcProgram;
 use calcvba_ir::source_map::{
     SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
 };
+use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    StopReason,
+    ErrorTrapping, StopReason, object_fields,
 };
 
 use crate::transport::{Inbound, Link};
@@ -55,11 +56,95 @@ struct Placed {
     at: Option<CodeLocation>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// One step from a stored value to one of its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// A project class instance's field, in the class's field order.
+    Field(usize),
+    /// An array element by its storage index.
+    Element(usize),
+}
+
+#[derive(Debug, Clone)]
 enum Handle {
     Frame(DebugFrame),
     Locals(DebugFrame),
     Module(DebugFrame),
+    /// The children of a value: a variable's storage, then fields and elements.
+    Children {
+        frame: DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+        declared: String,
+    },
+}
+
+/// Most children one value shows (array elements past this are not listed).
+const MAX_CHILDREN: usize = 1000;
+
+fn step(value: &Variant, step: Step) -> Option<Variant> {
+    if value.vtype() == VarType::ByRef {
+        return self::step(&value.clone(), step);
+    }
+    match step {
+        Step::Field(index) => object_fields(value)?
+            .fields
+            .into_iter()
+            .nth(index)
+            .map(|(_, value)| value),
+        Step::Element(index) => value.safearray_element(index)?.ok(),
+    }
+}
+
+/// The subscripts of storage index `flat` (the first dimension varies fastest).
+fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: usize) -> String {
+    let mut parts = Vec::with_capacity(bounds.len());
+    for bound in bounds {
+        let count = (bound.count as usize).max(1);
+        parts.push((i64::from(bound.lower) + (flat % count) as i64).to_string());
+        flat /= count;
+    }
+    format!("({})", parts.join(", "))
+}
+
+/// The children of `value`: name, step, stored value and declared type ("" when unknown).
+fn children(value: &Variant, declared: &str) -> Vec<(String, Step, Variant, String)> {
+    if value.vtype() == VarType::ByRef {
+        return children(&value.clone(), declared);
+    }
+    if let Some(fields) = object_fields(value) {
+        return fields
+            .fields
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, value))| (name, Step::Field(index), value, String::new()))
+            .collect();
+    }
+    if value.holds_array()
+        && let Some((bounds, len)) = value.safearray_bounds_len()
+    {
+        let element = declared.strip_suffix("()").unwrap_or("Variant").to_string();
+        return (0..len.min(MAX_CHILDREN))
+            .filter_map(|flat| {
+                let item = value.safearray_element(flat)?.ok()?;
+                Some((
+                    subscripts(&bounds, flat),
+                    Step::Element(flat),
+                    item,
+                    element.clone(),
+                ))
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn has_children(value: &Variant) -> bool {
+    if value.vtype() == VarType::ByRef {
+        return has_children(&value.clone());
+    }
+    object_fields(value).is_some_and(|fields| !fields.fields.is_empty())
+        || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
 }
 
 /// The agent on the owning VBA thread.
@@ -303,6 +388,19 @@ impl<'p> Session<'p> {
                 }),
                 Flow::Stay,
             ),
+            Command::SetErrorTrapping { trapping } => {
+                let trapping = match trapping {
+                    WireTrapping::Off => ErrorTrapping::Off,
+                    WireTrapping::BreakOnAllErrors => ErrorTrapping::BreakOnAllErrors,
+                    WireTrapping::BreakInClassModule => ErrorTrapping::BreakInClassModule,
+                    WireTrapping::BreakOnUnhandledErrors => ErrorTrapping::BreakOnUnhandledErrors,
+                };
+                let result = vm
+                    .set_error_trapping(trapping)
+                    .map(|()| Reply::Done)
+                    .map_err(|error| (ErrorCode::Unsupported, error.to_string()));
+                (result, Flow::Stay)
+            }
             Command::ConfigurationDone => {
                 self.configured = true;
                 (Ok(Reply::Done), Flow::Stay)
@@ -500,7 +598,7 @@ impl<'p> Session<'p> {
         }
         self.handles
             .get(index - 1)
-            .copied()
+            .cloned()
             .ok_or((ErrorCode::StaleHandle, "unknown handle".into()))
     }
 
@@ -584,42 +682,92 @@ impl<'p> Session<'p> {
             .collect()
     }
 
-    fn read(&self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+    fn declared(&self, frame: &DebugFrame, slot: SourceSlot) -> String {
         let program = self.programs[frame.at.unit];
-        let (value, declared) = match variable.slot {
-            SourceSlot::Local(local) => (
-                vm.debug_local(frame, local),
-                program
-                    .funcs
-                    .get(frame.at.func.0)
-                    .and_then(|func| func.locals.get(local))
-                    .map(|local| values::declared_type_name(program, &local.ty)),
-            ),
-            SourceSlot::Global(global) => (
-                vm.debug_global(frame.at.unit, global),
-                program
-                    .globals
-                    .get(global)
-                    .map(|global| values::declared_type_name(program, &global.ty)),
-            ),
+        let declared = match slot {
+            SourceSlot::Local(local) => program
+                .funcs
+                .get(frame.at.func.0)
+                .and_then(|func| func.locals.get(local))
+                .map(|local| values::declared_type_name(program, &local.ty)),
+            SourceSlot::Global(global) => program
+                .globals
+                .get(global)
+                .map(|global| values::declared_type_name(program, &global.ty)),
         };
-        let declared = declared.unwrap_or_else(|| "Variant".into());
-        let (value, type_name) = match value {
-            Some(value) => values::describe(value, &declared),
-            None => ("<not available>".into(), declared),
+        declared.unwrap_or_else(|| "Variant".into())
+    }
+
+    fn stored<'v>(vm: &'v Vm3<'_>, frame: &DebugFrame, slot: SourceSlot) -> Option<&'v Variant> {
+        match slot {
+            SourceSlot::Local(local) => vm.debug_local(frame, local),
+            SourceSlot::Global(global) => vm.debug_global(frame.at.unit, global),
+        }
+    }
+
+    /// Show `value`; a value with children gets a reference that walks `path` from `slot`.
+    fn show(
+        &mut self,
+        name: String,
+        value: Option<&Variant>,
+        declared: String,
+        frame: &DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+    ) -> Variable {
+        let Some(value) = value else {
+            return Variable {
+                name,
+                value: "<not available>".into(),
+                type_name: declared,
+                reference: 0,
+            };
+        };
+        let (mut text, type_name) = values::describe(value, &declared);
+        if let Some(fields) = object_fields(value) {
+            text = fields.type_name.clone();
+        }
+        let reference = if has_children(value) {
+            self.handle(Handle::Children {
+                frame: *frame,
+                slot,
+                path,
+                declared: declared.clone(),
+            })
+        } else {
+            0
         };
         Variable {
-            name: variable.name.clone(),
-            value,
+            name,
+            value: text,
             type_name,
-            reference: 0,
+            reference,
         }
+    }
+
+    fn read(&mut self, vm: &Vm3<'_>, frame: &DebugFrame, variable: &SourceVariable) -> Variable {
+        let declared = self.declared(frame, variable.slot);
+        let value = Self::stored(vm, frame, variable.slot);
+        self.show(
+            variable.name.clone(),
+            value,
+            declared,
+            frame,
+            variable.slot,
+            Vec::new(),
+        )
     }
 
     fn variables(&mut self, vm: &Vm3<'_>, reference: u64) -> Result<Reply, (ErrorCode, String)> {
         let (frame, list) = match self.lookup(reference)? {
             Handle::Locals(frame) => (frame, self.frame_variables(&frame)),
             Handle::Module(frame) => (frame, self.module_variables(&frame)),
+            Handle::Children {
+                frame,
+                slot,
+                path,
+                declared,
+            } => return Ok(self.children(vm, frame, slot, path, &declared)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
@@ -630,6 +778,42 @@ impl<'p> Session<'p> {
                 .map(|variable| self.read(vm, &frame, variable))
                 .collect(),
         })
+    }
+
+    fn children(
+        &mut self,
+        vm: &Vm3<'_>,
+        frame: DebugFrame,
+        slot: SourceSlot,
+        path: Vec<Step>,
+        declared: &str,
+    ) -> Reply {
+        let Some(root) = Self::stored(vm, &frame, slot) else {
+            return Reply::Variables {
+                variables: Vec::new(),
+            };
+        };
+        let mut owned: Option<Variant> = None;
+        for &next in &path {
+            match step(owned.as_ref().unwrap_or(root), next) {
+                Some(value) => owned = Some(value),
+                None => {
+                    return Reply::Variables {
+                        variables: Vec::new(),
+                    };
+                }
+            }
+        }
+        let value = owned.as_ref().unwrap_or(root);
+        let variables = children(value, declared)
+            .into_iter()
+            .map(|(name, next, item, item_declared)| {
+                let mut item_path = path.clone();
+                item_path.push(next);
+                self.show(name, Some(&item), item_declared, &frame, slot, item_path)
+            })
+            .collect();
+        Reply::Variables { variables }
     }
 
     /// A bare name in the frame's scope. Other expressions need the Immediate evaluator.

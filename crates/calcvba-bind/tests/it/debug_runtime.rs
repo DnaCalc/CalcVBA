@@ -1544,3 +1544,31 @@ fn a_pause_interrupts_a_loop_with_no_statements() {
     assert_eq!(compiled.stop_text(&stop), "n = (n + 1) Mod 7");
     vm.debug_abandon();
 }
+
+#[test]
+fn breakpoints_and_watches_work_in_a_module_the_compiler_rewrites() {
+    // The built-in Scripting support binds a rewritten copy of a module that calls
+    // CreateObject; the debugger still works on the module's own text.
+    let source = "Public total As Long\r\nSub Main()\r\n    Dim d As Object\r\n    Set d = CreateObject(\"Scripting.Dictionary\")\r\n    d.Add \"k\", 1\r\n    total = d.Count\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    assert_eq!(
+        compiled.map.modules[0].revision,
+        calcvba_ir::source_map::SourceRevision::of(source)
+    );
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "total = d.Count")));
+    let stop = stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(compiled.stop_text(&stop), "total = d.Count");
+    let frame = vm.debug_frames()[0];
+    assert_eq!(
+        compiled.watch(&mut vm, &frame, "d.Count + 10").as_i32(),
+        Some(11)
+    );
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(1));
+}

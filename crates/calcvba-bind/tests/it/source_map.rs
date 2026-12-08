@@ -446,3 +446,19 @@ fn a_module_renamed_by_its_vb_name_keeps_its_own_text_revision() {
         "x = 2"
     );
 }
+
+#[test]
+fn a_module_the_compiler_rewrites_keeps_its_own_text_in_the_map() {
+    // The compiler's own Scripting.Dictionary rewrite must not leak into the module's revision
+    // or its statement spans.
+    let source = "Sub Main()\r\n    Dim d As Object\r\n    Set d = CreateObject(\"Scripting.Dictionary\")\r\n    d.Add \"k\", 1\r\nEnd Sub\r\n";
+    let (program, map) = module(source);
+    assert_eq!(map.modules[0].revision, SourceRevision::of(source));
+    assert_eq!(
+        texts(&map, source, func(&program, "Main")),
+        [
+            "Set d = CreateObject(\"Scripting.Dictionary\")",
+            "d.Add \"k\", 1"
+        ]
+    );
+}

@@ -780,3 +780,70 @@ fn set_variable_assigns_in_the_frame_and_the_run_sees_it() {
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+const LINES: &str = "Attribute VB_Name = \"Lines\"\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3: r = r + 1\r\n    If r > 2 Then\r\n        r = _\r\n            r * 2\r\n    End If\r\n    ' a comment\r\n    Debug.Print r\r\nEnd Sub\r\n";
+
+/// breakpointLocations lists, line by line, the statement a line breakpoint there binds to:
+/// the first statement that starts on the line, with its extent.
+#[test]
+fn breakpoint_locations_are_the_lines_a_breakpoint_binds_on() {
+    let path = demo_file("lines");
+    std::fs::write(&path, LINES).unwrap();
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsBreakpointLocationsRequest"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    let source = json!({"path": path.to_str().unwrap()});
+    let locations = |client: &mut Client, arguments: Value| {
+        let body = client.request("breakpointLocations", arguments);
+        body["breakpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}:{}-{}:{}",
+                    b["line"], b["column"], b["endLine"], b["endColumn"]
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        locations(
+            &mut client,
+            json!({"source": source, "line": 1, "endLine": 11})
+        ),
+        ["4:5-4:10", "5:5-5:18", "6:9-7:18", "10:5-10:18"]
+    );
+    // One line: its statement; a line with none, or a continuation line, has no location.
+    assert_eq!(
+        locations(&mut client, json!({"source": source, "line": 4})),
+        ["4:5-4:10"]
+    );
+    for line in [3, 7, 8, 9] {
+        assert!(
+            locations(&mut client, json!({"source": source, "line": line})).is_empty(),
+            "line {line}"
+        );
+    }
+    // The file changed on disk since the host compiled it: its lines are in no compiled text.
+    std::fs::write(&path, LINES.replace("Sub Main()", "Sub Main()\r\n")).unwrap();
+    assert!(
+        locations(
+            &mut client,
+            json!({"source": source, "line": 1, "endLine": 11})
+        )
+        .is_empty()
+    );
+    std::fs::write(&path, LINES).unwrap();
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    client.request("continue", json!({"threadId": 1}));
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

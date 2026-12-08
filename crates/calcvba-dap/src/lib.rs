@@ -390,6 +390,7 @@ impl<W: Write> Adapter<W> {
                         "supportsEvaluateForHovers": true,
                         "supportsConditionalBreakpoints": false,
                         "supportsHitConditionalBreakpoints": false,
+                        "supportsBreakpointLocationsRequest": true,
                         "supportsSetVariable": true,
                         "supportsSetExpression": true,
                         "supportsRestartRequest": false,
@@ -475,6 +476,30 @@ impl<W: Write> Adapter<W> {
                             .collect();
                         self.respond(seq, &command, json!({"breakpoints": unbound}))?;
                     }
+                }
+            }
+            "breakpointLocations" => {
+                let source = arguments.get("source").cloned().unwrap_or(json!({}));
+                let line = arguments
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .and_then(|line| u32::try_from(line).ok())
+                    .unwrap_or(1);
+                let end_line = arguments
+                    .get("endLine")
+                    .and_then(Value::as_u64)
+                    .and_then(|line| u32::try_from(line).ok());
+                match self.module_of(&source) {
+                    Some((module, revision)) => {
+                        let wire = Command::BreakpointLocations {
+                            module,
+                            revision,
+                            line,
+                            end_line,
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
+                    }
+                    None => self.respond(seq, &command, json!({"breakpoints": []}))?,
                 }
             }
             "setExceptionBreakpoints" => {
@@ -947,6 +972,16 @@ impl<W: Write> Adapter<W> {
                             value["message"] = json!(message);
                         }
                         value
+                    })
+                    .collect();
+                json!({"breakpoints": list})
+            }
+            Reply::Locations { ranges } => {
+                let list: Vec<Value> = ranges
+                    .iter()
+                    .map(|range| {
+                        json!({"line": range.line, "column": range.column,
+                            "endLine": range.end_line, "endColumn": range.end_column})
                     })
                     .collect();
                 json!({"breakpoints": list})

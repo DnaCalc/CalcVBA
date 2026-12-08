@@ -107,6 +107,16 @@ pub enum Command {
         revision: String,
         breakpoints: Vec<SourceBreakpoint>,
     },
+    /// Where line breakpoints on lines `line..=end_line` of the module's text (of the given
+    /// revision) bind: per line, the first statement that starts there. Text the module was not
+    /// compiled from has none.
+    BreakpointLocations {
+        module: u64,
+        revision: String,
+        line: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<u32>,
+    },
     /// Which run-time errors stop, as the VBE's Error Trapping option.
     SetErrorTrapping {
         trapping: ErrorTrapping,
@@ -244,6 +254,10 @@ pub enum Reply {
     },
     Breakpoints {
         breakpoints: Vec<BreakpointState>,
+    },
+    /// Statement extents, for `BreakpointLocations`.
+    Locations {
+        ranges: Vec<Range>,
     },
     StackTrace {
         frames: Vec<Frame>,

@@ -649,6 +649,15 @@ impl<'p> Session<'p> {
                 }),
                 Flow::Stay,
             ),
+            Command::BreakpointLocations {
+                module,
+                revision,
+                line,
+                end_line,
+            } => (
+                Ok(self.breakpoint_locations(vm, module, &revision, line, end_line)),
+                Flow::Stay,
+            ),
             // The VM takes an edit only while it runs no VBA: stopped, or before the run.
             Command::ApplyEdits { edits } if paused || !self.configured => {
                 (self.apply_edits(vm, &edits), Flow::Stay)
@@ -868,6 +877,48 @@ impl<'p> Session<'p> {
         }
         self.breakpoints.insert(module, placed);
         states
+    }
+
+    /// Per line of `line..=end_line`, the statement a line breakpoint there binds to when that
+    /// statement starts on the line.
+    fn breakpoint_locations(
+        &self,
+        vm: &Vm3<'_>,
+        module: u64,
+        revision: &str,
+        line: u32,
+        end_line: Option<u32>,
+    ) -> Reply {
+        let end_line = end_line.unwrap_or(line).max(line);
+        let mut ranges: Vec<Range> = Vec::new();
+        let target = self.source(module).and_then(|source| {
+            let map = self.map(source.unit)?;
+            let index = map.module_index(&source.name)?;
+            Some((source.unit, map, index))
+        });
+        if let Some((unit, map, index)) = target {
+            let compiled = map.modules[index as usize].revision;
+            if revision == format!("{:016x}:{}", compiled.hash, compiled.len) {
+                for at in map.module_statements(index) {
+                    let Some(statement) = map.statement(at) else {
+                        continue;
+                    };
+                    let Some(range) = location_of(&self.sources, unit, &map, statement.span) else {
+                        continue;
+                    };
+                    let breakable = vm.debug_breakable(CodeLocation {
+                        unit,
+                        func: at.func,
+                        block: statement.entry,
+                    });
+                    let first_on_line = ranges.last().is_none_or(|last| last.line != range.line);
+                    if breakable && first_on_line && (line..=end_line).contains(&range.line) {
+                        ranges.push(range);
+                    }
+                }
+            }
+        }
+        Reply::Locations { ranges }
     }
 
     fn handle(&mut self, handle: Handle) -> u64 {

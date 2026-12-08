@@ -111,14 +111,28 @@ impl LocalFileSystem {
         if let Some(tree) = &self.virtual_tree {
             return tree.borrow_mut().rmdir(path);
         }
-        fs::remove_dir(path)
+        #[cfg(target_os = "wasi")]
+        let record = super::windows_attributes::record(path);
+        fs::remove_dir(path)?;
+        #[cfg(target_os = "wasi")]
+        if let Some(record) = record {
+            let _ = fs::remove_file(record);
+        }
+        Ok(())
     }
 
     pub(super) fn remove_file(&self, path: &Path) -> io::Result<()> {
         if let Some(tree) = &self.virtual_tree {
             return tree.borrow_mut().remove_file(path);
         }
-        fs::remove_file(path)
+        #[cfg(target_os = "wasi")]
+        let record = super::windows_attributes::record(path);
+        fs::remove_file(path)?;
+        #[cfg(target_os = "wasi")]
+        if let Some(record) = record {
+            let _ = fs::remove_file(record);
+        }
+        Ok(())
     }
 
     pub(super) fn copy(&self, source: &Path, destination: &Path, modified: f64) -> io::Result<()> {

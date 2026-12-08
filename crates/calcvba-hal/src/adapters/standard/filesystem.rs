@@ -36,9 +36,11 @@ fn file_attribute_bits(meta: &fs::Metadata) -> i32 {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // Only read-only and directory are observable through portable std.
+        // Only read-only and directory are observable through portable std. WASI has no
+        // permission bits (every mode reads as read-only), so there the attribute store keeps
+        // read-only (path_attribute_bits).
         let mut bits = 0;
-        if meta.permissions().readonly() {
+        if cfg!(not(target_os = "wasi")) && meta.permissions().readonly() {
             bits |= VB_READONLY;
         }
         if meta.is_dir() {
@@ -70,6 +72,10 @@ fn path_attribute_bits(path: &Path, mapped: bool) -> std::io::Result<i32> {
     {
         let meta = fs::metadata(path)?;
         let bits = file_attribute_bits(&meta);
+        // Without a mapped drive the store keeps only read-only, as chmod does on Linux.
+        if cfg!(target_os = "wasi") && !mapped {
+            return Ok(bits | read_mapped_attributes(path)?.unwrap_or(0) & VB_READONLY);
+        }
         if mapped && let Some(windows_bits) = read_mapped_attributes(path)? {
             return Ok(bits | windows_bits);
         }
@@ -118,7 +124,21 @@ fn apply_file_attributes(path: &Path, settable: i32, mapped: bool) -> std::io::R
         }
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "wasi")]
+    {
+        // WASI cannot change permission bits: the attribute store keeps read-only with the
+        // other bits (without a mapped drive, read-only alone, as chmod does on Linux).
+        fs::metadata(path)?;
+        write_mapped_attributes(
+            path,
+            if mapped {
+                settable
+            } else {
+                settable & VB_READONLY
+            },
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "wasi")))]
     {
         let meta = fs::metadata(path)?;
         let original = meta.permissions();
@@ -154,7 +174,7 @@ fn apply_file_attributes(path: &Path, settable: i32, mapped: bool) -> std::io::R
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "wasi")))]
 fn make_owner_writable(permissions: &mut fs::Permissions) {
     #[cfg(unix)]
     {
@@ -221,7 +241,12 @@ fn read_mapped_attributes(path: &Path) -> std::io::Result<Option<i32>> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "wasi")]
+fn read_mapped_attributes(path: &Path) -> std::io::Result<Option<i32>> {
+    super::windows_attributes::read(path)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "wasi")))]
 fn read_mapped_attributes(_path: &Path) -> std::io::Result<Option<i32>> {
     Ok(None)
 }
@@ -266,7 +291,12 @@ fn write_mapped_attributes(path: &Path, bitset: i32) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "wasi")]
+fn write_mapped_attributes(path: &Path, bitset: i32) -> std::io::Result<()> {
+    super::windows_attributes::write(path, bitset as u8)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "wasi")))]
 fn write_mapped_attributes(_path: &Path, _bitset: i32) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
@@ -2256,6 +2286,14 @@ impl FileSystemHal for StandardHostServices {
                 })
             {
                 return Err(fault(55));
+            }
+            // A read-only destination raises 75 (vba-library P_FileCopy.4). Where the host keeps
+            // the bit only in the attribute store (WASI), the copy itself would succeed.
+            if self
+                .file_attributes(&dst)
+                .is_ok_and(|attributes| attributes & VB_READONLY != 0)
+            {
+                return Err(fault(75));
             }
             self.files
                 .copy(&src, &dst, self.file_time())

@@ -1206,9 +1206,15 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     let (ran, runs) = std::sync::mpsc::channel::<()>();
     let ide = std::thread::spawn(move || {
         let mut ide = Ide::start();
-        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        let capabilities = ide.request("initialize", json!({"adapterID": "calcvba"}));
+        assert_eq!(capabilities["supportsLoadedSourcesRequest"], true);
         ide.request("attach", json!({"processId": std::process::id()}));
         ide.event("initialized");
+        let loaded = ide.request("loadedSources", json!({}));
+        assert_eq!(
+            loaded["sources"],
+            json!([{"name": "Mod1", "sourceReference": 1, "origin": "Proj"}])
+        );
         // A workbook module has no file: the IDE gets its text by source reference.
         let set = ide.request(
             "setBreakpoints",
@@ -1223,7 +1229,10 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         let top = &stack["stackFrames"][0];
         assert_eq!(top["name"], "Mod1.Twice");
         assert_eq!(top["line"], 2);
-        assert_eq!(top["source"], json!({"name": "Mod1", "sourceReference": 1}));
+        assert_eq!(
+            top["source"],
+            json!({"name": "Mod1", "sourceReference": 1, "origin": "Proj"})
+        );
         let text = ide.request("source", json!({"sourceReference": 1}));
         assert_eq!(text["content"], CALLS);
         std::thread::sleep(Duration::from_millis(30));
@@ -1243,7 +1252,13 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
             .unwrap(),
     );
     let mut runs_done = 0;
-    for task in queue {
+    loop {
+        let task = match queue.recv_timeout(Duration::from_millis(100)) {
+            Ok(task) => task,
+            // The IDE's thread failed: its join below reports why.
+            Err(_) if ide.is_finished() => break,
+            Err(_) => continue,
+        };
         match task {
             Task::Attention => {
                 session.borrow_mut().attention(&mut vm);

@@ -335,6 +335,12 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     client.request("configurationDone", json!({}));
     assert_eq!(client.event("stopped")["reason"], "entry");
     let edit = json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]});
+    let loaded = client.request("loadedSources", json!({}));
+    let canonical = path.canonicalize().unwrap();
+    assert_eq!(
+        loaded["sources"],
+        json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject"}])
+    );
 
     std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
     let refused = client.response("applyEdits", edit.clone());
@@ -347,6 +353,9 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
     let edited = client.request("applyEdits", edit);
     assert_eq!(edited["changed"], json!(["Demo.Twice"]));
+    let changed = client.event("loadedSource");
+    assert_eq!(changed["reason"], "changed");
+    assert_eq!(changed["source"]["name"], "Demo.bas");
     let breakpoints = client.request(
         "setBreakpoints",
         json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),

@@ -2708,7 +2708,7 @@ const LIVE_VTABLE_STRIDE: u16 = core::mem::size_of::<*const c_void>() as u16;
 /// (4 for `SYS_WIN32`). That was wrong: oleaut already reports `oVft` in LIVE
 /// pointer-size units regardless of the typelib's authored word size, so a `/4`
 /// DOUBLED every slot index. The crash-isolated value-oracle probe
-/// (`crates/calcvba-com/tests/com_vtable_probe.rs`) proved it on a live ACE DAO
+/// (`crates/calcvba-com/tests/it/com_vtable_probe.rs`) proved it on a live ACE DAO
 /// engine: `Field.Value` has `oVft=136` → slot `17` (= 136/8) returns the correct
 /// `VT_I4(7)`, whereas slot `34` (= 136/4) returns garbage `VT_EMPTY`; and
 /// `Recordset.Close`'s `/4` slot `98` over-ran the 92-slot vtable, which is the

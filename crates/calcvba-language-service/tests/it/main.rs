@@ -1,0 +1,21 @@
+//! The crate's integration tests, one module per former file under `tests/`, linked as
+//! one binary. Add a new test file here and list it below:
+//! `cargo test -p calcvba-language-service --test it <module>::`.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod bound_names;
+mod classify;
+mod completion;
+mod diagnostics;
+mod document;
+mod navigate;
+mod outline;
+mod projects;
+mod rename;
+mod robustness;
+mod signature;
+mod snapshots;
+mod symbols;
+mod types;

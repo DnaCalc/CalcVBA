@@ -223,7 +223,7 @@ member of a referenced type library).
 ## Command catalogue
 
 `initialize` lists exactly these commands. A session on a sample project
-(`crates/calcvba-service/tests/process.rs`, examples/native/classes, debug
+(`crates/calcvba-service/tests/it/process.rs`, examples/native/classes, debug
 build, 2026-12-08): initialize 0.03 ms, workspace.open 0.7, diagnostics 9.6
 (the snapshot's first analysis and compile), symbol.at 0.2, symbol.references
 0.9, edit.rename with apply 10.8 (the rename is checked by compiling the

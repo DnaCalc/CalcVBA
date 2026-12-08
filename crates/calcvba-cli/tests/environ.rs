@@ -205,3 +205,72 @@ End Sub
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Excel's answer line for a ww33 probe (`conformance/.../portable-host-ww33/excel-answers.tsv`).
+fn ww33_excel_answer(probe: &str) -> &'static str {
+    include_str!("../../../conformance/excel-measurements/portable-host-ww33/excel-answers.tsv")
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            (fields.next() == Some(probe) && fields.next() == Some("compile=ok"))
+                .then(|| fields.next().unwrap())
+        })
+        .unwrap()
+}
+
+/// Runs a ww33 probe (`Public Function Main() As String`) in windows-faithful mode on both
+/// backends and returns what `Main` gave on each.
+fn run_ww33_probe(name: &str, source: &str) -> Vec<String> {
+    let root = std::env::temp_dir().join(format!("calcvba-ww33-{name}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("Probe.bas");
+    let source = source
+        .replace(
+            "Public Function Main() As String",
+            "Public Function Probe() As String",
+        )
+        .replace("    Main = out", "    Probe = out");
+    fs::write(
+        &path,
+        format!("{source}\r\nPublic Sub Main()\r\n    Debug.Print Probe()\r\nEnd Sub\r\n"),
+    )
+    .unwrap();
+    let outputs = ["vm3", "jit"].map(|backend| {
+        Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+            ])
+            .arg(&path)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    });
+    fs::remove_dir_all(root).unwrap();
+    outputs
+        .into_iter()
+        .map(|output| {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(output.status.success(), "{stderr}");
+            stderr.trim_end().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn ucase_lcase_and_text_compare_match_excel_ww33_env2() {
+    // Excel 16.0.20625 (ww33): UCase keeps U+017F (long s), U+0131 and U+0130; the whole line is
+    // Excel's, with an Environ name no Linux or Windows environment carries.
+    let expected = ww33_excel_answer("env2");
+    for line in run_ww33_probe(
+        "env2",
+        include_str!("../../../conformance/excel-measurements/portable-host-ww33/env2.bas"),
+    ) {
+        assert_eq!(line, expected);
+    }
+}

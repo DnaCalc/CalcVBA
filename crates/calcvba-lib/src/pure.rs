@@ -623,8 +623,8 @@ pub fn ucase_units(units: &[u16]) -> Variant {
         return vunits(&mapped);
     }
     vunits(&map_case_units(units, |c| match c {
-        // Excel preserves dotless i and Greek final sigma (P_UCase.10/.12).
-        '\u{0131}' | '\u{03c2}' => c,
+        // Excel preserves dotless i, Greek final sigma (P_UCase.10/.12) and long s (ww33 env2).
+        '\u{0131}' | '\u{03c2}' | '\u{017f}' => c,
         _ => simple_case(c, c.to_uppercase()),
     }))
 }

@@ -27,6 +27,12 @@ runtime behaviour, VM3/JIT comparisons, captured VBA observations and controlled
 native COM fixtures. Test inputs live with their tests, in `conformance/`, or
 in `oracle/`; generated observations go under `temp/`.
 
+A crate's integration tests are one test binary, to keep `target/` and link time
+small: add a test file as a module of `tests/it/` and list it in
+`tests/it/main.rs` (or, while a crate has a single test file, in that file). Run
+one module with `cargo test -p <crate> --test it <module>::`. A file stays its own
+binary only when it needs its own process, and says why at its top.
+
 Before each commit: `git pull --no-rebase`, run the check, review the diff,
 commit and push. Use [AGENTS.md](AGENTS.md) and the [charter](CHARTER.md) for
 contributor guidance. Track real behaviour gaps in beads.

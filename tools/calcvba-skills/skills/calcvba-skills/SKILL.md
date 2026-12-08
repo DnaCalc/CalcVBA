@@ -11,10 +11,11 @@ allowed-tools: "Bash Read Write Edit Grep Glob"
 
 # CalcVBASkills (vbacli)
 
-vbacli answers from the CalcVBA compiler itself: its parser, its name
-resolution and its binder. References are what the compiler resolves (not
-text matches), renames are checked by re-resolving and compiling, and
-diagnostics are the compile errors the compiler reports.
+vbacli answers from the CalcVBA compiler itself: its parser and its binder.
+References are the names the binder binds to a symbol (not text matches;
+each symbol has a stable `key` such as `orders.pricing.lineprice`), renames
+are checked by binding the renamed code again, and diagnostics are the
+compile errors the compiler reports.
 
 ## Run it
 
@@ -88,8 +89,10 @@ vbacli edit.rename_symbol Pricing.LinePrice LineAmount --apply
 The preview lists each edited line as `text` (before) and `after`.
 Success: `applied: true` and `new_errors` empty.
 `rename_refused` carries `details.reason`: `not_renamable` (library or
-module name), `invalid_name`, `conflict` (the new name would capture or be
-captured by another declaration) or `breaks_compile`.
+module name), `invalid_name`, `conflict` (a name would bind to something
+else, or the new name is already declared in that scope) or
+`breaks_compile`. `late_bound_uses` lists calls by name on `Object` or
+`Variant` values that may mean the member; they are not renamed.
 
 Fix a compile error (3 calls):
 

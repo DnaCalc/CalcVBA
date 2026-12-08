@@ -25,9 +25,12 @@ What it copies from RoslynSkills:
   tools' schemas. The MCP server shows 11 tools plus `vba_run`, with a
   parameter cheat-sheet in its instructions.
 
-Every answer comes from `calcvba-language-service` (the compiler's parse,
-resolution environment and binder) and, for `--all` diagnostics and
-`new_errors`, `calcvba_bind::analyze_program`. Positions are file lines and
+Names come from the binder's semantic model (`calcvba_bind::analyze_program`:
+every bound name linked to a symbol with a stable key), so references, call
+hierarchies and rename agree with what the compiler compiles; a rename is
+bound again before it is written and refused if any name would bind
+differently. Outlines, completions and the Debug > Compile view of
+diagnostics come from `calcvba-language-service`. Positions are file lines and
 columns: a class file's `VERSION`/`BEGIN … END` header lines count, as an
 agent reads the file, though the compiler does not see them.
 

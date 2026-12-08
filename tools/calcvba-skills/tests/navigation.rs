@@ -111,7 +111,9 @@ fn find_symbol_names_the_declaration_or_the_library_member() {
         json!({"file_path": main, "line": 10, "column": 49}),
     ));
     assert_eq!(local["symbol"], "Main.Main.first");
-    assert_eq!(local["kind"], "variable");
+    assert_eq!(local["key"], "orders.main.main.first");
+    assert_eq!(local["kind"], "local");
+    assert_eq!(local["type"], "Order");
     assert_eq!(local["declaration"], "Dim first As Order");
     assert_eq!(local["definition"]["line"], 6);
     let class = ok(run(
@@ -128,7 +130,8 @@ fn find_symbol_names_the_declaration_or_the_library_member() {
         "nav.find_symbol",
         json!({"file_path": main, "line": 18, "column": 20}),
     ));
-    assert_eq!(library["kind"], "library_function");
+    assert_eq!(library["kind"], "library_member");
+    assert_eq!(library["key"], "vba.strings.format$");
     assert_eq!(library["external"], true);
     let nothing = run(
         &mut sessions,
@@ -161,7 +164,10 @@ fn symbol_context_gathers_source_references_calls_and_diagnostics() {
         "ctx.symbol_context",
         json!({"symbol": "Main.Main", "max_definition_lines": 2}),
     ));
-    assert_eq!(main["calls"], json!(["Main.FormatTotal", "Order.AddLine"]));
+    assert_eq!(
+        main["calls"],
+        json!(["Main.FormatTotal", "Order.AddLine", "vba.debug.print"])
+    );
     assert_eq!(main["definitions"][0]["truncated"], true);
     assert_eq!(
         main["definitions"][0]["text"],
@@ -279,7 +285,36 @@ fn call_hierarchy_follows_callers_and_callees() {
         .iter()
         .map(|c| c["symbol"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Order.AddLine", "Main.FormatTotal"]);
+    assert_eq!(
+        names,
+        ["Order.AddLine", "vba.debug.print", "Main.FormatTotal"]
+    );
     assert_eq!(outgoing[0]["calls"][0]["symbol"], "Pricing.LinePrice");
-    assert_eq!(outgoing[1]["calls"][0]["external"], true);
+    assert_eq!(outgoing[1]["external"], true);
+    assert_eq!(
+        outgoing[2]["calls"][0],
+        json!({"symbol": "vba.strings.format$", "kind": "library_member", "external": true})
+    );
+}
+
+#[test]
+fn references_include_a_for_loop_counter_and_the_name_after_next() {
+    let dir = scratch("for-counter");
+    std::fs::write(
+        dir.join("Loops.bas"),
+        "Attribute VB_Name = \"Loops\"\nSub Count()\n    Dim i As Long\n    For i = 1 To 3\n        Debug.Print i\n    Next i\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "nav.find_references",
+        json!({"symbol": "Loops.Count.i"}),
+    ));
+    assert!(
+        data["key"].as_str().unwrap().ends_with(".loops.count.i"),
+        "{data:#}"
+    );
+    assert_eq!(sites(&data), ["Loops:4:9", "Loops:5:21", "Loops:6:10"]);
 }

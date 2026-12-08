@@ -154,7 +154,7 @@ End Function
 ' The "subtype:hex" cell of a result.
 Private Function Cell(v As Variant) As String
     Dim w As TWords, one As TWord, d As TDouble, f As TSingle, c As TCurrency, t As TDate
-    Dim i As Long, s As String, units As String
+    Dim i As Long, s As String, parts() As String
     Select Case VarType(v)
         Case vbEmpty: Cell = "empty"
         Case vbNull: Cell = "null"
@@ -182,18 +182,29 @@ Private Function Cell(v As Variant) As String
             Cell = "date:" & HexWords(w)
         Case vbString
             s = v
-            If LenB(s) Mod 2 = 1 Then
-                ' An odd byte count (ChrB, LeftB, MidB): every byte.
-                For i = 1 To LenB(s)
-                    units = units & Right$(HexWord(AscB(MidB$(s, i, 1))), 2)
-                Next
-                Cell = "bytes:" & units
+            If LenB(s) > 131072 Then
+                ' Longer than 65,536 units (Space and String near the Long edges): its byte count.
+                Cell = "longbstr:" & HexWord(LenB(s))
                 Exit Function
             End If
+            If LenB(s) = 0 Then
+                Cell = "bstr:"
+                Exit Function
+            End If
+            If LenB(s) Mod 2 = 1 Then
+                ' An odd byte count (ChrB, LeftB, MidB): every byte.
+                ReDim parts(1 To LenB(s))
+                For i = 1 To LenB(s)
+                    parts(i) = Right$(HexWord(AscB(MidB$(s, i, 1))), 2)
+                Next
+                Cell = "bytes:" & Join(parts, "")
+                Exit Function
+            End If
+            ReDim parts(1 To Len(s))
             For i = 1 To Len(s)
-                units = units & Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
+                parts(i) = Right$(HexWord(AscW(Mid$(s, i, 1))), 4)
             Next
-            Cell = "bstr:" & units
+            Cell = "bstr:" & Join(parts, "")
         Case Else
             Cell = "vt" & VarType(v)
     End Select
@@ -300,6 +311,9 @@ Private Function ApplyConversion(ByVal fn As String, a() As Variant, ByVal n As 
         Case "1 QBColor": ApplyConversion = QBColor(a(1))
         Case "3 IIf": ApplyConversion = IIf(a(1), a(2), a(3))
         Case "3 Choose": ApplyConversion = Choose(a(1), a(2), a(3))
+        Case "1 Error": ApplyConversion = Error(a(1))
+        Case "1 Error$": ApplyConversion = Error$(a(1))
+        Case "4 Switch": ApplyConversion = Switch(a(1), a(2), a(3), a(4))
         Case Else: ApplyConversion = ApplyText(fn, a, n)
     End Select
 End Function

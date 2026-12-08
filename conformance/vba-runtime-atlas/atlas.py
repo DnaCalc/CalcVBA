@@ -9,13 +9,14 @@
                                               reading and digests, one line per set in excel/runs.tsv
   python -I atlas.py score-crt [set ..]      Windows: Excel's answers against msvcr100/110/120 and
                                               ucrtbase sin cos atan exp log sqrt pow (ctypes)
-  python -I atlas.py judge <report-dir> [--status] [--bank <dir> --lane <lane>]
+  python -I atlas.py judge <report-dir> [--status] [--show] [--bank <dir> --lane <lane>]
                                               Excel's answers against CalcVBA's (the files written by
                                               VBA_ATLAS_REPORT=<report-dir> cargo test -p
                                               calcvba-differential --test it vba_runtime_atlas::): counts per
                                               function and backend; --status rewrites status.tsv;
                                               --bank writes a WitnessSet per set and function for the
-                                              rows that differ
+                                              rows that differ; --show prints each differing row
+                                              readably (numbers in decimal, text quoted)
   python -I atlas.py digests <report-dir> [--against <file>]
                                               one answers digest per set and backend of a CalcVBA
                                               run, to compare hosts; --against prints the differences
@@ -499,6 +500,27 @@ def conv_edges():
     calls += [("IIf", c + " " + bstr("T") + " " + bstr("F")) for c in (
         r8(0.0), r8(-0.0), r8(float("nan")), r8(0.4), bstr("True"), bstr("0"), bstr("x"), "null", "empty", cy(1))]
     calls += [("Choose", r8(x) + " " + bstr("A") + " " + bstr("B")) for x in (1.0, 1.5, 2.5, 0.5, 2.6, -0.5, 3.0, 0.4999)]
+    # Error's message table: every number up to 1100, then the edges of its argument.
+    calls += [("Error", i4(n)) for n in range(0, 1101)]
+    calls += [("Error", c) for c in (i4(-1), i4(-2147483648), i4(2147483647), i4(31001), i4(31004), i4(32767),
+                                     i4(32768), i4(65535), i4(65536), r8(5.5), r8(6.5), r8(-0.5), bstr("9"),
+                                     bstr("x"), "bool:ffff", "empty", "null", "error:0000000d", cy(130000))]
+    calls += [("Error$", c) for c in (i4(5), i4(0), i4(65536), "null", "empty")]
+    calls += [("Switch", " ".join(t)) for t in (
+        ("bool:0000", bstr("A"), "bool:ffff", bstr("B")), ("bool:0000", bstr("A"), "bool:0000", bstr("B")),
+        ("null", bstr("A"), "bool:ffff", bstr("B")), (r8(0.4), bstr("A"), "bool:ffff", bstr("B")),
+        (bstr("True"), bstr("A"), "bool:ffff", bstr("B")), (bstr("x"), bstr("A"), "bool:ffff", bstr("B")),
+        ("empty", bstr("A"), "null", bstr("B")), ("error:0000000d", bstr("A"), "bool:ffff", bstr("B")),
+        (r8(float("nan")), bstr("A"), "bool:0000", bstr("B")), ("bool:ffff", "null", "bool:ffff", bstr("B")))]
+    # Implicit String <-> number coercion in the arithmetic operators.
+    text_pairs = [(bstr("1"), "i2:0002"), (bstr("1"), bstr("2")), (bstr("1.5"), "i2:0001"), (bstr("1,5"), "i2:0001"),
+                  (bstr("&H10"), "i2:0001"), (bstr(" 1 "), "i2:0001"), (bstr("1e3"), "i2:0001"), (bstr("1d2"), "i2:0001"),
+                  (bstr("x"), "i2:0001"), (bstr(""), "i2:0001"), (bstr("True"), "i2:0001"), ("bool:ffff", bstr("1")),
+                  (date(1.5), bstr("1")), (cy(1), bstr("0.00005")), ("null", bstr("1")), ("empty", bstr("1")),
+                  (bstr("32767"), "i2:0001"), (bstr("2147483647"), "i4:00000001"), (bstr("-0"), r8(0.0)),
+                  (bstr("1E400"), "i2:0001"), (bstr("$1"), "i2:0001"), (bstr("(1)"), "i2:0001")]
+    for op in ("+", "-", "*", "/", "\\", "Mod", "^"):
+        calls += [(op, a + " " + b) for a, b in text_pairs]
     return [(f"conv-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
@@ -1176,9 +1198,55 @@ def git(*args):
         return ""
 
 
+def decode(cell):
+    """A cell as readable text: numbers in decimal (shortest round trip), text quoted."""
+    tag, _, h = cell.partition(":")
+    try:
+        if tag in ("i2", "i4", "i8", "ui1"):
+            n, width = int(h, 16), 4 * len(h)
+            return str(n - (1 << width) if tag != "ui1" and n >> (width - 1) else n) + tag
+        if tag == "r8":
+            return repr(struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0])
+        if tag == "r4":
+            x = struct.unpack("<f", struct.pack("<I", int(h, 16)))[0]
+            for p in range(1, 10):
+                try:
+                    if struct.pack("<f", float(f"{x:.{p}g}")) == struct.pack("<f", x):
+                        return f"{x:.{p}g}!"
+                except OverflowError:
+                    pass
+            return repr(x) + "!"
+        if tag == "date":
+            return "#" + repr(struct.unpack("<d", struct.pack("<Q", int(h, 16)))[0]) + "#"
+        if tag == "cy":
+            n = int(h, 16) - (1 << 64 if int(h, 16) >> 63 else 0)
+            return f"{'-' if n < 0 else ''}{abs(n) // 10000}.{abs(n) % 10000:04d}@"
+        if tag == "bool":
+            return "True" if h == "ffff" else "False"
+        if tag == "error":
+            return f"Error {int(h, 16)}"
+        if tag == "bstr":
+            units = bytes.fromhex(h)
+            text = b"".join(units[k + 1:k + 2] + units[k:k + 1] for k in range(0, len(units), 2))
+            return '"' + text.decode("utf-16-le", "backslashreplace").encode("unicode_escape").decode("ascii") + '"'
+    except (ValueError, struct.error):
+        pass
+    return cell
+
+
+def show(fn, args, excel, ours):
+    """One differing row, readable: the call, Excel's answer and CalcVBA's."""
+    def answer(result, err):
+        return f"raises {err}" if result == "-" else f"{result} {err}" if result in ("refused", "unreadable") \
+            else decode(result)
+    call = f"{fn}({', '.join(decode(c) for c in args.split())})"
+    return f"{call}: Excel {answer(*excel)}, CalcVBA {answer(*ours)}"
+
+
 def cmd_judge(report_dir, *opts):
     opts = list(opts)
     write_status = "--status" in opts
+    show_rows = "--show" in opts
     bank_dir = opts[opts.index("--bank") + 1] if "--bank" in opts else None
     lane = opts[opts.index("--lane") + 1] if "--lane" in opts else "?"
     inv, by_token = inventory()
@@ -1220,6 +1288,8 @@ def cmd_judge(report_dir, *opts):
                 if ulps is not None:
                     s["worst_ulp"] = max(s["worst_ulp"], ulps)
                 counts[cls] = counts.get(cls, 0) + 1
+                if show_rows:
+                    print(f"  {rid} {backend} {cls}: {show(fn, args, excel, mine)}")
                 bank.setdefault((name, fn), {"meta": meta, "rows": {}})["rows"].setdefault(rid, {
                     "id": rid, "args": [bank_arg(c) for c in args.split()],
                     "expected_bits": bank_result(*excel), "reading": "r0", "backends": {}}

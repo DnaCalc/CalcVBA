@@ -561,6 +561,18 @@ impl<'a> Parser<'a> {
                 self.current(),
                 SyntaxKind::Whitespace | SyntaxKind::LineContinuation
             );
+            // A line continuation in that white space keeps a following `.` a member access:
+            // Excel's macro recorder writes `Sheets(Array(..)) _` / `.Select Replace:=False`.
+            let mut j = self.pos;
+            let mut had_continuation = false;
+            while let Some((kind, _)) = self.tokens.get(j) {
+                match kind {
+                    SyntaxKind::Whitespace => {}
+                    SyntaxKind::LineContinuation => had_continuation = true,
+                    _ => break,
+                }
+                j += 1;
+            }
             self.eat_expr_whitespace();
 
             let kind = self.current();
@@ -577,7 +589,11 @@ impl<'a> Parser<'a> {
                     // A statement callee followed by white space and a leading dot
                     // (`Zero .pass` inside `With`) is a call whose first argument is
                     // the With member, not a member access on the callee.
-                    if !allow_index_postfix && had_whitespace && kind == SyntaxKind::Dot {
+                    if !allow_index_postfix
+                        && had_whitespace
+                        && !had_continuation
+                        && kind == SyntaxKind::Dot
+                    {
                         break;
                     }
                     self.start_node_at(cp, SyntaxKind::MemberExpr);
@@ -970,6 +986,12 @@ impl<'a> Parser<'a> {
 
     fn parse_module_level_item(&mut self) {
         self.eat_trivia();
+        // `:` separates declarations on one line (`Public A As String: Public B As String`),
+        // as it separates statements in a procedure body.
+        while self.at(SyntaxKind::Colon) {
+            self.bump();
+            self.eat_trivia();
+        }
         if self.at_eof() {
             return;
         }
@@ -4130,6 +4152,62 @@ End Property
             assert_eq!(p.syntax().text(), src.as_str());
             assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
         }
+    }
+
+    /// dc-f9ua5: the macro recorder splits `Sheets(..) _` / `.Select Replace:=False`; the
+    /// continuation keeps `.Select` a member of the callee, not a With-member argument.
+    #[test]
+    fn a_line_continuation_before_a_member_keeps_it_a_member_access() {
+        fn arg_lists(node: &crate::red::SyntaxNode<'_>, out: &mut Vec<String>) {
+            if node.kind() == SyntaxKind::ArgList {
+                out.push(node.text().trim().to_string());
+            }
+            for child in node.child_nodes().iter() {
+                arg_lists(child, out);
+            }
+        }
+        for (line, args) in [
+            (
+                "Sheets(Array(\"a\", \"b\")) _\n        .Select Replace:=False",
+                "Replace:=False",
+            ),
+            (
+                "ActiveSheet _\n        .Select Replace:=False",
+                "Replace:=False",
+            ),
+            (
+                "Range(\"A1\") _\n        .Copy Destination:=Range(\"B1\")",
+                "Destination:=Range(\"B1\")",
+            ),
+        ] {
+            let src = format!("Sub T()\n    {line}\nEnd Sub\n");
+            let p = parse(&src);
+            assert_eq!(p.syntax().text(), src.as_str());
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+            let mut lists = Vec::new();
+            arg_lists(&p.syntax(), &mut lists);
+            assert!(lists.iter().any(|l| l == args), "{line}: {lists:?}");
+            assert!(
+                !lists.iter().any(|l| l.starts_with('.')),
+                "{line}: {lists:?}"
+            );
+        }
+        // Without a continuation, white space before `.` still passes a With member.
+        let src = "Sub T()\n    With x\n        Zero .pass\n    End With\nEnd Sub\n";
+        let p = parse(src);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        let mut lists = Vec::new();
+        arg_lists(&p.syntax(), &mut lists);
+        assert_eq!(lists, [".pass"]);
+    }
+
+    /// dc-f9ua5: declarations joined by `:` in the declarations section (corpus 3fbf7778).
+    #[test]
+    fn module_level_declarations_joined_by_colons_parse() {
+        let src = "Public A As String: Public B As String: Public C As String\nPublic D As String: Public E As String\nDim F As Long: Private Const G = 1\n\nSub T()\nEnd Sub\n";
+        let p = parse(src);
+        assert_eq!(p.syntax().text(), src);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
     }
 
     #[test]

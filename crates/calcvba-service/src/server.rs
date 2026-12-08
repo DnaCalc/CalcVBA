@@ -179,6 +179,7 @@ impl Server {
             "ping" => Ok(json!({"pong": true})),
             "workspace.open" => self.open(args),
             "workspace.open_inline" => self.open_inline(args),
+            "workspace.close" => self.close(args),
             "workspace.status" => Ok(json!({"projects": self.project_infos(&self.ws.projects())})),
             "module.text" => self.module_text(args),
             "module.add" => self.module_add(args),
@@ -242,12 +243,23 @@ impl Server {
     // ---- Workspace and modules -----------------------------------------
 
     fn open(&mut self, args: &Value) -> Outcome {
-        let path = str_arg(args, "path")?;
-        let ids = self
-            .ws
-            .load_project_file(Path::new(path))
-            .map_err(workspace_failure)?;
+        let path = Path::new(str_arg(args, "path")?);
+        let office = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| OFFICE_EXTENSIONS.iter().any(|o| o.eq_ignore_ascii_case(e)));
+        let ids = if office {
+            vec![self.ws.load_office_file(path).map_err(workspace_failure)?]
+        } else {
+            self.ws.load_project_file(path).map_err(workspace_failure)?
+        };
         Ok(json!({"projects": self.project_infos(&ids)}))
+    }
+
+    fn close(&mut self, args: &Value) -> Outcome {
+        let project = self.project_arg(args)?;
+        self.ws.close_project(project).map_err(workspace_failure)?;
+        Ok(json!({}))
     }
 
     fn open_inline(&mut self, args: &Value) -> Outcome {
@@ -1016,11 +1028,18 @@ fn outline_kind(kind: calcvba_language_service::OutlineKind) -> &'static str {
     }
 }
 
+/// Office files whose VBA project `workspace.open` reads.
+const OFFICE_EXTENSIONS: &[&str] = &[
+    "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot", "pptm",
+    "potm", "ppam", "ppt",
+];
+
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
         WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
         WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
+        WorkspaceError::UnknownProject => fail(codes::PROJECT_NOT_FOUND, error.to_string()),
         WorkspaceError::InvalidRange { .. } => {
             fail(codes::POSITION_OUT_OF_RANGE, error.to_string())
         }

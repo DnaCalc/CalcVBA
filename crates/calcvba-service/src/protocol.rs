@@ -32,6 +32,7 @@ pub const COMMANDS: &[&str] = &[
     "ping",
     "workspace.open",
     "workspace.open_inline",
+    "workspace.close",
     "workspace.status",
     "module.text",
     "module.add",

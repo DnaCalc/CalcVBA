@@ -71,6 +71,10 @@ pub struct SourceModule {
     /// 1-based lines that hold source text the active compilation does not see: `#If`
     /// directives and the lines of inactive conditional branches.
     pub inactive_lines: Vec<u32>,
+    /// A class, document or form module (the VBE's Error Trapping options treat errors in
+    /// class modules apart).
+    #[serde(default)]
+    pub class_module: bool,
 }
 
 impl SourceModule {
@@ -97,6 +101,7 @@ impl SourceModule {
             revision: SourceRevision::of(original),
             line_starts,
             inactive_lines,
+            class_module: false,
         }
     }
 

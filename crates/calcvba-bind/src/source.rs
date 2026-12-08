@@ -188,7 +188,12 @@ pub(crate) fn program_source_map(
             .iter()
             .find(|unit| unit.module_name == module.module_name)
             .map_or(active.as_str(), |unit| unit.source.as_str());
-        modules.push(SourceModule::new(module.module_name, original, &active));
+        let mut source_module = SourceModule::new(module.module_name, original, &active);
+        source_module.class_module = matches!(
+            module.module_kind,
+            ModuleKind::Class | ModuleKind::Document | ModuleKind::Form
+        );
+        modules.push(source_module);
         if module.module_kind != ModuleKind::Procedural {
             continue;
         }

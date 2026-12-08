@@ -16,7 +16,8 @@ use calcvba_symbol::manifest::{
 use calcvba_symbol::provider::TypeLibResolver;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{
-    CodeLocation, DebugFrame, DebugOutcome, DebugStep, DebugStop, StopReason,
+    CodeLocation, DebugFrame, DebugOutcome, DebugResume, DebugStep, DebugStop, ErrorTrapping,
+    StopReason,
 };
 
 struct NullTypeLibs;
@@ -479,10 +480,17 @@ impl<'c> calcvba_vm3::debug::DebugHost<'c> for ScriptedHost<'c> {
         let frames = vm.debug_frames();
         assert_eq!(vm.debug_stopped(), Some(stop));
         assert_eq!(frames[0].at, stop.at);
+        // An error stop shows the statement that raised; every other stop is at an entry.
+        let (text, error) = if stop.reason == StopReason::Error {
+            let fault = vm.debug_error().expect("an error stop's error");
+            (self.compiled.text(stop.at), format!(" !{}", fault.code))
+        } else {
+            assert!(vm.debug_error().is_none());
+            (self.compiled.stop_text(&stop), String::new())
+        };
         self.log.borrow_mut().push(format!(
-            "{:?} {} [{}]",
+            "{:?} {text}{error} [{}]",
             stop.reason,
-            self.compiled.stop_text(&stop),
             frames.len()
         ));
         if self.script.is_empty() {
@@ -596,4 +604,142 @@ fn an_attention_request_lets_the_host_set_breakpoints_without_stopping() {
     assert_eq!(*log.borrow(), ["attention", "Breakpoint mark = 3 [1]"]);
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(3));
     assert!(!vm.debug_take_terminated());
+}
+
+const DIVIDE_HANDLED: &str = "Public mark As Long\r\nFunction Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\nSub Main()\r\n    On Error GoTo Handler\r\n    mark = 1\r\n    mark = Divide(1, 0)\r\n    mark = 2\r\n    Exit Sub\r\nHandler:\r\n    mark = Err.Number\r\nEnd Sub\r\n";
+
+const DIVIDE_UNHANDLED: &str = "Public mark As Long\r\nFunction Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\nSub Main()\r\n    mark = 1\r\n    mark = Divide(1, 0)\r\n    mark = 2\r\nEnd Sub\r\n";
+
+/// Run `Sub Main` under an in-place host with `trapping`; the log and `mark` afterwards.
+fn run_trapping(
+    compiled: &Compiled,
+    trapping: ErrorTrapping,
+    script: Vec<DebugResume>,
+) -> (Vec<String>, Option<i32>, bool) {
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    vm.set_error_trapping(trapping).unwrap();
+    let (front, log) = host(compiled, script);
+    vm.set_debug_host(Some(front)).unwrap();
+    let outcome = vm.run_entry();
+    let terminated = vm.debug_take_terminated();
+    assert!(vm.debug_error().is_none());
+    let mark = vm.slot(0).and_then(|v| v.as_i32());
+    if !terminated && outcome.is_err() {
+        return (log.take(), None, false);
+    }
+    (log.take(), mark, terminated)
+}
+
+#[test]
+fn break_on_unhandled_errors_passes_a_handled_error_to_its_handler() {
+    let compiled = module(DIVIDE_HANDLED);
+    for trapping in [
+        ErrorTrapping::Off,
+        ErrorTrapping::BreakOnUnhandledErrors,
+        ErrorTrapping::BreakInClassModule,
+    ] {
+        let (log, mark, _) = run_trapping(&compiled, trapping, Vec::new());
+        assert!(log.is_empty(), "{trapping:?}: {log:?}");
+        assert_eq!(mark, Some(11), "{trapping:?}");
+    }
+}
+
+#[test]
+fn break_on_all_errors_stops_at_a_handled_error_then_delivers_it() {
+    let compiled = module(DIVIDE_HANDLED);
+    let (log, mark, terminated) =
+        run_trapping(&compiled, ErrorTrapping::BreakOnAllErrors, Vec::new());
+    assert_eq!(log, ["Error Divide = a \\ b !11 [2]"]);
+    assert_eq!(mark, Some(11));
+    assert!(!terminated);
+}
+
+#[test]
+fn an_unhandled_error_stops_where_it_was_raised_and_resuming_runs_that_statement_again() {
+    let compiled = module(DIVIDE_UNHANDLED);
+    for trapping in [
+        ErrorTrapping::BreakOnUnhandledErrors,
+        ErrorTrapping::BreakInClassModule,
+        ErrorTrapping::BreakOnAllErrors,
+    ] {
+        let (log, mark, terminated) = run_trapping(
+            &compiled,
+            trapping,
+            vec![DebugResume::Step(DebugStep::Into), DebugResume::Terminate],
+        );
+        assert_eq!(
+            log,
+            [
+                "Error Divide = a \\ b !11 [2]",
+                "Error Divide = a \\ b !11 [2]"
+            ],
+            "{trapping:?}"
+        );
+        assert_eq!(mark, Some(1), "{trapping:?}");
+        assert!(terminated, "{trapping:?}");
+    }
+    // Off: the error ends the run.
+    let (log, mark, terminated) = run_trapping(&compiled, ErrorTrapping::Off, Vec::new());
+    assert!(log.is_empty());
+    assert_eq!(mark, None);
+    assert!(!terminated);
+}
+
+#[test]
+fn an_unhandled_class_module_error_stops_at_the_caller_unless_breaking_in_class_modules() {
+    let class = "Public Function Divide(a As Long, b As Long) As Long\r\n    Divide = a \\ b\r\nEnd Function\r\n";
+    let source = "Public mark As Long\r\nSub Main()\r\n    Dim c As Class1\r\n    Set c = New Class1\r\n    mark = 1\r\n    mark = c.Divide(1, 0)\r\n    mark = 2\r\nEnd Sub\r\n";
+    let compiled = compile(&[
+        ("Mod1", ModuleKind::Procedural, source),
+        ("Class1", ModuleKind::Class, class),
+    ]);
+    let (log, mark, _) = run_trapping(
+        &compiled,
+        ErrorTrapping::BreakOnUnhandledErrors,
+        vec![DebugResume::Terminate],
+    );
+    assert_eq!(log, ["Error mark = c.Divide(1, 0) !11 [1]"]);
+    assert_eq!(mark, Some(1));
+    for trapping in [
+        ErrorTrapping::BreakInClassModule,
+        ErrorTrapping::BreakOnAllErrors,
+    ] {
+        let (log, mark, _) = run_trapping(&compiled, trapping, vec![DebugResume::Terminate]);
+        assert_eq!(log, ["Error Divide = a \\ b !11 [2]"], "{trapping:?}");
+        assert_eq!(mark, Some(1));
+    }
+}
+
+#[test]
+fn a_debug_call_parks_at_an_unhandled_error_and_resumes_by_running_the_statement_again() {
+    let compiled = module(DIVIDE_UNHANDLED);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    vm.set_error_trapping(ErrorTrapping::BreakOnUnhandledErrors)
+        .unwrap();
+    let main = compiled.func("Main");
+    let stop = stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Error);
+    assert_eq!(compiled.text(stop.at), "Divide = a \\ b");
+    assert_eq!(vm.debug_error().map(|fault| fault.code), Some(11));
+    assert_eq!(vm.debug_frames().len(), 2);
+    let again = stopped(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(again.reason, StopReason::Error);
+    assert_eq!(again.at, stop.at);
+    assert_ne!(again.pause, stop.pause);
+    vm.debug_abandon();
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_error().is_none());
+    // The next invocation starts clean.
+    vm.set_error_trapping(ErrorTrapping::Off).unwrap();
+    let error = vm
+        .debug_call(0, main, Vec::new(), DebugStep::Continue)
+        .unwrap_err();
+    assert!(matches!(error, calcvba_vm3::Vm3Error::Fault(ref fault) if fault.code == 11));
 }

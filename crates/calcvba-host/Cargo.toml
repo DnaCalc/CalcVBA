@@ -7,6 +7,12 @@ authors.workspace = true
 repository.workspace = true
 description = "Host-neutral procedure metadata and generation-checked typed calls"
 
+[[bin]]
+# Runs a public function of a source project on VM3 in windows-faithful mode on this host
+# (natively or under a WASI runtime); scripts/host-probes.py drives the Excel probes through it.
+name = "calcvba-run-modules"
+path = "src/bin/run_modules.rs"
+
 [features]
 default = ["jit"]
 jit = ["dep:calcvba-jit"]

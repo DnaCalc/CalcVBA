@@ -9,6 +9,12 @@ specific Excel/VBA comparisons. The current hosting comparisons accept a
 matching `-RuntimeTestExecutable` built with `cargo test --no-run`.
 `run-xlsm-suite.ps1` runs the saved-workbook corpus.
 
+`host-probes.py` runs the Excel-answered spec-pass and vba-library probes on
+VM3 in windows-faithful mode on one host, natively or under Wasmtime, through
+the `calcvba-run-modules` binary of calcvba-host, and counts the lines that
+match Excel. Comparing two hosts' `differences.tsv` gives the lines that
+differ between hosts.
+
 The Excel helper scripts retain process ownership, UIA modal handling and
 explicit VBE compilation. `test-excel-vba-oracle.ps1` checks that handling
 without launching Excel. Never change macro security or registrations to make

@@ -7,3 +7,13 @@ two conversions. The (rule) rows build their own TIME_ZONE_INFORMATION, so any P
 the (host) rows read the PC's zone. CalcVBA's CLI test
 portability_modes::faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules
 asserts the us/usUtc/eu/au/za/bad rows; the rest are open questions.
+fso2 -> dc-8svfs.8: Folder.Files/SubFolders order (against Dir's), hidden files, Count,
+Item by name and index, default member, Attributes and DateLastModified (against GetAttr and
+FileDateTime, with the fraction of a day to see sub-second precision), ParentFolder of a root.
+It creates and deletes %TEMP%\shm1fso2. CalcVBA's portable_com
+faithful_file_system_object_lists_folder_files_and_subfolders asserts Dir's order and the
+FileDateTime/GetAttr agreement.
+decl2 -> dc-8svfs.7: RtlZeroMemory over a Byte array element, CoCreateGuid's version and variant
+bits over 200 GUIDs (into a record and a byte buffer), lstrlenA over VBA's ANSI copy (including
+a character outside the code page), and LastDllError after each. CalcVBA's
+portability_modes::faithful_declare_zero_memory_guid_and_ansi_length asserts the same shapes.

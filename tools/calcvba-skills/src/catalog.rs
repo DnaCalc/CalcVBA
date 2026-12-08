@@ -295,6 +295,36 @@ fn build() -> Vec<Command> {
             example: "vbacli ctx.symbol_context Order.AddLine",
         },
         Command {
+            id: "ctx.completions",
+            summary: "The names the compiler accepts at a caret: after `x.` the members of x's type (project classes, VBA library, type libraries), after As/New the types, else every name in scope.",
+            mutates: false,
+            params: with_workspace(vec![
+                s("file_path", "Module file or module name.").req().alias(&["file", "module"]),
+                i("line", "1-based file line of the caret.").req(),
+                i("column", "1-based column of the caret (after the `.` for members).").req(),
+                s("prefix", "Only names starting with this (case-insensitive)."),
+                i("max_results", "Maximum names (default 100)."),
+            ]),
+            positional: &[&["file_path", "line", "column"]],
+            example: "vbacli ctx.completions Main.bas 8 11",
+        },
+        Command {
+            id: "query.batch",
+            summary: "Several read-only commands on the same workspace in one call; each result has its own ok, data or errors, and execute_ms.",
+            mutates: false,
+            params: with_workspace(vec![
+                Param::new(
+                    "queries",
+                    Ty::ObjList,
+                    "[{command_id, input}] of read-only commands; input omits workspace_path.",
+                )
+                .req(),
+                b("continue_on_error", "Run the rest after a failed query (default true)."),
+            ]),
+            positional: &[&[]],
+            example: "vbacli query.batch --input '{\"queries\":[{\"command_id\":\"ctx.outline\",\"input\":{\"module\":\"Main\"}},{\"command_id\":\"diag.get_diagnostics\"}]}'",
+        },
+        Command {
             id: "edit.rename_symbol",
             summary: "Rename a declaration and every use, checked first (every renamed name must still resolve to it, nothing else may start to, and a project that compiled must still compile). Dry run unless apply=true.",
             mutates: true,

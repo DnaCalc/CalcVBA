@@ -363,3 +363,31 @@ pub fn symbol_context(session: &mut Session, args: &Args) -> Result<Value, Comma
     }
     Ok(data)
 }
+
+pub fn completions(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let module = session.find_module(args.str("file_path").unwrap_or_default())?;
+    let (Some(line), Some(column)) = (args.int("line"), args.int("column")) else {
+        return Err(CommandError::invalid(
+            "give `line` and `column` of the caret",
+        ));
+    };
+    let offset = session.module_offset(module, line, column)?;
+    let prefix = args.str("prefix").map(str::to_ascii_lowercase);
+    let max = args.int("max_results").unwrap_or(100).max(1) as usize;
+    let items: Vec<Value> = session
+        .ws
+        .completions(module, offset)
+        .into_iter()
+        .filter(|item| {
+            prefix
+                .as_ref()
+                .is_none_or(|p| item.label.to_ascii_lowercase().starts_with(p))
+        })
+        .map(|item| json!({"label": item.label, "kind": name_kind(item.kind)}))
+        .collect();
+    Ok(json!({
+        "total": items.len(),
+        "truncated": items.len() > max,
+        "items": items.into_iter().take(max).collect::<Vec<_>>(),
+    }))
+}

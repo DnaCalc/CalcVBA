@@ -106,6 +106,25 @@ Operation kinds: `replace_text {file_path, old_text, new_text, replace_all?}`,
 `insert_member {file_path, new_text, after?|before?}`, `delete_member {symbol, member_kind?}`.
 `file_path` takes a module name too. All operations apply or none do.
 
+Members at a caret (what the compiler accepts after `first.`, including VBA
+library and type-library members):
+
+```bash
+vbacli ctx.completions Main.bas 8 11 --prefix Add
+```
+
+Several read-only questions in one call:
+
+```bash
+vbacli query.batch --input '{"queries":[{"command_id":"ctx.outline","input":{"module":"Pricing"}},{"command_id":"diag.get_diagnostics"}]}'
+```
+
+Run the code after an applied edit (VM3; `Debug.Print` lines on stdout):
+
+```bash
+cargo run -q -p calcvba-cli -- run-project examples/skills/Orders/Orders.basproj --entry Main.Main
+```
+
 Search with a syntax filter:
 
 ```bash

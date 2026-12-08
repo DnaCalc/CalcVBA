@@ -103,11 +103,62 @@ fn execute(id: &str, session: &mut Session, args: &Args) -> Result<Value, Comman
         "ctx.symbol_context" => nav::symbol_context(session, args),
         "edit.rename_symbol" => edit::rename_symbol(session, args),
         "edit.transaction" => edit::transaction(session, args),
+        "ctx.completions" => nav::completions(session, args),
+        "query.batch" => batch(session, args),
         _ => Err(CommandError::new(
             code::UNKNOWN_COMMAND,
             format!("`{id}` is in the catalog but has no implementation"),
         )),
     }
+}
+
+/// Several read-only commands on one workspace in one call.
+fn batch(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
+    let Some(Value::Array(queries)) = args.value("queries") else {
+        return Err(CommandError::invalid(
+            "`queries` must be an array of {command_id, input}",
+        ));
+    };
+    let continue_on_error = args.flag("continue_on_error", true);
+    let mut results = Vec::new();
+    for (index, query) in queries.iter().enumerate() {
+        let id = query
+            .get("command_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let start = Instant::now();
+        let result = match catalog::find(id) {
+            None => Err(CommandError::new(
+                code::UNKNOWN_COMMAND,
+                format!("query {index}: unknown command `{id}`"),
+            )),
+            Some(command) if command.mutates || command.id == "query.batch" => {
+                Err(CommandError::invalid(format!(
+                    "query {index}: {} cannot run in a batch (it edits, or is a batch)",
+                    command.id
+                )))
+            }
+            Some(command) => {
+                let mut input = query.get("input").cloned().unwrap_or(json!({}));
+                if let Some(fields) = input.as_object_mut() {
+                    fields.remove("workspace_path");
+                    fields.remove("workspace");
+                }
+                catalog::normalize_input(command, &input)
+                    .and_then(|map| execute(command.id, session, &Args(map)))
+            }
+        };
+        let execute_ms = crate::envelope::round_ms(start.elapsed().as_secs_f64() * 1000.0);
+        let failed = result.is_err();
+        results.push(match result {
+            Ok(data) => json!({"command_id": id, "ok": true, "data": data, "execute_ms": execute_ms}),
+            Err(error) => json!({"command_id": id, "ok": false, "errors": [error.to_json()], "execute_ms": execute_ms}),
+        });
+        if failed && !continue_on_error {
+            break;
+        }
+    }
+    Ok(json!({ "results": results }))
 }
 
 fn meta(command_id: &str, input: &Value) -> Option<Result<Value, CommandError>> {

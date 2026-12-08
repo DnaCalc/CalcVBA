@@ -26,7 +26,9 @@ use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::model::{ScopeId, SymbolId, SymbolImpl, SymbolKind, fold_identifier};
 use calcvba_symbol::portability::Mode;
 use calcvba_symbol::signature::VarTypeRef;
-use calcvba_symbol::{SymbolModelError, TypeLibResolver, build_resolution_environment};
+use calcvba_symbol::{
+    LocatedSymbolError, SymbolModelError, TypeLibResolver, build_resolution_environment_located,
+};
 use calcvba_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
 use crate::error::{BindError, BindErrorSite, LocatedBindError};
@@ -209,9 +211,12 @@ impl SemanticModel {
 /// Bind `manifest`'s project, collecting every compile error instead of
 /// stopping at the first, and record what every name binds to.
 ///
-/// An error building the resolution environment (a module that does not
-/// parse, a duplicate declaration) stops the analysis there, as it stops the
-/// compiler, and is the only error reported.
+/// A module that does not parse binds as far as its tree recovered: each
+/// line that does not parse is reported once, and no other error is
+/// reported on it, nor a construct the binder cannot read in that module. A declaration the compiler rejects (a duplicate, a
+/// misplaced `WithEvents`) is reported at the declaration and left out.
+/// Errors come in the order the compiler meets them: each module's parse
+/// and declaration errors, in project order, then the binder's.
 pub fn analyze_program(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,
@@ -220,16 +225,19 @@ pub fn analyze_program(
     let effective =
         calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
     let maps = text_maps(manifest, &effective);
-    let env = match build_resolution_environment(&effective, typelibs) {
-        Ok(env) => env,
-        Err(error) => {
-            let mut model = SemanticModel {
-                errors: vec![symbol_model_error(error)],
-                ..SemanticModel::default()
-            };
-            model.map_positions(&manifest.project_name, &maps);
-            return model;
-        }
+    let (env, env_errors) = build_resolution_environment_located(&effective, typelibs, true);
+    let unparsed = UnparsedLines::of(&env_errors);
+    let mut errors: Vec<LocatedBindError> = env_errors
+        .into_iter()
+        .flat_map(located_symbol_errors)
+        .collect();
+    let Some(env) = env else {
+        let mut model = SemanticModel {
+            errors,
+            ..SemanticModel::default()
+        };
+        model.map_positions(&manifest.project_name, &maps);
+        return model;
     };
     let sites = ErrorSites::default();
     let collector = Collector::default();
@@ -238,25 +246,126 @@ pub fn analyze_program(
         collector.push(LocatedBindError { error, site });
     }
     let mut model = collector.finish(&env);
+    errors.extend(
+        std::mem::take(&mut model.errors)
+            .into_iter()
+            .filter(|error| !unparsed.caused(error)),
+    );
+    model.errors = errors;
     model.map_positions(&manifest.project_name, &maps);
     model.retarget_rewritten(manifest, &env, &maps);
     model
 }
 
-/// A symbol-model error, placed at its first parse error when it has one.
-pub(crate) fn symbol_model_error(error: SymbolModelError) -> LocatedBindError {
-    let site = match &error {
-        SymbolModelError::Parse { module, errors, .. } => {
-            errors.first().map(|first| BindErrorSite {
-                module: module.clone(),
-                span: SourceSpan::point(first.offset),
-            })
-        }
+/// A symbol-model error as the compile reports it: at its declaration, or
+/// at a module's first parse error.
+pub(crate) fn located_symbol_error(located: LocatedSymbolError) -> LocatedBindError {
+    let site = match (&located.module, located.span) {
+        (Some(module), Some((start, end))) => Some(BindErrorSite {
+            module: module.clone(),
+            span: SourceSpan::new(start, end),
+        }),
         _ => None,
     };
     LocatedBindError {
-        error: BindError::Symbol(error),
+        error: BindError::Symbol(located.error),
         site,
+    }
+}
+
+/// A symbol-model error as the analysis reports it: a module that does not
+/// parse as the compile reports it, then once more for each further line
+/// with a parse error, at that line's first.
+fn located_symbol_errors(located: LocatedSymbolError) -> Vec<LocatedBindError> {
+    let SymbolModelError::Parse {
+        module,
+        source_text,
+        errors,
+    } = &located.error
+    else {
+        return vec![located_symbol_error(located)];
+    };
+    let line_of = |offset: u32| {
+        source_text
+            .get(..offset as usize)
+            .map_or(0, |before| before.matches('\n').count())
+    };
+    let mut lines = std::collections::HashSet::new();
+    let mut more = Vec::new();
+    for (index, error) in errors.iter().enumerate() {
+        if lines.insert(line_of(error.offset)) && index > 0 {
+            more.push(LocatedBindError {
+                error: BindError::Symbol(SymbolModelError::Parse {
+                    module: module.clone(),
+                    source_text: source_text.clone(),
+                    errors: vec![error.clone()],
+                }),
+                site: Some(BindErrorSite {
+                    module: module.clone(),
+                    span: SourceSpan::point(error.offset),
+                }),
+            });
+        }
+    }
+    let mut all = vec![located_symbol_error(located)];
+    all.append(&mut more);
+    all
+}
+
+/// The lines of each module that do not parse, by folded module name: the
+/// text the compiler parsed and its parse errors' offsets.
+struct UnparsedLines(HashMap<String, (String, Vec<u32>)>);
+
+impl UnparsedLines {
+    fn of(errors: &[LocatedSymbolError]) -> Self {
+        let mut lines = HashMap::new();
+        for located in errors {
+            if let SymbolModelError::Parse {
+                module,
+                source_text,
+                errors,
+            } = &located.error
+            {
+                lines.insert(
+                    fold_identifier(module),
+                    (
+                        source_text.clone(),
+                        errors.iter().map(|error| error.offset).collect(),
+                    ),
+                );
+            }
+        }
+        Self(lines)
+    }
+
+    /// Whether `error` comes of a module's parse errors: it is on a line
+    /// with a parse error, or it is a tree the binder cannot read (the
+    /// shape a recovered tree has) in a module with one.
+    fn caused(&self, error: &LocatedBindError) -> bool {
+        let Some(site) = &error.site else {
+            return false;
+        };
+        let Some((text, offsets)) = self.0.get(&fold_identifier(&site.module)) else {
+            return false;
+        };
+        if matches!(
+            error.error,
+            BindError::Malformed(_) | BindError::Unsupported(_)
+        ) {
+            return true;
+        }
+        let (start, end) = (site.span.start as usize, site.span.end as usize);
+        let from = text
+            .get(..start)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |at| at + 1);
+        let to = text
+            .get(end..)
+            .and_then(|after| after.find('\n'))
+            .map_or(text.len(), |at| end + at);
+        offsets
+            .iter()
+            .any(|&offset| from <= offset as usize && offset as usize <= to)
     }
 }
 

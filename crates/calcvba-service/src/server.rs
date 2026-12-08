@@ -1,13 +1,14 @@
 //! The service without its transport: one request line in, one response
 //! line out.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
 use calcvba_language_service::{
-    Diagnostic, DiagnosticSeverity, Location, ModuleId, ModuleKind, NameKind, ProjectId,
-    RenameError, Solution, Symbol, TextEdit, TextRange, Workspace, WorkspaceDiagnostic,
-    WorkspaceError,
+    Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind, Location,
+    ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit, TextRange,
+    Workspace, WorkspaceDiagnostic, WorkspaceError,
 };
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
@@ -16,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
 use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
+use crate::run::{RunRequest, Runner, argument, backend_arg};
 
 /// One response line, and whether the service should now exit.
 pub struct Reply {
@@ -24,13 +26,13 @@ pub struct Reply {
 }
 
 /// A command's failure: a protocol error code, a message and details.
-struct Failure {
+pub(crate) struct Failure {
     code: &'static str,
     message: String,
     details: Option<Value>,
 }
 
-fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+pub(crate) fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure {
         code,
         message: message.into(),
@@ -45,6 +47,14 @@ pub struct Server {
     ws: Workspace,
     initialized: bool,
     encoding: Encoding,
+    runner: Runner,
+    /// Whether the client asked for diagnostics events.
+    diagnostics_events: bool,
+    /// The snapshot the last events were for.
+    published_snapshot: Option<u64>,
+    /// Each project's last published diagnostics, by folded project name:
+    /// the name as written and the diagnostics' JSON text.
+    published: BTreeMap<String, (String, String)>,
 }
 
 impl Default for Server {
@@ -64,6 +74,10 @@ impl Server {
             ws,
             initialized: false,
             encoding: Encoding::Utf16,
+            runner: Runner::default(),
+            diagnostics_events: false,
+            published_snapshot: None,
+            published: BTreeMap::new(),
         }
     }
 
@@ -142,6 +156,49 @@ impl Server {
         }
     }
 
+    /// The event lines to write after the last response: with diagnostics
+    /// events on and the snapshot moved, a `diagnostics` event for each
+    /// project whose diagnostics changed (empty for a closed project).
+    pub fn events(&mut self) -> Vec<String> {
+        let snapshot = self.ws.snapshot();
+        if !self.diagnostics_events || self.published_snapshot == Some(snapshot) {
+            return Vec::new();
+        }
+        self.published_snapshot = Some(snapshot);
+        let mut current = BTreeMap::new();
+        for project in self.ws.projects() {
+            let name = self.ws.project_name(project).to_string();
+            let diagnostics = self.diagnostics_json(&self.ws.diagnostics(project));
+            current.insert(
+                name.to_ascii_lowercase(),
+                (name, Value::Array(diagnostics).to_string()),
+            );
+        }
+        let mut lines = Vec::new();
+        let event = |name: &str, diagnostics: &str| {
+            let diagnostics: Value = serde_json::from_str(diagnostics).unwrap_or_default();
+            json!({
+                "event": "diagnostics",
+                "protocol": PROTOCOL_VERSION,
+                "snapshot": snapshot,
+                "data": {"project": name, "diagnostics": diagnostics},
+            })
+            .to_string()
+        };
+        for (key, (name, diagnostics)) in &current {
+            if self.published.get(key).map(|(_, text)| text) != Some(diagnostics) {
+                lines.push(event(name, diagnostics));
+            }
+        }
+        for (key, (name, _)) in &self.published {
+            if !current.contains_key(key) {
+                lines.push(event(name, "[]"));
+            }
+        }
+        self.published = current;
+        lines
+    }
+
     fn invalid(&self, received: Instant, message: &str) -> Reply {
         let response = json!({
             "id": Value::Null,
@@ -179,6 +236,7 @@ impl Server {
             "ping" => Ok(json!({"pong": true})),
             "workspace.open" => self.open(args),
             "workspace.open_inline" => self.open_inline(args),
+            "workspace.close" => self.close(args),
             "workspace.status" => Ok(json!({"projects": self.project_infos(&self.ws.projects())})),
             "module.text" => self.module_text(args),
             "module.add" => self.module_add(args),
@@ -196,8 +254,12 @@ impl Server {
             "symbol.references" => self.symbol_references(args),
             "completion" => self.completion(args),
             "hover" => self.hover(args),
+            "signature.help" => self.signature_help(args),
+            "type.info" => self.type_info(args),
+            "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
             "compile" => self.compile(args),
+            "run" => self.run(args),
             _ => Err(fail(
                 codes::UNKNOWN_COMMAND,
                 format!("no command `{command}`"),
@@ -228,25 +290,58 @@ impl Server {
                 )
             })?,
         };
+        let mut events = Vec::new();
+        match args.get("events") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(names)) => {
+                for name in names {
+                    match name.as_str() {
+                        Some("diagnostics") => events.push("diagnostics"),
+                        _ => {
+                            return Err(fail(
+                                codes::INVALID_ARGS,
+                                format!("no event `{name}`: the events are `diagnostics`"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`events` is an array")),
+        }
         self.encoding = encoding;
         self.initialized = true;
+        self.diagnostics_events = events.contains(&"diagnostics");
+        self.published_snapshot = None;
+        self.published.clear();
         Ok(json!({
             "protocol": PROTOCOL_VERSION,
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             "position_encoding": encoding.as_str(),
             "commands": COMMANDS,
+            "events": events,
         }))
     }
 
     // ---- Workspace and modules -----------------------------------------
 
     fn open(&mut self, args: &Value) -> Outcome {
-        let path = str_arg(args, "path")?;
-        let ids = self
-            .ws
-            .load_project_file(Path::new(path))
-            .map_err(workspace_failure)?;
+        let path = Path::new(str_arg(args, "path")?);
+        let office = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| OFFICE_EXTENSIONS.iter().any(|o| o.eq_ignore_ascii_case(e)));
+        let ids = if office {
+            vec![self.ws.load_office_file(path).map_err(workspace_failure)?]
+        } else {
+            self.ws.load_project_file(path).map_err(workspace_failure)?
+        };
         Ok(json!({"projects": self.project_infos(&ids)}))
+    }
+
+    fn close(&mut self, args: &Value) -> Outcome {
+        let project = self.project_arg(args)?;
+        self.ws.close_project(project).map_err(workspace_failure)?;
+        Ok(json!({}))
     }
 
     fn open_inline(&mut self, args: &Value) -> Outcome {
@@ -360,10 +455,75 @@ impl Server {
     fn syntax_tree(&self, args: &Value) -> Outcome {
         let module = self.module_arg(args)?;
         let trivia = args.get("trivia").and_then(Value::as_bool).unwrap_or(false);
-        let parse = self.ws.module_parse(module).ok_or_else(unknown_module)?;
         let index = self.ws.line_index(module).ok_or_else(unknown_module)?;
-        let root = parse.parse.syntax();
-        Ok(json!({"root": self.node_json(&index, root, trivia)}))
+        match args
+            .get("view")
+            .and_then(Value::as_str)
+            .unwrap_or("document")
+        {
+            "document" => {
+                let root = self.ws.document_tree(module).ok_or_else(unknown_module)?;
+                let text = self.ws.module_text(module).ok_or_else(unknown_module)?;
+                Ok(json!({"root": self.document_json(&index, text, &root, trivia)}))
+            }
+            "compiler" => {
+                let parse = self.ws.module_parse(module).ok_or_else(unknown_module)?;
+                let excluded: Vec<Value> = parse
+                    .excluded
+                    .iter()
+                    .map(|line| {
+                        json!({
+                            "range": range_json(&index, self.encoding, line.range),
+                            "kind": match line.kind {
+                                ExcludedKind::Directive => "directive",
+                                ExcludedKind::Inactive => "inactive",
+                            },
+                        })
+                    })
+                    .collect();
+                let root = parse.parse.syntax();
+                Ok(json!({
+                    "root": self.node_json(&index, root, trivia),
+                    "excluded": excluded,
+                }))
+            }
+            other => Err(fail(
+                codes::INVALID_ARGS,
+                format!("`view` is `document` or `compiler`, not `{other}`"),
+            )),
+        }
+    }
+
+    fn document_json(
+        &self,
+        index: &calcvba_language_service::LineIndex,
+        text: &str,
+        node: &DocumentNode,
+        trivia: bool,
+    ) -> Value {
+        let mut children = Vec::new();
+        for child in &node.children {
+            match child {
+                DocumentElement::Node(child) => {
+                    children.push(self.document_json(index, text, child, trivia))
+                }
+                DocumentElement::Token(token) => {
+                    if !trivia && token.kind.is_trivia() {
+                        continue;
+                    }
+                    children.push(json!({
+                        "kind": token.kind.name(),
+                        "text": text.get(token.range.start as usize..token.range.end as usize),
+                        "range": range_json(index, self.encoding, token.range),
+                    }));
+                }
+            }
+        }
+        json!({
+            "kind": format!("{:?}", node.kind),
+            "range": range_json(index, self.encoding, node.range),
+            "children": children,
+        })
     }
 
     fn node_json(
@@ -466,6 +626,47 @@ impl Server {
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);
         Ok(json!({"ok": ok, "diagnostics": self.diagnostics_json(&diagnostics)}))
+    }
+
+    /// `run`: a public Sub or Function of a standard module, with its
+    /// `Debug.Print` output and result.
+    fn run(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let project = self
+            .ws
+            .current_solution()
+            .module_project(module)
+            .ok_or_else(unknown_module)?;
+        let module_name = self
+            .ws
+            .current_solution()
+            .module_name(module)
+            .ok_or_else(unknown_module)?
+            .to_string();
+        let procedure = str_arg(args, "procedure")?;
+        let arguments = match args.get("arguments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.iter().map(argument).collect::<Result<_, _>>()?,
+            Some(_) => return Err(fail(codes::INVALID_ARGS, "`arguments` is an array")),
+        };
+        let backend = backend_arg(args.get("backend").and_then(Value::as_str))?;
+        let max_steps = match args.get("max_steps") {
+            None | Some(Value::Null) => u64::MAX,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| fail(codes::INVALID_ARGS, "`max_steps` is a whole number"))?,
+        };
+        self.runner.run(
+            &self.ws.current_solution(),
+            RunRequest {
+                project,
+                module: &module_name,
+                procedure,
+                arguments,
+                backend,
+                max_steps,
+            },
+        )
     }
 
     fn diagnostics_json(&self, diagnostics: &[WorkspaceDiagnostic]) -> Vec<Value> {
@@ -596,6 +797,73 @@ impl Server {
             "kind": hover.kind.as_str(),
             "text": hover.text,
         }))
+    }
+
+    fn signature_help(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let help = self
+            .ws
+            .signature_help(module, offset)
+            .ok_or_else(|| fail(codes::SYMBOL_NOT_FOUND, "the position is not in a call"))?;
+        let parameters: Vec<Value> = help
+            .parameters
+            .iter()
+            .map(|p| {
+                json!({
+                    "name": p.name,
+                    "label": p.label,
+                    "optional": p.optional,
+                    "param_array": p.param_array,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "label": help.label,
+            "parameters": parameters,
+            "active_parameter": help.active_parameter,
+        }))
+    }
+
+    fn type_info(&self, args: &Value) -> Outcome {
+        let (module, offset) = self.position_arg(args)?;
+        let info = self.ws.type_at(module, offset).ok_or_else(|| {
+            fail(
+                codes::SYMBOL_NOT_FOUND,
+                "no typed expression at the position",
+            )
+        })?;
+        Ok(json!({
+            "range": self.range_json(module, info.range),
+            "type": info.type_name,
+        }))
+    }
+
+    fn type_members(&self, args: &Value) -> Outcome {
+        let (project, type_name) = match args.get("type").and_then(Value::as_str) {
+            Some(name) => (self.project_arg(args)?, name.to_string()),
+            None => {
+                let (module, offset) = self.position_arg(args)?;
+                let info = self.ws.type_at(module, offset).ok_or_else(|| {
+                    fail(
+                        codes::SYMBOL_NOT_FOUND,
+                        "no typed expression at the position",
+                    )
+                })?;
+                let project = self.ws.module_project(module).ok_or_else(unknown_module)?;
+                (project, info.type_name)
+            }
+        };
+        let members = self.ws.type_members(project, &type_name).ok_or_else(|| {
+            fail(
+                codes::SYMBOL_NOT_FOUND,
+                format!("`{type_name}` is not a type of the project"),
+            )
+        })?;
+        let members: Vec<Value> = members
+            .iter()
+            .map(|m| json!({"label": m.label, "kind": m.kind.as_str()}))
+            .collect();
+        Ok(json!({"type": type_name, "members": members}))
     }
 
     // ---- Edits -------------------------------------------------------------
@@ -925,11 +1193,18 @@ fn outline_kind(kind: calcvba_language_service::OutlineKind) -> &'static str {
     }
 }
 
+/// Office files whose VBA project `workspace.open` reads.
+const OFFICE_EXTENSIONS: &[&str] = &[
+    "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot", "pptm",
+    "potm", "ppam", "ppt",
+];
+
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
         WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
         WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
+        WorkspaceError::UnknownProject => fail(codes::PROJECT_NOT_FOUND, error.to_string()),
         WorkspaceError::InvalidRange { .. } => {
             fail(codes::POSITION_OUT_OF_RANGE, error.to_string())
         }

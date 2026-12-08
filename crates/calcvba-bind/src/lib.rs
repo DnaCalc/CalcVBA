@@ -118,9 +118,12 @@ pub fn bind_program_located(
         }
         located
     };
-    let env = build_resolution_environment(&effective, typelibs)
-        .map_err(semantic::symbol_model_error)
-        .map_err(in_own_text)?;
+    let (env, mut errors) =
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+    let Some(env) = env else {
+        let error = errors.pop().expect("a build that stops has its error");
+        return Err(in_own_text(semantic::located_symbol_error(error)));
+    };
     let sites = ErrorSites::default();
     bind_one_with(&env, &effective, mode, &sites, false, None).map_err(|error| {
         let site = sites.take(&error);
@@ -212,17 +215,38 @@ pub fn bind_program_with_source_map(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,
 ) -> Result<CoreProgram, BindError> {
-    let manifest =
-        &*calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
-    let env = build_resolution_environment(manifest, typelibs)?;
-    bind_one_with(
-        &env,
-        manifest,
-        Mode::Native,
-        &ErrorSites::default(),
-        true,
-        None,
-    )
+    bind_program_with_source_map_keeping_imports(manifest, typelibs, &[])
+        .map_err(|located| located.error)
+}
+
+/// [`bind_program_with_source_map`] for a recompilation of a running program: its import
+/// table starts as `imports` (the running program's), so every import keeps its index and code
+/// that adds one (a new library call) only appends to the table. An error says where the binder
+/// raised it, as [`bind_program_located`] does.
+pub fn bind_program_with_source_map_keeping_imports(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    imports: &[BundleImport],
+) -> Result<CoreProgram, LocatedBindError> {
+    let effective =
+        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let in_own_text = |mut located: LocatedBindError| {
+        if let Some(site) = &mut located.site {
+            semantic::map_site(&semantic::text_maps(manifest, &effective), site);
+        }
+        located
+    };
+    let (env, mut errors) =
+        calcvba_symbol::build_resolution_environment_located(&effective, typelibs, false);
+    let Some(env) = env else {
+        let error = errors.pop().expect("a build that stops has its error");
+        return Err(in_own_text(semantic::located_symbol_error(error)));
+    };
+    let sites = ErrorSites::default();
+    bind_one_seeded(&env, &effective, Mode::Native, &sites, true, None, imports).map_err(|error| {
+        let site = sites.take(&error);
+        in_own_text(LocatedBindError { error, site })
+    })
 }
 
 /// [`bind_projects`] for a debug compilation (see [`bind_program_with_source_map`]).
@@ -388,6 +412,20 @@ fn bind_one_with(
     source_map: bool,
     collector: Option<&semantic::Collector>,
 ) -> Result<CoreProgram, BindError> {
+    bind_one_seeded(env, manifest, mode, sites, source_map, collector, &[])
+}
+
+/// [`bind_one_with`] whose import table starts as `imports`: an import already there keeps
+/// its index, and the ones the project adds come after it.
+fn bind_one_seeded(
+    env: &ResolutionEnvironment,
+    manifest: &SymbolProjectManifest,
+    mode: Mode,
+    sites: &ErrorSites,
+    source_map: bool,
+    collector: Option<&semantic::Collector>,
+    imports: &[BundleImport],
+) -> Result<CoreProgram, BindError> {
     let ids = IdAllocator::build(env, manifest)?;
     let event_routes = build_event_routes(env, &ids, manifest)?;
     let lower = Lower {
@@ -396,7 +434,9 @@ fn bind_one_with(
         ids: &ids,
         mode,
         type_ctx: types::TypeContext::from_target(manifest.conditional_compilation_target),
-        imports: RefCell::new(ImportCollector::default()),
+        imports: RefCell::new(ImportCollector {
+            imports: imports.to_vec(),
+        }),
         retained_object_names: RefCell::default(),
         sites,
         collector,

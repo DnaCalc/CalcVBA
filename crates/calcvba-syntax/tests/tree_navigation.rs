@@ -103,3 +103,23 @@ fn the_covering_node_of_a_range_is_the_innermost_node_containing_it() {
     assert_eq!(name.kind(), SyntaxKind::IdentExpr);
     assert!(root.covering_node(0, SOURCE.len() as u32 + 1).is_none());
 }
+
+#[test]
+fn the_significant_range_of_a_node_leaves_out_its_trivia() {
+    let parse = parse(SOURCE);
+    let root = parse.syntax();
+    let statement = root
+        .covering_node(offset_of("total"), offset_of("total") + 5)
+        .and_then(|name| {
+            name.ancestors_in(root)
+                .into_iter()
+                .find(|n| n.kind() == SyntaxKind::AssignStmt)
+        })
+        .expect("assignment");
+    let end = offset_of("1\r\n") + 1;
+    assert_eq!(
+        statement.significant_range(),
+        Some((offset_of("total"), end))
+    );
+    assert_eq!(root.significant_range(), Some((0, SOURCE.len() as u32 - 2)));
+}

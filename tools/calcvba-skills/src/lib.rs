@@ -19,7 +19,7 @@ pub use commands::run;
 pub use session::Sessions;
 
 /// The `quickstart` text: the shortest useful workflow.
-pub const QUICKSTART: &str = "vbacli works on a VBA project: a .basproj/.vbp, or a folder of exported .bas/.cls/.frm files (--workspace PATH, default the current folder).
+pub const QUICKSTART: &str = "vbacli works on a VBA project: a .basproj/.vbp, a folder of exported .bas/.cls/.frm files, or an Office file such as .xlsm (--workspace PATH, default the current folder).
 1. vbacli workspace.info                       projects, modules, files, error count
 2. vbacli ctx.outline [Module]                 members with symbols (Module.Member) and lines
 3. vbacli ctx.member_source Module.Member      a member's source and the file's sha256

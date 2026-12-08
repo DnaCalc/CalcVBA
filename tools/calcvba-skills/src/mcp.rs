@@ -158,7 +158,7 @@ const SLIM_TOOLS: &[SlimTool] = &[
 /// the tools without reading their schemas first.
 pub fn instructions() -> String {
     let mut text = String::from(
-        "CalcVBA compiler tools for VBA projects (.basproj/.vbp or a folder of .bas/.cls/.frm). \
+        "CalcVBA compiler tools for VBA projects (.basproj/.vbp, a folder of .bas/.cls/.frm, or an Office file such as .xlsm, whose modules are Book.xlsm/Module1.bas). \
 Pass workspace_path unless the server's folder is the project. Symbols are Module.Member \
 (Project.Module.Member, Module.Type.Field, Module.Proc.Local; a unique member name alone works). \
 Lines/columns are 1-based file positions. Results are one envelope: ok, data, errors[{code,message}], timings. Cheat-sheet: ",

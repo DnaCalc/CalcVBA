@@ -16,8 +16,10 @@ workspace = true
 
 [dependencies]
 calcvba-bind.workspace = true
+calcvba-com.workspace = true
 calcvba-diagnostics.workspace = true
 calcvba-language-service.workspace = true
+calcvba-office.workspace = true
 calcvba-project.workspace = true
 calcvba-symbol.workspace = true
 calcvba-syntax.workspace = true

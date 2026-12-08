@@ -113,10 +113,76 @@ pub fn scan_module(
     project_scope: ScopeId,
     target: ConditionalCompilationTarget,
 ) -> Result<ModuleScan, SymbolModelError> {
+    scan_module_with(
+        symbols,
+        signatures,
+        next_descriptor_id,
+        module,
+        module_syntax,
+        project_scope,
+        target,
+        &mut ScanErrors::default(),
+    )
+}
+
+/// What the scanner does with a declaration it rejects, and where it was.
+#[derive(Debug, Default)]
+pub struct ScanErrors {
+    /// Record each error and scan on (`true`), or stop at the first.
+    pub collect: bool,
+    /// When collecting, every error in text order, each with the range of the
+    /// declaration it rejects (`None` for a module-wide error).
+    pub errors: Vec<(SymbolModelError, Option<(u32, u32)>)>,
+    /// When stopping, the range of the declaration the error rejects.
+    pub failed_at: Option<(u32, u32)>,
+}
+
+impl ScanErrors {
+    /// Record `error` at `range` and go on, or stop with it.
+    fn reject(
+        &mut self,
+        error: SymbolModelError,
+        range: Option<(u32, u32)>,
+    ) -> Result<(), SymbolModelError> {
+        if self.collect {
+            self.errors.push((error, range));
+            return Ok(());
+        }
+        if self.failed_at.is_none() {
+            self.failed_at = range;
+        }
+        Err(error)
+    }
+}
+
+/// [`scan_module`], recording each rejected declaration in `errors` and
+/// scanning on when `errors.collect` is set: a rejected declaration declares
+/// nothing, and every procedure still gets its scope.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_module_with(
+    symbols: &mut SymbolTable,
+    signatures: &mut SignatureTable,
+    next_descriptor_id: &mut u32,
+    module: &ModuleUnit,
+    module_syntax: SyntaxNode<'_>,
+    project_scope: ScopeId,
+    target: ConditionalCompilationTarget,
+    errors: &mut ScanErrors,
+) -> Result<ModuleScan, SymbolModelError> {
     let source_attributes = source_module_attributes(module_syntax);
-    reject_unsupported_declared_decimal_storage(module_syntax)?;
-    reject_unsupported_option_compare_database(module_syntax)?;
-    let default_types = module_default_types(module_syntax)?;
+    if let Err(error) = reject_unsupported_declared_decimal_storage(module_syntax) {
+        errors.reject(error, None)?;
+    }
+    if let Err(error) = reject_unsupported_option_compare_database(module_syntax) {
+        errors.reject(error, None)?;
+    }
+    let default_types = match module_default_types(module_syntax) {
+        Ok(types) => types,
+        Err(error) => {
+            errors.reject(error, None)?;
+            DefaultTypeTable::default()
+        }
+    };
     let option_base = module_option_base(module_syntax);
     let module_name = source_attributes
         .vb_name
@@ -172,6 +238,7 @@ pub fn scan_module(
         option_base,
         target,
         proc_is_static: false,
+        errors,
     };
     with_module_type_scope(&module_name, module_syntax, || {
         ctx.walk(module_scope, module_syntax, true)
@@ -196,6 +263,7 @@ struct ScanCtx<'a> {
     /// `Static` keyword. VBA has no nested procedures, so a single flag (no
     /// stack) suffices.
     proc_is_static: bool,
+    errors: &'a mut ScanErrors,
 }
 
 impl ScanCtx<'_> {
@@ -403,7 +471,9 @@ impl ScanCtx<'_> {
             _ => {}
         }
         for child in node.child_nodes() {
-            self.walk(scope, child, module_level)?;
+            if let Err(error) = self.walk(scope, child, module_level) {
+                self.errors.reject(error, child.significant_range())?;
+            }
         }
         Ok(())
     }
@@ -460,6 +530,29 @@ impl ScanCtx<'_> {
         let Some(name_token) = node.proc_name_token() else {
             return Ok(());
         };
+        let logical = normalize_identifier_token(name_token.text).to_string();
+        let scope_name = if node.kind() == SyntaxKind::PropertyDecl {
+            format!("{logical} {:?}", property_accessor(node))
+        } else {
+            logical
+        };
+        // A rejected declaration still gets its scope: the binder pairs each
+        // procedure with one.
+        if let Err(error) = self.declare_procedure(parent, node, name_token, module_level) {
+            self.errors.reject(error, Some(name_token.range()))?;
+        }
+        self.scan_proc_body(node, parent, &scope_name)
+    }
+
+    /// Declare the procedure `node` names (or merge a property accessor into
+    /// its property), after checking its declaration line.
+    fn declare_procedure(
+        &mut self,
+        parent: ScopeId,
+        node: SyntaxNode<'_>,
+        name_token: SyntaxToken<'_>,
+        module_level: bool,
+    ) -> Result<(), SymbolModelError> {
         let logical = normalize_identifier_token(name_token.text).to_string();
         let is_default = has_user_mem_id_node(node, 0)
             || self
@@ -531,7 +624,6 @@ impl ScanCtx<'_> {
                     }
                 }
             }
-            self.scan_proc_body(node, parent, &format!("{logical} {accessor:?}"))?;
             return Ok(());
         }
 
@@ -562,7 +654,6 @@ impl ScanCtx<'_> {
                 visibility,
             });
         }
-        self.scan_proc_body(node, parent, &logical)?;
         Ok(())
     }
 
@@ -580,14 +671,17 @@ impl ScanCtx<'_> {
             for param in param_list.params() {
                 if let Some(param_token) = parameter_name_token(param) {
                     let name = normalize_identifier_token(param_token.text);
-                    self.symbols.declare_symbol(
+                    let declared = self.symbols.declare_symbol(
                         proc_scope,
                         SymbolNamespace::Parameter,
                         SymbolKind::Parameter,
                         name,
                         provenance(self.module_name, param_token),
                         SymbolImpl::DeclaredType(self.param_type(param)),
-                    )?;
+                    );
+                    if let Err(error) = declared {
+                        self.errors.reject(error, Some(param_token.range()))?;
+                    }
                 }
             }
         }
@@ -599,7 +693,10 @@ impl ScanCtx<'_> {
             let result = self.walk(proc_scope, body, false);
             self.proc_is_static = outer;
             result?;
-            self.scan_implicit_redim_locals(proc_scope, body, node.is_static())?;
+            if let Err(error) = self.scan_implicit_redim_locals(proc_scope, body, node.is_static())
+            {
+                self.errors.reject(error, body.significant_range())?;
+            }
         }
         Ok(())
     }

@@ -7,10 +7,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use calcvba_bind::bind_projects_with_source_map;
+use calcvba_bind::frame_code::compile_in_frame;
 use calcvba_debug_agent::{AgentHost, Inbound, Link, ModuleSource, Session};
 use calcvba_debug_wire::{
-    Command, ErrorCode, Event, Message, Reply, Request, RunOutcome, SourceBreakpoint, StopReason,
-    WireError, revision_text,
+    Command, ErrorCode, EvaluateContext, Event, Message, Reply, Request, RunOutcome,
+    SourceBreakpoint, StopReason, WireError, revision_text,
 };
 use calcvba_hal::HostPolicy;
 use calcvba_hal::adapters::null::NullHostServices;
@@ -53,7 +54,7 @@ fn module_units(modules: Modules) -> Vec<ModuleUnit> {
         .collect()
 }
 
-fn compile_closure(projects: Projects) -> Vec<(CalcProgram, SourceMap)> {
+fn compile_closure(projects: Projects) -> Vec<(SymbolProjectManifest, CalcProgram, SourceMap)> {
     let closure: Vec<SymbolProjectManifest> = projects
         .iter()
         .enumerate()
@@ -89,17 +90,19 @@ fn compile_closure(projects: Projects) -> Vec<(CalcProgram, SourceMap)> {
     bind_projects_with_source_map(&closure, &NullTypeLibs)
         .expect("bind")
         .iter()
-        .map(|core| {
+        .zip(closure.clone())
+        .map(|(core, manifest)| {
             let (program, map) =
                 elaborate_with_source_map(core, &ElaborateOptions::default()).expect("elaborate");
-            (program, map.expect("source map"))
+            (manifest, program, map.expect("source map"))
         })
         .collect()
 }
 
 fn compile(modules: Modules) -> (CalcProgram, SourceMap) {
     let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
-    compile_closure(projects).pop().unwrap()
+    let (_, program, map) = compile_closure(projects).pop().unwrap();
+    (program, map)
 }
 
 /// The adapter's side of an in-memory link.
@@ -197,8 +200,8 @@ fn debug_closure<T: Send + 'static>(
     script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
 ) -> (T, RunOutcome) {
     let units = compile_closure(projects);
-    let programs: Vec<&CalcProgram> = units.iter().map(|(program, _)| program).collect();
-    let maps: Vec<Option<&SourceMap>> = units.iter().map(|(_, map)| Some(map)).collect();
+    let programs: Vec<&CalcProgram> = units.iter().map(|(_, program, _)| program).collect();
+    let maps: Vec<Option<&SourceMap>> = units.iter().map(|(_, _, map)| Some(map)).collect();
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&programs, &services).unwrap();
     let pause = vm.enable_debugging(&maps).unwrap();
@@ -230,6 +233,21 @@ fn debug_closure<T: Send + 'static>(
         sources,
         pause,
     )));
+    // The host's compiler for Immediate lines and watches: it holds the manifests.
+    session
+        .borrow_mut()
+        .set_frame_compiler(Box::new(|unit, func, input| {
+            let (manifest, program, map) = &units[unit];
+            compile_in_frame(
+                manifest,
+                &NullTypeLibs,
+                program,
+                map,
+                func,
+                input,
+                &ElaborateOptions::default(),
+            )
+        }));
     let driver = std::thread::spawn(move || {
         let result = script(&mut adapter);
         let mut outcome = None;
@@ -336,15 +354,19 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
         let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
             expression: " S ".into(),
             frame: Some(frames[1].id),
+            context: EvaluateContext::Watch,
         }) else {
             panic!("evaluate")
         };
         log.push(format!("? s = {}", value.value));
-        let unsupported = adapter.call(Command::Evaluate {
-            expression: "r + 1".into(),
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "v * 10".into(),
             frame: None,
-        });
-        assert_eq!(unsupported.unwrap_err().code, ErrorCode::Unsupported);
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!("? v * 10 = {} As {}", value.value, value.type_name));
         assert_eq!(adapter.call(Command::StepOut), Ok(Reply::Done));
         let Event::Stopped(stopped) = adapter.event() else {
             panic!("stopped")
@@ -378,6 +400,7 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
             "Main: s = \"a\"\"b\" As String",
             "Main: x = 1.5 As Variant/Double",
             "? s = \"a\"\"b\"",
+            "? v * 10 = 30 As Long",
             "Step at line 12",
         ]
     );
@@ -531,6 +554,7 @@ fn a_pause_request_stops_a_running_loop_and_terminate_ends_it() {
         let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
             expression: "i".into(),
             frame: None,
+            context: EvaluateContext::Watch,
         }) else {
             panic!("evaluate")
         };
@@ -635,6 +659,86 @@ fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     );
 }
 
+const WATCH: Modules = &[
+    (
+        "Mod1",
+        ModuleKind::Procedural,
+        "Function Make(n As Long) As Class1\r\n    Set Make = New Class1\r\n    Make.n = n\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    Dim s As String\r\n    r = 3: s = \"ab\"\r\n    Stop\r\n    s = s & r\r\nEnd Sub\r\n",
+    ),
+    ("Class1", ModuleKind::Class, "Public n As Long\r\n"),
+];
+
+/// Watches and hovers read an expression's value in the stopped frame; the repl runs an
+/// Immediate line there (dc-jz14k.3's compile_in_frame and debug_execute).
+#[test]
+fn watches_and_immediate_lines_run_in_the_stopped_frame() {
+    let (log, outcome) = debug_project(WATCH, |adapter| {
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Stop);
+        let mut log = Vec::new();
+        for (text, context) in [
+            ("r * 2 + 1", EvaluateContext::Watch),
+            ("Make(2).n", EvaluateContext::Watch),
+            ("r = 10", EvaluateContext::Repl),
+            ("r", EvaluateContext::Watch),
+            ("r = 10", EvaluateContext::Watch),
+            ("s & r", EvaluateContext::Hover),
+            ("r + 1", EvaluateContext::Repl),
+            ("Make(r + 1)", EvaluateContext::Watch),
+            ("r +", EvaluateContext::Watch),
+            ("r / 0", EvaluateContext::Watch),
+        ] {
+            let line = match adapter.call(Command::Evaluate {
+                expression: text.into(),
+                frame: None,
+                context,
+            }) {
+                Ok(Reply::Evaluate { value }) => {
+                    let mut line = format!(
+                        "{context:?} {text} -> {} As {}",
+                        value.value, value.type_name
+                    );
+                    if value.reference != 0 {
+                        line.push_str(&format!(" {:?}", children(adapter, value.reference)));
+                    }
+                    line
+                }
+                // The kind of error, not the binder's wording.
+                Err(error) => format!(
+                    "{context:?} {text} -> {:?}: {}",
+                    error.code,
+                    error.message.split(':').next().unwrap()
+                ),
+                Ok(other) => panic!("unexpected {other:?}"),
+            };
+            log.push(line);
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Watch r * 2 + 1 -> 7 As Long",
+            "Watch Make(2).n -> 2 As Long",
+            // A repl line runs as a statement: an assignment, not a comparison.
+            "Repl r = 10 ->  As ",
+            "Watch r -> 10 As Long",
+            "Watch r = 10 -> True As Boolean",
+            "Hover s & r -> \"ab10\" As String",
+            // No statement: the repl shows the expression's value.
+            "Repl r + 1 -> 11 As Long",
+            "Watch Make(r + 1) -> Class1 As Class1 [\"n = 11 As Long\"]",
+            "Watch r + -> Evaluation: Compile error",
+            "Watch r / 0 -> Evaluation: Run-time error '11'",
+        ]
+    );
+}
+
 const DIVIDE: &str = "Sub Main()\r\n    Dim x As Long\r\n    x = 1\r\n    x = x / 0\r\nEnd Sub\r\n";
 
 #[test]
@@ -714,6 +818,7 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
         let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
             expression: "i".into(),
             frame: None,
+            context: EvaluateContext::Watch,
         }) else {
             panic!("evaluate")
         };

@@ -2739,6 +2739,8 @@ impl<'h> Vm3<'h> {
                             fr.block = BlockId(cur_block as usize);
                             fr.pc = pc;
                             fr.at_block_start = false;
+                            // Break watches run VBA code: reload the frame state after them.
+                            let watched = self.debug_watches();
                             if self.debug_should_stop(top, cur_prog, cur_func, cur_block as usize) {
                                 match self.debug_stop_in_place() {
                                     None => return Err(Vm3Error::DebugBreak),
@@ -2747,6 +2749,9 @@ impl<'h> Vm3<'h> {
                                     }
                                     Some(debug::DebugResume::Step(_)) => continue 'dispatch,
                                 }
+                            }
+                            if watched {
+                                continue 'dispatch;
                             }
                         }
                     }

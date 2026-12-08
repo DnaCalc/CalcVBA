@@ -47,6 +47,8 @@ pub enum WorkspaceError {
     DuplicateProject(String),
     DuplicateModule(String),
     UnknownModule,
+    /// The project is not open (or was closed).
+    UnknownProject,
     /// A text range that is reversed, runs past the end of the module's
     /// text, or splits a character.
     InvalidRange {
@@ -71,6 +73,7 @@ impl std::fmt::Display for WorkspaceError {
                 write!(f, "the project already has a module named `{name}`")
             }
             WorkspaceError::UnknownModule => f.write_str("unknown module"),
+            WorkspaceError::UnknownProject => f.write_str("unknown project"),
             WorkspaceError::InvalidRange { start, end } => write!(
                 f,
                 "the range {start}..{end} is not a range of the module's text on character boundaries"
@@ -102,6 +105,8 @@ pub(crate) struct ProjectState {
     /// [`ModuleState`]s and are put back by [`Solution::compiler_manifest`].
     pub(crate) manifest: SymbolProjectManifest,
     pub(crate) modules: Vec<ModuleId>,
+    /// Closed: kept so ids stay put, but no longer part of the solution.
+    pub(crate) closed: bool,
 }
 
 pub(crate) struct ModuleState {
@@ -115,15 +120,69 @@ pub(crate) struct ModuleState {
     pub(crate) parse: OnceLock<Arc<ModuleParse>>,
 }
 
-/// One module's parse, as the compiler parses it: conditional compilation
-/// first (inactive lines become spaces, so offsets stay those of the text),
-/// then the lossless parser. A directive error leaves the raw text parsed.
+/// One module's parse, as the compiler parses it (the compiler's view):
+/// conditional compilation first (directive lines and inactive code become
+/// spaces, so offsets stay those of the text), then the lossless parser. A
+/// directive error leaves the raw text parsed. [`Solution::document_tree`]
+/// puts the excluded lines back for a tree of the module's own text.
 pub struct ModuleParse {
     pub parse: Parse,
     /// The text the parser saw.
     pub source: String,
     /// The conditional-compilation error, when the directives are unbalanced.
     pub directive_error: Option<String>,
+    /// The lines conditional compilation left out of `source`, in text order.
+    pub excluded: Vec<ExcludedLine>,
+}
+
+/// A line of a module's text that conditional compilation leaves out of the
+/// compiler's view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcludedLine {
+    /// The line's text, from its first non-blank character to its line break.
+    pub range: crate::text::TextRange,
+    pub kind: ExcludedKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludedKind {
+    /// A `#Const`, `#If`, `#ElseIf`, `#Else` or `#End If` line, or a line it
+    /// continues onto.
+    Directive,
+    /// Code in a branch that is not compiled.
+    Inactive,
+}
+
+/// The lines of `text` that `source` (its preprocessed form) blanks.
+fn excluded_lines(text: &str, source: &str) -> Vec<ExcludedLine> {
+    let mut out: Vec<ExcludedLine> = Vec::new();
+    let mut start = 0usize;
+    let mut continues_directive = false;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\r', '\n']);
+        let lead = content.len() - content.trim_start().len();
+        let seen = source.get(start..start + content.len()).unwrap_or("");
+        let blanked = !content.trim().is_empty() && seen.trim().is_empty();
+        if blanked {
+            let directive = continues_directive || content.trim_start().starts_with('#');
+            out.push(ExcludedLine {
+                range: crate::text::TextRange::new(
+                    (start + lead) as u32,
+                    (start + content.len()) as u32,
+                ),
+                kind: if directive {
+                    ExcludedKind::Directive
+                } else {
+                    ExcludedKind::Inactive
+                },
+            });
+            continues_directive = directive && content.trim_end().ends_with(" _");
+        } else {
+            continues_directive = false;
+        }
+        start += line.len();
+    }
+    out
 }
 
 /// An immutable snapshot of the open projects and their modules.
@@ -276,6 +335,7 @@ impl Solution {
         self.projects.push(Arc::new(ProjectState {
             manifest,
             modules: Vec::new(),
+            closed: false,
         }));
         for unit in units {
             self.add_module_unit(id, unit)?;
@@ -342,6 +402,35 @@ impl Solution {
         Ok(id)
     }
 
+    fn close_project(&mut self, project: ProjectId) -> Result<(), WorkspaceError> {
+        let state = self
+            .projects
+            .get_mut(project.0 as usize)
+            .filter(|p| !p.closed)
+            .ok_or(WorkspaceError::UnknownProject)?;
+        let state = Arc::make_mut(state);
+        state.closed = true;
+        for module in std::mem::take(&mut state.modules) {
+            self.modules[module.0 as usize] = None;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+        let office = calcvba_office::OfficeFile::open(path).map_err(|error| {
+            WorkspaceError::Load(format!(
+                "cannot read the VBA project of `{}`: {error}",
+                path.display()
+            ))
+        })?;
+        let manifest = office
+            .project
+            .to_manifest()
+            .map_err(|error| WorkspaceError::Load(format!("`{}`: {error}", path.display())))?;
+        self.add_project(manifest)
+    }
+
     fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
         let removed = self
             .modules
@@ -405,8 +494,12 @@ impl Solution {
 
     // ---- Reading a snapshot -----------------------------------------------
 
+    /// The open projects, in the order they were opened.
     pub fn projects(&self) -> Vec<ProjectId> {
-        (0..self.projects.len() as u32).map(ProjectId).collect()
+        (0..self.projects.len() as u32)
+            .filter(|i| !self.projects[*i as usize].closed)
+            .map(ProjectId)
+            .collect()
     }
 
     pub fn project_name(&self, project: ProjectId) -> &str {
@@ -417,7 +510,7 @@ impl Solution {
         let folded = fold_identifier(name);
         self.projects
             .iter()
-            .position(|p| fold_identifier(&p.manifest.project_name) == folded)
+            .position(|p| !p.closed && fold_identifier(&p.manifest.project_name) == folded)
             .map(|i| ProjectId(i as u32))
     }
 
@@ -488,6 +581,7 @@ impl Solution {
                         };
                     Arc::new(ModuleParse {
                         parse: calcvba_syntax::parse(&source),
+                        excluded: excluded_lines(&state.text, &source),
                         source,
                         directive_error,
                     })
@@ -529,6 +623,38 @@ impl Solution {
             }
         }
         manifest
+    }
+
+    /// The manifests a host loads to run `project`: each open project it
+    /// references, directly or not, before the projects that reference it,
+    /// then `project`'s own [`Self::compiler_manifest`].
+    pub fn compiler_closure(&self, project: ProjectId) -> Vec<SymbolProjectManifest> {
+        fn visit(
+            ws: &Solution,
+            project: ProjectId,
+            seen: &mut Vec<ProjectId>,
+            out: &mut Vec<SymbolProjectManifest>,
+        ) {
+            if seen.contains(&project) {
+                return;
+            }
+            seen.push(project);
+            let manifest = ws.compiler_manifest(project);
+            for referenced in &manifest.reference_projects {
+                if let Some(source) = ws.project_by_name(&referenced.project_name) {
+                    visit(ws, source, seen, out);
+                }
+            }
+            out.push(manifest);
+        }
+        let mut out = Vec::new();
+        visit(self, project, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// The type libraries this solution's projects bind against.
+    pub fn type_libraries(&self) -> SharedTypeLibResolver {
+        self.typelibs.clone()
     }
 
     fn reference_surface(&self, project: ProjectId) -> ReferencedProjectManifest {
@@ -641,6 +767,24 @@ impl Workspace {
         let ids = next.load_project_file(path)?;
         self.current = next;
         Ok(ids)
+    }
+
+    /// Open the VBA project stored in an Office file (`.xlsm`, `.xlam`,
+    /// `.xls`, `.docm`, ...), read through `calcvba-office`. Each module's
+    /// text is its stream's source as the compiler compiles it, `Attribute`
+    /// lines included (the VBE's code pane hides them; procedure attributes
+    /// such as `VB_UserMemId` change what the code means).
+    pub fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+        let mut next = self.current.clone();
+        let id = next.load_office_file(path)?;
+        self.current = next;
+        Ok(id)
+    }
+
+    /// Close a project: its modules leave the workspace, and projects that
+    /// reference it no longer find it. Its id is not reused.
+    pub fn close_project(&mut self, project: ProjectId) -> Result<(), WorkspaceError> {
+        self.current.close_project(project)
     }
 
     /// Add a module to a project.

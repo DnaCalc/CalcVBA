@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use calcvba_language_service::{DiagnosticSeverity, LineIndex, ModuleId, Position};
+use calcvba_language_service::{DiagnosticSeverity, LineIndex, ModuleId, ModuleKind, Position};
 use serde_json::{Map, Value, json};
 
 use super::Args;
@@ -43,6 +43,7 @@ pub(super) fn commit(
             .filter(|d| d.severity == DiagnosticSeverity::Error)
             .count()
     };
+    let office = office_with(session, &new_texts)?;
     let errors_before = include_diagnostics.then(|| errors(session));
     let all_before = include_diagnostics.then(|| diag::collect_all(session));
     let mut originals = BTreeMap::new();
@@ -56,31 +57,53 @@ pub(super) fn commit(
     let diagnostics =
         include_diagnostics.then(|| diag::summary(&diag::collect(session), max_diagnostics));
     let new_errors = all_before.map(|before| introduced(&before, &diag::collect_all(session)));
-    let files: Vec<Value> = new_texts
-        .iter()
-        .map(|(module, text)| {
-            json!({
-                "module": session.qualified_module(*module),
-                "file": session.file_display(*module),
-                "sha256_before": sha256_hex(originals[module].as_bytes()),
-                "sha256_after": sha256_hex(text.as_bytes()),
-            })
-        })
-        .collect();
-    let written = if apply {
-        write_all(session, &new_texts, &originals)
-    } else {
-        Ok(())
+    let written = match (apply, &office) {
+        (false, _) => Ok(()),
+        (true, Some(office)) => write_office(session, office),
+        (true, None) => write_all(session, &new_texts, &originals),
     };
     if !apply || written.is_err() {
-        for (module, text) in originals {
-            session.set_file_text(module, text);
+        for (module, text) in &originals {
+            session.set_file_text(*module, text.clone());
         }
     }
     written?;
     if apply {
+        if let Some(office) = office {
+            // The text calcvba-office wrote, with each Attribute line where it puts it.
+            for module in new_texts.keys() {
+                let name = session.module_name(*module).to_string();
+                if let Some(written) = office
+                    .project
+                    .modules
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(&name))
+                    && session
+                        .file(*module)
+                        .is_some_and(|f| f.text != written.source)
+                {
+                    session.set_file_text(*module, written.source.clone());
+                }
+            }
+            session.office = Some(office);
+        }
         session.refresh_fingerprint();
     }
+    let files: Vec<Value> = new_texts
+        .iter()
+        .map(|(module, text)| {
+            let after = match session.file(*module) {
+                Some(file) if apply => file.text.as_str(),
+                _ => text.as_str(),
+            };
+            json!({
+                "module": session.qualified_module(*module),
+                "file": session.file_display(*module),
+                "sha256_before": sha256_hex(originals[module].as_bytes()),
+                "sha256_after": sha256_hex(after.as_bytes()),
+            })
+        })
+        .collect();
     let mut data = json!({
         "applied": apply,
         "files": files,
@@ -124,6 +147,89 @@ pub(super) fn introduced(before: &[diag::Found], after: &[diag::Found]) -> Vec<V
     out
 }
 
+fn is_attribute(line: &str) -> bool {
+    line.trim_start()
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case("Attribute "))
+}
+
+/// The Office file with `new_texts` as its modules' code (`None` for a
+/// workspace of module files). calcvba-office keeps each module's
+/// `Attribute` lines, so an edit must leave them as they are.
+fn office_with(
+    session: &Session,
+    new_texts: &BTreeMap<ModuleId, String>,
+) -> Result<Option<calcvba_office::OfficeFile>, CommandError> {
+    let Some(office) = &session.office else {
+        return Ok(None);
+    };
+    let mut office = office.clone();
+    for (module, text) in new_texts {
+        let name = session.module_name(*module).to_string();
+        let original = session.file(*module).map_or("", |f| f.text.as_str());
+        let attributes = |t: &str| {
+            t.lines()
+                .filter(|l| is_attribute(l))
+                .map(|l| l.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        if attributes(text) != attributes(original) {
+            return Err(CommandError::new(
+                code::NOT_EDITABLE,
+                format!(
+                    "module {name} is inside an Office file, where its Attribute lines stay as they are; change only its code"
+                ),
+            ));
+        }
+        let kind = match session.ws.module_kind(*module) {
+            Some(ModuleKind::Procedural) => calcvba_office::ModuleKind::Standard,
+            Some(ModuleKind::Class) => calcvba_office::ModuleKind::Class,
+            Some(ModuleKind::Document) => calcvba_office::ModuleKind::Document,
+            Some(ModuleKind::Form) => calcvba_office::ModuleKind::Form,
+            _ => return Err(not_editable(session, *module)),
+        };
+        let mut code = text
+            .lines()
+            .filter(|l| !is_attribute(l))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        if text.ends_with('\n') {
+            code.push_str("\r\n");
+        }
+        office
+            .project
+            .put_module(&name, kind, &code)
+            .map_err(|e| CommandError::new(code::NOT_EDITABLE, format!("module {name}: {e}")))?;
+    }
+    Ok(Some(office))
+}
+
+/// Replace the Office file with `office`, through a temporary file.
+fn write_office(
+    session: &Session,
+    office: &calcvba_office::OfficeFile,
+) -> Result<(), CommandError> {
+    let path = session.target.path();
+    let bytes = office.to_bytes().map_err(|e| {
+        CommandError::new(
+            code::NOT_EDITABLE,
+            format!(
+                "cannot write the VBA project of {}: {e}",
+                display_path(path)
+            ),
+        )
+    })?;
+    write_file(path, &bytes).map_err(|e| {
+        CommandError::new(
+            code::IO_ERROR,
+            format!(
+                "cannot write {}: {e}; it was not changed",
+                display_path(path)
+            ),
+        )
+    })
+}
+
 /// Write every file; if one write fails, put back those already written.
 fn write_all(
     session: &Session,
@@ -136,9 +242,9 @@ fn write_all(
             continue;
         };
         let path = file.path.clone();
-        if let Err(error) = write_file(&path, text) {
+        if let Err(error) = write_file(&path, text.as_bytes()) {
             for (path, original) in &done {
-                let _ = write_file(path, original);
+                let _ = write_file(path, original.as_bytes());
             }
             return Err(CommandError::new(
                 code::IO_ERROR,
@@ -153,11 +259,11 @@ fn write_all(
     Ok(())
 }
 
-fn write_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(".vbacli-tmp");
     let temp = PathBuf::from(temp);
-    std::fs::write(&temp, text)?;
+    std::fs::write(&temp, bytes)?;
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })

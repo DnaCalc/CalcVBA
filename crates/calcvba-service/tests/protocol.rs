@@ -473,3 +473,293 @@ fn diagnostics_list_every_compile_error_and_compile_the_first() {
     assert_eq!(compiled["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(compiled["diagnostics"][0], listed["diagnostics"][0]);
 }
+
+// cvr1 finding 15: the tree keeps directives and inactive code; the
+// compiler's view is asked for by name.
+#[test]
+fn syntax_tree_is_the_document_and_the_compiler_view_on_request() {
+    const CONDITIONAL: &str = "#Const FAST = 1\r
+#If FAST Then\r
+Public Function Speed() As Long\r
+    Speed = 2\r
+End Function\r
+#Else\r
+Public Function Speed() As Long\r
+    Speed = 1\r
+End Function\r
+#End If\r
+";
+    let mut session = Session::started();
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Speeds", "kind": "standard", "text": CONDITIONAL}),
+    );
+    fn walk(node: &Value, text: &mut String, kinds: &mut Vec<(String, String)>) {
+        if let Some(t) = node.get("text").and_then(Value::as_str) {
+            text.push_str(t);
+            kinds.push((node["kind"].as_str().unwrap().to_string(), t.to_string()));
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, text, kinds);
+        }
+    }
+    let tree = session.ok("syntax.tree", json!({"module": "Speeds", "trivia": true}));
+    let (mut text, mut kinds) = (String::new(), Vec::new());
+    walk(&tree["root"], &mut text, &mut kinds);
+    assert_eq!(text, CONDITIONAL);
+    let of = |kind: &str| -> Vec<String> {
+        kinds
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, t)| t.clone())
+            .collect()
+    };
+    assert_eq!(
+        of("Directive"),
+        ["#Const FAST = 1", "#If FAST Then", "#Else", "#End If"]
+    );
+    assert_eq!(
+        of("InactiveText"),
+        [
+            "Public Function Speed() As Long",
+            "Speed = 1",
+            "End Function"
+        ]
+    );
+    // Without trivia the directives and inactive lines are still there.
+    let bare = session.ok("syntax.tree", json!({"module": "Speeds"}));
+    let (mut text, mut kinds) = (String::new(), Vec::new());
+    walk(&bare["root"], &mut text, &mut kinds);
+    assert!(kinds.iter().any(|(k, _)| k == "Directive"));
+    assert!(kinds.iter().any(|(k, _)| k == "InactiveText"));
+
+    // The compiler's view: the text the parser saw, excluded lines blanked.
+    let compiler = session.ok(
+        "syntax.tree",
+        json!({"module": "Speeds", "trivia": true, "view": "compiler"}),
+    );
+    let (mut seen, mut kinds) = (String::new(), Vec::new());
+    walk(&compiler["root"], &mut seen, &mut kinds);
+    assert_eq!(seen.len(), CONDITIONAL.len());
+    assert!(!seen.contains("#If"));
+    assert!(!kinds.iter().any(|(k, _)| k == "Directive"));
+    let excluded = compiler["excluded"].as_array().unwrap();
+    assert_eq!(excluded.len(), 7);
+    assert_eq!(excluded[0]["kind"], json!("directive"));
+    assert_eq!(excluded[4]["kind"], json!("inactive"));
+    assert_eq!(excluded[0]["range"]["start"]["line"], json!(1));
+
+    let error = session.error("syntax.tree", json!({"module": "Speeds", "view": "raw"}));
+    assert_eq!(error["code"], json!("invalid_args"));
+}
+
+#[test]
+fn signature_help_names_the_callee_and_the_current_parameter() {
+    let mut session = Session::started();
+    // Just after `Twice(` in `total = Twice(2)`.
+    let position = at(MODULE1, "2)", 0);
+    let help = session.ok(
+        "signature.help",
+        json!({"module": "Module1", "position": position}),
+    );
+    assert_eq!(
+        help["label"],
+        json!("Public Function Twice(ByVal x As Long) As Long")
+    );
+    assert_eq!(
+        help["parameters"],
+        json!([{"name": "x", "label": "ByVal x As Long", "optional": false, "param_array": false}])
+    );
+    assert_eq!(help["active_parameter"], json!(0));
+    let error = session.error(
+        "signature.help",
+        json!({"module": "Module1", "position": at(MODULE1, "Option", 0)}),
+    );
+    assert_eq!(error["code"], json!("symbol_not_found"));
+}
+
+#[test]
+fn an_office_file_opens_and_a_project_closes() {
+    let mut session = Session::new();
+    session.ok(
+        "initialize",
+        json!({"protocol": "1.0", "client": {"name": "test"}}),
+    );
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../calcvba-office/tests/fixtures/collection/workbook.xlsm"
+    );
+    let opened = session.ok("workspace.open", json!({"path": path}));
+    let projects = opened["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    let name = projects[0]["name"].as_str().unwrap().to_string();
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 1);
+    // The second open of the same project is refused.
+    let error = session.error("workspace.open", json!({"path": path}));
+    assert_eq!(error["code"], json!("duplicate_project"));
+
+    assert_eq!(
+        session.ok("workspace.close", json!({"project": name})),
+        json!({})
+    );
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"], json!([]));
+    let error = session.error("workspace.close", json!({"project": name}));
+    assert_eq!(error["code"], json!("project_not_found"));
+}
+
+#[test]
+fn type_info_and_type_members() {
+    let mut session = Session::started();
+    let info = session.ok(
+        "type.info",
+        json!({"module": "Module1", "position": at(MODULE1, "total\r\nEnd Sub", 0)}),
+    );
+    assert_eq!(info["type"], json!("Long"));
+    let members = session.ok("type.members", json!({"type": "Counter"}));
+    assert_eq!(members["type"], json!("Counter"));
+    assert_eq!(
+        members["members"],
+        json!([{"label": "Bump", "kind": "sub"}])
+    );
+    // The type of the expression at a position.
+    let members = session.ok(
+        "type.members",
+        json!({"module": "Module1", "position": at(MODULE1, "s, total", 0)}),
+    );
+    assert_eq!(members["type"], json!("String"));
+    assert_eq!(members["members"], json!([]));
+    let error = session.error("type.members", json!({"type": "Nope"}));
+    assert_eq!(error["code"], json!("symbol_not_found"));
+    let error = session.error(
+        "type.info",
+        json!({"module": "Module1", "position": at(MODULE1, "Option", 0)}),
+    );
+    assert_eq!(error["code"], json!("symbol_not_found"));
+}
+
+#[test]
+fn run_returns_debug_print_output_and_the_result() {
+    let mut session = Session::started();
+    let ran = session.ok("run", json!({"module": "Module1", "procedure": "Main"}));
+    let output = ran["output"].as_array().unwrap();
+    assert_eq!(output.len(), 1, "{ran}");
+    let line = output[0].as_str().unwrap();
+    assert!(line.starts_with("héllo 𝄞") && line.ends_with('4'), "{line}");
+    assert_eq!(ran["result"], Value::Null);
+    assert_eq!(ran["error"], Value::Null);
+    let ran = session.ok(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "arguments": [21]}),
+    );
+    assert_eq!(ran["output"], json!([]));
+    assert_eq!(ran["result"], json!({"vartype": "Long", "text": "42"}));
+    // Module state lasts from run to run until an edit, as in the VBE.
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Tally", "kind": "standard", "text":
+            "Private n As Long\r\nPublic Function Count() As Long\r\n    n = n + 1\r\n    Count = n\r\nEnd Function\r\n\
+             Public Sub Fails()\r\n    Debug.Print \"before\"\r\n    Debug.Print 1 / 0\r\nEnd Sub\r\n"}),
+    );
+    for expected in ["1", "2"] {
+        let ran = session.ok("run", json!({"module": "Tally", "procedure": "Count"}));
+        assert_eq!(ran["result"]["text"], json!(expected));
+    }
+    let ran = session.ok("run", json!({"module": "Tally", "procedure": "Fails"}));
+    assert_eq!(ran["output"], json!(["before"]));
+    assert_eq!(ran["error"]["number"], json!(11));
+    session.ok(
+        "module.change",
+        json!({"module": "Tally", "changes": [{"range": {"start": {"line": 1, "column": 1},
+            "end": {"line": 1, "column": 1}}, "text": "'\r\n"}]}),
+    );
+    let ran = session.ok("run", json!({"module": "Tally", "procedure": "Count"}));
+    assert_eq!(ran["result"]["text"], json!("1"));
+    // The JIT runs the same procedure.
+    let ran = session.ok(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "arguments": [5], "backend": "jit"}),
+    );
+    assert_eq!(ran["result"], json!({"vartype": "Long", "text": "10"}));
+    let error = session.error("run", json!({"module": "Module1", "procedure": "Nope"}));
+    assert_eq!(error["code"], json!("symbol_not_found"));
+    let error = session.error(
+        "run",
+        json!({"module": "Module1", "procedure": "Twice", "backend": "fast"}),
+    );
+    assert_eq!(error["code"], json!("invalid_args"));
+    session.ok(
+        "module.set_text",
+        json!({"module": "Tally", "text": "Sub Broken()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let error = session.error("run", json!({"module": "Module1", "procedure": "Main"}));
+    assert_eq!(error["code"], json!("compile_failed"));
+}
+
+#[test]
+fn diagnostics_events_follow_the_responses_that_change_them() {
+    let mut session = Session::new();
+    let data = session.ok(
+        "initialize",
+        json!({"protocol": "1.0", "events": ["diagnostics"]}),
+    );
+    assert_eq!(data["events"], json!(["diagnostics"]));
+    assert!(session.server.events().is_empty());
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "VBAProject", "modules": [
+            {"name": "Module1", "kind": "standard", "text": MODULE1},
+        ]}}),
+    );
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["event"], json!("diagnostics"));
+    assert_eq!(events[0]["protocol"], json!("1.0"));
+    assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
+    assert_eq!(events[0]["data"]["diagnostics"], json!([]));
+    let snapshot = events[0]["snapshot"].as_u64().unwrap();
+    // An edit that breaks the code: its diagnostics follow the response.
+    session.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0]["snapshot"].as_u64().unwrap() > snapshot);
+    assert_eq!(
+        events[0]["data"]["diagnostics"][0]["module"],
+        json!("Module1")
+    );
+    // A query, and an edit that leaves the diagnostics as they were: none.
+    session.ok("diagnostics", json!({"project": "VBAProject"}));
+    assert!(session.server.events().is_empty());
+    session.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n'\r\n"}),
+    );
+    assert!(session.server.events().is_empty());
+    // A closed project's diagnostics are cleared.
+    session.ok("workspace.close", json!({"project": "VBAProject"}));
+    let events = take_events(&mut session);
+    assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
+    assert_eq!(events[0]["data"]["diagnostics"], json!([]));
+    // Without the subscription there are none.
+    let mut quiet = Session::started();
+    quiet.ok(
+        "module.set_text",
+        json!({"module": "Module1", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    assert!(quiet.server.events().is_empty());
+    let error = session.error("initialize", json!({"events": ["everything"]}));
+    assert_eq!(error["code"], json!("invalid_args"));
+}
+
+fn take_events(session: &mut Session) -> Vec<Value> {
+    session
+        .server
+        .events()
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}

@@ -138,6 +138,18 @@ impl<'a> SyntaxNode<'a> {
         }
     }
 
+    /// The range from the start of this node's first token to the end of its
+    /// last, leaving out trivia (whitespace, newlines, comments, line
+    /// continuations) and end of file; `None` when it has no other token.
+    pub fn significant_range(&self) -> Option<(u32, u32)> {
+        let mut range: Option<(u32, u32)> = None;
+        visit_significant_tokens(*self, &mut |token| {
+            let end = token.offset + token.text.len() as u32;
+            range = Some(range.map_or((token.offset, end), |(start, _)| (start, end)));
+        });
+        range
+    }
+
     /// The innermost node under (or equal to) this one whose range contains
     /// `start..end`; `None` when the range is not inside this node.
     pub fn covering_node(&self, start: u32, end: u32) -> Option<SyntaxNode<'a>> {
@@ -1030,6 +1042,24 @@ fn token_path<'a>(
     }
     path.pop();
     false
+}
+
+/// Each non-trivia, non-empty token under `node` other than end of file, in
+/// text order.
+fn visit_significant_tokens<'a>(node: SyntaxNode<'a>, f: &mut impl FnMut(SyntaxToken<'a>)) {
+    for child in node.children() {
+        match child {
+            SyntaxElement::Token(token) => {
+                if !token.kind.is_trivia()
+                    && token.kind != SyntaxKind::Eof
+                    && !token.text.is_empty()
+                {
+                    f(token);
+                }
+            }
+            SyntaxElement::Node(child) => visit_significant_tokens(child, f),
+        }
+    }
 }
 
 /// The non-empty tokens under `node` whose range touches `offset`, in text order.

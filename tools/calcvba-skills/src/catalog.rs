@@ -93,7 +93,7 @@ pub struct Command {
 fn workspace() -> Param {
     s(
         "workspace_path",
-        "Project file (.basproj/.vbp), a folder with one, or a folder of .bas/.cls/.frm files. Default: CALCVBA_WORKSPACE or the current folder.",
+        "Project file (.basproj/.vbp), a folder with one, a folder of .bas/.cls/.frm files, or an Office file (.xlsm, .xlam, .xlsb, .xls, .docm, ...). Default: CALCVBA_WORKSPACE or the current folder.",
     )
     .alias(&["workspace"])
 }
@@ -435,7 +435,10 @@ pub fn normalize_input(
                 command
                     .params
                     .iter()
-                    .map(|p| p.name)
+                    .map(|p| match p.aliases {
+                        [] => p.name.to_string(),
+                        aliases => format!("{} (or {})", p.name, aliases.join(", ")),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             )));

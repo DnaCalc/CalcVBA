@@ -13,9 +13,9 @@ calcvba-vm3.workspace = true
 calcvba-ir.workspace = true
 calcvba-runtime.workspace = true
 calcvba-hal.workspace = true
+calcvba-bind.workspace = true
 
 [dev-dependencies]
-calcvba-bind.workspace = true
 calcvba-symbol.workspace = true
 calcvba-com.workspace = true
 

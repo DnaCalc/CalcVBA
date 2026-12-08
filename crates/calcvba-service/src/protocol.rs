@@ -22,6 +22,8 @@ pub mod codes {
     pub const DUPLICATE_PROJECT: &str = "duplicate_project";
     pub const DUPLICATE_MODULE: &str = "duplicate_module";
     pub const RENAME_REFUSED: &str = "rename_refused";
+    pub const COMPILE_FAILED: &str = "compile_failed";
+    pub const RUN_FAILED: &str = "run_failed";
     pub const INTERNAL_ERROR: &str = "internal_error";
 }
 
@@ -32,6 +34,7 @@ pub const COMMANDS: &[&str] = &[
     "ping",
     "workspace.open",
     "workspace.open_inline",
+    "workspace.close",
     "workspace.status",
     "module.text",
     "module.add",
@@ -49,6 +52,10 @@ pub const COMMANDS: &[&str] = &[
     "symbol.references",
     "completion",
     "hover",
+    "signature.help",
+    "type.info",
+    "type.members",
     "edit.rename",
     "compile",
+    "run",
 ];

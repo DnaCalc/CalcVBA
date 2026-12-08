@@ -11,29 +11,35 @@
 //! columns.
 
 mod analysis;
-mod bound;
+pub mod bound;
 pub mod classify;
 pub mod completion;
 pub mod diagnostics;
+pub mod document;
 pub mod navigate;
 pub mod outline;
 pub mod rename;
 mod resolve;
+pub mod signature;
 pub mod symbols;
 mod syntax;
 pub mod text;
 pub mod workspace;
 
+pub use bound::TypeInfo;
 pub use classify::{Classification, ClassifiedSpan};
 pub use completion::CompletionItem;
 pub use diagnostics::WorkspaceDiagnostic;
+pub use document::{DocumentElement, DocumentNode, DocumentToken, DocumentTokenKind};
 pub use navigate::{Hover, Location, NameKind};
 pub use outline::{OutlineItem, OutlineKind};
 pub use rename::{RenameError, TextEdit};
+pub use signature::{SignatureHelp, SignatureParameter};
 pub use symbols::Symbol;
 pub use text::{LineIndex, LineRange, Position, TextRange};
 pub use workspace::{
-    ModuleId, ModuleParse, ProjectId, SharedTypeLibResolver, Solution, Workspace, WorkspaceError,
+    ExcludedKind, ExcludedLine, ModuleId, ModuleParse, ProjectId, SharedTypeLibResolver, Solution,
+    Workspace, WorkspaceError,
 };
 
 pub use calcvba_diagnostics::{Diagnostic, DiagnosticSeverity};

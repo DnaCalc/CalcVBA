@@ -1135,3 +1135,266 @@ fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
 }
+
+#[test]
+fn an_edit_can_call_a_library_function_the_program_did_not_use() {
+    let source = "Public total As Long\r\nSub Main()\r\n    total = Len(Mid(\"xyz\", 2))\r\n    total = total + Twice(10)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "total = total + Twice(10)")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    // The host compiles the edit keeping the running program's imports, so the new library
+    // call appends one.
+    let edited = manifest(&[(
+        "Mod1",
+        ModuleKind::Procedural,
+        &source.replace("v * 2", "v * 2 + Len(UCase(\"abc\"))"),
+    )]);
+    let core = calcvba_bind::bind_program_with_source_map_keeping_imports(
+        &edited,
+        &NullTypeLibs,
+        &compiled.program.imports,
+    )
+    .unwrap();
+    let (program, map) =
+        elaborate_with_source_map(&core, &ElaborateOptions::default()).expect("elaborate");
+    assert!(program.imports.len() > compiled.program.imports.len());
+    let changed = vm.debug_replace_program(0, program, &map.unwrap()).unwrap();
+    assert_eq!(changed, [compiled.func("Twice")]);
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 23));
+}
+
+const WATCH_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    total = total * 2\r\nEnd Sub\r\nSub Main2()\r\n    total = 0\r\n    Bump\r\n    total = total + 1\r\nEnd Sub\r\nSub Bump()\r\n    total = total + 100\r\n    total = total + 100\r\nEnd Sub\r\n";
+
+/// Run `func` with break watch `expression` (in `func`'s context) until it finishes; each
+/// stop's statement, `total` and frame count.
+fn watch_stops(
+    func: &str,
+    expression: &str,
+    kind: calcvba_vm3::debug::WatchBreak,
+) -> Vec<(String, i32, usize)> {
+    let compiled = module(WATCH_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let func = compiled.func(func);
+    let code = calcvba_bind::frame_code::compile_in_frame(
+        &compiled.manifest,
+        &NullTypeLibs,
+        &compiled.program,
+        &compiled.map,
+        func,
+        calcvba_bind::frame_code::FrameInput::Watch(expression),
+        &ElaborateOptions::default(),
+    )
+    .unwrap();
+    let id = vm.add_break_watch(0, func, code, kind).unwrap();
+    let mut outcome = vm
+        .debug_call(0, func, Vec::new(), DebugStep::Continue)
+        .unwrap();
+    let mut stops = Vec::new();
+    while let DebugOutcome::Stopped(stop) = outcome {
+        assert_eq!(stop.reason, StopReason::Watch);
+        assert_eq!(vm.debug_triggered_watch(), Some(id));
+        stops.push((
+            compiled.stop_text(&stop),
+            long(vm.debug_global(0, 0).cloned()),
+            vm.debug_frames().len(),
+        ));
+        outcome = vm.debug_resume(DebugStep::Continue).unwrap();
+    }
+    assert!(vm.debug_triggered_watch().is_none());
+    assert!(vm.remove_break_watch(id));
+    assert!(!vm.remove_break_watch(id));
+    stops
+}
+
+fn stops(list: &[(&str, i32, usize)]) -> Vec<(String, i32, usize)> {
+    list.iter()
+        .map(|(text, total, frames)| (text.to_string(), *total, *frames))
+        .collect()
+}
+
+#[test]
+fn a_watch_breaks_after_each_statement_its_value_is_true_after() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main", "total > 6", WatchBreak::WhenTrue),
+        stops(&[("total = total + i", 10, 1), ("total = total * 2", 15, 1)])
+    );
+    // Not valid for a string: a string never breaks.
+    assert!(watch_stops("Main", "\"1\"", WatchBreak::WhenTrue).is_empty());
+}
+
+#[test]
+fn a_watch_breaks_after_each_statement_that_changes_its_value() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main", "total", WatchBreak::WhenChanged),
+        stops(&[
+            ("total = total + i", 1, 1),
+            ("total = total + i", 3, 1),
+            ("total = total + i", 6, 1),
+            ("total = total + i", 10, 1),
+            ("total = total * 2", 15, 1),
+        ])
+    );
+}
+
+#[test]
+fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main2", "total", WatchBreak::WhenChanged),
+        stops(&[
+            ("total = total + 100", 100, 2),
+            ("total = total + 1", 200, 1)
+        ])
+    );
+}
+
+#[test]
+fn a_watch_can_call_a_library_function_the_program_does_not_use() {
+    let source = "Sub Main()\r\n    Dim s As String\r\n    s = \"ab\"\r\n    s = s & \"c\"\r\nEnd Sub\r\nSub Other()\r\n    Debug.Print Mid(\"xyz\", 2)\r\nEnd Sub\r\n";
+    let compiled = module(source);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "s = s & \"c\"")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    assert_eq!(compiled.watch(&mut vm, &frame, "Len(s)").as_i32(), Some(2));
+    let upper = compiled.watch(&mut vm, &frame, "UCase(s)");
+    assert_eq!(
+        upper.as_bstr().map(|text| text.to_string()).as_deref(),
+        Some("AB")
+    );
+    compiled
+        .immediate(&mut vm, &frame, "? Left(s, 1) & Mid(s, 2)")
+        .unwrap();
+    assert_eq!(printed.take(), ["ab"]);
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+}
+
+#[test]
+fn a_compile_error_in_debugger_input_points_into_the_input() {
+    use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+    let compiled = module(FRAME_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Main", "Bump r")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    let frame = vm.debug_frames()[0];
+    for (input, offset) in [
+        (FrameInput::Watch("r +"), 3),
+        (FrameInput::Immediate("  ? r *"), 7),
+        (FrameInput::Immediate("Print ("), 7),
+        (FrameInput::Immediate("r = = 2"), 4),
+        (FrameInput::Immediate("If r > 1 Then"), 13),
+        (FrameInput::Immediate(" Bump 1, 2"), 1),
+        (FrameInput::Watch("Twice(r, r)"), 0),
+        (FrameInput::Immediate("r = 1: Nope 1"), 7),
+    ] {
+        let Err(FrameCompileError::Compile(error)) = compiled.in_frame(&frame, input) else {
+            panic!("{input:?} compiled");
+        };
+        assert_eq!(error.offset, Some(offset), "{input:?}: {error:?}");
+        let message = error.to_string();
+        assert!(
+            !message.contains("offset") && !message.contains("Mod1"),
+            "{message}"
+        );
+        assert!(!message.is_empty());
+    }
+    vm.debug_abandon();
+}
+
+#[test]
+fn debugger_input_reaches_a_referenced_project() {
+    use calcvba_symbol::manifest::{ProjectReference, ReferencedProjectManifest};
+    let lib_source = "Public libCount As Long\r\nPublic Function Triple(ByVal x As Long) As Long\r\n    libCount = libCount + 1\r\n    Triple = x * 3\r\nEnd Function\r\n";
+    let app_source = "Public total As Long\r\nSub Main()\r\n    Dim r As Long\r\n    r = Triple(2)\r\n    total = r\r\nEnd Sub\r\n";
+    let mut lib = manifest(&[("LibMod", ModuleKind::Procedural, lib_source)]);
+    lib.project_name = "LibProj".into();
+    let mut app = manifest(&[("AppMod", ModuleKind::Procedural, app_source)]);
+    app.project_name = "AppProj".into();
+    app.references = vec![ProjectReference::Project {
+        referenced_project_name: "LibProj".into(),
+    }];
+    app.reference_projects = vec![ReferencedProjectManifest {
+        project_name: "LibProj".into(),
+        project_kind: ProjectKind::Library,
+        modules: lib.modules.clone(),
+        conditional_constants: BTreeMap::new(),
+        conditional_compilation_target: None,
+    }];
+    let cores =
+        calcvba_bind::bind_projects_with_source_map(&[lib.clone(), app.clone()], &NullTypeLibs)
+            .expect("bind");
+    let compiled: Vec<Compiled> = cores
+        .iter()
+        .zip([(lib, lib_source), (app, app_source)])
+        .map(|(core, (manifest, source))| {
+            let (program, map) =
+                elaborate_with_source_map(core, &ElaborateOptions::default()).expect("elaborate");
+            Compiled {
+                program,
+                map: map.expect("source map"),
+                sources: vec![source.to_string()],
+                manifest,
+            }
+        })
+        .collect();
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled[0].program, &compiled[1].program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled[0].map), Some(&compiled[1].map)])
+        .unwrap();
+    assert!(vm.set_breakpoint(compiled[0].breakpoint("Triple", "Triple = x * 3")));
+    let mut in_main = compiled[1].breakpoint("Main", "total = r");
+    in_main.unit = 1;
+    assert!(vm.set_breakpoint(in_main));
+    stopped(
+        vm.debug_call(1, compiled[1].func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    // Stopped in the referenced project, called from the referencing one.
+    let frame = vm.debug_frames()[0];
+    assert_eq!(frame.at.unit, 0);
+    assert_eq!(
+        compiled[0]
+            .watch(&mut vm, &frame, "x * 10 + libCount")
+            .as_i32(),
+        Some(21)
+    );
+    stopped(vm.debug_resume(DebugStep::Continue).unwrap());
+    // Stopped in the referencing project: the referenced project's procedures.
+    let frame = vm.debug_frames()[0];
+    assert_eq!(frame.at, in_main);
+    assert_eq!(
+        compiled[1].watch(&mut vm, &frame, "Triple(r)").as_i32(),
+        Some(18)
+    );
+    // (A referenced project's Public module variables do not bind in a referencing project
+    // yet, in ordinary code either, so the input does not use libCount here.)
+    compiled[1]
+        .immediate(&mut vm, &frame, "? Triple(1) + r: r = r + 1")
+        .unwrap();
+    assert_eq!(printed.take(), ["9"]);
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(7));
+}

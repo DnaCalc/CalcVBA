@@ -39,10 +39,15 @@ pub fn workspace_info(session: &mut Session, _args: &Args) -> Result<Value, Comm
                 entry
             })
             .collect();
-        projects.push(json!({
+        let mut entry = json!({
             "name": session.ws.project_name(*project),
             "modules": modules,
-        }));
+        });
+        let unavailable = session.unavailable_libraries(*project);
+        if !unavailable.is_empty() {
+            entry["unavailable_libraries"] = json!(unavailable);
+        }
+        projects.push(entry);
     }
     let errors = found
         .iter()
@@ -50,7 +55,7 @@ pub fn workspace_info(session: &mut Session, _args: &Args) -> Result<Value, Comm
         .count();
     Ok(json!({
         "workspace": display_path(session.target.path()),
-        "kind": match session.target { Target::ProjectFile(_) => "project_file", Target::Folder(_) => "folder" },
+        "kind": match session.target { Target::ProjectFile(_) => "project_file", Target::Folder(_) => "folder", Target::OfficeFile(_) => "office_file" },
         "projects": projects,
         "error_count": errors,
     }))

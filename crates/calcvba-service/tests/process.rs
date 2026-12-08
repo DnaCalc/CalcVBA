@@ -1,5 +1,5 @@
 //! A test client driving the calcvba-service process over stdio, through
-//! open -> diagnostics -> symbol -> references -> rename -> compile on the
+//! open -> diagnostics -> symbol -> references -> rename -> compile -> run on the
 //! sample project examples/native/classes. Run with `--nocapture` to see the
 //! timings.
 
@@ -56,6 +56,15 @@ impl Client {
             roundtrip,
         ));
         response
+    }
+}
+
+impl Client {
+    /// The next line the service writes, as JSON.
+    fn next_line(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("a JSON line")
     }
 }
 
@@ -144,6 +153,24 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
     let compile = client.call("compile", json!({"project": "NativeClasses"}));
     assert_eq!(compile["data"]["ok"], json!(true), "{compile}");
 
+    // A run's Debug.Print output comes back in the response; stdout carries
+    // only response lines, so the next response still parses.
+    client.call(
+        "module.add",
+        json!({"project": "NativeClasses", "name": "Probe", "kind": "standard",
+            "text": "Public Sub Hello()\r\n    Debug.Print \"hello\"\r\nEnd Sub\r\n"}),
+    );
+    let ran = client.call("run", json!({"module": "Probe", "procedure": "Hello"}));
+    assert_eq!(ran["data"]["output"], json!(["hello"]), "{ran}");
+    let ran = client.call(
+        "run",
+        json!({"module": "Counts", "procedure": "ClassSuite"}),
+    );
+    assert_eq!(ran["data"]["result"]["vartype"], json!("String"), "{ran}");
+    let suite = ran["data"]["result"]["text"].as_str().unwrap();
+    assert!(!suite.starts_with("fault:"), "{suite}");
+    client.call("ping", json!({}));
+
     client.call("shutdown", json!({}));
     let status = client.child.wait().unwrap();
     assert!(status.success());
@@ -154,4 +181,32 @@ fn a_client_drives_open_diagnostics_symbol_references_rename_compile() {
         eprintln!("{command:<20} {execute:>11.3} {total:>10.3} {roundtrip:>13.3}");
     }
     eprintln!("whole session (process start to exit): {wall:.1} ms");
+}
+
+#[test]
+fn a_diagnostics_event_follows_the_response_to_an_edit() {
+    let mut client = Client::start();
+    client.call(
+        "initialize",
+        json!({"protocol": "1.0", "events": ["diagnostics"]}),
+    );
+    client.call(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "M", "kind": "standard", "text": "Sub Main()\r\nEnd Sub\r\n"}]}}),
+    );
+    let event = client.next_line();
+    assert_eq!(event["event"], json!("diagnostics"), "{event}");
+    assert_eq!(event["data"]["diagnostics"], json!([]));
+    client.call(
+        "module.set_text",
+        json!({"module": "M", "text": "Sub Main()\r\n    x = \r\nEnd Sub\r\n"}),
+    );
+    let event = client.next_line();
+    assert_eq!(event["data"]["project"], json!("P"), "{event}");
+    assert_eq!(event["data"]["diagnostics"].as_array().unwrap().len(), 1);
+    // A query moves nothing: its response is the next line.
+    client.call("ping", json!({}));
+    client.call("shutdown", json!({}));
+    assert!(client.child.wait().unwrap().success());
 }

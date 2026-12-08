@@ -93,7 +93,7 @@ impl Client {
 
     fn event(&mut self, name: &str) -> Value {
         if let Some(index) = self.events.iter().position(|e| e["event"] == name) {
-            return self.events.remove(index);
+            return self.events.remove(index)["body"].clone();
         }
         loop {
             let message = self.next();
@@ -207,6 +207,18 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
         json!({"expression": "r", "frameId": frames[1]["id"], "context": "hover"}),
     );
     assert_eq!(hover["result"], "20");
+    // Watches and Immediate lines compile in the stopped frame.
+    let watch = client.request(
+        "evaluate",
+        json!({"expression": "r * 2 + 3", "frameId": frames[1]["id"], "context": "watch"}),
+    );
+    assert_eq!(watch["result"], "43");
+    let printed = client.request(
+        "evaluate",
+        json!({"expression": "? v * 3", "frameId": frames[0]["id"], "context": "repl"}),
+    );
+    assert_eq!(printed["result"], "");
+    assert_eq!(client.event("output")["output"], "60\n");
 
     // Round trips through IDE -> adapter -> agent -> adapter -> IDE while stopped.
     let mut threads_rt = Vec::new();

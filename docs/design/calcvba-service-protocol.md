@@ -78,6 +78,22 @@ snake_case keys):
 A malformed line gets a response with `id: null`, `ok: false` and code
 `invalid_request`.
 
+### Events
+
+A client that asks for them in `initialize` (`"events": ["diagnostics"]`)
+also gets event lines, which have `event` and no `id`. After the response
+to a request that made a new snapshot (an edit, an open or a close), the
+service writes one `diagnostics` event for each open project whose
+diagnostics are not the ones it last sent, and an empty list for a project
+that closed:
+
+```json
+{"event": "diagnostics", "protocol": "1.0", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+```
+
+`diagnostics` is what the `diagnostics` command returns for the project at
+that snapshot. A query makes no event.
+
 ### Error codes
 
 | code | meaning |
@@ -95,6 +111,8 @@ A malformed line gets a response with `id: null`, `ok: false` and code
 | `load_failed` | the project file could not be read or loaded |
 | `duplicate_project`, `duplicate_module` | the name is already open |
 | `rename_refused` | the rename is not valid; `details.reason` says why |
+| `compile_failed` | `run`: the project does not compile; the message is the compiler's |
+| `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
 | `internal_error` | a fault in the service; the message says where |
 
 ## Handshake
@@ -102,7 +120,7 @@ A malformed line gets a response with `id: null`, `ok: false` and code
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16"}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.0", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
@@ -112,7 +130,8 @@ The response data:
   "protocol": "1.0",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
-  "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."]
+  "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
+  "events": ["diagnostics"]
 }
 ```
 
@@ -120,6 +139,8 @@ The response data:
   gets `protocol_mismatch`; minor versions only add commands and fields.
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
+- `events` lists the events the client wants (`diagnostics`, see Events);
+  none by default. An unknown event is `invalid_args`.
 
 ## Positions and names
 
@@ -206,7 +227,8 @@ member of a referenced type library).
 build, 2026-12-08): initialize 0.03 ms, workspace.open 0.7, diagnostics 9.6
 (the snapshot's first analysis and compile), symbol.at 0.2, symbol.references
 0.9, edit.rename with apply 10.8 (the rename is checked by compiling the
-renamed copy), compile 6.1; 36 ms from process start to exit.
+renamed copy), compile 6.1, run 8.0 (compiling the session) then 0.6 for
+the next run on it; 73 ms from process start to exit.
 
 ### Session
 
@@ -220,9 +242,15 @@ renamed copy), compile 6.1; 36 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `workspace.open` | `path`: a `.basproj` or `.vbp` | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.close` | `project` | `{}`; its modules leave the workspace and projects referencing it no longer find it |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
+
+An Office file's project is read through `calcvba-office`; each module's
+text is its stream's source as the compiler compiles it, `Attribute` lines
+included (the VBE's code pane hides them). Edits stay in the workspace; the
+file is not written.
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
@@ -240,16 +268,23 @@ renamed copy), compile 6.1; 36 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `syntax.tree` | `module`, `trivia?` (default `false`) | `{root: Node}` |
+| `syntax.tree` | `module`, `trivia?` (default `false`), `view?` (`document`, the default, or `compiler`) | `{root: Node}`; the compiler view adds `excluded: [{range, kind}]` |
 | `syntax.classify` | `module`, `range?` | `{spans: [{range, class}]}` |
 | `outline` | `module` | `{items: [OutlineItem]}` |
 
 - `Node` is `{kind, range, children: [Node | Token]}`; `Token` is
-  `{kind, text, range}`. With `trivia: true` whitespace, line breaks, line
-  continuations and comments are included, and the tokens' texts
-  concatenate to the text the parser saw: the module text, with the lines
-  conditional compilation leaves out blanked to spaces (the tree is
-  lossless; offsets are the module text's).
+  `{kind, text, range}`. The `document` view is the module's own text: the
+  compiler's parse with each line conditional compilation leaves out as a
+  token of its own, `Directive` for a `#Const`/`#If`/`#ElseIf`/`#Else`/
+  `#End If` line (or a line it continues onto) and `InactiveText` for code
+  in a branch that is not compiled, each without its indentation and line
+  break. With `trivia: true` whitespace, line breaks, line continuations
+  and comments are included too and the tokens' texts concatenate to the
+  module text exactly (the tree is lossless). `Directive` and
+  `InactiveText` tokens are included either way.
+- The `compiler` view is the tree the compiler parses: the same text with
+  the excluded lines blanked to spaces (offsets are the module text's), and
+  `excluded` lists those lines (`kind` is `directive` or `inactive`).
 - `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
   `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
   directive line, `inactive` for a line conditional compilation leaves out),
@@ -283,6 +318,9 @@ parse left out), so a syntax error does not hide compile errors elsewhere.
 | `symbol.references` | `symbol_id` or `module` + `position`, `include_declaration?` (default `true`) | `{symbol: Symbol, references: [{module, range, is_declaration}]}` |
 | `completion` | `module`, `position` | `{items: [{label, kind}]}`: after `x.` the members of `x`, after `As`/`New` the types, else every name in scope |
 | `hover` | `module`, `position` | `{range, kind, text}` |
+| `type.info` | `module`, `position` | `{range, type}`: the innermost expression the compiler typed at the position, or a declared name's type |
+| `type.members` | `type` (+ `project?`) or `module` + `position` | `{type, members: [{label, kind}]}`: a class's public members, a `Type`'s fields, an `Enum`'s members, a module's public members, a library object's or type-library interface's members; `[]` for a built-in type |
+| `signature.help` | `module`, `position` | `{label, parameters: [{name, label, optional, param_array}], active_parameter}`: the call the position is in (`symbol_not_found` outside a call) |
 
 ### Edits
 
@@ -311,16 +349,36 @@ what the VBE's Debug > Compile does: every module that does not parse, then
 the compiler's first compile error once the project parses (the compile
 stops at the first). `ok` is `false` when there is an error.
 
+### Run
+
+| command | args | data |
+|---|---|---|
+| `run` | `module`, `procedure`, `arguments?`, `backend?`, `max_steps?` | `{output: [string], result, error, backend}` |
+
+`run` calls a public Sub or Function of a standard module on the thread
+that handles requests, with the current texts of its project and of the
+open projects it references. `arguments` is an array of JSON values passed
+as `Application.Run` passes Variants: a whole number in Long's range is a
+Long, another number a Double, a string a String, `true`/`false` a Boolean,
+`null` Null; give every parameter. `backend` is `vm3` (the default) or
+`jit`; a construct the JIT does not run is `run_failed`, never a silent run
+on VM3. `max_steps` bounds the run (no bound by default).
+
+- `output` is the text of each `Debug.Print`, in order; the service writes
+  nothing of a run to stdout or stderr. `MsgBox` returns its default
+  button (`vbDefaultButton1` to `3`) and `InputBox` its default text.
+- `result` is a Function's value as `{vartype, text}` (`text` as
+  `Debug.Print` shows it), `null` for a Sub.
+- `error` is `{number, description, source}` when the procedure ended with an
+  untrapped VBA error (the output before it is kept), else `null`.
+
+Module-level variables keep their values from one `run` to the next while
+the workspace snapshot and the backend stay the same, as in the VBE until
+an edit; any edit, or the other backend, starts on a fresh session.
+
 ## Not yet implemented
 
 Planned for this protocol, not served yet (`unknown_command` today):
 
 - `--listen` (socket and named pipe); stdio only.
-- `workspace.close`.
-- `workspace.open` of Office files (`.xlsm`, `.xlam`, `.xls`, `.docm`)
-  through `calcvba-ovba`.
-- `type.info`, `type.members`, `signature.help`.
 - `edit.normalize_case` (the VBE's case normalisation as text changes).
-- `run`: run a procedure of a compiled project and return its
-  `Debug.Print` output and result.
-- Server events (diagnostics pushed after edits).

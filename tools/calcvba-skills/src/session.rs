@@ -27,7 +27,16 @@ pub enum Target {
     ProjectFile(PathBuf),
     /// A folder of `.bas`/`.cls`/`.frm` files without a project file.
     Folder(PathBuf),
+    /// An Office file with a VBA project (`.xlsm`, `.xlam`, `.xlsb`, `.xls`,
+    /// `.docm`, ...): its modules are read from the project inside it.
+    OfficeFile(PathBuf),
 }
+
+/// Extensions of Office files that can hold a VBA project.
+const OFFICE_EXTENSIONS: &[&str] = &[
+    "xlsm", "xlam", "xlsb", "xls", "xla", "xltm", "xlt", "docm", "dotm", "doc", "dot", "pptm",
+    "potm", "ppam", "ppt",
+];
 
 impl Target {
     /// Resolve a workspace path: a project file, a folder with one project
@@ -43,15 +52,29 @@ impl Target {
                 })?,
             },
         };
-        let path = raw.canonicalize().map_err(|_| {
-            CommandError::new(
-                code::WORKSPACE_NOT_FOUND,
-                format!("workspace path `{}` does not exist", raw.display()),
-            )
-        })?;
+        let path = match raw.canonicalize() {
+            Ok(path) => path,
+            // A module inside an Office file (`Book.xlsm/Module1.bas`): the file.
+            Err(_) => match raw.parent().and_then(|p| p.canonicalize().ok()) {
+                Some(container)
+                    if container.is_file()
+                        && extension(&container)
+                            .is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str())) =>
+                {
+                    container
+                }
+                _ => {
+                    return Err(CommandError::new(
+                        code::WORKSPACE_NOT_FOUND,
+                        format!("workspace path `{}` does not exist", raw.display()),
+                    ));
+                }
+            },
+        };
         if path.is_file() {
             return match extension(&path).as_deref() {
                 Some("basproj" | "vbp") => Ok(Target::ProjectFile(path)),
+                Some(ext) if OFFICE_EXTENSIONS.contains(&ext) => Ok(Target::OfficeFile(path)),
                 Some("bas" | "cls" | "frm") => {
                     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
                     Target::resolve(Some(&dir.to_string_lossy()))
@@ -59,7 +82,7 @@ impl Target {
                 _ => Err(CommandError::new(
                     code::WORKSPACE_NOT_FOUND,
                     format!(
-                        "`{}` is not a .basproj, .vbp or VBA module file",
+                        "`{}` is not a .basproj, .vbp, VBA module or Office file",
                         path.display()
                     ),
                 )),
@@ -92,11 +115,29 @@ impl Target {
             }
         }
         if module_files_under(&path).is_empty() {
+            // A folder holding one Office file and no module files: that file.
+            let mut office: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map_err(|e| CommandError::new(code::IO_ERROR, e.to_string()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && extension(p).is_some_and(|e| OFFICE_EXTENSIONS.contains(&e.as_str()))
+                })
+                .collect();
+            if office.len() == 1 {
+                return Ok(Target::OfficeFile(office.remove(0)));
+            }
             return Err(CommandError::new(
                 code::WORKSPACE_NOT_FOUND,
                 format!(
-                    "`{}` has no .basproj, .vbp or VBA module files; pass workspace_path",
-                    path.display()
+                    "`{}` has no .basproj, .vbp or VBA module files{}; pass workspace_path",
+                    path.display(),
+                    if office.is_empty() {
+                        ""
+                    } else {
+                        " and several Office files"
+                    }
                 ),
             ));
         }
@@ -105,7 +146,7 @@ impl Target {
 
     pub fn path(&self) -> &Path {
         match self {
-            Target::ProjectFile(p) | Target::Folder(p) => p,
+            Target::ProjectFile(p) | Target::Folder(p) | Target::OfficeFile(p) => p,
         }
     }
 }
@@ -157,11 +198,15 @@ pub struct Session {
     scan_dirs: Vec<PathBuf>,
     fingerprint: Fingerprint,
     pub(crate) models: crate::semantic::ModelCache,
+    /// The Office file an `OfficeFile` workspace was read from, as last read
+    /// or written.
+    pub(crate) office: Option<calcvba_office::OfficeFile>,
 }
 
 impl Session {
     pub fn load(target: Target) -> Result<Session, CommandError> {
         let mut ws = Workspace::new();
+        let mut office_file = None;
         let (projects, project_files, scan_dirs) = match &target {
             Target::ProjectFile(path) => {
                 let projects = ws.load_project_file(path).map_err(|e| {
@@ -184,6 +229,25 @@ impl Session {
                     .map_err(|e| CommandError::new(code::LOAD_FAILED, e.to_string()))?;
                 (vec![project], Vec::new(), vec![dir.clone()])
             }
+            Target::OfficeFile(path) => {
+                let office = calcvba_office::OfficeFile::open(path).map_err(|e| {
+                    CommandError::new(
+                        code::LOAD_FAILED,
+                        format!(
+                            "cannot read the VBA project of `{}`: {e}",
+                            display_path(path)
+                        ),
+                    )
+                })?;
+                let manifest = office.project.to_manifest().map_err(|e| {
+                    CommandError::new(code::LOAD_FAILED, format!("`{}`: {e}", display_path(path)))
+                })?;
+                let project = ws
+                    .add_project(manifest)
+                    .map_err(|e| CommandError::new(code::LOAD_FAILED, e.to_string()))?;
+                office_file = Some(office);
+                (vec![project], vec![path.clone()], Vec::new())
+            }
         };
         let mut session = Session {
             target,
@@ -194,8 +258,10 @@ impl Session {
             scan_dirs,
             fingerprint: Vec::new(),
             models: Default::default(),
+            office: office_file,
         };
         session.map_files();
+        session.map_office_modules();
         session.fingerprint = session.compute_fingerprint();
         Ok(session)
     }
@@ -265,6 +331,86 @@ impl Session {
         }
     }
 
+    /// Give each module of an Office file's project a path inside the file
+    /// (`Book.xlsm/Module1.bas`) and the text the compiler reads.
+    fn map_office_modules(&mut self) {
+        let Target::OfficeFile(container) = &self.target else {
+            return;
+        };
+        let container = container.clone();
+        for project in self.projects.clone() {
+            for module in self.ws.modules(project) {
+                let (Some(name), Some(text)) =
+                    (self.ws.module_name(module), self.ws.module_text(module))
+                else {
+                    continue;
+                };
+                let extension = match self.ws.module_kind(module) {
+                    Some(ModuleKind::Procedural) => "bas",
+                    Some(ModuleKind::Form) => "frm",
+                    _ => "cls",
+                };
+                self.files.insert(
+                    module,
+                    ModuleFile {
+                        path: container.join(format!("{name}.{extension}")),
+                        index: LineIndex::new(text),
+                        text: text.to_string(),
+                        header_lines: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Libraries `project` uses that this tool cannot load here, so names
+    /// they provide do not bind: type libraries the catalog does not know
+    /// and, for an Office file, the host application's object library.
+    pub fn unavailable_libraries(&self, project: ProjectId) -> Vec<String> {
+        use calcvba_symbol::TypeLibResolver;
+        use calcvba_symbol::manifest::ProjectReference;
+        let mut out = Vec::new();
+        for reference in &self.ws.compiler_manifest(project).references {
+            if let ProjectReference::TypeLibrary {
+                name,
+                guid,
+                version_major,
+                version_minor,
+                lcid,
+                import_lib,
+            } = reference
+            {
+                let request = calcvba_com::TypeLibResolveRequest {
+                    reference_name: name.clone(),
+                    requested_coclass: None,
+                    importlib_hint: import_lib.clone(),
+                    libid_hint: guid.clone(),
+                    major_version_hint: *version_major,
+                    minor_version_hint: *version_minor,
+                    lcid_hint: *lcid,
+                };
+                if calcvba_symbol::CatalogTypeLibResolver
+                    .resolve(&request)
+                    .is_none()
+                {
+                    out.push(name.clone());
+                }
+            }
+        }
+        if let Target::OfficeFile(path) = &self.target {
+            let host = match extension(path).as_deref().map(|e| &e[..2]) {
+                Some("xl") => "Excel",
+                Some("do") => "Word",
+                Some("pp" | "po") => "PowerPoint",
+                _ => "the host application",
+            };
+            if !out.iter().any(|name| name.eq_ignore_ascii_case(host)) {
+                out.insert(0, host.to_string());
+            }
+        }
+        out
+    }
+
     /// Every module an agent works with, projects in load order: modules
     /// with a file, and any others that are not loader-generated shims.
     pub fn modules(&self) -> Vec<ModuleId> {
@@ -324,11 +470,48 @@ impl Session {
     /// read from the file at `name`.
     pub fn find_module(&self, name: &str) -> Result<ModuleId, CommandError> {
         let candidate = Path::new(name);
-        if (candidate.extension().is_some() || name.contains(['/', '\\']))
-            && let Ok(path) = candidate.canonicalize()
-        {
-            if let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == path) {
-                return Ok(*module);
+        let module_file_name = extension(candidate)
+            .is_some_and(|e| matches!(e.as_str(), "bas" | "cls" | "frm"))
+            || name.contains(['/', '\\']);
+        if module_file_name {
+            // As given (from the current folder), from the workspace's folder,
+            // or a file name alone that one module file has.
+            let base = match &self.target {
+                Target::ProjectFile(p) | Target::OfficeFile(p) => p.parent(),
+                Target::Folder(dir) => Some(dir.as_path()),
+            };
+            let mut tries = vec![candidate.to_path_buf()];
+            if candidate.is_relative()
+                && let Some(base) = base
+            {
+                tries.push(base.join(candidate));
+            }
+            for path in tries {
+                // A module inside an Office file has no file of its own.
+                let resolved = path.canonicalize().ok().or_else(|| {
+                    let container = path.parent()?.canonicalize().ok()?;
+                    Some(container.join(path.file_name()?))
+                });
+                if let Some(resolved) = resolved
+                    && let Some((module, _)) = self.files.iter().find(|(_, f)| f.path == resolved)
+                {
+                    return Ok(*module);
+                }
+            }
+            if candidate.components().count() == 1 {
+                let named: Vec<ModuleId> = self
+                    .files
+                    .iter()
+                    .filter(|(_, f)| {
+                        f.path
+                            .file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(candidate.as_os_str()))
+                    })
+                    .map(|(m, _)| *m)
+                    .collect();
+                if let [module] = named[..] {
+                    return Ok(module);
+                }
             }
             return Err(CommandError::new(
                 code::MODULE_NOT_FOUND,

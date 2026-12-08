@@ -101,64 +101,8 @@ impl Solution {
                 }
             }
         }
-        if let Some((_, symbol)) = self.bound_symbol(key.as_str())
-            && symbol.kind == SemanticSymbolKind::Declared(SymbolKind::Parameter)
-        {
-            out.extend(self.named_argument_uses(key));
-        }
         out.sort();
         out.dedup();
-        out
-    }
-
-    /// The `name` of each `name:=` argument passed for the parameter `key`.
-    ///
-    /// Interim, until the binder links named arguments to their parameters
-    /// (bnd1, dc-jz14k.8): an argument list's callee is the name just before
-    /// it, and the argument names the parameter when that name binds to the
-    /// procedure the parameter is declared under.
-    fn named_argument_uses(&self, key: &SymbolKey) -> Vec<Location> {
-        let Some((procedure, parameter)) = key.as_str().rsplit_once('.') else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for project in self.projects() {
-            let analysis = self.analysis(project);
-            let model = analysis.semantic(self);
-            for module in self.modules(project) {
-                let (Some(parse), Some(scanned)) =
-                    (self.module_parse(module), analysis.scanned_name(module))
-                else {
-                    continue;
-                };
-                let mut names: Vec<calcvba_syntax::SyntaxToken<'_>> = Vec::new();
-                let mut lists = Vec::new();
-                collect_arg_lists(parse.parse.syntax(), &mut names, &mut lists);
-                for (callee, list) in lists {
-                    let binds_procedure = model.references.iter().any(|r| {
-                        r.location.module.eq_ignore_ascii_case(scanned)
-                            && r.location
-                                .project
-                                .eq_ignore_ascii_case(self.project_name(project))
-                            && r.location.span.start == callee
-                            && r.symbol.as_str() == procedure
-                    });
-                    if !binds_procedure {
-                        continue;
-                    }
-                    for item in list.arg_items() {
-                        if let calcvba_syntax::red::ArgItem::Named { name, .. } = item
-                            && fold_identifier(crate::syntax::name_text(&name)) == parameter
-                        {
-                            out.push(Location {
-                                module,
-                                range: crate::syntax::token_range(name),
-                            });
-                        }
-                    }
-                }
-            }
-        }
         out
     }
 
@@ -282,29 +226,45 @@ pub(crate) fn key_of_id(id: &str) -> String {
     fold_identifier(qualified)
 }
 
-/// Each `ArgList` under `node` with the offset of the name token just
-/// before it (its callee). `names` holds the name tokens met so far.
-fn collect_arg_lists<'a>(
-    node: calcvba_syntax::SyntaxNode<'a>,
-    names: &mut Vec<calcvba_syntax::SyntaxToken<'a>>,
-    out: &mut Vec<(u32, calcvba_syntax::SyntaxNode<'a>)>,
-) {
-    use calcvba_syntax::{SyntaxElement, SyntaxKind};
-    for child in node.children() {
-        match child {
-            SyntaxElement::Token(token) => {
-                if matches!(token.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent) {
-                    names.push(token);
-                }
-            }
-            SyntaxElement::Node(child) => {
-                if child.kind() == SyntaxKind::ArgList
-                    && let Some(callee) = names.last()
-                {
-                    out.push((callee.offset, child));
-                }
-                collect_arg_lists(child, names, out);
-            }
+/// The type of the expression (or declared name) at a position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    /// The expression, or the name.
+    pub range: TextRange,
+    /// The type as VBA writes it (`Long`, `Counter`, `String()`).
+    pub type_name: String,
+}
+
+impl Solution {
+    /// The type the compiler gave the innermost expression at `offset`, or
+    /// for a declared name its declared type.
+    pub fn type_at(&self, module: ModuleId, offset: u32) -> Option<TypeInfo> {
+        let project = self.module_project(module)?;
+        let analysis = self.analysis(project);
+        let scanned = analysis.scanned_name(module)?.to_string();
+        let project_name = self.project_name(project);
+        let model = analysis.semantic(self);
+        let innermost = model
+            .expression_types
+            .iter()
+            .filter(|t| {
+                t.location.project.eq_ignore_ascii_case(project_name)
+                    && t.location.module.eq_ignore_ascii_case(&scanned)
+                    && t.location.span.start <= offset
+                    && offset < t.location.span.end
+            })
+            .min_by_key(|t| t.location.span.end - t.location.span.start);
+        if let Some(typed) = innermost {
+            return Some(TypeInfo {
+                range: TextRange::new(typed.location.span.start, typed.location.span.end),
+                type_name: self.type_text(Some(module), &typed.ty),
+            });
         }
+        let bound = self.bound_at(module, offset)?;
+        let ty = bound.symbol.ty.as_ref()?;
+        Some(TypeInfo {
+            range: bound.range,
+            type_name: self.type_text(Some(module), ty),
+        })
     }
 }

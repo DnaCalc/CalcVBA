@@ -11,7 +11,7 @@ use std::time::Duration;
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_wire::{
     BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping, EvaluateContext,
-    Event, Frame, ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope,
+    Event, Frame, ModuleEdit, ModuleInfo, OutputCategory, Range, Reply, Request, RunOutcome, Scope,
     SourceBreakpoint, StopReason as WireStopReason, Stopped, Variable, revision_text,
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
@@ -22,7 +22,7 @@ use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_runtime::{VarType, Variant};
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
+    EditError, ErrorTrapping, ObjectFields, StopReason, object_fields, record_fields,
 };
 use calcvba_vm3::{Vm3, Vm3Error};
 
@@ -87,10 +87,62 @@ enum Root {
     Value(Rc<Variant>),
 }
 
-/// Compiles an Immediate line or a watch expression in procedure `FuncId` of linked unit
-/// `usize` while VBA is stopped there. The host provides it: it holds the project manifests.
-pub type FrameCompiler<'p> =
-    Box<dyn FnMut(usize, FuncId, FrameInput<'_>) -> Result<FrameCode, FrameCompileError> + 'p>;
+/// The host's compiler while debugging. The host holds the project manifests; the agent
+/// passes the program and source map it debugs, which an edit may have replaced.
+pub trait DebugCompiler {
+    /// Compile an Immediate line or a watch expression in procedure `func` of linked unit
+    /// `unit`, for `Vm3::debug_execute` while VBA is stopped there.
+    fn compile_in_frame(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+        func: FuncId,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError>;
+
+    /// Compile unit `unit` again with `edits` (module name, whole text) in place of those
+    /// modules' texts, keeping the import numbering of `linked`, the running program. An
+    /// error is the compiler's message.
+    fn compile_edit(
+        &mut self,
+        unit: usize,
+        edits: &[(&str, &str)],
+        linked: &CalcProgram,
+    ) -> Result<(CalcProgram, SourceMap), String>;
+
+    /// The run took the edit: later compiles start from these texts.
+    fn edited(&mut self, unit: usize, edits: &[(&str, &str)]);
+}
+
+/// A program or source map: the host's, until an edit replaces it with the session's own.
+#[derive(Debug)]
+enum Shared<'p, T> {
+    Host(&'p T),
+    Edited(Rc<T>),
+}
+
+impl<T> Clone for Shared<'_, T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Host(value) => Self::Host(value),
+            Self::Edited(value) => Self::Edited(Rc::clone(value)),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Shared<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Host(value) => value,
+            Self::Edited(value) => value,
+        }
+    }
+}
+
+type Maps<'a, 'p> = &'a [Option<Shared<'p, SourceMap>>];
 
 #[derive(Debug, Clone)]
 enum Handle {
@@ -111,7 +163,7 @@ const MAX_CHILDREN: usize = 1000;
 
 /// The named fields of a project class instance or of a record (`Type`). A record's element
 /// names come from the source map of the unit that declares the type.
-fn fields(value: &Variant, maps: &[Option<&SourceMap>]) -> Option<ObjectFields> {
+fn fields(value: &Variant, maps: Maps<'_, '_>) -> Option<ObjectFields> {
     object_fields(value).or_else(|| {
         maps.iter()
             .flatten()
@@ -119,7 +171,7 @@ fn fields(value: &Variant, maps: &[Option<&SourceMap>]) -> Option<ObjectFields> 
     })
 }
 
-fn step(value: &Variant, step: Step, maps: &[Option<&SourceMap>]) -> Option<Variant> {
+fn step(value: &Variant, step: Step, maps: Maps<'_, '_>) -> Option<Variant> {
     if value.vtype() == VarType::ByRef {
         return self::step(&value.clone(), step, maps);
     }
@@ -148,7 +200,7 @@ fn subscripts(bounds: &[calcvba_runtime::safe_array::SafeArrayBound], mut flat: 
 fn children(
     value: &Variant,
     declared: &str,
-    maps: &[Option<&SourceMap>],
+    maps: Maps<'_, '_>,
 ) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
         return children(&value.clone(), declared, maps);
@@ -180,7 +232,7 @@ fn children(
     Vec::new()
 }
 
-fn has_children(value: &Variant, maps: &[Option<&SourceMap>]) -> bool {
+fn has_children(value: &Variant, maps: Maps<'_, '_>) -> bool {
     if value.vtype() == VarType::ByRef {
         return has_children(&value.clone(), maps);
     }
@@ -198,9 +250,9 @@ pub struct Session<'p> {
     /// The host's message pump, run between waits while VBA is stopped.
     pump: Option<(Box<dyn FnMut() + 'p>, Duration)>,
     /// Compiles watches and Immediate lines; without it only variable names evaluate.
-    compiler: Option<FrameCompiler<'p>>,
-    programs: Vec<&'p CalcProgram>,
-    maps: Vec<Option<&'p SourceMap>>,
+    compiler: Option<Box<dyn DebugCompiler + 'p>>,
+    programs: Vec<Shared<'p, CalcProgram>>,
+    maps: Vec<Option<Shared<'p, SourceMap>>>,
     sources: Vec<ModuleSource>,
     pause: DebugPauseHandle,
     /// Placed breakpoints by module id.
@@ -271,8 +323,8 @@ impl<'p> Session<'p> {
             output,
             pump: None,
             compiler: None,
-            programs,
-            maps,
+            programs: programs.into_iter().map(Shared::Host).collect(),
+            maps: maps.into_iter().map(|map| map.map(Shared::Host)).collect(),
             sources,
             pause,
             breakpoints: HashMap::new(),
@@ -299,8 +351,8 @@ impl<'p> Session<'p> {
         self.pump = Some((pump, interval));
     }
 
-    /// Evaluate watches, hovers and Immediate lines with `compiler`.
-    pub fn set_frame_compiler(&mut self, compiler: FrameCompiler<'p>) {
+    /// Evaluate watches, hovers and Immediate lines, and apply edits, with `compiler`.
+    pub fn set_compiler(&mut self, compiler: Box<dyn DebugCompiler + 'p>) {
         self.compiler = Some(compiler);
     }
 
@@ -461,20 +513,15 @@ impl<'p> Session<'p> {
         } else {
             Vec::new()
         };
-        let location = self
-            .maps
-            .get(stop.at.unit)
-            .copied()
-            .flatten()
-            .and_then(|map| {
-                let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
-                location_of(
-                    &self.sources,
-                    stop.at.unit,
-                    map,
-                    map.statement(statement)?.span,
-                )
-            });
+        let location = self.map(stop.at.unit).and_then(|map| {
+            let statement = map.statement_entered_at(stop.at.func, stop.at.block)?;
+            location_of(
+                &self.sources,
+                stop.at.unit,
+                &map,
+                map.statement(statement)?.span,
+            )
+        });
         self.event(Event::Stopped(Stopped {
             reason,
             pause: stop.pause,
@@ -523,7 +570,7 @@ impl<'p> Session<'p> {
         let (result, flow) = match command {
             Command::Modules => (
                 Ok(Reply::Modules {
-                    modules: module_infos(&self.programs, &self.sources),
+                    modules: self.module_infos(),
                 }),
                 Flow::Stay,
             ),
@@ -545,6 +592,11 @@ impl<'p> Session<'p> {
                 }),
                 Flow::Stay,
             ),
+            // The VM takes an edit only while it runs no VBA: stopped, or before the run.
+            Command::ApplyEdits { edits } if paused || !self.configured => {
+                (self.apply_edits(vm, &edits), Flow::Stay)
+            }
+            Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),
             Command::SetErrorTrapping { trapping } => {
                 let trapping = match trapping {
                     WireTrapping::Off => ErrorTrapping::Off,
@@ -643,9 +695,10 @@ impl<'p> Session<'p> {
         for breakpoint in requested {
             let id = self.next_breakpoint;
             self.next_breakpoint += 1;
-            let resolution = match target {
+            let resolution = match &target {
                 None => SourceResolution::Unbound(UnboundReason::UnknownModule),
                 Some((_, map, index)) => {
+                    let index = *index;
                     let compiled = map.modules[index as usize].revision;
                     let compiled_text = format!("{:016x}:{}", compiled.hash, compiled.len);
                     let name = &map.modules[index as usize].name;
@@ -667,8 +720,9 @@ impl<'p> Session<'p> {
                     }
                 }
             };
-            let (at, state) = match (resolution, target) {
+            let (at, state) = match (resolution, &target) {
                 (SourceResolution::Bound(bound), Some((unit, map, _))) => {
+                    let unit = *unit;
                     let at = CodeLocation {
                         unit,
                         func: bound.at.func,
@@ -754,8 +808,13 @@ impl<'p> Session<'p> {
             .ok_or((ErrorCode::StaleHandle, "unknown handle".into()))
     }
 
-    fn map(&self, unit: usize) -> Option<&'p SourceMap> {
-        self.maps.get(unit).copied().flatten()
+    fn map(&self, unit: usize) -> Option<Shared<'p, SourceMap>> {
+        self.maps.get(unit).cloned().flatten()
+    }
+
+    fn module_infos(&self) -> Vec<ModuleInfo> {
+        let programs: Vec<&CalcProgram> = self.programs.iter().map(|program| &**program).collect();
+        module_infos(&programs, &self.sources)
     }
 
     /// The module with [`ModuleInfo::id`] `id`.
@@ -765,20 +824,26 @@ impl<'p> Session<'p> {
     }
 
     fn frame_name(&self, frame: &DebugFrame) -> String {
-        let program = self.programs.get(frame.at.unit);
-        let func = program
-            .and_then(|program| program.funcs.get(frame.at.func.0))
+        self.function_name(frame.at.unit, frame.at.func)
+    }
+
+    /// `Module.Procedure` for a procedure of linked unit `unit`.
+    fn function_name(&self, unit: usize, func: FuncId) -> String {
+        let program = self.programs.get(unit);
+        let name = program
+            .and_then(|program| program.funcs.get(func.0))
             .map_or("?", |func| func.name.as_str());
-        let module = self
-            .map(frame.at.unit)
+        let map = self.map(unit);
+        let module = map
+            .as_deref()
             .and_then(|map| {
-                let source = map.func(frame.at.func)?;
+                let source = map.func(func)?;
                 map.modules.get(source.module() as usize)
             })
             .map(|module| module.name.as_str());
         match module {
-            Some(module) if !func.contains('.') => format!("{module}.{func}"),
-            _ => func.to_string(),
+            Some(module) if !name.contains('.') => format!("{module}.{name}"),
+            _ => name.to_string(),
         }
     }
 
@@ -795,7 +860,7 @@ impl<'p> Session<'p> {
                 location_of(
                     &self.sources,
                     frame.at.unit,
-                    map,
+                    &map,
                     map.statement(statement)?.span,
                 )
             });
@@ -828,8 +893,7 @@ impl<'p> Session<'p> {
 
     fn frame_variables(&self, frame: &DebugFrame) -> Vec<SourceVariable> {
         self.map(frame.at.unit)
-            .and_then(|map| map.func(frame.at.func))
-            .map(|source| source.proc.variables.clone())
+            .and_then(|map| Some(map.func(frame.at.func)?.proc.variables.clone()))
             .unwrap_or_default()
     }
 
@@ -846,7 +910,7 @@ impl<'p> Session<'p> {
     }
 
     fn declared(&self, frame: &DebugFrame, slot: SourceSlot) -> String {
-        let program = self.programs[frame.at.unit];
+        let program = &*self.programs[frame.at.unit];
         let declared = match slot {
             SourceSlot::Local(local) => program
                 .funcs
@@ -987,6 +1051,70 @@ impl<'p> Session<'p> {
         Reply::Variables { variables }
     }
 
+    /// Compile the edited modules' units again and go on with the new code where the VM
+    /// allows it (edit and continue).
+    fn apply_edits(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        edits: &[ModuleEdit],
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let mut by_unit: Vec<(usize, Vec<(usize, &str)>)> = Vec::new();
+        for edit in edits {
+            let index = usize::try_from(edit.module)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .filter(|&index| index < self.sources.len())
+                .ok_or((
+                    ErrorCode::UnknownModule,
+                    format!("no module {}", edit.module),
+                ))?;
+            let unit = self.sources[index].unit;
+            match by_unit.iter_mut().find(|(owner, _)| *owner == unit) {
+                Some((_, list)) => list.push((index, &edit.text)),
+                None => by_unit.push((unit, vec![(index, &edit.text)])),
+            }
+        }
+        let mut changed = Vec::new();
+        for (unit, list) in by_unit {
+            let named: Vec<(&str, &str)> = list
+                .iter()
+                .map(|&(index, text)| (self.sources[index].name.as_str(), text))
+                .collect();
+            let linked = self.programs[unit].clone();
+            let compiler = self.compiler.as_mut().ok_or((
+                ErrorCode::Unsupported,
+                "this host compiles no edits".to_string(),
+            ))?;
+            let (program, map) = compiler
+                .compile_edit(unit, &named, &linked)
+                .map_err(|message| (ErrorCode::Compile, message))?;
+            let funcs = vm
+                .debug_replace_program(unit, program.clone(), &map)
+                .map_err(|error| {
+                    let code = match error {
+                        EditError::NeedsReset(_) => ErrorCode::NeedsReset,
+                        EditError::Malformed(_) => ErrorCode::BadRequest,
+                    };
+                    (code, error.to_string())
+                })?;
+            compiler.edited(unit, &named);
+            self.programs[unit] = Shared::Edited(Rc::new(program));
+            if let Some(slot) = self.maps.get_mut(unit) {
+                *slot = Some(Shared::Edited(Rc::new(map)));
+            }
+            for (index, text) in list {
+                self.sources[index].text = text.to_string();
+            }
+            for func in funcs {
+                changed.push(self.function_name(unit, func));
+            }
+        }
+        Ok(Reply::Edited {
+            changed,
+            modules: self.module_infos(),
+        })
+    }
+
     /// Evaluate `expression` in a frame. A variable name in scope reads its storage; other text
     /// goes to the host's compiler: a watch or hover as an expression, a repl line as an
     /// Immediate-window statement (or, when it is no statement, as an expression).
@@ -1018,23 +1146,27 @@ impl<'p> Session<'p> {
                 value: self.read(vm, &frame, &variable),
             });
         }
+        let (unit, func) = (frame.at.unit, frame.at.func);
+        let program = self.programs[unit].clone();
+        let Some(map) = self.map(unit) else {
+            return Err((ErrorCode::Unsupported, "the frame has no source".into()));
+        };
         let Some(compiler) = self.compiler.as_mut() else {
             return Err((
                 ErrorCode::Unsupported,
                 format!("this host shows variables only; it compiles no expressions: {text}"),
             ));
         };
-        let (unit, func) = (frame.at.unit, frame.at.func);
+        let mut compile = |input| compiler.compile_in_frame(unit, &program, &map, func, input);
         let code = if context == EvaluateContext::Repl {
-            match compiler(unit, func, FrameInput::Immediate(text)) {
+            match compile(FrameInput::Immediate(text)) {
                 Err(FrameCompileError::Compile(error)) if !prints(text) => {
-                    compiler(unit, func, FrameInput::Watch(text))
-                        .map_err(|_| FrameCompileError::Compile(error))
+                    compile(FrameInput::Watch(text)).map_err(|_| FrameCompileError::Compile(error))
                 }
                 compiled => compiled,
             }
         } else {
-            compiler(unit, func, FrameInput::Watch(text))
+            compile(FrameInput::Watch(text))
         }
         .map_err(|error| match error {
             FrameCompileError::Compile(error) => {

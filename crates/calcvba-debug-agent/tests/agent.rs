@@ -6,17 +6,17 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use calcvba_bind::bind_projects_with_source_map;
-use calcvba_bind::frame_code::compile_in_frame;
-use calcvba_debug_agent::{AgentHost, Inbound, Link, ModuleSource, Session};
+use calcvba_bind::frame_code::{FrameCompileError, FrameInput, compile_in_frame};
+use calcvba_bind::{bind_program_with_source_map_keeping_imports, bind_projects_with_source_map};
+use calcvba_debug_agent::{AgentHost, DebugCompiler, Inbound, Link, ModuleSource, Session};
 use calcvba_debug_wire::{
-    Command, ErrorCode, EvaluateContext, Event, Message, Reply, Request, RunOutcome,
+    Command, ErrorCode, EvaluateContext, Event, Message, ModuleEdit, Reply, Request, RunOutcome,
     SourceBreakpoint, StopReason, WireError, revision_text,
 };
 use calcvba_hal::HostPolicy;
 use calcvba_hal::adapters::null::NullHostServices;
 use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map};
-use calcvba_ir::source_map::SourceMap;
+use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference,
@@ -103,6 +103,62 @@ fn compile(modules: Modules) -> (CalcProgram, SourceMap) {
     let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
     let (_, program, map) = compile_closure(projects).pop().unwrap();
     (program, map)
+}
+
+/// The test host's compiler: each linked unit's manifest, kept up to date with edits.
+struct Manifests(Vec<SymbolProjectManifest>);
+
+impl DebugCompiler for Manifests {
+    fn compile_in_frame(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+        func: FuncId,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        compile_in_frame(
+            &self.0[unit],
+            &NullTypeLibs,
+            program,
+            map,
+            func,
+            input,
+            &ElaborateOptions::default(),
+        )
+    }
+
+    fn compile_edit(
+        &mut self,
+        unit: usize,
+        edits: &[(&str, &str)],
+        linked: &CalcProgram,
+    ) -> Result<(CalcProgram, SourceMap), String> {
+        let mut manifest = self.0[unit].clone();
+        apply(&mut manifest, edits);
+        let core =
+            bind_program_with_source_map_keeping_imports(&manifest, &NullTypeLibs, &linked.imports)
+                .map_err(|error| error.to_string())?;
+        let (program, map) = elaborate_with_source_map(&core, &ElaborateOptions::default())
+            .map_err(|error| error.to_string())?;
+        Ok((program, map.ok_or("no source map")?))
+    }
+
+    fn edited(&mut self, unit: usize, edits: &[(&str, &str)]) {
+        apply(&mut self.0[unit], edits);
+    }
+}
+
+fn apply(manifest: &mut SymbolProjectManifest, edits: &[(&str, &str)]) {
+    for (name, text) in edits {
+        if let Some(module) = manifest
+            .modules
+            .iter_mut()
+            .find(|module| module.module_name.eq_ignore_ascii_case(name))
+        {
+            module.source = (*text).to_string();
+        }
+    }
 }
 
 /// The adapter's side of an in-memory link.
@@ -233,21 +289,13 @@ fn debug_closure<T: Send + 'static>(
         sources,
         pause,
     )));
-    // The host's compiler for Immediate lines and watches: it holds the manifests.
-    session
-        .borrow_mut()
-        .set_frame_compiler(Box::new(|unit, func, input| {
-            let (manifest, program, map) = &units[unit];
-            compile_in_frame(
-                manifest,
-                &NullTypeLibs,
-                program,
-                map,
-                func,
-                input,
-                &ElaborateOptions::default(),
-            )
-        }));
+    // The host's compiler for Immediate lines, watches and edits: it holds the manifests.
+    session.borrow_mut().set_compiler(Box::new(Manifests(
+        units
+            .iter()
+            .map(|(manifest, _, _)| manifest.clone())
+            .collect(),
+    )));
     let driver = std::thread::spawn(move || {
         let result = script(&mut adapter);
         let mut outcome = None;
@@ -735,6 +783,102 @@ fn watches_and_immediate_lines_run_in_the_stopped_frame() {
             "Watch Make(r + 1) -> Class1 As Class1 [\"n = 11 As Long\"]",
             "Watch r + -> Evaluation: Compile error",
             "Watch r / 0 -> Evaluation: Run-time error '11'",
+        ]
+    );
+}
+
+const BEFORE_EDIT: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
+/// `Twice` gets a new body that calls library functions the program did not use.
+const TWICE_EDITED: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 3 + Len(UCase(\"abc\"))\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
+/// `Main`, which is on the stack, changes.
+const MAIN_EDITED: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 4\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
+const BROKEN: &str = "Function Twice(v As Long) As Long\r\n    Twice = v *\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
+
+/// Edit and continue (dc-jz14k.4): while stopped, an edit to a procedure that is not on the
+/// stack runs from its next call; one to a procedure on the stack needs a reset.
+#[test]
+fn an_edit_while_stopped_runs_from_the_next_call() {
+    let (log, outcome) = debug(BEFORE_EDIT, |adapter| {
+        let mut log = Vec::new();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        let edit = |adapter: &mut Adapter, text: &str| match adapter.call(Command::ApplyEdits {
+            edits: vec![ModuleEdit {
+                module: 1,
+                text: text.into(),
+            }],
+        }) {
+            Ok(Reply::Edited { changed, modules }) => {
+                assert_eq!(modules[0].revision, revision_text(text));
+                format!("edited {changed:?}")
+            }
+            Err(error) => format!("{:?}", error.code),
+            Ok(other) => panic!("unexpected {other:?}"),
+        };
+        log.push(edit(adapter, MAIN_EDITED));
+        log.push(edit(adapter, BROKEN));
+        log.push(edit(adapter, TWICE_EDITED));
+        let Ok(Reply::Source { text }) = adapter.call(Command::Source { module: 1 }) else {
+            panic!("source")
+        };
+        assert_eq!(text, TWICE_EDITED);
+        for revision in [revision_text(BEFORE_EDIT), revision_text(TWICE_EDITED)] {
+            let Ok(Reply::Breakpoints { breakpoints }) =
+                adapter.call(breakpoints(1, &[2], revision))
+            else {
+                panic!("breakpoints")
+            };
+            log.push(format!("bp verified {}", breakpoints[0].verified));
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "r".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!(
+            "{:?} at line {}: r = {}",
+            stopped.reason,
+            stopped.location.unwrap().line,
+            value.value
+        ));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Stop at line 8",
+            "NeedsReset",
+            "Compile",
+            "edited [\"Mod1.Twice\"]",
+            "bp verified false",
+            "bp verified true",
+            "Breakpoint at line 2",
+            // 3 * 3 + Len("ABC")
+            "Stop at line 10: r = 12",
         ]
     );
 }

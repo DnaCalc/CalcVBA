@@ -132,6 +132,13 @@ pub enum Command {
         #[serde(default)]
         context: EvaluateContext,
     },
+    /// Go on with edited module texts (edit and continue). The host compiles the edited project,
+    /// and the run takes the new code when only bodies of procedures with no activation
+    /// changed. Allowed while stopped, or before `configurationDone`. Breakpoints in changed
+    /// procedures are cleared: set them again against the new revisions.
+    ApplyEdits {
+        edits: Vec<ModuleEdit>,
+    },
     /// End the VBA run (the VBE's Reset).
     Terminate,
     /// Clear breakpoints and let the host run on without a debugger.
@@ -206,13 +213,41 @@ impl Response {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Reply {
     Done,
-    Modules { modules: Vec<ModuleInfo> },
-    Source { text: String },
-    Breakpoints { breakpoints: Vec<BreakpointState> },
-    StackTrace { frames: Vec<Frame> },
-    Scopes { scopes: Vec<Scope> },
-    Variables { variables: Vec<Variable> },
-    Evaluate { value: Variable },
+    Modules {
+        modules: Vec<ModuleInfo>,
+    },
+    Source {
+        text: String,
+    },
+    Breakpoints {
+        breakpoints: Vec<BreakpointState>,
+    },
+    StackTrace {
+        frames: Vec<Frame>,
+    },
+    Scopes {
+        scopes: Vec<Scope>,
+    },
+    Variables {
+        variables: Vec<Variable>,
+    },
+    Evaluate {
+        value: Variable,
+    },
+    /// The edit took: the procedures that changed, and every module with its new revision.
+    Edited {
+        changed: Vec<String>,
+        modules: Vec<ModuleInfo>,
+    },
+}
+
+/// A module's whole new text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleEdit {
+    /// A [`ModuleInfo::id`].
+    pub module: u64,
+    pub text: String,
 }
 
 /// Where evaluated text comes from.
@@ -250,6 +285,10 @@ pub enum ErrorCode {
     Unsupported,
     /// The expression or statement does not compile in the frame, or raised a run-time error.
     Evaluation,
+    /// The edited text does not compile.
+    Compile,
+    /// The run cannot go on with this edit; it needs a reset first. The run is unchanged.
+    NeedsReset,
     /// The token in the handshake did not match.
     Unauthorized,
 }

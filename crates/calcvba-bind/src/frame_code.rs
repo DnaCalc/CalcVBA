@@ -181,7 +181,9 @@ fn local_variables(variables: &[SourceVariable]) -> impl Iterator<Item = (&Sourc
 
 /// Compile `input` in the scope of procedure `func` of `linked`, the program a debug
 /// compilation of `manifest` produced (`bind_program_with_source_map`, then
-/// `elaborate_with_source_map` with `options`) with `map` its source map.
+/// `elaborate_with_source_map` with `options`) with `map` its source map. In a project with
+/// references (`bind_projects_with_source_map`), `manifest` is the paused project's own, which
+/// carries its referenced projects' source, and `linked` its program.
 pub fn compile_in_frame(
     manifest: &SymbolProjectManifest,
     typelibs: &dyn TypeLibResolver,

@@ -1322,3 +1322,79 @@ fn a_compile_error_in_debugger_input_points_into_the_input() {
     }
     vm.debug_abandon();
 }
+
+#[test]
+fn debugger_input_reaches_a_referenced_project() {
+    use calcvba_symbol::manifest::{ProjectReference, ReferencedProjectManifest};
+    let lib_source = "Public libCount As Long\r\nPublic Function Triple(ByVal x As Long) As Long\r\n    libCount = libCount + 1\r\n    Triple = x * 3\r\nEnd Function\r\n";
+    let app_source = "Public total As Long\r\nSub Main()\r\n    Dim r As Long\r\n    r = Triple(2)\r\n    total = r\r\nEnd Sub\r\n";
+    let mut lib = manifest(&[("LibMod", ModuleKind::Procedural, lib_source)]);
+    lib.project_name = "LibProj".into();
+    let mut app = manifest(&[("AppMod", ModuleKind::Procedural, app_source)]);
+    app.project_name = "AppProj".into();
+    app.references = vec![ProjectReference::Project {
+        referenced_project_name: "LibProj".into(),
+    }];
+    app.reference_projects = vec![ReferencedProjectManifest {
+        project_name: "LibProj".into(),
+        project_kind: ProjectKind::Library,
+        modules: lib.modules.clone(),
+        conditional_constants: BTreeMap::new(),
+        conditional_compilation_target: None,
+    }];
+    let cores =
+        calcvba_bind::bind_projects_with_source_map(&[lib.clone(), app.clone()], &NullTypeLibs)
+            .expect("bind");
+    let compiled: Vec<Compiled> = cores
+        .iter()
+        .zip([(lib, lib_source), (app, app_source)])
+        .map(|(core, (manifest, source))| {
+            let (program, map) =
+                elaborate_with_source_map(core, &ElaborateOptions::default()).expect("elaborate");
+            Compiled {
+                program,
+                map: map.expect("source map"),
+                sources: vec![source.to_string()],
+                manifest,
+            }
+        })
+        .collect();
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled[0].program, &compiled[1].program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled[0].map), Some(&compiled[1].map)])
+        .unwrap();
+    assert!(vm.set_breakpoint(compiled[0].breakpoint("Triple", "Triple = x * 3")));
+    let mut in_main = compiled[1].breakpoint("Main", "total = r");
+    in_main.unit = 1;
+    assert!(vm.set_breakpoint(in_main));
+    stopped(
+        vm.debug_call(1, compiled[1].func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    // Stopped in the referenced project, called from the referencing one.
+    let frame = vm.debug_frames()[0];
+    assert_eq!(frame.at.unit, 0);
+    assert_eq!(
+        compiled[0]
+            .watch(&mut vm, &frame, "x * 10 + libCount")
+            .as_i32(),
+        Some(21)
+    );
+    stopped(vm.debug_resume(DebugStep::Continue).unwrap());
+    // Stopped in the referencing project: the referenced project's procedures.
+    let frame = vm.debug_frames()[0];
+    assert_eq!(frame.at, in_main);
+    assert_eq!(
+        compiled[1].watch(&mut vm, &frame, "Triple(r)").as_i32(),
+        Some(18)
+    );
+    // (A referenced project's Public module variables do not bind in a referencing project
+    // yet, in ordinary code either, so the input does not use libCount here.)
+    compiled[1]
+        .immediate(&mut vm, &frame, "? Triple(1) + r: r = r + 1")
+        .unwrap();
+    assert_eq!(printed.take(), ["9"]);
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(7));
+}

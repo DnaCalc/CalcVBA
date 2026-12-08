@@ -12,7 +12,12 @@ binds a project as the compiler does, recording an error instead of
 stopping at it. The first error is the one an ordinary compile returns, at
 the same place.
 
-- `errors`: every compile error, located (module and span).
+- `errors`: every compile error, located (module and span). A module that
+  does not parse still binds as far as its tree recovered: its first parse
+  error comes as the compile reports it, then one per further line that
+  does not parse, and no binder error on such a line. A rejected
+  declaration (a duplicate, a misplaced `WithEvents`) is reported at the
+  declaration and left out; the analysis goes on.
 - `symbols`: every symbol, each with a `SymbolKey`, its folded declaration
   path (`vbaproject.module1.main.total`), the same in every analysis of the
   same declarations, in every snapshot, and in the analysis of each

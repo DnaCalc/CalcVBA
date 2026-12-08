@@ -278,6 +278,39 @@ fn each_rejected_declaration_is_reported_with_its_place() {
     );
 }
 
+/// A declaration a later check rejects (a type name two modules declare)
+/// is reported at the name; the analysis goes on past it.
+#[test]
+fn a_type_name_two_modules_declare_is_reported_where_it_is_used() {
+    let shapes = "Public Type Shape\r\n    Sides As Long\r\nEnd Type\r\n";
+    let main = "Option Explicit\r\nSub Main()\r\n    Dim s As Shape\r\n    q = 1\r\nEnd Sub\r\n";
+    let modules = [("Shapes1", shapes), ("Shapes2", shapes), ("Main", main)];
+    let found = errors(&modules);
+    let found: Vec<(&str, &str, &str)> = found
+        .iter()
+        .map(|(m, t, e)| (m.as_str(), t.as_str(), e.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Main",
+                "Shape",
+                "symbol model error: ambiguous name detected: Shape"
+            ),
+            ("Main", "q", "Variable not defined: q"),
+        ]
+    );
+    let compile = bind_program_located(&manifest(&modules), &NullTypeLibs, Mode::Native)
+        .expect_err("the project should not compile");
+    let site = compile.site.expect("a site");
+    assert_eq!(site.module, "Main");
+    assert_eq!(
+        &main[site.span.start as usize..site.span.end as usize],
+        "Shape"
+    );
+}
+
 /// Over every conformance module: a module that compiles analyzes without
 /// errors, and one that does not analyzes to the compile's error, at the same
 /// place, first.

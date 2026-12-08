@@ -501,6 +501,17 @@ impl<'h> Vm3<'h> {
         if maps.len() != self.exec.programs.len() {
             return Err(malformed("one source map entry per linked program"));
         }
+        if let Some(unit) = self
+            .exec
+            .programs
+            .iter()
+            .zip(maps)
+            .position(|(loaded, map)| map.is_some_and(|map| !map.describes(loaded.program)))
+        {
+            return Err(Vm3Error::Malformed(format!(
+                "the source map of unit {unit} belongs to another compilation"
+            )));
+        }
         if self
             .debugger
             .as_ref()
@@ -1404,6 +1415,11 @@ impl<'h> Vm3<'h> {
     ) -> Result<Vec<FuncId>, EditError> {
         if self.debugger.is_none() {
             return Err(EditError::Malformed("debugging is not enabled".into()));
+        }
+        if !map.describes(&program) {
+            return Err(EditError::Malformed(
+                "the source map belongs to another compilation".into(),
+            ));
         }
         let old = self
             .exec

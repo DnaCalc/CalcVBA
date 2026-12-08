@@ -1458,3 +1458,26 @@ fn debugger_input_runs_in_a_module_renamed_by_its_vb_name() {
     assert_eq!(error.offset, Some(3));
     vm.debug_abandon();
 }
+
+#[test]
+fn a_source_map_from_another_compilation_is_refused() {
+    // cvr1 finding 7: an old map on a recompiled program would put breakpoints on other code.
+    let compiled = module(EDIT_PROGRAM);
+    let inserted = module(&EDIT_PROGRAM.replace(
+        "    total = Twice(1)\r\n",
+        "    total = Twice(1)\r\n    total = total + 1\r\n",
+    ));
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&inserted.program], &services).unwrap();
+    assert!(vm.enable_debugging(&[Some(&compiled.map)]).is_err());
+    vm.enable_debugging(&[Some(&inserted.map)]).unwrap();
+    // An edit's map must be the edited program's too.
+    let edited = module(&EDIT_PROGRAM.replace("v * 2", "v * 3"));
+    let error = vm
+        .debug_replace_program(0, edited.program.clone(), &inserted.map)
+        .unwrap_err();
+    assert!(
+        matches!(error, calcvba_vm3::debug::EditError::Malformed(_)),
+        "{error:?}"
+    );
+}

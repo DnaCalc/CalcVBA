@@ -1906,7 +1906,7 @@ impl<'p> Session<'p> {
                 .compile_input(&frame, FrameInput::Watch(text))
                 .map_err(watch_compile_error)?;
             if declares_names(&self.programs[frame.at.unit], frame.at.func, &code) {
-                return Err((ErrorCode::Evaluation, NOT_DEFINED.into()));
+                return Err(not_defined());
             }
             Ok(code)
         }
@@ -1991,7 +1991,7 @@ impl<'p> Session<'p> {
                 .map_err(watch_compile_error)?;
             let own = &code.program.funcs[code.func.0].locals;
             if (0..own.len()).any(|local| Some(local) != code.value) {
-                return Err((ErrorCode::Evaluation, NOT_DEFINED.into()));
+                return Err(not_defined());
             }
             code
         };
@@ -2476,6 +2476,12 @@ fn names_any(text: &str, names: &[String]) -> bool {
 /// (RUN-ON-WINDOWS Q6d, Q7f).
 const NOT_DEFINED: &str = "<Expression not defined in context>";
 
+/// A watch on what its context does not define: [`NOT_DEFINED`], under its own code so an IDE
+/// shows it as the watch's value without reading the message.
+fn not_defined() -> (ErrorCode, String) {
+    (ErrorCode::NotDefinedInContext, NOT_DEFINED.into())
+}
+
 /// A watch's compile error: a name its context does not define is [`NOT_DEFINED`].
 fn watch_compile_error(error: FrameCompileError) -> (ErrorCode, String) {
     match &error {
@@ -2485,7 +2491,7 @@ fn watch_compile_error(error: FrameCompileError) -> (ErrorCode, String) {
                 BindError::VariableNotDefined { .. } | BindError::SubOrFunctionNotDefined { .. }
             ) =>
         {
-            (ErrorCode::Evaluation, NOT_DEFINED.into())
+            not_defined()
         }
         _ => compile_error(error),
     }

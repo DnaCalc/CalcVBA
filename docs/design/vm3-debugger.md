@@ -189,7 +189,11 @@ sees; `End` ends the run (`Vm3Error::Halted`; the agent answers the stop with
 Terminate and asks the host for the Reset). Watches keep `Option Explicit`: a
 watch that names what its procedure or module does not define (or that compiles
 a name as an implicit variable) reads `<Expression not defined in context>`
-(Q6d, Q7f).
+(Q6d, Q7f). The agent answers such a watch with the error code
+`notDefinedInContext` and that text as its message (DAP: `success: false`,
+`body.error.variables.code`), so an IDE shows the text as the watch's value
+without reading messages; a watch that does not compile is `evaluation`
+(cvr1 06:00 finding 12).
 
 An Immediate line that calls a procedure with a breakpoint breaks there (Q7c),
 nested in the stop it was typed at: `Vm3::debug_execute_nested` installs the
@@ -481,7 +485,7 @@ control.
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |
 | `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off; with several, the widest |
 | `exceptionInfo` | The adapter's copy of the stop's error: number, description, the VBE dialog's message |
-| `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches in one procedure. dataId `changes:Module.Procedure:expression` (Break When Value Changes) or `true:...` (Break When Value Is True) |
+| `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches. dataId `changes:<context>:expression` (Break When Value Changes) or `true:<context>:expression` (Break When Value Is True); the context is the Watch dialog's: `Module.Procedure`, `Module` for (All Procedures), empty for (All Modules) (`true::x > 3`) |
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
 | `stackTrace`, `scopes`, `variables {start, count}` | Raw frame reads; ids remapped to small integers per stop. Arrays page by storage index |

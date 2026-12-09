@@ -1027,17 +1027,35 @@ fn build_event_routes(lower: &Lower<'_>) -> Result<Vec<EventRoute>, BindError> {
             // it runs (late-bound member call on an unavailable type), not at load.
             if source_name.contains('.') {
                 // A qualified name (`Project.Class`) that does not resolve is a real error.
-                let error = BindError::Unresolved {
-                    name: source_name.clone(),
-                    context: "WithEvents source type".to_string(),
+                // The VBE selects the declarator: `WithEvents name As Type`.
+                let module = env
+                    .modules()
+                    .find(|module| module.module_scope == sink_scope);
+                let declarator =
+                    field
+                        .provenance
+                        .span
+                        .zip(module.as_ref())
+                        .and_then(|(span, module)| {
+                            module
+                                .syntax
+                                .covering_node(span.start, span.end)
+                                .filter(|node| node.kind() == SyntaxKind::VarDeclarator)
+                        });
+                let error = BindError::UserDefinedTypeNotDefined {
+                    name: declarator
+                        .and_then(|node| node.declared_type())
+                        .map(|ty| ty.text().trim().to_string())
+                        .unwrap_or_else(|| source_name.clone()),
                 };
-                if let Some(span) = field.provenance.span {
-                    let module = env
-                        .modules()
-                        .find(|module| module.module_scope == sink_scope)
-                        .map(|module| module.module_name);
-                    lower.sites.enter_module(module);
-                    lower.sites.note_span(span.start, span.end, &error);
+                let site = declarator
+                    .and_then(|node| node.significant_range())
+                    .or_else(|| field.provenance.span.map(|span| (span.start, span.end)));
+                if let Some((start, end)) = site {
+                    lower
+                        .sites
+                        .enter_module(module.map(|module| module.module_name));
+                    lower.sites.note_span(start, end, &error);
                 }
                 lower.tolerate(error)?;
                 lower.sites.enter_module(None);

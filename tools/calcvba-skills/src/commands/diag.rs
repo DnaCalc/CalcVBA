@@ -55,6 +55,7 @@ pub(crate) fn found(
 /// Errors a name from a library this tool cannot load would raise.
 const LIBRARY_NAME_CODES: &[&str] = &[
     "BIND-E-UNRESOLVED-NAME",
+    "BIND-E-USER-DEFINED-TYPE-NOT-DEFINED",
     "BIND-E-VARIABLE-NOT-DEFINED",
     "BIND-E-SUB-OR-FUNCTION-NOT-DEFINED",
 ];

@@ -6,6 +6,7 @@
 //! stopped, as a host might from its message loop, and gets `#VALUE!` with no VBA run.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -298,6 +299,28 @@ const XLL_DEBUG_BASPROJ: &str = "<Project>\r\n\
   </ItemGroup>\r\n\
 </Project>\r\n";
 
+/// A new temporary folder of this test's own, named as the adapter names the files in it: its
+/// canonical path, on Windows without the `\\?\` prefix.
+fn temp_folder(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    match dir.to_str().unwrap().strip_prefix(r"\\?\") {
+        Some(plain) => PathBuf::from(plain),
+        None => dir,
+    }
+}
+
+/// Whether `paths`, the files [`UdfHost::load_file`] read the modules from, has `module` read
+/// from `file`.
+fn has_file(paths: &[(String, String)], module: &str, file: &str) -> bool {
+    let canonical = |path: &str| Path::new(path).canonicalize().unwrap();
+    paths
+        .iter()
+        .any(|(name, path)| name == module && canonical(path) == canonical(file))
+}
+
 /// X1 steps 2-6: the IDE finds the module by its file, sets the breakpoint on that file's
 /// line 5 (`Twice = x * 2`), and the recalculation stops there.
 #[test]
@@ -305,9 +328,7 @@ fn the_ide_breaks_on_a_line_of_the_file_the_project_file_names() {
     let _one = ONE_DEBUGGER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = std::env::temp_dir().join(format!("calcvba-excel-x1-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_folder("x1");
     std::fs::write(dir.join("XllDebug.bas"), XLL_DEBUG_BAS).unwrap();
     std::fs::write(dir.join("XllDebug.basproj"), XLL_DEBUG_BASPROJ).unwrap();
     let (host, paths) = UdfHost::load_file(
@@ -320,7 +341,8 @@ fn the_ide_breaks_on_a_line_of_the_file_the_project_file_names() {
     let names: Vec<&str> = host.functions().iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["Twice", "SlowTwice"]);
     let file = dir.join("XllDebug.bas").to_string_lossy().into_owned();
-    assert_eq!(paths, [("XllDebug".to_string(), file.clone())]);
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert!(has_file(&paths, "XllDebug", &file), "{paths:?}");
     let (wake, woken) = mpsc::channel();
     host.listen(DebugOptions {
         program: dir.join("XllDebug.basproj").to_string_lossy().into_owned(),
@@ -383,9 +405,7 @@ fn a_project_that_references_another_stops_in_its_own_function() {
     let _one = ONE_DEBUGGER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = std::env::temp_dir().join(format!("calcvba-excel-refdebug-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_folder("refdebug");
     crate::udf_calls::write_app_and_lib(&dir);
     let (host, paths) = UdfHost::load_file(
         &dir.join("App.basproj"),
@@ -395,10 +415,7 @@ fn a_project_that_references_another_stops_in_its_own_function() {
     )
     .unwrap();
     let file = dir.join("App.bas").to_string_lossy().into_owned();
-    assert!(
-        paths.contains(&("AppCode".to_string(), file.clone())),
-        "{paths:?}"
-    );
+    assert!(has_file(&paths, "AppCode", &file), "{paths:?}");
     let (wake, woken) = mpsc::channel();
     host.listen(DebugOptions {
         program: dir.join("App.basproj").to_string_lossy().into_owned(),
@@ -459,9 +476,7 @@ fn a_breakpoint_in_a_referenced_project_stops_there() {
     let _one = ONE_DEBUGGER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = std::env::temp_dir().join(format!("calcvba-excel-refstop-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_folder("refstop");
     crate::udf_calls::write_app_and_lib(&dir);
     let (host, paths) = UdfHost::load_file(
         &dir.join("App.basproj"),
@@ -472,10 +487,7 @@ fn a_breakpoint_in_a_referenced_project_stops_there() {
     .unwrap();
     let lib = dir.join("Lib.bas").to_string_lossy().into_owned();
     let app = dir.join("App.bas").to_string_lossy().into_owned();
-    assert!(
-        paths.contains(&("MathLib.LibCode".to_string(), lib.clone())),
-        "{paths:?}"
-    );
+    assert!(has_file(&paths, "MathLib.LibCode", &lib), "{paths:?}");
     let (wake, woken) = mpsc::channel();
     host.listen(DebugOptions {
         program: dir.join("App.basproj").to_string_lossy().into_owned(),

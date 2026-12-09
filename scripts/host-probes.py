@@ -1,16 +1,26 @@
-"""Run the Excel-answered probes (spec-pass and the vba-library probes) on a host through
-calcvba-run-modules (VM3, windows-faithful) and compare each line with Excel's answer.
+"""Run the Excel-answered probes (spec-pass and the vba-library probes) on a host in
+windows-faithful mode and compare each line with Excel's answer.
 
 usage:
-  python3 -I scripts/host-probes.py --host native|wasmtime|chromium [--wasmtime <path>]
-                                    [--chromium <path>] [--jobs N]
-                                    [--suite spec|library|all] --out <dir>
+  python3 -I scripts/host-probes.py --host native|wasmtime|node|chromium|node-worker
+                                    [--backend vm3|jit] [--runner <calcvba-run-modules>]
+                                    [--wasmtime <path>] [--node <path>] [--chromium <path>]
+                                    [--jobs N] [--suite spec|library|all] [--heavy] --out <dir>
+
+  native       calcvba-run-modules on this machine (Linux, macOS or Windows), VM3 or the JIT
+  wasmtime     its wasm32-wasip1 build under Wasmtime, VM3
+  node         the same build under Node's WASI (node:wasi, Node 20 or later), VM3
+  chromium     the browser worker in a headless Chromium or Edge, VM3
+  node-worker  the browser worker's module and JavaScript in a Node worker thread (V8 without
+               a browser: its IndexedDB is a stand-in), VM3
 
 Build the runner first:
   native:   cargo build -p calcvba-host --bin calcvba-run-modules
-  wasmtime: cargo build -p calcvba-host --no-default-features --bin calcvba-run-modules \\
+  wasmtime, node:
+            cargo build -p calcvba-host --no-default-features --bin calcvba-run-modules \\
                 --target wasm32-wasip1
-  chromium: cargo rustc -p calcvba-host --no-default-features --features browser-worker \\
+  chromium, node-worker:
+            cargo rustc -p calcvba-host --no-default-features --features browser-worker \\
                 --target wasm32-unknown-unknown --lib --crate-type cdylib
             (the browser worker of examples/browser, driven by a headless Chromium such as
             Playwright's chrome-headless-shell; each run is one runVba call with a fresh virtual
@@ -18,11 +28,13 @@ Build the runner first:
 
 The comparison follows the workspace tests that run the same probes: spec_pass_excel.rs (en-ZA;
 a module Excel refused to compile must be refused) and vba_library_excel.rs (en-ZA with two-digit
-years up to 2030; the HEAVY cases are left out; a module that fails as a whole is rerun one case at
-a time). Each run gets a fresh folder as its C: drive, current directory and HOME, with TEMP and
-the settings store inside it, so SpecStmt's file keys and the library's file-system modules run
-too; their rows are also counted apart (file_rows), as the Linux tests leave them to other tests.
-Unlike the tests, known-differences.txt is not applied: every line that differs from Excel counts.
+years up to 2030; the HEAVY cases are left out unless --heavy is given; a module that fails as a
+whole is rerun one case at a time). Each run gets a fresh folder as its C: drive, current
+directory and HOME, with TEMP and the settings store inside it, so SpecStmt's file keys and the
+library's file-system modules run too; their rows are also counted apart (file_rows), as the
+Linux tests leave them to other tests. On Windows the drive is the real one and the settings are
+the registry's, so run one job at a time there (--jobs 1). Unlike the tests,
+known-differences.txt is not applied: every line that differs from Excel counts.
 
 Writes <dir>/summary.json (rows and matches per suite) and <dir>/differences.tsv
 (suite, module, Excel's line, the host's line). Two hosts' differences.tsv files compared with
@@ -44,6 +56,7 @@ import threading
 import queue
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+NODE_HOSTS = str(ROOT / "scripts/host-probes-node.mjs")
 SPEC = ROOT / "conformance/excel-measurements/spec-pass"
 LIBRARY = ROOT / "conformance/excel-measurements/vba-library/probes"
 TESTS = ROOT / "crates/calcvba-differential/tests"
@@ -110,17 +123,21 @@ class Runner:
     """Runs calcvba-run-modules once per project, each run in a fresh folder that is its C:
     drive, current directory and HOME, with TEMP (TMPDIR) and the settings store inside it."""
 
-    def __init__(self, host, wasmtime, work):
-        self.host = host
+    def __init__(self, args, work):
+        self.host = args.host
+        self.backend = args.backend
         self.work = work
-        if host == "native":
-            self.command = [str(ROOT / "target/debug/calcvba-run-modules")]
+        wasm = ROOT / "target/wasm32-wasip1/debug/calcvba-run-modules.wasm"
+        zone = os.environ.get("TZ") or local_zone()
+        if self.host == "native":
+            exe = "calcvba-run-modules.exe" if os.name == "nt" else "calcvba-run-modules"
+            self.command = [args.runner or str(ROOT / "target/debug" / exe)]
+        elif self.host == "node":
+            self.command = [args.node, "--no-warnings", NODE_HOSTS, "wasi", str(wasm), zone]
         else:
-            wasm = ROOT / "target/wasm32-wasip1/debug/calcvba-run-modules.wasm"
             compiled = work / "calcvba-run-modules.cwasm"
-            subprocess.run([wasmtime, "compile", str(wasm), "-o", str(compiled)], check=True)
-            zone = os.environ.get("TZ") or local_zone()
-            self.command = [wasmtime, "run", "--allow-precompiled", f"--env=TZ={zone}"]
+            subprocess.run([args.wasmtime, "compile", str(wasm), "-o", str(compiled)], check=True)
+            self.command = [args.wasmtime, "run", "--allow-precompiled", f"--env=TZ={zone}"]
             self.command += ["--env=TMPDIR=/c/Temp", "--env=HOME=/c", str(compiled)]
 
     def run(self, name, modules, flags):
@@ -135,11 +152,17 @@ class Runner:
             command = self.command[:2] + [f"--dir={root}::/c"] + self.command[2:]
             command += ["--drive", "C=/c"] + flags + ["Main.Run"] + [f"/c/{n}" for n in names]
             env = None
+        elif self.host == "node":
+            command = self.command + [str(root), "--drive", "C=/c"] + flags + ["Main.Run"]
+            command += [f"/c/{n}" for n in names]
+            env = None
         else:
-            command = self.command + ["--drive", f"C={root}"] + flags + ["Main.Run"]
+            drive = [] if os.name == "nt" else ["--drive", f"C={root}"]
+            command = self.command + ["--backend", self.backend] + drive + flags + ["Main.Run"]
             command += [str(root / n) for n in names]
             env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-            env.update(TMPDIR=str(root / "Temp"), HOME=str(root))
+            temp = str(root / "Temp")
+            env.update(TMPDIR=temp, TEMP=temp, TMP=temp, HOME=str(root))
         try:
             done = subprocess.run(command, capture_output=True, timeout=600, cwd=root, env=env)
             ok = done.returncode == 0
@@ -150,6 +173,61 @@ class Runner:
         if ok and text.endswith("\n"):
             text = text[:-1]
         return ok, text
+
+
+class NodeWorkerRunner:
+    """Runs each project as one runVba call (examples/browser) in a Node process of its own."""
+
+    def __init__(self, args, work):
+        self.node = args.node
+        self.work = work
+        self.site = browser_site(work)
+        self.zone = os.environ.get("TZ") or local_zone()
+
+    def run(self, name, modules, flags):
+        """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
+        job = pathlib.Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.work)) / "job.json"
+        job.write_text(json.dumps(browser_job(name, modules, flags, self.zone)), encoding="utf-8")
+        command = [self.node, "--no-warnings", NODE_HOSTS, "worker", str(self.site), str(job)]
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=600)
+            ok = done.returncode == 0
+            text = (done.stdout if ok else done.stderr).decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            ok, text = False, "timeout"
+        shutil.rmtree(job.parent, ignore_errors=True)
+        return ok, text
+
+    def close(self):
+        pass
+
+
+def browser_site(work):
+    """The browser worker's files in one folder."""
+    site = work / "site"
+    site.mkdir()
+    for name in ("runner.mjs", "worker.mjs"):
+        shutil.copy(ROOT / "examples/browser" / name, site / name)
+    shutil.copy(ROOT / "target/wasm32-unknown-unknown/debug/calcvba_host.wasm", site)
+    return site
+
+
+def browser_job(name, modules, flags, zone):
+    """The runVba call that runs Main.Run over `modules` [(name, suffix, source)]."""
+    (main, _, entry), others = modules[0], modules[1:]
+    assert main == "Main"
+    return {
+        "source": entry + "\nPublic Function Main() As String\n    Main = Run()\nEnd Function\n",
+        "options": {
+            "locale": flags[flags.index("--locale") + 1] if "--locale" in flags else "en-US",
+            "timeZone": zone,
+            "settingsKey": name,
+            # As the other hosts' runs: a C:\\Temp folder that TEMP names.
+            "files": {"C:\\Temp": None},
+            "modules": [{"name": m, "source": src, "class": suffix == ".cls"}
+                        for m, suffix, src in others],
+        },
+    }
 
 
 BROWSER_PAGE = """<!doctype html><meta charset="utf-8"><title>host-probes</title>
@@ -181,11 +259,7 @@ class ChromiumRunner:
     served from loopback: the page takes jobs from /next and posts each result to /done."""
 
     def __init__(self, chromium, work, jobs):
-        site = work / "site"
-        site.mkdir()
-        for name in ("runner.mjs", "worker.mjs"):
-            shutil.copy(ROOT / "examples/browser" / name, site / name)
-        shutil.copy(ROOT / "target/wasm32-unknown-unknown/debug/calcvba_host.wasm", site)
+        site = browser_site(work)
         (site / "probes.html").write_text(BROWSER_PAGE, encoding="utf-8")
         self.zone = os.environ.get("TZ") or local_zone()
         self.jobs = queue.Queue()
@@ -243,23 +317,12 @@ class ChromiumRunner:
 
     def run(self, name, modules, flags):
         """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
-        (main, _, entry), others = modules[0], modules[1:]
-        assert main == "Main"
-        source = entry + "\nPublic Function Main() As String\n    Main = Run()\nEnd Function\n"
         id = next(self.serial)
-        options = {
-            "locale": flags[flags.index("--locale") + 1] if "--locale" in flags else "en-US",
-            "timeZone": self.zone,
-            "settingsKey": f"{name}-{id}",
-            # As the other hosts' runs: a C:\\Temp folder that TEMP names.
-            "files": {"C:\\Temp": None},
-            "modules": [{"name": m, "source": src, "class": suffix == ".cls"}
-                        for m, suffix, src in others],
-        }
+        job = browser_job(f"{name}-{id}", modules, flags, self.zone)
         done = {"event": threading.Event()}
         with self.lock:
             self.results[id] = done
-        self.jobs.put({"id": id, "source": source, "options": options})
+        self.jobs.put({"id": id, **job})
         for _ in range(600):
             if done["event"].wait(1):
                 return done["result"]
@@ -295,7 +358,7 @@ def main_module(module):
 
 
 def spec(runner, pool):
-    test = (TESTS / "spec_pass_excel.rs").read_text()
+    test = (TESTS / "it/spec_pass_excel.rs").read_text(encoding="utf-8")
     modules = rust_list(test, "const CASES: &[(&str, &str, &str)] = cases!(", ");")
     file_keys = set(rust_list(test, "const FILE_KEYS: &[&str] = &["))
     speck = (SPEC / "SpecK.cls").read_text(encoding="utf-8")
@@ -340,12 +403,13 @@ def spec(runner, pool):
     }, differences
 
 
-def library(runner, pool):
-    test = (TESTS / "vba_library_excel.rs").read_text()
+def library(runner, pool, with_heavy):
+    test = (TESTS / "vba_library_excel.rs").read_text(encoding="utf-8")
     windows_only = set(rust_list(test, "const WINDOWS_ONLY_PREFIX: &[&str] = &["))
     heavy = {}
     for module, case in re.findall(r'\("(P_\w+)",\s*(\d+)\)', test.split("const HEAVY", 1)[1].split("];", 1)[0]):
-        heavy.setdefault(module, []).append(int(case))
+        if not with_heavy:
+            heavy.setdefault(module, []).append(int(case))
     fmt = (LIBRARY / "ProbeFmt.bas").read_text(encoding="utf-8")
     flags = ["--locale", "en-ZA", "--two-digit-year-max", "2030"]
     modules = []
@@ -411,27 +475,38 @@ def library(runner, pool):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--host", choices=["native", "wasmtime", "chromium"], required=True)
+    hosts = ["native", "wasmtime", "node", "chromium", "node-worker"]
+    parser.add_argument("--host", choices=hosts, required=True)
+    parser.add_argument("--backend", choices=["vm3", "jit"], default="vm3")
+    parser.add_argument("--runner", help="the native calcvba-run-modules (default target/debug)")
     parser.add_argument("--wasmtime", default="wasmtime")
+    parser.add_argument("--node", default="node")
     parser.add_argument("--chromium", default=None)
     parser.add_argument("--suite", choices=["spec", "library", "all"], default="all")
+    parser.add_argument("--heavy", action="store_true", help="run the HEAVY library cases too")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    if args.backend == "jit" and args.host != "native":
+        parser.error("the JIT runs on native hosts only")
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="host-probes-"))
     if args.host == "chromium":
         runner = ChromiumRunner(args.chromium or playwright_chromium(), work, args.jobs)
+    elif args.host == "node-worker":
+        runner = NodeWorkerRunner(args, work)
     else:
-        runner = Runner(args.host, args.wasmtime, work)
-    summary = {"host": args.host}
+        runner = Runner(args, work)
+    summary = {"host": args.host, "backend": args.backend}
     differences = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for name, suite in [("spec", spec), ("library", library)]:
-            if args.suite in (name, "all"):
-                summary[name], diffs = suite(runner, pool)
-                differences += diffs
+        if args.suite in ("spec", "all"):
+            summary["spec"], diffs = spec(runner, pool)
+            differences += diffs
+        if args.suite in ("library", "all"):
+            summary["library"], diffs = library(runner, pool, args.heavy)
+            differences += diffs
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     with open(out / "differences.tsv", "w", encoding="utf-8") as tsv:
         for row in differences:

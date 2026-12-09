@@ -216,7 +216,7 @@ impl BrowserWorkerHost {
         mut self,
         entries: std::collections::BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<Self, String> {
-        self.0.policy = self.0.policy.with_windows_drive_root('C', "/");
+        self.0.policy = self.0.policy.clone().with_windows_drive_root('C', "/");
         self.0.files.virtual_tree =
             Some(Rc::new(RefCell::new(virtual_fs::VirtualFileSystem::new())));
         self.0

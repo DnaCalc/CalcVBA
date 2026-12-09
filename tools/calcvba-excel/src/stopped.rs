@@ -22,6 +22,11 @@
 //! toggling, scrolling, ...: cvr1 finding 10), as Home > Bold's Toggle did nothing and the wheel
 //! did not scroll with the VBE stopped (dba1 D1 b, xll1 X5 c). COM delivers asynchronous calls
 //! whatever the filter answers; UI Automation's calls are synchronous.
+//!
+//! Some of UI Automation's calls reach Excel without the filter: with only the filter, the
+//! ribbon's Increase Font Size acted while the XLL was stopped (vbe2 X9; the filter's log has
+//! no such call). With the VBE stopped Excel's main window is disabled, and that button with
+//! it, so a stop disables the main windows too ([`DisabledWindows`]).
 
 /// `WM_QUIT`.
 pub const WM_QUIT: u32 = 0x0012;
@@ -53,6 +58,36 @@ pub fn while_stopped(message: u32) -> Pumped {
         WM_QUIT => Pumped::Quit,
         WM_KEYFIRST..=WM_KEYLAST | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Pumped::Drop,
         _ => Pumped::Dispatch,
+    }
+}
+
+/// Excel's main windows while a worksheet function is stopped, disabled as they are with the
+/// VBE stopped in a recalculation (vbe2 X9, three stops): the mouse and the ribbon do nothing.
+#[derive(Debug)]
+pub struct DisabledWindows<W>(Option<Vec<W>>);
+
+impl<W> DisabledWindows<W> {
+    /// No stop: no window is disabled.
+    pub const fn none() -> Self {
+        Self(None)
+    }
+}
+
+impl<W: Copy> DisabledWindows<W> {
+    /// The pump's turn in a stop: the first disables the main `windows`. `disable` disables
+    /// one and says whether it was enabled.
+    pub fn stop(&mut self, windows: impl FnOnce() -> Vec<W>, disable: impl FnMut(W) -> bool) {
+        if self.0.is_some() {
+            return;
+        }
+        let (mut windows, mut disable) = (windows(), disable);
+        windows.retain(|window| disable(*window));
+        self.0 = Some(windows);
+    }
+
+    /// The call that stopped returns: `enable`s the windows the stop disabled.
+    pub fn resume(&mut self, enable: impl FnMut(W)) {
+        self.0.take().into_iter().flatten().for_each(enable);
     }
 }
 
@@ -329,6 +364,36 @@ mod tests {
                 iid_text(iid)
             );
         }
+    }
+
+    /// vbe2 X9: with the VBE stopped in a recalculation Excel's main window is disabled, and the
+    /// ribbon's buttons with it; with the XLL stopped it was enabled, and Home > Increase Font
+    /// Size acted. A stop disables the main windows that are enabled, once however often the
+    /// pump runs, and the call that stopped enables those again: not one Excel had disabled
+    /// itself. The next stop disables them again.
+    #[test]
+    fn a_stop_disables_excels_main_windows_until_its_call_returns() {
+        use std::cell::RefCell;
+        // Each window and whether it is enabled; the third is one Excel disabled (a dialog's).
+        let windows = RefCell::new(vec![(1, true), (2, true), (3, false)]);
+        let enable = |window: i32, enabled: bool| {
+            let mut windows = windows.borrow_mut();
+            let found = windows.iter_mut().find(|(own, _)| *own == window).unwrap();
+            std::mem::replace(&mut found.1, enabled)
+        };
+        let mut stopped = DisabledWindows::none();
+        for _ in 0..2 {
+            for _pump in 0..3 {
+                stopped.stop(|| vec![1, 2, 3], |window| enable(window, false));
+                assert_eq!(*windows.borrow(), [(1, false), (2, false), (3, false)]);
+            }
+            stopped.resume(|window| {
+                enable(window, true);
+            });
+            assert_eq!(*windows.borrow(), [(1, true), (2, true), (3, false)]);
+        }
+        // A call that never stopped enables nothing.
+        stopped.resume(|_| panic!("no window was disabled"));
     }
 
     /// cvr1 finding 10: a call that acts on Excel's window or workbook through an

@@ -924,6 +924,21 @@ impl Compiled {
         )
     }
 
+    /// Compile debugger input for no procedure (design mode).
+    pub(super) fn in_project(
+        &self,
+        input: calcvba_bind::frame_code::FrameInput<'_>,
+    ) -> Result<calcvba_ir::source_map::FrameCode, calcvba_bind::frame_code::FrameCompileError>
+    {
+        calcvba_bind::frame_code::compile_in_project(
+            &self.manifest,
+            &NullTypeLibs,
+            &self.program,
+            input,
+            &ElaborateOptions::default(),
+        )
+    }
+
     /// Run Immediate-window `line` in `frame`.
     pub(super) fn immediate(
         &self,

@@ -896,3 +896,80 @@ fn end_in_the_immediate_window_ends_the_run() {
     assert!(vm.debug_stopped().is_none());
     assert_eq!(printed.take(), Vec::<String>::new());
 }
+
+/// DbgWatch.bas (Q7e).
+const DBG_WATCH: &str = "Public total As Long\r\nSub WatchMain()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    total = total * 2\r\nEnd Sub\r\n";
+
+/// Q7 after Reset, in design mode: the Immediate window runs input in no procedure. A Public
+/// procedure runs (`? Twice(2)` prints ` 4`); DbgStep's Private `counter`, even with DbgStep's
+/// pane active, and LocalsInner's Static `hits` are implicit Empty (`? counter` and `? hits`
+/// print an empty line, `? Len(counter)` prints ` 0`). Q7f: a watch on the Public `total` reads
+/// `0 | Long` in design mode and the value a finished run left. Q2c: `Recurse 2` typed in the
+/// Immediate window stops at Recurse's breakpoint, the input's own frame below it.
+#[test]
+fn the_immediate_window_and_watches_run_in_design_mode() {
+    use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+    let source = DBG_STEP.join("\r\n");
+    let compiled = compile(&[
+        ("DbgStep", ModuleKind::Procedural, source.as_str()),
+        ("Book", ModuleKind::Class, "Public Name As String\r\n"),
+        ("DbgErrClass", ModuleKind::Class, DBG_ERR_CLASS),
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgWatch", ModuleKind::Procedural, DBG_WATCH),
+    ]);
+    let (services, printed) = printing_host();
+    let mut vm = Vm3::link(&[&compiled.program], &*services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let run = |vm: &mut Vm3<'_>, line: &str| -> Vec<String> {
+        let code = compiled
+            .in_project(FrameInput::Immediate(line))
+            .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+        assert!(vm.debug_execute_idle(0, code, None).unwrap().is_none());
+        printed.take()
+    };
+    assert_eq!(run(&mut vm, "? Twice(2)"), ["4"]);
+    assert_eq!(run(&mut vm, "? counter"), [""]);
+    assert_eq!(run(&mut vm, "? hits"), [""]);
+    assert_eq!(run(&mut vm, "? Len(counter)"), ["0"]);
+    assert_eq!(run(&mut vm, "? modObj Is Nothing"), ["True"]);
+    match compiled.in_project(FrameInput::Immediate("Dim q As Long")) {
+        Err(FrameCompileError::Compile(error)) => {
+            assert_eq!(error.message, "Invalid in Immediate pane");
+        }
+        other => panic!("{other:?}"),
+    }
+    let watch = |vm: &mut Vm3<'_>| -> Variant {
+        let code = compiled.in_project(FrameInput::Watch("total")).unwrap();
+        vm.debug_execute_idle(0, code, None)
+            .unwrap()
+            .expect("a watch value")
+    };
+    let total = watch(&mut vm);
+    assert_eq!(total.vtype(), calcvba_runtime::variant::VarType::Long);
+    assert_eq!(total.as_i32(), Some(0));
+    assert_eq!(run(&mut vm, "WatchMain"), Vec::<String>::new());
+    assert_eq!(watch(&mut vm).as_i32(), Some(30));
+    // Q2c from the Immediate window in design mode: Recurse stops at its breakpoint at each
+    // depth, over Recurse's frames and the input's.
+    assert!(vm.set_breakpoint(line_breakpoint(&compiled, &source, 87)));
+    let (front, log) = host(&compiled, Vec::new());
+    let code = compiled
+        .in_project(FrameInput::Immediate("Recurse 2"))
+        .unwrap();
+    assert!(
+        vm.debug_execute_idle(0, code, Some(front))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        *log.borrow(),
+        [
+            "Breakpoint Debug.Print \"Recurse\"; n [4]",
+            "Breakpoint Debug.Print \"Recurse\"; n [3]",
+            "Breakpoint Debug.Print \"Recurse\"; n [2]",
+        ]
+    );
+    assert_eq!(printed.take(), ["Recurse\t0", "Recurse\t1", "Recurse\t2"]);
+    // Without a front end nothing stops.
+    assert_eq!(run(&mut vm, "Recurse 0"), ["Recurse\t0"]);
+}

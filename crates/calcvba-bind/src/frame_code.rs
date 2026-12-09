@@ -8,6 +8,10 @@
 //! only that procedure's text changed; the copy is accepted only if everything else came out
 //! identical to the linked program, and it is appended to that program as a new function. Its
 //! variables are matched to the paused frame's by name.
+//!
+//! While no VBA runs (the VBE's design mode), [`compile_in_project`] compiles the input as the
+//! body of a procedure in a module of its own, added to the project: it sees what the project
+//! makes public, and no module's Private members.
 
 use calcvba_bundle::ProcedureKind;
 use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map};
@@ -15,7 +19,7 @@ use calcvba_ir::source_map::{
     FrameCode, SourceMap, SourceRevision, SourceSlot, SourceVariable, SourceVariableKind,
 };
 use calcvba_ir::{CalcProgram, FuncId};
-use calcvba_symbol::manifest::SymbolProjectManifest;
+use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit, SymbolProjectManifest};
 use calcvba_symbol::provider::TypeLibResolver;
 use calcvba_syntax::SyntaxKind;
 
@@ -421,6 +425,103 @@ pub fn compile_in_frame(
         program,
         entry,
         aliases,
+        value,
+    })
+}
+
+/// The module and procedure [`compile_in_project`] compiles input in: the Call Stack's
+/// `[<Debug Window>]`.
+const DEBUG_WINDOW: &str = "CalcVbaDebugWindow";
+
+/// Compile `input` for no procedure in the project of `linked` (as for [`compile_in_frame`]),
+/// for `Vm3::debug_execute_idle` while no VBA runs: the VBE's Immediate window and Watches in
+/// design mode (RUN-ON-WINDOWS Q7, Q7f). The input sees the project's Public procedures,
+/// variables and constants; a module's Private variable, whichever module's pane is active, and
+/// a procedure's Static are implicit Empty variables of the input (`? counter` prints an empty
+/// line, `? Twice(2)` prints 4). The input is compiled as the body of a Private procedure in a
+/// standard module added to the project; the procedure is appended to `linked`, and nothing
+/// else of the project may change.
+pub fn compile_in_project(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    linked: &CalcProgram,
+    input: FrameInput<'_>,
+    options: &ElaborateOptions,
+) -> Result<FrameCode, FrameCompileError> {
+    let statements = input_statements(input)?;
+    if manifest
+        .modules
+        .iter()
+        .any(|module| module.module_name.eq_ignore_ascii_case(DEBUG_WINDOW))
+    {
+        return Err(unsupported(format!(
+            "the project has a module named {DEBUG_WINDOW}"
+        )));
+    }
+    let header = format!("Private Sub {DEBUG_WINDOW}()");
+    let mut copy = manifest.clone();
+    copy.modules.push(ModuleUnit {
+        module_name: DEBUG_WINDOW.into(),
+        module_kind: ModuleKind::Procedural,
+        attributes: ModuleAttributes::named(DEBUG_WINDOW),
+        source: format!("{header}\r\n{}\r\nEnd Sub\r\n", statements.text),
+    });
+    let core = bind_program_with_source_map_keeping_imports(&copy, typelibs, &linked.imports)
+        .map_err(|error| {
+            input_compile_error(
+                error,
+                [DEBUG_WINDOW, DEBUG_WINDOW],
+                header.len() + 2,
+                &statements,
+            )
+        })?;
+    let (mut program, copy_map) = elaborate_with_source_map(&core, options)
+        .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
+    let copy_map = copy_map.ok_or_else(|| unsupported("no source map for the input"))?;
+    // The project's procedures keep their ids; the input's comes after them, before the
+    // global initializer the compiler puts last.
+    let at = program
+        .funcs
+        .iter()
+        .position(|func| func.name.eq_ignore_ascii_case(DEBUG_WINDOW))
+        .filter(|_| program.funcs.len() == linked.funcs.len() + 1)
+        .ok_or_else(|| unsupported("the input changes the project's procedures"))?;
+    let source = copy_map
+        .func(FuncId(at))
+        .ok_or_else(|| unsupported("the input's procedure has no source"))?;
+    let value = local_variables(&source.proc.variables)
+        .find(|(variable, _)| {
+            variable.kind == SourceVariableKind::Local && variable.name == WATCH_VALUE
+        })
+        .map(|(_, local)| local);
+    if matches!(input, FrameInput::Watch(_)) && value.is_none() {
+        return Err(unsupported("the watch has no value local"));
+    }
+    let code = program.funcs.remove(at);
+    if let Some(initializer) = program.global_initializer.as_mut()
+        && initializer.0 > at
+    {
+        initializer.0 -= 1;
+    }
+    if program.imports.len() < linked.imports.len() {
+        return Err(unsupported("the input's compilation lost imports"));
+    }
+    let added_imports = program.imports.split_off(linked.imports.len());
+    if program != *linked {
+        return Err(unsupported(
+            "the input needs more of the project to change than its own procedure",
+        ));
+    }
+    program.imports.extend(added_imports);
+    // A procedure of its own runs from its entry, prologue included.
+    let entry = code.entry;
+    program.funcs.push(code);
+    let func = FuncId(program.funcs.len() - 1);
+    Ok(FrameCode {
+        func,
+        program,
+        entry,
+        aliases: Vec::new(),
         value,
     })
 }

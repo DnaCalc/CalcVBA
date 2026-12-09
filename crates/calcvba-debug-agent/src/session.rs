@@ -1971,6 +1971,24 @@ impl<'p> Session<'p> {
     }
 
     fn add_break_watch(&mut self, vm: &mut Vm3<'_>, watch: &BreakWatch) -> Result<u64, String> {
+        // (All Modules): the first module whose context defines every name the watch uses.
+        if watch.procedure.trim().is_empty() {
+            let modules: Vec<(usize, String)> = self
+                .sources
+                .iter()
+                .map(|source| (source.unit, source.name.clone()))
+                .collect();
+            let mut first_error = None;
+            for (unit, name) in modules {
+                match self.add_module_watch(vm, unit, &name, watch) {
+                    Ok(id) => return Ok(id),
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+            return Err(first_error.unwrap_or_else(|| "no module to evaluate a watch in".into()));
+        }
         if let Some(module) = self
             .sources
             .iter()

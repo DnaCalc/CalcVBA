@@ -169,7 +169,13 @@ impl ProjectAnalysis {
                 .find(|(m, _)| m.module_name.eq_ignore_ascii_case(name))
                 .and_then(|(_, id)| *id)
         });
-        by_scan.or_else(|| ws.module_by_name(self.project, name))
+        by_scan
+            .or_else(|| ws.module_by_name(self.project, name))
+            .or_else(|| {
+                ws.modules(self.project)
+                    .into_iter()
+                    .find(|&module| ws.scanned_module_name(module).eq_ignore_ascii_case(name))
+            })
     }
 }
 

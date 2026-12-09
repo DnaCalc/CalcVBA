@@ -428,6 +428,11 @@ impl ResolutionEnvironment {
         !self.unavailable_type_libraries.is_empty()
     }
 
+    /// Referenced libraries whose metadata is unavailable to this environment.
+    pub fn unavailable_type_libraries(&self) -> &[String] {
+        &self.unavailable_type_libraries
+    }
+
     /// A declared type or activation target that failed to resolve with an
     /// unavailable reference. An unqualified name cannot identify its owner.
     pub fn unavailable_type_library_for(&self, ty: &VarTypeRef) -> Option<String> {

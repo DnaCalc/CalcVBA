@@ -127,6 +127,30 @@ fn definitions_of_module_level_names() {
 }
 
 #[test]
+fn a_duplicate_declaration_does_not_hide_other_bound_names() {
+    let source = "Attribute VB_Name = \"ExportedProbe\"\n\
+                  Option Explicit\n\
+                  Private count As Long\n\
+                  Private count As Long\n\
+                  Public Sub Report()\n\
+                  End Sub\n\
+                  Public Sub CallReport()\n    \
+                      Report\n\
+                  End Sub\n";
+    let (ws, project) = workspace(&[("Probe", source)]);
+    let module = module_id(&ws, project, "Probe");
+    let diagnostics = ws.compile_diagnostics(project);
+    assert_eq!(
+        diagnostics[0].diagnostic.code.as_str(),
+        "SYM-E-DUPLICATE-SYMBOL"
+    );
+    assert_eq!(diagnostics[0].module, Some(module));
+    let declaration = at(module, source, "Report", 0);
+    let call = at(module, source, "Report\n", 0);
+    assert_eq!(ws.definition(module, call.range.start), Some(declaration));
+}
+
+#[test]
 fn a_local_shadows_a_same_named_local_elsewhere() {
     let f = fixture();
     assert_eq!(

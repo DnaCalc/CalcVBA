@@ -13,6 +13,7 @@ use crate::{
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::calendar::Calendar;
 use calcvba_runtime::date_text::{self, DateTextError};
+use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
     Decimal96, Variant, default_error_message,
     safe_array::{SafeArray, VT_BSTR_VALUE, VT_UI1_VALUE, VT_VARIANT_VALUE},
@@ -55,6 +56,15 @@ fn text_compare(args: &[Variant], index: usize) -> LibResult<bool> {
         Some(v) => Ok(as_i32(v)? == 1),
         None => Ok(false),
     }
+}
+
+/// The compare argument of `Replace`, `Split` and `Filter`, which take an LCID as `InStr` does
+/// (P_CompareLcid.49 to .62).
+fn compare_matching(args: &[Variant], index: usize) -> LibResult<Matching> {
+    Ok(match arg_present(args, index) {
+        Some(v) => Matching::of(as_i32(v)?),
+        None => Matching::Binary,
+    })
 }
 
 /// True for the `Missing` optional-argument sentinel the VM passes for an omitted
@@ -406,66 +416,146 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
     if needle.is_empty() {
         return Ok(vi32(start));
     }
-    let text = instr_text_compare(mode, false)?;
+    let matching = instr_matching(mode, false)?;
     // A nonempty search uses a signed byte offset into the UTF-16 string.
     if !(1..=i32::MAX / 2 + 1).contains(&start) {
         return Err(LibError::invalid_call("invalid InStr start position"));
     }
     let from = start as usize - 1;
-    if sharp_s_as_ss(mode) {
+    if let Matching::Letters(letters) = matching {
         return Ok(vi32(
-            find_units_sharp_s(&hay, &needle, from, false).map_or(0, |at| at as i32 + 1),
+            find_units_letters(&hay, &needle, from, false, letters).map_or(0, |at| at as i32 + 1),
         ));
     }
-    let hay = compare_fold_units(&hay, text);
-    let needle = compare_fold_units(&needle, text);
+    let hay = compare_fold_units(&hay, matching.text());
+    let needle = compare_fold_units(&needle, matching.text());
     Ok(vi32(
         find_units(&hay, &needle, from).map_or(0, |at| at as i32 + 1),
     ))
 }
 
-/// An explicit LCID (compare above 4) other than Japanese (primary language 0x11). Excel
-/// 16.0.20625 (P_InStr57) searches sharp s as `ss` with LCIDs 1031, 2055, 1033 and 1055, but not
-/// with 1041 or `vbTextCompare`.
-fn sharp_s_as_ss(mode: i32) -> bool {
-    mode > 4 && !calcvba_runtime::regional::is_japanese_lcid(mode as u32)
+/// How a search (`InStr`, `InStrRev`, `Replace`, `Split`, `Filter`) compares characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Matching {
+    Binary,
+    /// Case-insensitive, character by character.
+    Text,
+    /// Case-insensitive, with the letters an LCID's search finds as two.
+    Letters(TwoLetters),
 }
 
-/// A case-insensitive search where sharp s (and capital sharp s) is `ss`. A match may start or
-/// end inside a sharp s and is placed at the haystack character it starts in: Excel 16.0.20625
-/// (P_InStr57) finds `"as"` in `"a" & ChrW(223)` at 1, `"sa"` in `ChrW(223) & "a"` at 1 and
-/// `"sss"` in two sharp s at 1. The match starts at or after the haystack character `from`;
-/// `rev` takes the last match.
-fn find_units_sharp_s(hay: &[u16], needle: &[u16], from: usize, rev: bool) -> Option<usize> {
-    // The expanded units, and for each the haystack index of the character it came from.
-    fn expand(units: &[u16]) -> (Vec<u16>, Vec<usize>) {
-        let folded = map_case_units(units, |c| simple_case(c, c.to_lowercase()));
-        let mut out = Vec::with_capacity(folded.len());
-        let mut origin = Vec::with_capacity(folded.len());
-        for (i, &u) in units.iter().enumerate() {
-            if u == 0xDF || u == 0x1E9E {
-                out.extend([0x73, 0x73]);
+impl Matching {
+    /// The compare argument of a search: 0 is binary, an LCID may name two-letter characters,
+    /// and every other value is text.
+    fn of(mode: i32) -> Self {
+        match mode {
+            ..=0 => Self::Binary,
+            1..=4 => Self::Text,
+            lcid => match calcvba_runtime::regional::two_letter_characters(lcid as u32) {
+                Some(letters) => Self::Letters(letters),
+                None => Self::Text,
+            },
+        }
+    }
+
+    fn text(self) -> bool {
+        self != Self::Binary
+    }
+}
+
+/// The case-folded units of a search under an LCID, sharp s as `ss` and, where the locale has
+/// them, the ligatures ae and oe as two letters; and for each the index of its character.
+/// Capital sharp s stays itself (P_CompareLcid.28 to .30).
+fn letter_units(units: &[u16], letters: TwoLetters) -> (Vec<u16>, Vec<usize>) {
+    let folded = compare_fold_units(units, true);
+    let mut out = Vec::with_capacity(folded.len());
+    let mut origin = Vec::with_capacity(folded.len());
+    for (i, &unit) in folded.iter().enumerate() {
+        let pair = match unit {
+            0xDF => Some("ss"),
+            0xE6 if letters.ligatures => Some("ae"),
+            0x153 if letters.ligatures => Some("oe"),
+            _ => None,
+        };
+        match pair {
+            Some(pair) => {
+                out.extend(pair.encode_utf16());
                 origin.extend([i, i]);
-            } else {
-                out.push(folded[i]);
+            }
+            None => {
+                out.push(unit);
                 origin.push(i);
             }
         }
-        (out, origin)
     }
-    let (hay_x, hay_origin) = expand(hay);
-    let (needle_x, _) = expand(needle);
-    if needle_x.is_empty() || needle_x.len() > hay_x.len() {
+    (out, origin)
+}
+
+/// A search under an LCID. A match may start or end inside a sharp s and is placed at the
+/// haystack character it starts in: Excel 16.0.20625 (P_InStr57) finds `"as"` in
+/// `"a" & ChrW(223)` at 1, `"sa"` in `ChrW(223) & "a"` at 1 and `"sss"` in two sharp s at 1.
+/// The match starts at or after the haystack character `from`; `rev` takes the last match.
+fn find_units_letters(
+    hay: &[u16],
+    needle: &[u16],
+    from: usize,
+    rev: bool,
+    letters: TwoLetters,
+) -> Option<usize> {
+    let (hay, origin) = letter_units(hay, letters);
+    let (needle, _) = letter_units(needle, letters);
+    if needle.is_empty() || needle.len() > hay.len() {
         return None;
     }
-    let found = |&i: &usize| hay_origin[i] >= from && hay_x[i..i + needle_x.len()] == *needle_x;
-    let mut starts = 0..=hay_x.len() - needle_x.len();
+    let found = |&i: &usize| origin[i] >= from && hay[i..i + needle.len()] == *needle;
+    let mut starts = 0..=hay.len() - needle.len();
     let at = if rev {
         starts.rev().find(found)
     } else {
         starts.find(found)
     };
-    at.map(|i| hay_origin[i])
+    at.map(|i| origin[i])
+}
+
+/// The first `limit` whole-character matches of `needle`, which is not empty, in `hay` from left
+/// to right, each after the last: the parts `Replace` and `Split` cut out. Under an LCID a match
+/// that would start or end inside a sharp s is none (P_CompareLcid.52 and .59), unlike `InStr`'s.
+fn matches_of(
+    hay: &[u16],
+    needle: &[u16],
+    matching: Matching,
+    limit: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let Matching::Letters(letters) = matching else {
+        let hay = compare_fold_units(hay, matching.text());
+        let needle = compare_fold_units(needle, matching.text());
+        let mut from = 0;
+        while found.len() < limit
+            && let Some(at) = find_units(&hay, &needle, from)
+        {
+            from = at + needle.len();
+            found.push(at..from);
+        }
+        return found;
+    };
+    let length = hay.len();
+    let (hay, origin) = letter_units(hay, letters);
+    let (needle, _) = letter_units(needle, letters);
+    let edge = |i: usize| i == 0 || i == hay.len() || origin[i] != origin[i - 1];
+    let mut from = 0;
+    while found.len() < limit
+        && let Some(at) = find_units(&hay, &needle, from)
+    {
+        let end = at + needle.len();
+        if edge(at) && edge(end) {
+            found.push(origin[at]..origin.get(end).copied().unwrap_or(length));
+            from = end;
+        } else {
+            from = at + 1;
+        }
+    }
+    found
 }
 
 fn instr_compare_mode(args: &[Variant], index: usize) -> LibResult<i32> {
@@ -475,13 +565,14 @@ fn instr_compare_mode(args: &[Variant], index: usize) -> LibResult<i32> {
         .unwrap_or_default())
 }
 
-fn instr_text_compare(mode: i32, rev: bool) -> LibResult<bool> {
+fn instr_matching(mode: i32, rev: bool) -> LibResult<Matching> {
     match mode {
         // Excel accepts compare 2 for InStrRev.
-        0 => Ok(false),
         2 if !rev => Err(LibError::invalid_call("invalid string search comparison")),
-        1..=4 => Ok(true),
-        locale if calcvba_runtime::regional::locale_id_supported(locale) => Ok(true),
+        0..=4 => Ok(Matching::of(mode)),
+        locale if calcvba_runtime::regional::locale_id_supported(locale) => {
+            Ok(Matching::of(locale))
+        }
         _ => Err(LibError::invalid_call("invalid string search comparison")),
     }
 }
@@ -493,11 +584,11 @@ fn instr_text_compare(mode: i32, rev: bool) -> LibResult<bool> {
 /// arg 2 as the compare mode).
 fn instr_rev(args: &[Variant]) -> LibResult<Variant> {
     let mode = instr_compare_mode(args, 3)?;
-    let text = instr_text_compare(mode, true)?;
+    let matching = instr_matching(mode, true)?;
     let hay_raw = units_arg(need(args, 0)?)?;
     let needle_raw = units_arg(need(args, 1)?)?;
-    let hay = compare_fold_units(&hay_raw, text);
-    let needle = compare_fold_units(&needle_raw, text);
+    let hay = compare_fold_units(&hay_raw, matching.text());
+    let needle = compare_fold_units(&needle_raw, matching.text());
     let start = match arg_present(args, 2) {
         Some(v) => as_i32(v)?,
         None => -1,
@@ -517,9 +608,9 @@ fn instr_rev(args: &[Variant]) -> LibResult<Variant> {
     if needle.is_empty() {
         return Ok(vi32(region as i32));
     }
-    if sharp_s_as_ss(mode) {
+    if let Matching::Letters(letters) = matching {
         return Ok(vi32(
-            find_units_sharp_s(&hay_raw[..region], &needle_raw, 0, true)
+            find_units_letters(&hay_raw[..region], &needle_raw, 0, true, letters)
                 .map_or(0, |at| at as i32 + 1),
         ));
     }
@@ -566,10 +657,14 @@ fn map_case_units(units: &[u16], map: impl Fn(char) -> char) -> Vec<u16> {
     })
 }
 
-/// The units a text comparison matches on: each code unit case-folded on its own.
+/// The units a text comparison matches on: each code unit case-folded on its own. Capital sharp
+/// s is not sharp s (P_CompareLcid.31).
 fn compare_fold_units(units: &[u16], text: bool) -> std::borrow::Cow<'_, [u16]> {
     if text {
-        std::borrow::Cow::Owned(map_case_units(units, |c| simple_case(c, c.to_lowercase())))
+        std::borrow::Cow::Owned(map_case_units(units, |c| match c {
+            '\u{1e9e}' => c,
+            _ => simple_case(c, c.to_lowercase()),
+        }))
     } else {
         std::borrow::Cow::Borrowed(units)
     }
@@ -671,7 +766,7 @@ pub fn split(args: &[Variant]) -> LibResult<Variant> {
     if limit < -1 {
         return Err(LibError::invalid_call("Split limit must be -1 or greater"));
     }
-    let text = text_compare(args, 3)?;
+    let matching = compare_matching(args, 3)?;
     let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
         // An empty string, or a zero limit, gives an empty (`LBound 0, UBound -1`) array.
         Vec::new()
@@ -679,7 +774,7 @@ pub fn split(args: &[Variant]) -> LibResult<Variant> {
         // An empty delimiter never splits — the whole string is the single element.
         vec![vunits(&s)]
     } else {
-        split_with_limit(&s, &delim, limit, text)
+        split_with_limit(&s, &delim, limit, matching)
     };
     string_array(parts)
 }
@@ -691,26 +786,16 @@ fn string_array(parts: Vec<Variant>) -> LibResult<Variant> {
         .map_err(LibError::type_mismatch)
 }
 
-/// Split `s` on `delim` into at most `limit` parts (negative = unlimited), matching the
-/// delimiter case-insensitively when `text`. Substrings are taken from the original code units;
-/// only the delimiter positions are found in the case-folded (length-preserving) units.
-fn split_with_limit(s: &[u16], delim: &[u16], limit: i32, text: bool) -> Vec<Variant> {
-    let hay = compare_fold_units(s, text);
-    let needle = compare_fold_units(delim, text);
+/// Split `s` on `delim` into at most `limit` parts (negative = unlimited). Substrings are taken
+/// from the original code units.
+fn split_with_limit(s: &[u16], delim: &[u16], limit: i32, matching: Matching) -> Vec<Variant> {
+    // The last part holds the whole remainder.
+    let cuts = usize::try_from(limit).map_or(usize::MAX, |limit| limit.saturating_sub(1));
     let mut parts: Vec<Variant> = Vec::new();
     let mut cursor = 0usize;
-    loop {
-        // Once `limit - 1` parts are emitted, the final element holds the whole remainder.
-        if limit >= 0 && parts.len() as i32 == limit - 1 {
-            break;
-        }
-        match find_units(&hay, &needle, cursor) {
-            Some(pos) => {
-                parts.push(vunits(&s[cursor..pos]));
-                cursor = pos + needle.len();
-            }
-            None => break,
-        }
+    for delimiter in matches_of(s, delim, matching, cuts) {
+        parts.push(vunits(&s[cursor..delimiter.start]));
+        cursor = delimiter.end;
     }
     parts.push(vunits(&s[cursor..]));
     parts
@@ -734,7 +819,7 @@ pub fn filter(args: &[Variant]) -> LibResult<Variant> {
         Some(v) => as_f64(&cbool(std::slice::from_ref(v))?)? != 0.0,
         None => true,
     };
-    let text = text_compare(args, 3)?;
+    let matching = compare_matching(args, 3)?;
     let Some(array) = source.as_safearray() else {
         return Ok(Variant::unallocated_array(VT_BSTR_VALUE));
     };
@@ -747,10 +832,7 @@ pub fn filter(args: &[Variant]) -> LibResult<Variant> {
     if elements.is_empty() {
         return Ok(Variant::unallocated_array(VT_BSTR_VALUE));
     }
-    let needle_cmp: Vec<u16> = needle
-        .into_iter()
-        .map(|unit| if text { fold_unit(unit) } else { unit })
-        .collect();
+    let needle_cmp = compare_fold_units(&needle, matching.text());
     let mut out: Vec<Variant> = Vec::new();
     for element in elements {
         if element.vtype() == VarType::Error {
@@ -759,13 +841,14 @@ pub fn filter(args: &[Variant]) -> LibResult<Variant> {
             ));
         }
         let units = string_units(&element)?;
-        let contains = needle_cmp.is_empty()
-            || units.windows(needle_cmp.len()).any(|part| {
-                part.iter()
-                    .copied()
-                    .map(|unit| if text { fold_unit(unit) } else { unit })
-                    .eq(needle_cmp.iter().copied())
-            });
+        let contains = needle.is_empty()
+            || match matching {
+                Matching::Letters(letters) => {
+                    find_units_letters(&units, &needle, 0, false, letters).is_some()
+                }
+                _ => find_units(&compare_fold_units(&units, matching.text()), &needle_cmp, 0)
+                    .is_some(),
+            };
         if contains == include {
             out.push(Variant::from_utf16_units(&units));
         }
@@ -831,11 +914,10 @@ pub fn replace(args: &[Variant]) -> LibResult<Variant> {
         Some(v) => as_i32(v)?,
         None => -1,
     };
-    // Replace also uses text matching for vbDatabaseCompare (P_Replace.13).
-    let text = match arg_present(args, 5) {
-        Some(value) => matches!(as_i32(value)?, 1 | 2),
-        None => false,
-    };
+    let matching = compare_matching(args, 5)?;
+    if matching == Matching::Binary {
+        return replace_binary_units(&s, &find, &with, start, count);
+    }
     if start < 1 || count < -1 {
         // VBA "Invalid procedure call or argument" (error 5).
         return Err(LibError::invalid_call("Replace start/count out of range"));
@@ -850,49 +932,15 @@ pub fn replace(args: &[Variant]) -> LibResult<Variant> {
     if find.is_empty() || count == 0 {
         return Ok(vunits(hay));
     }
-    let hay_cmp = compare_fold_units(hay, text);
-    let needle = compare_fold_units(&find, text);
-    let limit = if count < 0 {
-        usize::MAX
-    } else {
-        count as usize
-    };
-    if needle.len() == 1 {
-        let target = needle[0];
-        if !hay_cmp.contains(&target) {
-            return Ok(vunits(hay));
-        }
-        let max_len = hay.len().saturating_mul(with.len().max(1));
-        if max_len <= 64 {
-            let mut buf = [0u16; 64];
-            let mut out_len = 0usize;
-            let mut done = 0usize;
-            for i in 0..hay.len() {
-                if done < limit && hay_cmp[i] == target {
-                    buf[out_len..out_len + with.len()].copy_from_slice(&with);
-                    out_len += with.len();
-                    done += 1;
-                } else {
-                    buf[out_len] = hay[i];
-                    out_len += 1;
-                }
-            }
-            return Ok(vunits(&buf[..out_len]));
-        }
-    }
+    let limit = usize::try_from(count).unwrap_or(usize::MAX);
     let mut out = Vec::with_capacity(hay.len());
-    let mut i = 0usize;
-    let mut done = 0usize;
-    while i < hay.len() {
-        if done < limit && hay_cmp[i..].starts_with(&needle) {
-            out.extend_from_slice(&with);
-            i += needle.len();
-            done += 1;
-        } else {
-            out.push(hay[i]);
-            i += 1;
-        }
+    let mut cursor = 0;
+    for part in matches_of(hay, &find, matching, limit) {
+        out.extend_from_slice(&hay[cursor..part.start]);
+        out.extend_from_slice(&with);
+        cursor = part.end;
     }
+    out.extend_from_slice(&hay[cursor..]);
     Ok(vunits(&out))
 }
 
@@ -5466,11 +5514,16 @@ mod tests {
         );
     }
 
-    /// Excel 16.0.20625 (P_InStr57): with an explicit LCID other than Japanese, sharp s
-    /// searches as `ss` and a match may start or end inside it; Japanese and
+    /// Excel 16.0.20625 (P_InStr57) on an en-ZA host: with an LCID of a Latin-script language,
+    /// sharp s searches as `ss` and a match may start or end inside it; Japanese and
     /// `vbTextCompare` keep sharp s as one character.
     #[test]
     fn instr_lcid_sharp_s_matches_inside_ss() {
+        use calcvba_runtime::regional::{RegionalSettings, with_settings};
+        with_settings(RegionalSettings::en_za(), instr_lcid_sharp_s_rows);
+    }
+
+    fn instr_lcid_sharp_s_rows() {
         const COMPARE: [i32; 6] = [1031, 2055, 1033, 1041, 1055, 1];
         const FOUND: fn(i32) -> [i32; 6] = |at| [at, at, at, 0, at, 0];
         let rows: &[(&str, &str, [i32; 6], [i32; 6])] = &[

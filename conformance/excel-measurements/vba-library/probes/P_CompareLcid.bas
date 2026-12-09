@@ -3,7 +3,7 @@ Option Explicit
 Option Compare Binary
 ' The compare argument as an LCID beyond the five P_InStr57 measured (1031, 2055, 1033, 1041,
 ' 1055): sharp s and other expansions in InStr/InStrRev, start positions inside a sharp s, and the
-' same LCIDs in StrComp, Replace, Split and Filter (dc-q6brh.57, dc-q6brh.6). Not yet measured.
+' same LCIDs in StrComp, Replace, Split and Filter (dc-q6brh.57, dc-q6brh.6).
 Private Const N As Long = 62
 
 Private Function S5() As String

@@ -253,13 +253,37 @@ impl UdfHost {
         run: Run,
     ) -> Result<Self, String> {
         if !manifest.reference_projects.is_empty() {
-            return Err("a project that references other VBA projects is not hosted here".into());
+            return Err("the project references other VBA projects: load its closure".into());
         }
+        Self::load_closure(std::slice::from_ref(manifest), typelibs, host, run)
+    }
+
+    /// [`Self::load`] of a project and the VBA projects it references: `manifests` holds the
+    /// referenced projects first and the project last, as `calcvba_project` reads a closure.
+    /// The project's own public functions are the worksheet functions. Under the debugger a
+    /// project with references is not hosted yet (bd-jctdw).
+    pub fn load_closure(
+        manifests: &[sym::SymbolProjectManifest],
+        typelibs: Arc<dyn TypeLibResolver>,
+        host: Option<Arc<dyn HostServices>>,
+        run: Run,
+    ) -> Result<Self, String> {
+        let (manifest, references) = manifests.split_last().ok_or("no project")?;
         let mode = portability::Mode::Native;
         let module = match run {
+            Run::Debugging if !references.is_empty() => {
+                return Err(
+                    "a project that references other VBA projects is not hosted under the \
+                     debugger yet (bd-jctdw)"
+                        .into(),
+                );
+            }
             Run::Debugging => Module::load_project_for_debugging(manifest, typelibs, mode),
-            Run::Vm3 | Run::Jit => {
+            Run::Vm3 | Run::Jit if references.is_empty() => {
                 Module::load_project_with_portability(manifest, &*typelibs, mode)
+            }
+            Run::Vm3 | Run::Jit => {
+                Module::load_project_graph_with_portability(manifests, &*typelibs, mode)
             }
         }
         .map_err(|error| error.to_string())?;
@@ -322,12 +346,9 @@ impl UdfHost {
         host: Option<Arc<dyn HostServices>>,
         run: Run,
     ) -> Result<(Self, Vec<(String, String)>), String> {
-        let mut closure =
+        let closure =
             calcvba_project::load_project_closure_files(path).map_err(|error| error.to_string())?;
-        let project = closure.pop().ok_or("the project file holds no project")?;
-        if !closure.is_empty() {
-            return Err("a project that references other VBA projects is not hosted here".into());
-        }
+        let project = closure.last().ok_or("the project file holds no project")?;
         let paths = project
             .module_files
             .iter()
@@ -344,7 +365,8 @@ impl UdfHost {
                 )
             })
             .collect();
-        let host = Self::load(&project.manifest, typelibs, host, run)?;
+        let manifests: Vec<_> = closure.iter().map(|unit| unit.manifest.clone()).collect();
+        let host = Self::load_closure(&manifests, typelibs, host, run)?;
         Ok((host, paths))
     }
 

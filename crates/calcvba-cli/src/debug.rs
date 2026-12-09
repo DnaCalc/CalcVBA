@@ -221,8 +221,10 @@ impl DebugCompiler for Compiler<'_> {
 }
 
 /// The procedure a launch runs: the one `--entry` names, else the project file's startup
-/// procedure, else the project's `Sub Main`. It is one the host can run: a public Sub or
-/// Function of a standard module with no parameters, as the VBE's Macros dialog runs.
+/// procedure, else the project's `Sub Main`. It is one the host can run: a Sub or Function of
+/// a standard module with no parameters. `--entry` may name a Private one, which the VBE's Run
+/// Sub runs when the caret is in it (cvr1 15:29 finding 14); a bare name is the Public one,
+/// when a module has one.
 fn project_entry(
     session: &OwnedSession,
     entry: Option<&str>,
@@ -239,7 +241,6 @@ fn project_entry(
         .filter(|procedure| {
             procedure.name.eq_ignore_ascii_case(name)
                 && module.is_none_or(|module| procedure.module.eq_ignore_ascii_case(module))
-                && procedure.visibility == Visibility::Public
                 && procedure.parameters.is_empty()
                 && match entry {
                     None => procedure.kind == ProcedureKind::Sub,
@@ -249,12 +250,28 @@ fn project_entry(
                 }
         })
         .collect();
+    let public: Vec<_> = found
+        .iter()
+        .copied()
+        .filter(|procedure| procedure.visibility == Visibility::Public)
+        .collect();
+    let found = if public.is_empty() && entry.is_some() {
+        found
+    } else {
+        public
+    };
     match (found.as_slice(), named) {
         ([procedure], _) => session
-            .bind(&procedure.module, &procedure.name, procedure.kind)
+            .bind_procedure(procedure)
             .map_err(|error| error.to_string()),
         ([], None) => Err("no Sub Main: pass --entry [Module.]Procedure".into()),
-        ([], Some(entry)) => Err(format!("no public procedure {entry} without parameters")),
+        ([], Some(named)) => Err(format!(
+            "no {} {named} without parameters",
+            match entry {
+                None => "public procedure",
+                Some(_) => "procedure",
+            }
+        )),
         (_, _) => Err(format!(
             "{name} is a procedure of more than one module: pass --entry Module.{name}"
         )),

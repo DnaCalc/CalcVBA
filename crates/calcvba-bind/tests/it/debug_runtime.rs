@@ -442,8 +442,9 @@ fn frame_reads_follow_byref_aliases_and_expire_on_resume() {
     assert_eq!(string(read(&vm, &compiled, &frames[0], "t")), "abc!?!");
     assert_eq!(long(read(&vm, &compiled, &frames[0], "hits")), 2);
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
-    // The module's variables keep their values after the run, and a watch with the module's
-    // context shows them in design mode (RUN-ON-WINDOWS Q7f).
+    // No frame is left to read; the module's variables keep their values while no VBA runs,
+    // where a watch with the module's context shows them (RUN-ON-WINDOWS Q7f).
+    assert!(vm.debug_local(&frames[0], 0).is_none());
     assert_eq!(vm.debug_global(0, total).and_then(|v| v.as_i32()), Some(20));
 }
 

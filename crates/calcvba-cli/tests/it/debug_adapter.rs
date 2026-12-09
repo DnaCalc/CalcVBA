@@ -748,6 +748,84 @@ fn a_launch_writes_no_file_of_the_editors_text() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// DNA Kode's Run Sub (cvr1 15:29 finding 14): the project file launched with the editors'
+/// unsaved texts of its modules and of the projects it references, at the Sub the caret is in
+/// (the VBE's Run Sub "runs the current procedure if the cursor is in a procedure", a Private
+/// one too). Breakpoints, stops and edits are in the files the editors have.
+#[test]
+fn run_sub_launches_the_project_file_with_the_editors_texts() {
+    let folder = app_and_lib_projects("run-sub");
+    let project = folder.join("App/App.basproj");
+    let main = folder.join("App/Main.bas");
+    let counter = folder.join("App/Counter.cls");
+    let lib = folder.join("Lib/LibCode.bas");
+    let main_text = format!(
+        "{APP_MAIN}\r\nPrivate Sub Hidden()\r\n    Run\r\n    Debug.Print Twice(1) & \" hidden\"\r\nEnd Sub\r\n"
+    );
+    let counter_text = APP_COUNTER.replace("Total + n", "Total + n * 10");
+    let lib_text = "Attribute VB_Name = \"LibCode\"\r\nOption Explicit\r\n' Not saved.\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 3\r\nEnd Function\r\n";
+    let texts: Vec<Value> = [
+        (&main, main_text.as_str()),
+        (&counter, &counter_text),
+        (&lib, lib_text),
+    ]
+    .map(|(path, text)| json!({"path": path, "text": text}))
+    .to_vec();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request(
+        "launch",
+        json!({"program": project, "entry": "Main.Hidden", "cwd": folder.join("App"),
+            "stopOnEntry": true, "sourceTexts": texts}),
+    );
+    client.event("initialized");
+    for (path, line) in [(&counter, 13), (&lib, 5), (&main, 15)] {
+        let set = client.request(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": [{"line": line}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{path:?}: {set}");
+    }
+    client.request("configurationDone", json!({}));
+    let stop = |client: &mut Client, reason: &str, name: &str, path: &PathBuf, line: u64| {
+        assert_eq!(client.event("stopped")["reason"], reason);
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        assert_eq!(top["name"], name, "{stack}");
+        assert_eq!(top["line"], line, "{stack}");
+        assert_eq!(top["source"]["path"], path.to_str().unwrap(), "{stack}");
+    };
+    stop(&mut client, "entry", "App.Main.Hidden", &main, 12);
+    client.request("continue", json!({"threadId": 1}));
+    stop(&mut client, "breakpoint", "App.Counter.Add", &counter, 13);
+    // Edit and continue in the referenced project's file.
+    let edited = client.request(
+        "applyEdits",
+        json!({"edits": [{"source": {"path": lib}, "text": lib_text.replace("x * 3", "x * 4")}]}),
+    );
+    assert_eq!(edited["changed"], json!(["LibCode.Twice"]), "{edited}");
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": lib}, "breakpoints": [{"line": 5}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    client.request("continue", json!({"threadId": 1}));
+    stop(&mut client, "breakpoint", "Lib.LibCode.Twice", &lib, 5);
+    client.request(
+        "setBreakpoints",
+        json!({"source": {"path": lib}, "breakpoints": []}),
+    );
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "flavor 2: 84 50\n");
+    assert_eq!(client.event("output")["output"], "4 hidden\n");
+    stop(&mut client, "breakpoint", "App.Main.Hidden", &main, 15);
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A `.basproj` in design mode (dk3, jzs2 J12): Immediate lines and watches run in the project
 /// and the projects it references, and a line stops at a breakpoint in a referenced project.
 #[test]

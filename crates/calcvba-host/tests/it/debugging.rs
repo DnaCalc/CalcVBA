@@ -1,9 +1,11 @@
 //! A host session under the debugger (dc-jz14k.16): a project compiled for the debugger runs
 //! every call in VM3 frames, and a call the host makes stops in place at a breakpoint in the
-//! debug host the session installed.
+//! debug host the session installed, where a watch expression compiles in the stopped procedure.
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use calcvba_bind::frame_code::FrameInput;
 use calcvba_host::{
     Backend, DebugInstall, DebugInstaller, DebugTarget, Error, Module, ProcedureKind, portability,
 };
@@ -36,7 +38,7 @@ fn manifest() -> sym::SymbolProjectManifest {
 fn debug_module() -> Module {
     Module::load_project_for_debugging(
         &manifest(),
-        &calcvba_symbol::CatalogTypeLibResolver,
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
         portability::Mode::Native,
     )
     .unwrap()
@@ -49,6 +51,8 @@ type Stop = (String, Vec<(String, Option<f64>)>);
 #[derive(Default)]
 struct Seen {
     stops: Vec<Stop>,
+    /// The watch `x * factor` at each stop.
+    watches: Vec<Option<f64>>,
     idle: usize,
 }
 
@@ -74,10 +78,26 @@ impl<'a> DebugHost<'a> for Host<'a> {
                 SourceSlot::Global(_) => None,
             })
             .collect();
-        let name = self.target.programs[stop.at.unit].funcs[stop.at.func.0]
-            .name
-            .clone();
-        self.seen.borrow_mut().stops.push((name, locals));
+        let program = self.target.programs[stop.at.unit];
+        let name = program.funcs[stop.at.func.0].name.clone();
+        let code = self
+            .target
+            .compiler
+            .compile_in_frame(
+                stop.at.unit,
+                program,
+                map,
+                frame.at.func,
+                FrameInput::Watch("x * factor"),
+            )
+            .expect("the watch compiles in the stopped procedure");
+        let watch = vm
+            .debug_execute(&frame, code)
+            .expect("the watch runs")
+            .and_then(|value| value.as_f64());
+        let mut seen = self.seen.borrow_mut();
+        seen.stops.push((name, locals));
+        seen.watches.push(watch);
         DebugResume::Step(DebugStep::Continue)
     }
 }
@@ -150,6 +170,7 @@ fn a_bound_call_stops_in_place_at_a_breakpoint_and_returns_after_continue() {
     // Stopped before `Scale = x * factor` runs.
     assert_eq!(local("x"), Some(7.0));
     assert_eq!(local("factor"), Some(3.0));
+    assert_eq!(seen.watches, [Some(21.0)]);
 }
 
 #[test]

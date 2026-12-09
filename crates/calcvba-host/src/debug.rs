@@ -6,9 +6,12 @@
 //! session's VM and installs the agent as its in-place [`DebugHost`]. A call the host makes into
 //! the session (a worksheet function a recalculation calls, a macro, an event handler) stops in
 //! place on the owner thread. While no VBA runs, the host's idle handler lets the agent answer
-//! ([`OwnedSession::debug_idle`]).
+//! ([`OwnedSession::debug_idle`]). Watch expressions and Immediate lines compile in the stopped
+//! procedure against what the project was compiled from ([`FrameCompiler`]).
 use super::*;
-use calcvba_ir::source_map::SourceMap;
+use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+use calcvba_ir::elaborate::ElaborateOptions;
+use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugPauseHandle};
 
@@ -23,6 +26,67 @@ pub struct DebugTarget<'a> {
     pub maps: Vec<Option<&'a SourceMap>>,
     /// Requests a pause from any thread (the agent's transport waker sets it).
     pub pause: DebugPauseHandle,
+    /// Compiles watch expressions and Immediate lines in a stopped procedure.
+    pub compiler: FrameCompiler<'a>,
+}
+
+/// What a project compiled for the debugger was compiled from.
+#[derive(Clone)]
+pub(crate) struct DebugSource {
+    pub(crate) manifest: sym::SymbolProjectManifest,
+    pub(crate) typelibs: Arc<dyn TypeLibResolver>,
+    /// The entry the compiler gave the program, which a host session clears.
+    pub(crate) entry: Option<FuncId>,
+}
+
+/// Compiles a watch expression or an Immediate line in a stopped procedure of the session's
+/// project, from the manifest and type libraries the project was compiled from and with the
+/// host's elaboration (`calcvba_bind::frame_code::compile_in_frame`).
+pub struct FrameCompiler<'a> {
+    source: &'a DebugSource,
+    /// The project's linked unit (referenced projects come first and have no source map).
+    unit: usize,
+}
+
+impl FrameCompiler<'_> {
+    /// Compile `input` in procedure `func` of linked unit `unit`, whose program is `program`
+    /// with source map `map`, for `Vm3::debug_execute` while VBA is stopped there.
+    pub fn compile_in_frame(
+        &self,
+        unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+        func: FuncId,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        if unit != self.unit {
+            return Err(FrameCompileError::Unsupported(
+                "a referenced project's procedure has no source here".into(),
+            ));
+        }
+        // The input's compilation must leave the rest of the program as compiled: compare it
+        // with the program as the compiler built it, before the host cleared its entry.
+        let mut compiled;
+        let program = if program.entry == self.source.entry {
+            program
+        } else {
+            compiled = program.clone();
+            compiled.entry = self.source.entry;
+            &compiled
+        };
+        calcvba_bind::frame_code::compile_in_frame(
+            &self.source.manifest,
+            &*self.source.typelibs,
+            program,
+            map,
+            func,
+            input,
+            // As the project was elaborated (`Module::load_project_unchecked`).
+            &ElaborateOptions {
+                byref_references: false,
+            },
+        )
+    }
 }
 
 /// What a host installs into a session's VM.
@@ -48,9 +112,12 @@ impl<'a> Session<'a> {
             ));
         };
         let module: &'a Module = self.module;
-        let map = module.source_map.as_ref().ok_or_else(|| {
-            Error::UnsupportedBackend("the project was not compiled for the debugger".into())
-        })?;
+        let (Some(map), Some(source)) = (module.source_map.as_ref(), module.debug_source.as_ref())
+        else {
+            return Err(Error::UnsupportedBackend(
+                "the project was not compiled for the debugger".into(),
+            ));
+        };
         if self.suspended.get() != 0 {
             return Err(Error::Reentry);
         }
@@ -70,6 +137,10 @@ impl<'a> Session<'a> {
             programs: self.programs.clone(),
             maps,
             pause,
+            compiler: FrameCompiler {
+                source,
+                unit: module.reference_programs.len(),
+            },
         });
         vm.set_debug_host(Some(install.host)).map_err(vm_error)?;
         *self.debug_idle.borrow_mut() = Some(install.idle);

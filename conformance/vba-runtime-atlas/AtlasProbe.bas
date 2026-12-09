@@ -1105,6 +1105,16 @@ Private Function ApplyTypedFn(ByVal fn As String, a() As Variant) As Variant
         Case "Int:S": s1 = a(1): ApplyTypedFn = Int(s1)
         Case "Neg:S": s1 = a(1): ApplyTypedFn = -s1
         Case "Not:S": s1 = a(1): ApplyTypedFn = Not s1
+        Case "If:S": s1 = a(1): If s1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:D": d1 = a(1): If d1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:F": f1 = a(1): If f1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:C": c1 = a(1): If c1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:T": t1 = a(1): If t1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:L": l1 = a(1): If l1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:I": i1 = a(1): If i1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:Y": y1 = a(1): If y1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:B": b1 = a(1): If b1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "CBool:S": s1 = a(1): ApplyTypedFn = CBool(s1)
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for 1 " & fn
     End Select
 End Function

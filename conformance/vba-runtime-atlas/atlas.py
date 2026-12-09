@@ -413,6 +413,14 @@ def typed_shape():
         calls += [(f"{op}:{x}{y}", args) for op in TYPED_LOGIC for args in operands(x, y)]
     for x, y in pairs:
         calls += [(f"{op}=:{x}{y}", args) for op in TYPED_BACK for args in operands(x, y)]
+    # A typed variable as a condition (`If x Then`; Infinity and NaN cannot be Let into a Double
+    # on VM3, dc-759hh.3), and CBool of a String variable beside it.
+    def finite(cell):
+        return not (cell.startswith("r8:") and int(cell[3:], 16) & 0x7FF0000000000000 == 0x7FF0000000000000)
+
+    for t in "SDFCTLIYB":
+        calls += [(f"If:{t}", v) for v in unary[t] if finite(v)]
+    calls += [("CBool:S", v) for v in unary["S"]]
     return [(f"typed-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 

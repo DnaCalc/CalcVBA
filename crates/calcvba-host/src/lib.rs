@@ -32,7 +32,7 @@ pub use calcvba_host_api::ScalarType;
 pub use calcvba_rt_abi::host_entry::{Arguments, Scalar, TYPED_ENTRY_ABI, TypedContext};
 pub use calcvba_symbol::model::Visibility;
 pub use calcvba_symbol::portability;
-pub use debug::{DebugInstall, DebugInstaller, DebugTarget};
+pub use debug::{DebugInstall, DebugInstaller, DebugTarget, FrameCompiler};
 mod project_graph;
 pub mod provider;
 
@@ -107,6 +107,9 @@ pub struct Module {
     /// The project's source map when it was compiled for the debugger
     /// ([`Module::load_project_for_debugging`]).
     source_map: Option<calcvba_ir::source_map::SourceMap>,
+    /// What that compilation started from, to compile watch expressions and Immediate lines at
+    /// a stop ([`FrameCompiler`]).
+    debug_source: Option<debug::DebugSource>,
 }
 #[derive(Clone, Debug)]
 struct DocumentModule {
@@ -167,35 +170,38 @@ impl Module {
     ) -> Result<Self, Error> {
         mode.check(std::slice::from_ref(manifest), portability::Host::current())
             .map_err(|diagnostic| Error::Compile(diagnostic.render_human()))?;
-        Self::load_project_unchecked(manifest, resolver, mode, false)
+        Self::load_project_unchecked(manifest, resolver, mode, None)
     }
 
     /// [`Self::load_project_with_portability`] compiled for the debugger: the program carries
     /// its source statements and the module its source map. A session prepared from it runs on
     /// VM3 only, every call in frames, and takes a debug agent
     /// ([`OwnedSession::attach_debugger`]).
+    /// The module keeps `manifest` and `resolver`: a watch expression or an Immediate line
+    /// compiles against them at a stop ([`DebugTarget::compiler`]).
     pub fn load_project_for_debugging(
         manifest: &sym::SymbolProjectManifest,
-        resolver: &dyn TypeLibResolver,
+        resolver: Arc<dyn TypeLibResolver>,
         mode: portability::Mode,
     ) -> Result<Self, Error> {
         mode.check(std::slice::from_ref(manifest), portability::Host::current())
             .map_err(|diagnostic| Error::Compile(diagnostic.render_human()))?;
-        Self::load_project_unchecked(manifest, resolver, mode, true)
+        Self::load_project_unchecked(manifest, &*resolver.clone(), mode, Some(resolver))
     }
 
     /// Whether this module was compiled for the debugger.
     pub fn debuggable(&self) -> bool {
-        self.source_map.is_some()
+        self.source_map.is_some() && self.debug_source.is_some()
     }
 
     fn load_project_unchecked(
         manifest: &sym::SymbolProjectManifest,
         resolver: &dyn TypeLibResolver,
         mode: portability::Mode,
-        debug: bool,
+        // A debug compilation keeps its type libraries ([`Self::load_project_for_debugging`]).
+        debug: Option<Arc<dyn TypeLibResolver>>,
     ) -> Result<Self, Error> {
-        let (core, catalogue) = if debug {
+        let (core, catalogue) = if debug.is_some() {
             calcvba_bind::bind_program_with_procedures_and_source_map(manifest, resolver, mode)
         } else {
             calcvba_bind::bind_program_with_procedures_and_portability(manifest, resolver, mode)
@@ -214,8 +220,8 @@ impl Module {
         // A source-module host has explicit bound procedures, not an implicit
         // program run entry or diagnostic entry-local snapshot. Initialization
         // remains the separate compiler-owned global initializer.
-        program.entry = None;
-        if debug {
+        let elaborated_entry = program.entry.take();
+        if debug.is_some() {
             let map = source_map
                 .as_mut()
                 .ok_or_else(|| Error::Compile("a debug compilation has no source map".into()))?;
@@ -320,6 +326,11 @@ impl Module {
             documents,
             codepage: manifest.codepage,
             source_map,
+            debug_source: debug.map(|typelibs| debug::DebugSource {
+                manifest: manifest.clone(),
+                typelibs,
+                entry: elaborated_entry,
+            }),
         })
     }
     /// Compile leaf-first units, retaining independent canonical stores.
@@ -352,7 +363,7 @@ impl Module {
     ) -> Result<Self, Error> {
         let mut modules = manifests
             .iter()
-            .map(|m| Self::load_project_unchecked(m, resolver, mode, false))
+            .map(|m| Self::load_project_unchecked(m, resolver, mode, None))
             .collect::<Result<Vec<_>, _>>()?;
         let mut root = modules
             .pop()

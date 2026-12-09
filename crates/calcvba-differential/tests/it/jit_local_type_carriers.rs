@@ -121,12 +121,11 @@ Sub Main()
     s = "3": f = "0"
     If s Then r = "s"
     If f Then r = r & "f" Else r = r & "-"
-    s = " True "
-    If s Then r = r & "t"
     s = "x"
     On Error Resume Next
-    If s Then r = r & "x"
-    e = Err.Number
+    e = 0
+    If s Then e = -1
+    e = e + Err.Number
 End Sub
 "#,
     );

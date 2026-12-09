@@ -33,6 +33,10 @@ pub struct ComClassDescriptor {
     pub source_interface_name: Option<String>,
     pub source_interface_iid: Option<String>,
     pub implemented_interfaces: Vec<ComImplementedInterfaceDescriptor>,
+    /// The project's own public classes this class `Implements`: each one's default
+    /// interface is a further interface of this class's instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implemented_classes: Vec<String>,
     pub members: Vec<ComMemberDescriptor>,
     pub events: Vec<ComEventDescriptor>,
 }
@@ -167,6 +171,17 @@ impl ComServerDescriptor {
                     .map(|name| deterministic_uuid(&surface.project_name, name));
                 let implemented_interfaces =
                     implemented_interface_descriptors(&ty.implements, references);
+                let mut implemented_classes: Vec<String> = Vec::new();
+                for implemented in &ty.implements {
+                    let bare = bare_interface_name(implemented);
+                    if let Some(class) = surface.types.iter().find(|candidate| {
+                        matches!(candidate.kind, SurfaceTypeKind::Coclass { .. })
+                            && candidate.name.eq_ignore_ascii_case(&bare)
+                    }) && !implemented_classes.contains(&class.name)
+                    {
+                        implemented_classes.push(class.name.clone());
+                    }
+                }
                 Some(ComClassDescriptor {
                     class_name: class_name.clone(),
                     description: ty.description.clone(),
@@ -182,6 +197,7 @@ impl ComServerDescriptor {
                     source_interface_name,
                     source_interface_iid,
                     implemented_interfaces,
+                    implemented_classes,
                     members: ty
                         .members
                         .iter()

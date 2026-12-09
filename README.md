@@ -99,8 +99,11 @@ type by VBA's conversions, writes ByRef parameters back, takes named and
 omitted Optional arguments, and reports a VBA error in `EXCEPINFO`. A member
 that returns `Me` or another of the server's objects gives the client that
 object, a client's object passed back in is the instance itself, and a class
-that is PublicNotCreatable is reached through such members. The parameter and
-result types are ComExe's. The first thread to call the library owns it; other
+that is PublicNotCreatable is reached through such members. A public class
+that another class `Implements` is a further COM interface of that class's
+instances: `QueryInterface` by its IID gives a second vtable of the same
+object, whose entries are the class's compiled `Interface_Member` procedures.
+The parameter and result types are ComExe's. The first thread to call the library owns it; other
 threads' calls return `RPC_E_WRONG_THREAD`, and an object they release runs
 its `Class_Terminate` when the owner next calls a class object, `Invoke` or
 `DllCanUnloadNow`. The Windows DLL of the same target waits on rebuilt Windows

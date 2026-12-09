@@ -937,6 +937,384 @@ fn com_library_objects_cross_the_boundary_as_themselves() {
     }
 }
 
+/// `QueryInterface` on a live interface pointer.
+fn query(object: *mut c_void, iid: &Guid) -> (i32, *mut c_void) {
+    let mut out = ptr::null_mut();
+    // SAFETY: slot 0 of every COM interface is QueryInterface.
+    let status = unsafe {
+        std::mem::transmute::<usize, extern "C" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32>(
+            slot(object, 0),
+        )(object, iid, &mut out)
+    };
+    (status, out)
+}
+
+/// A VBA number or Boolean the way `CStr` prints it in these scripts.
+fn shown(value: &Variant) -> String {
+    match value.as_bool() {
+        Some(true) => "True".into(),
+        Some(false) => "False".into(),
+        None => value.as_f64().expect("a number").to_string(),
+    }
+}
+
+/// An interface a class `Implements` is a COM interface of its instances: `QueryInterface`
+/// by the interface's IID gives a second vtable of the one object, whose entries are that
+/// class's compiled `Interface_Member` procedures, early bound and through the interface's
+/// own `IDispatch`.
+#[test]
+fn com_library_serves_implemented_interfaces_from_compiled_entries() {
+    let directory = Directory::new("interfaces");
+    let server = build(&directory);
+    let iid = |class: &str| {
+        guid(
+            &server
+                .descriptor
+                .classes
+                .iter()
+                .find(|c| c.class_name == class)
+                .unwrap()
+                .default_interface_iid,
+        )
+    };
+    let idl = std::fs::read_to_string(directory.0.join("out").join("CalcVbaLedger.idl")).unwrap();
+    let coclass = &idl[idl.find("coclass Square").expect("the Square coclass")..];
+    let coclass = &coclass[..coclass.find('}').unwrap()];
+    assert!(
+        coclass.contains("[default] interface ISquare;") && coclass.contains("interface IIShape;"),
+        "{coclass}"
+    );
+    let shape = iid("IShape");
+    let get = METHOD | GET;
+    let square = server.create("Square", &guid(IID_IDISPATCH)).unwrap();
+    let rectangle = server.create("Rectangle", &iid("Rectangle")).unwrap();
+    assert_eq!(
+        server.class_object(&server.clsid("IShape"), &guid(IID_ICLASSFACTORY)),
+        Err(CLASS_E_CLASSNOTAVAILABLE),
+        "an interface class has no instances of its own to give"
+    );
+
+    // One object, two vtables: every interface answers for the others, with one identity.
+    let (status, square_shape) = query(square, &shape);
+    assert_eq!(status, 0, "a Square is an IShape");
+    assert_ne!(square_shape, square);
+    let (status, rectangle_shape) = query(rectangle, &shape);
+    assert_eq!(status, 0, "a Rectangle is an IShape");
+    for (from, interface, expected) in [
+        (square_shape, guid(IID_IUNKNOWN), square),
+        (square_shape, guid(IID_IDISPATCH), square),
+        (square_shape, iid("Square"), square),
+        (square_shape, shape, square_shape),
+        (square, shape, square_shape),
+    ] {
+        assert_eq!(query(from, &interface), (0, expected));
+        // SAFETY: the reference QueryInterface added; the client still holds two.
+        unsafe {
+            assert_eq!(release(expected), 2);
+        }
+    }
+    assert_eq!(query(square, &iid("Rectangle")).0, E_NOINTERFACE);
+    assert_eq!(query(square_shape, &iid("Rectangle")).0, E_NOINTERFACE);
+    assert_eq!(query(square, &iid("Account")).0, E_NOINTERFACE);
+
+    // Early bound: the interface's slots hold each class's own compiled procedures.
+    let member = |name: &str, kind| server.member("IShape", name, kind);
+    let area = |face: *mut c_void| {
+        // SAFETY: Area's dual-interface signature on a live interface pointer.
+        unsafe {
+            let entry = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut f64) -> i32>(
+                slot(face, member("Area", ComInvokeKind::Method)),
+            );
+            let mut value = 0.0;
+            assert_eq!(entry(face, &mut value), 0);
+            value
+        }
+    };
+    assert_eq!(area(square_shape), 9.0);
+    assert_eq!(area(rectangle_shape), 10.0);
+    // SAFETY: each entry's dual-interface signature on a live interface pointer.
+    unsafe {
+        let grow = std::mem::transmute::<usize, extern "C" fn(*mut c_void, f64, *mut f64) -> i32>(
+            slot(square_shape, member("Grow", ComInvokeKind::Method)),
+        );
+        let mut grown = 0.0;
+        assert_eq!(grow(square_shape, 2.0, &mut grown), 0);
+        assert_eq!(grown, 36.0);
+        let label = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut *mut u16) -> i32>(
+            slot(square_shape, member("Label", ComInvokeKind::PropertyGet)),
+        );
+        let mut text = ptr::null_mut();
+        assert_eq!(label(square_shape, &mut text), 0);
+        assert_eq!(server.free_bstr(text), "square 6");
+        let rename = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut u16) -> i32>(
+            slot(rectangle_shape, member("Label", ComInvokeKind::PropertyPut)),
+        );
+        let input = BStr::from("box").into_raw_bstr();
+        assert_eq!(rename(rectangle_shape, input), 0);
+        drop(BStr::from_raw_bstr(input));
+        // An interface parameter takes the object by any of its interface pointers.
+        let larger = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, *mut c_void, *mut i16) -> i32,
+        >(slot(square_shape, member("Larger", ComInvokeKind::Method)));
+        let mut answer = 1;
+        assert_eq!(larger(square_shape, rectangle, &mut answer), 0);
+        assert_eq!(answer, -1, "36 > 10");
+        assert_eq!(larger(square_shape, rectangle_shape, &mut answer), 0);
+        assert_eq!(answer, -1);
+        assert_eq!(larger(square_shape, square_shape, &mut answer), 0);
+        assert_eq!(answer, 0);
+    }
+    // What the interface changed is the object's own state.
+    assert_eq!(
+        server
+            .invoke(square, "Side", get, vec![], &[])
+            .unwrap()
+            .as_f64(),
+        Some(6.0)
+    );
+
+    // Late bound: an interface pointer's IDispatch has the interface's members, the class's
+    // pointer has the class's, and neither has the Private implementations.
+    let call = |object: *mut c_void, name: &str, arguments: Vec<Arg>| {
+        server.invoke(object, name, get, arguments, &[])
+    };
+    assert_eq!(
+        call(square_shape, "Area", vec![]).unwrap().as_f64(),
+        Some(36.0)
+    );
+    assert_eq!(
+        text(&call(rectangle_shape, "Label", vec![]).unwrap()),
+        "box 2x5"
+    );
+    server
+        .invoke(square_shape, "Label", PUT, vec![string("tile")], &[-3])
+        .unwrap();
+    assert_eq!(
+        text(&call(square_shape, "Label", vec![]).unwrap()),
+        "tile 6"
+    );
+    assert_eq!(
+        call(rectangle_shape, "Larger", vec![Arg::object(square_shape)])
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        call(rectangle_shape, "Grow", vec![string("4")])
+            .unwrap()
+            .as_f64(),
+        Some(40.0),
+        "an argument converts to the parameter's type"
+    );
+    let failure = call(rectangle_shape, "Grow", vec![string("x")]).unwrap_err();
+    assert_eq!(
+        (failure.status, failure.scode, failure.description.as_str()),
+        (DISP_E_EXCEPTION, 0x800A_000Du32 as i32, "Type mismatch")
+    );
+    for (object, name) in [
+        (square, "Area"),
+        (square, "IShape_Area"),
+        (square_shape, "Side"),
+        (square_shape, "IShape_Area"),
+    ] {
+        assert_eq!(
+            server.dispid(object, &[name]).0,
+            DISP_E_UNKNOWNNAME,
+            "{name}"
+        );
+    }
+    // To Is, an interface pointer is its object.
+    for (other, same) in [
+        (square_shape, true),
+        (square, true),
+        (rectangle_shape, false),
+    ] {
+        assert_eq!(
+            call(square, "Same", vec![Arg::object(other)])
+                .unwrap()
+                .as_bool(),
+            Some(same)
+        );
+    }
+    // A member typed as the interface returns the object; the client asks it for IShape.
+    let returned = call(square, "Shape", vec![]).unwrap();
+    assert_eq!(query(pointer(&returned), &shape), (0, square_shape));
+    // SAFETY: the reference QueryInterface added.
+    unsafe {
+        release(square_shape);
+    }
+    drop(returned);
+
+    // An interface pointer holds the object: the last Release of any of them ends it.
+    assert_eq!(server.can_unload(), 1);
+    // SAFETY: the client's references: two on each object.
+    unsafe {
+        assert_eq!(release(square), 1);
+        assert_eq!(
+            area(square_shape),
+            36.0,
+            "the interface pointer keeps the object"
+        );
+        assert_eq!(release(square_shape), 0);
+        assert_eq!(release(rectangle_shape), 1);
+        assert_eq!(release(rectangle), 0);
+    }
+    assert_eq!(server.can_unload(), 0);
+    // SAFETY: the owning thread shuts the image down before it unloads.
+    unsafe {
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
+/// The procedures behind an interface are the ones VM3 and the JIT run for a variable typed
+/// as the interface: one script, in VBA on both engines and through the interface pointers
+/// of the compiled server, gives one answer.
+#[test]
+fn com_library_interface_members_agree_with_vm3_and_jit() {
+    let directory = Directory::new("faces");
+    for file in ["IShape.cls", "Square.cls", "Rectangle.cls"] {
+        std::fs::copy(fixture().join(file), directory.0.join(file)).unwrap();
+    }
+    std::fs::write(
+        directory.0.join("Probe.bas"),
+        r#"Attribute VB_Name = "Probe"
+Option Explicit
+Public observed As String
+Public Sub Main()
+    Dim sq As Square, re As Rectangle, a As IShape, b As IShape
+    Dim result As String
+    Set sq = New Square
+    Set re = New Rectangle
+    Set a = sq
+    Set b = re
+    result = CStr(a.Area()) & ":" & CStr(b.Area())
+    result = result & ":" & CStr(a.Grow(2)) & ":" & CStr(sq.Side)
+    b.Label = "box"
+    result = result & ":" & a.Label & ":" & b.Label
+    result = result & ":" & CStr(a.Larger(b)) & ":" & CStr(b.Larger(a))
+    re.Width = 10
+    result = result & ":" & CStr(b.Area()) & ":" & CStr(b.Larger(sq.Shape()))
+    result = result & ":" & CStr(sq.Shape().Grow(0.5)) & ":" & CStr(re.Height)
+    result = result & ":" & CStr(sq.Same(a)) & ":" & CStr(sq.Same(b))
+    observed = result
+End Sub
+"#,
+    )
+    .unwrap();
+    let project = directory.0.join("Probe.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>ShapeProbe</ProjectName></PropertyGroup><ItemGroup><Module Include="Probe.bas"/><ClassModule Include="IShape.cls"/><ClassModule Include="Square.cls"/><ClassModule Include="Rectangle.cls"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    let closure = calcvba_project::load_project_closure(&project).unwrap();
+    let mut engines = Vec::new();
+    for config in [HostConfig::vm3(), HostConfig::jit()] {
+        let values = Engine::new(config)
+            .execute_manifest_with_variant_snapshot(closure.last().unwrap())
+            .unwrap();
+        engines.push(
+            values
+                .iter()
+                .filter_map(|value| value.as_bstr())
+                .map(|value| value.to_string())
+                .find(|value| value.contains(':'))
+                .expect("the probe's result"),
+        );
+    }
+
+    let server = build(&directory);
+    let shape = guid(
+        &server
+            .descriptor
+            .classes
+            .iter()
+            .find(|c| c.class_name == "IShape")
+            .unwrap()
+            .default_interface_iid,
+    );
+    let get = METHOD | GET;
+    let call = |object: *mut c_void, name: &str, arguments: Vec<Arg>| {
+        server.invoke(object, name, get, arguments, &[]).unwrap()
+    };
+    let sq = server.create("Square", &guid(IID_IDISPATCH)).unwrap();
+    let re = server.create("Rectangle", &guid(IID_IDISPATCH)).unwrap();
+    let (a, b) = (query(sq, &shape).1, query(re, &shape).1);
+    assert!(
+        !a.is_null() && !b.is_null(),
+        "both classes implement IShape"
+    );
+    let double = |value: f64| Arg::value(Variant::from_f64(value));
+    let mut result = format!(
+        "{}:{}",
+        shown(&call(a, "Area", vec![])),
+        shown(&call(b, "Area", vec![]))
+    );
+    result += &format!(
+        ":{}:{}",
+        shown(&call(a, "Grow", vec![double(2.0)])),
+        shown(&call(sq, "Side", vec![]))
+    );
+    server
+        .invoke(b, "Label", PUT, vec![string("box")], &[-3])
+        .unwrap();
+    result += &format!(
+        ":{}:{}",
+        text(&call(a, "Label", vec![])),
+        text(&call(b, "Label", vec![]))
+    );
+    result += &format!(
+        ":{}:{}",
+        shown(&call(a, "Larger", vec![Arg::object(b)])),
+        shown(&call(b, "Larger", vec![Arg::object(a)]))
+    );
+    server
+        .invoke(re, "Width", PUT, vec![double(10.0)], &[-3])
+        .unwrap();
+    let returned = call(sq, "Shape", vec![]);
+    result += &format!(
+        ":{}:{}",
+        shown(&call(b, "Area", vec![])),
+        shown(&call(b, "Larger", vec![Arg::object(pointer(&returned))]))
+    );
+    let (status, again) = query(pointer(&returned), &shape);
+    assert_eq!((status, again), (0, a));
+    result += &format!(
+        ":{}:{}",
+        shown(&call(again, "Grow", vec![double(0.5)])),
+        shown(&call(re, "Height", vec![]))
+    );
+    drop(returned);
+    result += &format!(
+        ":{}:{}",
+        shown(&call(sq, "Same", vec![Arg::object(a)])),
+        shown(&call(sq, "Same", vec![Arg::object(b)]))
+    );
+    assert_eq!(engines, [result.clone(), result.clone()]);
+    assert_eq!(
+        result,
+        "9:10:36:6:square 6:box 2x5:True:False:50:True:9:5:True:False"
+    );
+    // SAFETY: the client's references: three on the Square, two on the Rectangle.
+    unsafe {
+        assert_eq!(release(again), 2);
+        assert_eq!(release(a), 1);
+        assert_eq!(release(sq), 0);
+        assert_eq!(release(b), 1);
+        assert_eq!(release(re), 0);
+    }
+    assert_eq!(server.can_unload(), 0);
+    // SAFETY: the owning thread shuts the image down before it unloads.
+    unsafe {
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
 fn slot_address(object: *mut c_void, index: usize) -> usize {
     // SAFETY: a live COM interface pointer.
     unsafe { slot(object, index) }

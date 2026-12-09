@@ -107,13 +107,19 @@ unsafe fn definition(metadata: *const u8, initialize: usize, terminate: usize) -
         )]
         let (fields, mut spec) =
             calcvba_rt_abi::decode_native_class_metadata(metadata, initialize != 0, terminate != 0);
-        // A COM library's public class has the interface identity of its COM table and its
-        // compiled members in its dual vtable.
+        // A COM library's public class has the interface identities of its COM table (its
+        // own and those of the public classes it implements) and its compiled members in
+        // their vtables.
         #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
         let com = super::com_library::class(&spec.name);
         #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
         if let Some(com) = com {
             spec.default_interface_iid = Some(com.iid());
+            for interface in &mut spec.implemented_interfaces {
+                if let Some(iid) = com.implemented(&interface.name) {
+                    interface.guid = Some(iid);
+                }
+            }
         }
         let descriptor = calcvba_runtime::build_runtime_class_descriptor(&spec);
         #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

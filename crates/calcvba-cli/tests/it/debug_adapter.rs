@@ -359,12 +359,13 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
         json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject"}])
     );
 
-    std::fs::write(&path, DEMO.replace("r = 20", "r = 30")).unwrap();
+    // A new procedure needs a reset, as in the VBE (RUN-ON-WINDOWS Q8i).
+    std::fs::write(&path, format!("{DEMO}Sub Extra()\r\nEnd Sub\r\n")).unwrap();
     let refused = client.response("applyEdits", edit.clone());
     assert_eq!(refused["success"], false);
     assert_eq!(
         refused["message"],
-        "the edit needs a reset: Main has an activation on the call stack"
+        "the edit needs a reset: procedures were added or removed"
     );
 
     std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();

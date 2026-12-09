@@ -1451,6 +1451,7 @@ impl<'p> Session<'p> {
                 .map_err(|message| (ErrorCode::Compile, message))?;
             compiled.push((program, map));
         }
+        let stop_at = self.stop_after_edit(vm, &by_unit, &compiled);
         let funcs = vm
             .debug_replace_programs(
                 by_unit
@@ -1458,6 +1459,7 @@ impl<'p> Session<'p> {
                     .zip(&compiled)
                     .map(|((unit, _), (program, map))| (*unit, program.clone(), map))
                     .collect(),
+                stop_at,
             )
             .map_err(|error| {
                 let code = match error {
@@ -1491,6 +1493,56 @@ impl<'p> Session<'p> {
             changed,
             modules: self.module_infos(),
         })
+    }
+
+    /// Where the stop goes in edited code: the statement on the line it was on, that line
+    /// followed through the edit of its module's text (RUN-ON-WINDOWS Q8a-d, j). On an
+    /// unchanged line it keeps its column (a line with several statements); on an edited line
+    /// it is the line's first statement.
+    fn stop_after_edit(
+        &self,
+        vm: &Vm3<'_>,
+        by_unit: &[(usize, Vec<(usize, &str)>)],
+        compiled: &[(CalcProgram, SourceMap)],
+    ) -> Option<calcvba_ir::BlockId> {
+        let at = vm.debug_stopped()?.at;
+        let position = by_unit.iter().position(|(owner, _)| *owner == at.unit)?;
+        let old_map = self.map(at.unit)?;
+        let statement = old_map
+            .statement_entered_at(at.func, at.block)
+            .or_else(|| old_map.statement_of_block(at.func, at.block))?;
+        let span = old_map.statement(statement)?.span;
+        let old_module = old_map.modules.get(span.module as usize)?;
+        let index = self.sources.iter().position(|source| {
+            source.unit == at.unit && source.name.eq_ignore_ascii_case(&old_module.name)
+        })?;
+        let old_text = self.sources[index].text.as_str();
+        let new_text = by_unit[position]
+            .1
+            .iter()
+            .find(|(edited, _)| *edited == index)
+            .map_or(old_text, |(_, text)| *text);
+        let line = old_module.line_of(span.start);
+        let new_line = follow_line(old_text, new_text, line)?;
+        let (_, new_map) = &compiled[position];
+        let new_module = new_map
+            .modules
+            .iter()
+            .find(|module| module.name.eq_ignore_ascii_case(&old_module.name))?;
+        let resolution = if old_text.lines().nth(line as usize - 1)
+            == new_text.lines().nth(new_line as usize - 1)
+        {
+            // An unchanged line keeps the column: the same statement of a line with several.
+            let column = span.start - old_module.line_starts.get(line as usize - 1)?;
+            let new_start = new_module.line_starts.get(new_line as usize - 1)?;
+            new_map.resolve_offset(&new_module.name, new_module.revision, new_start + column)
+        } else {
+            new_map.resolve_line(&new_module.name, new_module.revision, new_line)
+        };
+        match resolution {
+            SourceResolution::Bound(bound) if bound.at.func == at.func => Some(bound.entry),
+            _ => None,
+        }
     }
 
     /// Evaluate `expression` in a frame. A variable name in scope reads its storage; other text
@@ -2049,4 +2101,86 @@ fn prints(line: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next()
             .is_some_and(|word| word.eq_ignore_ascii_case("print"))
+}
+
+/// Where line `line` (1-based) of `old` is in `new`: the same line where the texts agree
+/// around it, the same place in a run of lines replaced by as many lines, else an unchanged
+/// line the longest common subsequence pairs it with. `None` when the edit removed the line.
+fn follow_line(old: &str, new: &str, line: u32) -> Option<u32> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let at = (line as usize)
+        .checked_sub(1)
+        .filter(|&at| at < old.len())?;
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+    let found = if at < prefix {
+        at
+    } else if at >= old_end {
+        at - old_end + new_end
+    } else if old_end - prefix == new_end - prefix {
+        at
+    } else {
+        // The changed region: pair its lines by their longest common subsequence.
+        let (a, b) = (&old[prefix..old_end], &new[prefix..new_end]);
+        if a.len().saturating_mul(b.len()) > 4_000_000 {
+            return None;
+        }
+        let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                table[i][j] = if a[i] == b[j] {
+                    table[i + 1][j + 1] + 1
+                } else {
+                    table[i + 1][j].max(table[i][j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        let target = at - prefix;
+        loop {
+            if i >= a.len() || j >= b.len() {
+                return None;
+            }
+            if a[i] == b[j] {
+                if i == target {
+                    break prefix + j;
+                }
+                i += 1;
+                j += 1;
+            } else if table[i + 1][j] >= table[i][j + 1] {
+                if i == target {
+                    return None;
+                }
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    };
+    u32::try_from(found + 1).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::follow_line;
+
+    #[test]
+    fn a_line_is_followed_through_an_edit() {
+        let old = "a\nb\nc\nd\n";
+        // Unchanged, after an inserted line, on an edited line, after a deleted line.
+        assert_eq!(follow_line(old, "a\nb\nc\nd\n", 3), Some(3));
+        assert_eq!(follow_line(old, "a\nx\nb\nc\nd\n", 3), Some(4));
+        assert_eq!(follow_line(old, "a\nb\nC\nd\n", 3), Some(3));
+        assert_eq!(follow_line(old, "b\nc\nd\n", 3), Some(2));
+        // A removed line has no place; lines either side of two edits are paired.
+        assert_eq!(follow_line(old, "a\nb\nd\n", 3), None);
+        assert_eq!(follow_line(old, "x\na\nc\nd\ny\n", 3), Some(3));
+    }
 }

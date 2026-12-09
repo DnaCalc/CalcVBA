@@ -28,6 +28,7 @@ use calcvba_runtime::class_dispatch::default_zero_for_runtime_type;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{ObjectRefExt, Variant};
 
+use crate::bytecode::LocalSlotInit;
 use crate::{Loc, Vm3, Vm3Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ struct FuncSites {
     /// Statement entries that share their source span with another entry (a pre-test loop's
     /// repeated test): a breakpoint on one is a breakpoint on all of them.
     same_line: Vec<Vec<BlockId>>,
+    /// Statement entries inside a `For`, `For Each` or `With` ([`SourceStatement::held`](calcvba_ir::source_map::SourceStatement::held)).
+    held: Vec<BlockId>,
 }
 
 impl FuncSites {
@@ -288,6 +291,15 @@ struct Current {
     base: usize,
 }
 
+/// How an edit moves the stopped frame onto its procedure's new code.
+struct FrameRemap {
+    /// The new statement entry the stop moves to.
+    entry: BlockId,
+    /// Each old local's new index.
+    locals: Vec<(usize, usize)>,
+    return_local: Option<calcvba_ir::LocalId>,
+}
+
 /// An error stop: the fault, in `Err` but not routed, and the statement a resume runs again.
 struct ErrorStop {
     fault: Fault,
@@ -417,6 +429,7 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             sites: vec![Site::None; blocks],
             statements: vec![None; blocks],
             same_line: Vec::new(),
+            held: Vec::new(),
         };
         if let Some(map) = map
             && let Some(source) = map.func(FuncId(index))
@@ -425,6 +438,12 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
                 .modules
                 .get(source.module() as usize)
                 .is_some_and(|module| module.class_module);
+            sites.held = source
+                .statements
+                .iter()
+                .filter(|statement| statement.held)
+                .map(|statement| statement.entry)
+                .collect();
             for statement in &source.statements {
                 if let Some(site) = sites.sites.get_mut(statement.entry.0) {
                     *site = match statement.kind {
@@ -1570,26 +1589,41 @@ impl<'h> Vm3<'h> {
         program: CalcProgram,
         map: &SourceMap,
     ) -> Result<Vec<FuncId>, EditError> {
-        let mut changed = self.debug_replace_programs(vec![(unit, program, map)])?;
+        let mut changed = self.debug_replace_programs(vec![(unit, program, map)], None)?;
         Ok(changed.pop().unwrap_or_default())
     }
 
     /// [`Vm3::debug_replace_program`] for several units at once: every edit is checked before
     /// any is applied, so the run goes on with all of them or, on an error, with none (cvr1
     /// finding 6). Returns each unit's changed functions, in the order given.
+    ///
+    /// The stopped procedure itself may change, as the VBE allows (RUN-ON-WINDOWS Q8a-d, j):
+    /// `stop_at` is the statement entry, in its new code, of the line the stop was on (the
+    /// front end follows the line through the edit). The stop moves there and a resume runs
+    /// that statement, edited or not. Its variables keep their values by name; a variable the
+    /// edit declares starts Empty. Refused ([`EditError::NeedsReset`]) when the procedure has
+    /// another activation, its parameters or a variable's type change, or the frame holds
+    /// state the new code cannot take over: a `For`, `For Each` or `With` in progress, a
+    /// `GoSub` return, an `On Error GoTo` handler or an error being handled.
     pub fn debug_replace_programs(
         &mut self,
         edits: Vec<(usize, CalcProgram, &SourceMap)>,
+        stop_at: Option<BlockId>,
     ) -> Result<Vec<Vec<FuncId>>, EditError> {
         if self.debugger.is_none() {
             return Err(EditError::Malformed("debugging is not enabled".into()));
         }
         let mut plans = Vec::with_capacity(edits.len());
+        let mut remap = None;
         for (index, (unit, program, map)) in edits.iter().enumerate() {
             if edits[..index].iter().any(|(other, _, _)| other == unit) {
                 return Err(EditError::Malformed(format!("unit {unit} is edited twice")));
             }
-            plans.push(self.edit_plan(*unit, program, map)?);
+            let (changed, frame) = self.edit_plan(*unit, program, map, stop_at)?;
+            if frame.is_some() {
+                remap = frame;
+            }
+            plans.push(changed);
         }
         let mut all = Vec::with_capacity(edits.len());
         for ((unit, program, map), changed) in edits.into_iter().zip(plans) {
@@ -1604,16 +1638,86 @@ impl<'h> Vm3<'h> {
             debugger.watches.retain(|watch| watch.unit != unit);
             all.push(changed);
         }
+        if let Some(remap) = remap {
+            self.remap_stopped_frame(remap);
+        }
         Ok(all)
     }
 
-    /// Whether the run can go on with `program` for unit `unit`: the functions it changes.
+    /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
+    fn remap_stopped_frame(&mut self, remap: FrameRemap) {
+        let top = self.frames.len() - 1;
+        let (prog, func) = (self.frames[top].prog, self.frames[top].func);
+        self.ensure_compiled(prog, func);
+        let code = self.get_or_compile(prog, func);
+        let frame = &mut self.frames[top];
+        let mut slots = vec![Variant::empty(); code.num_slots];
+        // A variable the edit declares starts as a fresh frame's does (`Nothing` for an
+        // object); the others keep their values.
+        for init in &code.non_empty_locals {
+            if let LocalSlotInit::Object(index) = *init {
+                slots[index] = Variant::nothing();
+            }
+        }
+        for &(old, new) in &remap.locals {
+            slots[new] = std::mem::replace(&mut frame.slots[old], Variant::empty());
+        }
+        frame.slots = slots;
+        frame.num_locals = code.num_locals;
+        frame.temp_hwm = code.num_locals;
+        frame.return_local = remap.return_local;
+        let moved = |local: usize| {
+            remap
+                .locals
+                .iter()
+                .find(|&&(old, _)| old == local)
+                .map_or(local, |&(_, new)| new)
+        };
+        let aliases = std::mem::take(&mut frame.aliases);
+        frame.local_alias_mask = 0;
+        for (local, loc) in aliases {
+            frame.set_alias(moved(local), loc);
+        }
+        let activation = frame.activation;
+        let as_new: Vec<_> = self
+            .as_new_slots
+            .iter()
+            .filter(|(loc, _)| matches!(loc, Loc::Local(index, _) if *index == top))
+            .map(|(loc, binding)| (*loc, binding.clone()))
+            .collect();
+        for (loc, binding) in as_new {
+            self.as_new_slots.remove(&loc);
+            if let Loc::Local(_, local) = loc {
+                self.as_new_slots
+                    .insert(Loc::Local(top, moved(local)), binding);
+            }
+        }
+        self.goto(top, remap.entry);
+        let at = CodeLocation {
+            unit: prog,
+            func,
+            block: remap.entry,
+        };
+        let debugger = self.debugger.as_mut().expect("an edit has a debugger");
+        if let Some(current) = debugger.current.as_mut() {
+            current.stop.at = at;
+        }
+        if let Some(error) = debugger.error.as_mut() {
+            error.statement = remap.entry;
+        }
+        // A resume runs the statement from its entry without stopping there again.
+        debugger.skip = Some((activation, at));
+    }
+
+    /// Whether the run can go on with `program` for unit `unit`: the functions it changes,
+    /// and how the stopped frame moves when its procedure is one of them.
     fn edit_plan(
         &self,
         unit: usize,
         program: &CalcProgram,
         map: &SourceMap,
-    ) -> Result<Vec<FuncId>, EditError> {
+        stop_at: Option<BlockId>,
+    ) -> Result<(Vec<FuncId>, Option<FrameRemap>), EditError> {
         if !map.describes(program) {
             return Err(EditError::Malformed(
                 "the source map belongs to another compilation".into(),
@@ -1646,17 +1750,144 @@ impl<'h> Vm3<'h> {
             .filter(|&index| old.funcs[index] != program.funcs[index])
             .map(FuncId)
             .collect();
-        if let Some(frame) = self
+        let top = self.frames.len().checked_sub(1);
+        let mut remap = None;
+        for (index, frame) in self.frames.iter().enumerate() {
+            if frame.prog != unit || !changed.contains(&frame.func) {
+                continue;
+            }
+            let name = &old.funcs[frame.func.0].name;
+            let stopped_top = Some(index) == top
+                && self
+                    .debugger
+                    .as_ref()
+                    .is_some_and(|debugger| debugger.current.is_some());
+            let Some(entry) = stop_at.filter(|_| stopped_top) else {
+                return Err(EditError::NeedsReset(format!(
+                    "{name} has an activation on the call stack"
+                )));
+            };
+            remap = Some(self.frame_remap(index, old, program, map, entry)?);
+        }
+        Ok((changed, remap))
+    }
+
+    /// How the stopped frame `index` takes its procedure's new code `program` at `entry`.
+    fn frame_remap(
+        &self,
+        index: usize,
+        old: &CalcProgram,
+        program: &CalcProgram,
+        map: &SourceMap,
+        entry: BlockId,
+    ) -> Result<FrameRemap, EditError> {
+        let frame = &self.frames[index];
+        let before = &old.funcs[frame.func.0];
+        let after = &program.funcs[frame.func.0];
+        let refuse = |why: String| Err(EditError::NeedsReset(format!("{}: {why}", before.name)));
+        if self
             .frames
             .iter()
-            .find(|frame| frame.prog == unit && changed.contains(&frame.func))
+            .filter(|other| other.prog == frame.prog && other.func == frame.func)
+            .count()
+            > 1
         {
-            return Err(EditError::NeedsReset(format!(
-                "{} has an activation on the call stack",
-                old.funcs[frame.func.0].name
-            )));
+            return refuse("it has another activation on the call stack".into());
         }
-        Ok(changed)
+        // Neither the statement the stop is at nor the one it moves to runs inside a `For`,
+        // `For Each` or `With`, whose state the new code would not find.
+        let debugger = self.debugger.as_ref().expect("an edit has a debugger");
+        let stopped_at = debugger
+            .error
+            .as_ref()
+            .map_or(frame.block, |error| error.statement);
+        let held_before = debugger
+            .func_sites(frame.prog, frame.func)
+            .is_none_or(|sites| {
+                sites
+                    .statements
+                    .get(stopped_at.0)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|statement| sites.held.contains(&statement))
+            });
+        let held_after = map.func(frame.func).is_none_or(|source| {
+            source
+                .statements
+                .iter()
+                .find(|statement| statement.entry == entry)
+                .is_none_or(|statement| statement.held)
+        });
+        if held_before || held_after {
+            return refuse("a For, For Each or With block is in progress".into());
+        }
+        if !frame.gosub_stack.is_empty()
+            || !frame.loop_locks.is_empty()
+            || !frame.ref_locks.is_empty()
+        {
+            return refuse("a GoSub or For Each is in progress".into());
+        }
+        if !matches!(
+            self.exec.err_engine.error_mode,
+            ErrorMode::None | ErrorMode::ResumeNext
+        ) || self.exec.err_engine.active_error.is_some()
+        {
+            return refuse("an error handler is set or running".into());
+        }
+        if before.param_count != after.param_count
+            || before.locals[..before.param_count]
+                .iter()
+                .zip(&after.locals[..after.param_count])
+                .any(|(a, b)| !a.name.eq_ignore_ascii_case(&b.name) || a.ty != b.ty)
+            || before.return_local.is_some() != after.return_local.is_some()
+        {
+            return refuse("its parameters change".into());
+        }
+        let mut locals = Vec::with_capacity(before.locals.len());
+        for (old_index, local) in before.locals.iter().enumerate() {
+            let mut same = after
+                .locals
+                .iter()
+                .enumerate()
+                .filter(|(_, other)| other.name.eq_ignore_ascii_case(&local.name));
+            match (same.next(), same.next()) {
+                (Some((new_index, other)), None)
+                    if other.ty == local.ty && other.array_element == local.array_element =>
+                {
+                    locals.push((old_index, new_index));
+                }
+                _ => return refuse(format!("variable {} changes", local.name)),
+            }
+        }
+        // A variable the edit declares starts Empty, as a fresh frame's does before its
+        // prologue: only one its prologue would set up (an array, a record, a fixed-length
+        // string, `As New`) needs the procedure to start again.
+        for (new_index, local) in after.locals.iter().enumerate() {
+            if locals.iter().any(|&(_, new)| new == new_index) {
+                continue;
+            }
+            let as_new = after.blocks.iter().flat_map(|block| &block.instrs).any(|inst| {
+                matches!(inst, calcvba_ir::CalcInst::AsNew { place: calcvba_ir::CalcPlace::Local(id), .. } if id.0 == new_index)
+            });
+            let plain = local.array_element.is_none()
+                && !matches!(
+                    local.ty,
+                    calcvba_ir::CalcTy::Array(..)
+                        | calcvba_ir::CalcTy::Record(_)
+                        | calcvba_ir::CalcTy::FixedStr(_)
+                );
+            if as_new || !plain {
+                return refuse(format!(
+                    "the new variable {} needs the procedure to start again",
+                    local.name
+                ));
+            }
+        }
+        Ok(FrameRemap {
+            entry,
+            locals,
+            return_local: after.return_local,
+        })
     }
 
     /// Link `program` as unit `unit` in place of the one there, whose functions `changed`

@@ -209,11 +209,22 @@ those checks. A rejected edit leaves the previous continuation resumable.
 Check VBA's permitted edits and exact resume locations against the VBE before
 expanding the supported edit shapes.
 
-Today `Vm3::debug_replace_program` applies the first increment. It accepts a
-debug compilation of the edited project when only the bodies of procedures
-without an activation changed, and every other table compares equal. Those
-procedures run their new code from their next call. Any other edit is
-refused, and the run stays resumable.
+Today `Vm3::debug_replace_programs` accepts a debug compilation of the edited
+projects when only procedure bodies changed and every other table compares
+equal. A procedure without an activation runs its new code from its next call.
+The stopped procedure itself may change too, as in the VBE (jzs1 Windows Q8a-d,
+j): the agent follows the stop's line through the text edit (an unchanged line
+keeps its column; an edited line stops at its first statement), the stop moves
+to that statement in the new code, and the next step runs it as edited.
+Variables keep their values by name; one the edit declares starts as a fresh
+frame's does. Refused as needing a reset, as the VBE asks for one: new or
+removed procedures (Q8i), changed parameters (Q8f), a Static's or module
+variable's layout (Q8k), and an edit to a caller's procedure on the stack (Q8l).
+Also refused, until the VBE answers (RUN-ON-WINDOWS J10): the stop inside a
+`For`, `For Each` or `With`, whose state the frame holds in compiler
+temporaries (`SourceStatement::held`); a `GoSub` return or an `On Error GoTo`
+handler in the frame; a new array, record, fixed-length string or `As New`
+variable. A refused edit leaves the run resumable.
 
 ## DNA Calc and Formula Explorer
 
@@ -424,7 +435,7 @@ control.
 | `setVariable`, `setExpression` | `setVariable`/`setExpression`: `<evaluateName> = <value>` compiled as an Immediate statement in the frame and run there |
 | `evaluate {context}` | `watch`: an expression compiled in the frame (`compile_in_frame`, then `debug_execute`); `repl`: an Immediate line (a statement, or `?` and a print list), or an expression when it is no statement; `hover`: the VBE's Auto Data Tips, a variable or a field/element path read from storage, no VBA run. Object and record results expand |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
-| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. An edit to a procedure on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
+| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. The stopped procedure goes on with its edit from its stop line; an edit to a caller on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
 | `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state; a host that links a fresh VM for that hands the debugger over (`Vm3::debug_hand_over`: breakpoints, watches, Error Trapping, front end, pause flag and edits move). A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
@@ -487,7 +498,9 @@ pipes and loopback TCP.
   `(All Modules)` contexts), and `Debug.Print`'s item formatting (numbers with sign and trailing
   spaces, `;` adjacent, `,` print zones; today items are joined by tabs) (`dc-jz14k.3`, jzs1
   Windows Q7).
-- Which edits the VBE continues after beyond idle procedure bodies, and offering a reset when an
+- Edits the VBE continues after that the VM still refuses: a `Dim` in a paused caller (Q8e), a
+  new module-level variable (Q8g); the Immediate's "Variable not yet created in this context"
+  for a variable an edit declared (Q8d); Set Next Statement (Q8m); offering the reset when an
   edit needs one (`dc-jz14k.4`).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
   Reset the host calls `calcvba_host::Session::reset`, which links a fresh VM and, while an IDE

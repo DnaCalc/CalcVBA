@@ -981,7 +981,7 @@ const MAIN_EDITED: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 
 const BROKEN: &str = "Function Twice(v As Long) As Long\r\n    Twice = v *\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
 
 /// Edit and continue (dc-jz14k.4): while stopped, an edit to a procedure that is not on the
-/// stack runs from its next call; one to a procedure on the stack needs a reset.
+/// stack runs from its next call; the stopped procedure goes on with its edit (Q8a).
 #[test]
 fn an_edit_while_stopped_runs_from_the_next_call() {
     let (log, outcome) = debug(BEFORE_EDIT, |adapter| {
@@ -1057,9 +1057,10 @@ fn an_edit_while_stopped_runs_from_the_next_call() {
         log,
         [
             "Stop at line 8",
-            "NeedsReset",
+            // `r = 4` had already run: r stays 3.
+            "edited [\"Mod1.Main\"]",
             "Compile",
-            "edited [\"Mod1.Twice\"]",
+            "edited [\"Mod1.Twice\", \"Mod1.Main\"]",
             "bp verified false",
             "bp verified true",
             "Breakpoint at line 2",
@@ -1067,6 +1068,214 @@ fn an_edit_while_stopped_runs_from_the_next_call() {
             "Stop at line 10: r = 12",
         ]
     );
+}
+
+/// `DBG_LOCALS` with its 1-based line `line` replaced by `with` (`None` removes it).
+fn edit_line(line: usize, with: Option<&str>) -> String {
+    let mut lines: Vec<&str> = DBG_LOCALS.split("\r\n").collect();
+    match with {
+        Some(text) => lines[line - 1] = text,
+        None => {
+            lines.remove(line - 1);
+        }
+    }
+    lines.join("\r\n")
+}
+
+/// `DBG_LOCALS` with `text` inserted as line `line`.
+fn insert_line(line: usize, text: &str) -> String {
+    let mut lines: Vec<&str> = DBG_LOCALS.split("\r\n").collect();
+    lines.insert(line - 1, text);
+    lines.join("\r\n")
+}
+
+/// Q8: edits typed while stopped at `LocalsInner = n + hits` (line 23), then F8. The VBE goes
+/// on silently with an edit to a line already run, to the current line, a line inserted after
+/// it, a new `Dim` and a deleted line, running the current line as edited; it asks to reset
+/// for new parameters, a Static's new type and an edit to a caller's line on the stack.
+#[test]
+fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
+    let cases: [(&str, String, usize); 8] = [
+        // a) an already-run line.
+        ("a", edit_line(22, Some("    t = t & \"?\"")), 1),
+        // b) the current line.
+        (
+            "b",
+            edit_line(23, Some("    LocalsInner = n + hits + 100")),
+            1,
+        ),
+        // c) a line inserted after the current one.
+        ("c", insert_line(24, "    Debug.Print \"added\""), 2),
+        // d) a new variable at the top of the procedure.
+        ("d", insert_line(20, "    Dim extra As Long"), 1),
+        // f) a new parameter.
+        (
+            "f",
+            edit_line(
+                19,
+                Some(
+                    "Function LocalsInner(ByVal n As Long, ByRef t As String, Optional k As Long) As Long",
+                ),
+            ),
+            1,
+        ),
+        // j) an already-run line deleted.
+        ("j", edit_line(21, None), 1),
+        // k) a Static's type.
+        ("k", edit_line(20, Some("    Static hits As Integer")), 1),
+        // l) the caller's line, on the stack.
+        (
+            "l",
+            edit_line(16, Some("    Debug.Print LocalsInner(6, s); s")),
+            1,
+        ),
+    ];
+    let mut log = Vec::new();
+    for (name, text, steps) in cases {
+        let modules: Modules = Box::leak(Box::new([(
+            "DbgLocals",
+            ModuleKind::Procedural,
+            DBG_LOCALS,
+        )]));
+        let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+        let (lines, outcome) = debug_closure(projects, move |adapter| {
+            let mut log = vec![name.to_string()];
+            let Ok(Reply::Breakpoints { .. }) =
+                adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+            else {
+                panic!("breakpoints")
+            };
+            assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+            let Event::Stopped(_) = adapter.event() else {
+                panic!("stopped")
+            };
+            log.push(
+                match adapter.call(Command::ApplyEdits {
+                    edits: vec![ModuleEdit { module: 1, text }],
+                }) {
+                    Ok(Reply::Edited { changed, .. }) => format!("edited {changed:?}"),
+                    Err(error) => format!("{:?}", error.code),
+                    Ok(other) => panic!("unexpected {other:?}"),
+                },
+            );
+            for _ in 0..steps {
+                assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+                let Event::Stopped(stopped) = adapter.event() else {
+                    panic!("stopped")
+                };
+                log.push(format!("line {}", stopped.location.unwrap().line));
+            }
+            for expression in ["LocalsInner", "t", "hits"] {
+                let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                    expression: expression.into(),
+                    frame: None,
+                    context: EvaluateContext::Watch,
+                }) else {
+                    panic!("evaluate")
+                };
+                log.push(format!("{expression} = {}", value.value));
+            }
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+            log.join("; ")
+        });
+        assert_eq!(outcome, RunOutcome::Completed, "{lines}");
+        log.push(lines);
+    }
+    let edited = "edited [\"DbgLocals.LocalsInner\"]";
+    assert_eq!(
+        log,
+        [
+            format!("a; {edited}; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            format!("b; {edited}; line 24; LocalsInner = 106; t = \"abc!\"; hits = 1"),
+            format!("c; {edited}; line 24; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            format!("d; {edited}; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            "f; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+            format!("j; {edited}; line 23; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            "k; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+            "l; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+        ]
+    );
+}
+
+const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
+
+/// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only
+/// the old code finds it: an edit of the procedure there needs a reset (the VBE's answer is
+/// RUN-ON-WINDOWS J10). Inside a `Do` loop the edit goes on.
+#[test]
+fn an_edit_inside_a_for_or_with_needs_a_reset() {
+    let (log, outcome) = debug(HELD, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[5, 6, 8], revision_text(HELD)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let edited = HELD.replace("s = \"a\"", "s = \"b\"");
+        let mut text = edited.clone();
+        loop {
+            let Event::Stopped(stopped) = adapter.event() else {
+                panic!("stopped")
+            };
+            let line = stopped.location.unwrap().line;
+            let reply = adapter.call(Command::ApplyEdits {
+                edits: vec![ModuleEdit {
+                    module: 1,
+                    text: text.clone(),
+                }],
+            });
+            match reply {
+                Ok(Reply::Edited { changed, .. }) => {
+                    log.push(format!("line {line}: edited {changed:?}"));
+                    assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+                    let Event::Stopped(stopped) = adapter.event() else {
+                        panic!("stopped")
+                    };
+                    let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                        expression: "s".into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    }) else {
+                        panic!("evaluate")
+                    };
+                    log.push(format!(
+                        "line {}: s = {}",
+                        stopped.location.unwrap().line,
+                        value.value
+                    ));
+                    // The edit dropped the procedure's breakpoints; one in the With.
+                    let Ok(Reply::Breakpoints { .. }) =
+                        adapter.call(breakpoints(1, &[11], revision_text(&edited)))
+                    else {
+                        panic!("breakpoints")
+                    };
+                    text = HELD.into();
+                }
+                Err(error) => {
+                    log.push(format!("line {line}: {:?}", error.code));
+                    if line == 11 {
+                        break;
+                    }
+                }
+                Ok(other) => panic!("unexpected {other:?}"),
+            }
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let mut expected = Vec::new();
+    for _ in 0..3 {
+        expected.extend(["line 5: NeedsReset", "line 6: NeedsReset"]);
+    }
+    expected.extend([
+        "line 8: edited [\"Mod1.Main\"]",
+        "line 9: s = \"a123x\"",
+        "line 11: NeedsReset",
+    ]);
+    assert_eq!(log, expected);
 }
 
 const APP_STOPS: &str =
@@ -1091,9 +1300,9 @@ fn an_edit_that_fails_in_one_project_changes_no_project() {
         let Event::Stopped(_) = adapter.event() else {
             panic!("stopped")
         };
-        // The app's Main is on the stack (a reset), then a text that does not compile.
-        let on_stack = APP_STOPS.replace("Twice(21)", "Twice(20)");
-        for app in [on_stack.as_str(), "Sub Main(\r\n"] {
+        // A new procedure in the app (a reset, Q8i), then a text that does not compile.
+        let added = format!("{APP_STOPS}Sub Extra()\r\nEnd Sub\r\n");
+        for app in [added.as_str(), "Sub Main(\r\n"] {
             let result = adapter.call(Command::ApplyEdits {
                 edits: vec![
                     ModuleEdit {

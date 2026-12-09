@@ -50,6 +50,11 @@ pub struct SourceStatement {
     pub entry: BlockId,
     #[serde(default)]
     pub kind: StatementKind,
+    /// Inside a `For`, `For Each` or `With` (its body or its `Next`/`End With` line): the
+    /// frame holds the loop's or the receiver's state in compiler temporaries while the
+    /// statement runs, so an edit cannot move the stop into other code here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// A function's source facts.

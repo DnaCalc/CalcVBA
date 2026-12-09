@@ -102,6 +102,10 @@ pub enum BindError {
     /// A library intrinsic was used in a syntactic form VBA does not accept.
     #[error("Syntax error")]
     SyntaxError,
+    /// `Me` in a module that has no instance: a standard module (Excel
+    /// 16.0.20625.20174, VBE Debug > Compile, `Me` selected).
+    #[error("Invalid use of Me keyword")]
+    InvalidUseOfMe,
     /// A project `Type` value converted to or from a Variant, or passed where a Variant or a
     /// late-bound argument is expected. VBA keeps no `IRecordInfo` for a project's own Types, so
     /// it refuses every such conversion at compile time.
@@ -342,6 +346,12 @@ impl BindError {
                 DiagnosticPhase::Bind,
                 "Syntax error",
             ),
+            BindError::InvalidUseOfMe => Diagnostic::error(
+                "BIND-E-INVALID-USE-OF-ME",
+                DiagnosticPhase::Bind,
+                "Invalid use of Me keyword",
+            )
+            .with_help("`Me` names the instance of a class, form or document module."),
             BindError::Malformed(message) => Diagnostic::error(
                 "BIND-E-MALFORMED-CONSTRUCT",
                 DiagnosticPhase::Bind,

@@ -1578,9 +1578,7 @@ impl<'a> ProcLower<'a> {
             })?;
             (CoreValue::Load(place), receiver.ty.clone())
         } else if fold_identifier(first) == "me" {
-            let me = self
-                .me_value()
-                .ok_or_else(|| BindError::Malformed("`Me` outside a class module".into()))?;
+            let me = self.me_value().ok_or(BindError::InvalidUseOfMe)?;
             let class_ty = self
                 .info
                 .class_name

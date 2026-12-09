@@ -128,9 +128,7 @@ impl<'a> ProcLower<'a> {
             .ok_or_else(|| BindError::Malformed("identifier without name".into()))?;
         let name = tok.text;
         if node.ident_is_me() {
-            let me = self
-                .me_value()
-                .ok_or_else(|| BindError::Malformed("`Me` outside a class module".into()))?;
+            let me = self.me_value().ok_or(BindError::InvalidUseOfMe)?;
             let ty = self
                 .info
                 .class_name

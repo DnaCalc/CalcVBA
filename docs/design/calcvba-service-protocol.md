@@ -171,6 +171,7 @@ uses it to replace the text of a document another client changed:
 | `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
 | `not_editable` | `module.save`: the module has no file of its own |
 | `hash_mismatch` | `module.save`: the file changed on disk since it was read or saved |
+| `conflicting_edits` | `module.save`: another open module read from the same file has other unsaved text |
 | `io_error` | `module.save`: the file could not be read or written |
 | `internal_error` | a fault in the service; the message says where |
 
@@ -340,7 +341,11 @@ the workspace; the file is not written.
   or inside an Office file) is `not_editable`. An IDE that saves this way
   never interleaves with a vbacli edit; a program that writes the file
   directly can still race the replace where the filesystem has no
-  exchange (Windows).
+  exchange (Windows). Two projects can include one file (cvr1 0249
+  finding 5): every other open module read from it takes the saved text
+  (a `module_text` event, the saving client's included), unless it holds
+  other unsaved text of its own: then `conflicting_edits`
+  (`details.module` names it) and nothing is written.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

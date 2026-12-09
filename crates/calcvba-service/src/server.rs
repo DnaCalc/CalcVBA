@@ -731,6 +731,34 @@ impl Server {
             }
         };
         let text = self.ws.module_text(module).unwrap_or_default().to_string();
+        // Two projects can include one file (cvr1 0249 finding 5): each
+        // other module it backs takes the saved text, unless it holds
+        // different unsaved text of its own, which refuses the save.
+        let sharing = self.sharing_file(module, &path);
+        let mut follow = Vec::new();
+        for other in &sharing {
+            let theirs = self.ws.module_text(*other).unwrap_or_default();
+            if theirs == text {
+                continue;
+            }
+            let unsaved = self.saved.get(other) != Some(&sha256_hex(theirs.as_bytes()));
+            if unsaved {
+                let other_name = format!(
+                    "{}.{}",
+                    self.project_of(*other).unwrap_or_default(),
+                    self.ws.module_name(*other).unwrap_or_default()
+                );
+                return Err(Failure {
+                    code: codes::CONFLICTING_EDITS,
+                    message: format!(
+                        "{other_name} is read from the same file and has other unsaved text: \
+                         give the two the same text, or save {other_name} first"
+                    ),
+                    details: Some(json!({"module": other_name, "file": path.to_string_lossy()})),
+                });
+            }
+            follow.push(*other);
+        }
         calcvba_skills::commands::write_checked(&path, &expected, text.as_bytes()).map_err(
             |error| {
                 let code = match error.code {
@@ -746,12 +774,43 @@ impl Server {
         )?;
         let sha = sha256_hex(text.as_bytes());
         self.saved.insert(module, sha.clone());
+        for other in sharing {
+            self.saved.insert(other, sha.clone());
+        }
+        for other in follow {
+            let version = self.ws.module_version(other).unwrap_or(0) + 1;
+            self.ws
+                .set_module_text(other, &text, version)
+                .map_err(workspace_failure)?;
+            // Not this client's own edit: it hears of it as of another's.
+            if self.client.text_events {
+                self.client.owed.push(other);
+            }
+        }
         Ok(json!({
             "module": name,
             "project": project,
             "file": path.to_string_lossy(),
             "sha256": sha,
         }))
+    }
+
+    /// The other open modules read from `path`, the file of `module`.
+    fn sharing_file(&self, module: ModuleId, path: &Path) -> Vec<ModuleId> {
+        let identity = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let file = identity(path);
+        self.ws
+            .projects()
+            .into_iter()
+            .flat_map(|project| self.ws.modules(project))
+            .filter(|other| {
+                *other != module
+                    && self
+                        .ws
+                        .module_file(*other)
+                        .is_some_and(|p| identity(p) == file)
+            })
+            .collect()
     }
 
     fn module_change(&mut self, args: &Value) -> Outcome {

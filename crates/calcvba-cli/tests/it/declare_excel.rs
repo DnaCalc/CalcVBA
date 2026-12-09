@@ -246,3 +246,11 @@ fn decl4_move_create_and_attributes_answer_as_excel() {
 fn env1_environment_variables_answer_as_excel() {
     assert_matches_excel("env1", &[], &[]);
 }
+
+/// shlwapi's StrCmpLogicalW over 34 pairs: digit runs as numbers of any length, the one with
+/// more leading zeros first, case ignored, a hyphen or apostrophe deciding only a tie, sharp s
+/// equal to "ss".
+#[test]
+fn cmp1_logical_string_compare_answers_as_excel() {
+    assert_matches_excel("cmp1", &[], &[]);
+}

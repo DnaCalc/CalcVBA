@@ -38,6 +38,7 @@ pub enum Win32Declare {
     StringCopyWide,
     GetEnvironmentVariableWide,
     SetEnvironmentVariableWide,
+    StrCmpLogicalWide,
     GetTempPathAnsi,
     WNetGetConnectionWide,
     SysAllocString,
@@ -265,6 +266,14 @@ impl Win32Declare {
             return match (entry, params, result) {
                 ("MakeSureDirectoryPathExists", [("String", false)], Some("Long")) => {
                     Some(Self::MakeSureDirectoryPathExists)
+                }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("shlwapi") || library.eq_ignore_ascii_case("shlwapi.dll") {
+            return match (entry, params, result) {
+                ("StrCmpLogicalW", [("LongPtr", false), ("LongPtr", false)], Some("Long")) => {
+                    Some(Self::StrCmpLogicalWide)
                 }
                 _ => None,
             };

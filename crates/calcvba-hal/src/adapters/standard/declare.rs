@@ -972,6 +972,17 @@ pub(super) fn invoke(
         return Err(vba_fault(host, 450, "Wrong number of arguments"));
     }
     let plan = plan(host, descriptor)?;
+    // The thread's last error as a built-in entry finds it. Excel 16.0.20625 (vbe2): after
+    // `SetLastError 5`, an entry that leaves the last error alone reads LastDllError 5 when it
+    // follows at once, and 0 when VBA built a string in between (a concatenation, `CStr`) or
+    // passes a String, whose ANSI copy VBA makes for the call.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !plan.capture_os_error
+        && (calcvba_runtime::bstr::take_built_on_thread()
+            || descriptor.param_types.iter().any(|param| param == "String"))
+    {
+        host.last_dll_error.set(0);
+    }
     let mut after: Vec<After<'_>> = Vec::with_capacity(args.len());
     let mut slots: Vec<MarshalledSlot> =
         Vec::with_capacity(args.len() + usize::from(plan.host_argument));

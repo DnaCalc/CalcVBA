@@ -3,6 +3,7 @@
 //! `cargo test -p calcvba-cli --test it <module>::`.
 
 mod debug_adapter;
+mod declare_excel;
 mod environ;
 mod library_file_probes;
 mod missing_parents;

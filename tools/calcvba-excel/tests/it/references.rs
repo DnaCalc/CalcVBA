@@ -3,12 +3,13 @@
 //! a Variant or object parameter as `U` (values, arrays and references), reads the reference
 //! Excel passes, and its host turns it into Excel's Range before the call.
 
-use calcvba_excel::udf::{Registrar, Run};
+use calcvba_excel::udf::{Registrar, Run, UdfHost};
 use calcvba_excel::xloper::{
     XLERR_VALUE, XLTYPE_REF, XLTYPE_SREF, XlArea, XlReference, XlValue, Xloper12,
 };
 use calcvba_runtime::object_ref::ObjectRefExt as _;
 use calcvba_runtime::{ObjectRef, Variant};
+use std::sync::Arc;
 
 use crate::udf_calls::{call, host};
 
@@ -89,6 +90,49 @@ fn variant_and_object_parameters_are_registered_to_take_references() {
         texts,
         expected.map(|(name, text)| (name.to_string(), text.to_string()))
     );
+}
+
+/// A parameter declared `As Range` (Excel's library referenced, as a workbook's project has it)
+/// is an object parameter: registered `U`, so `Function F(r As Range)` gets the reference.
+#[test]
+fn a_range_parameter_is_registered_to_take_a_reference() {
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-range-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("RangeProbe.bas"),
+        "Attribute VB_Name = \"RangeProbe\"\r\n\
+Public Function Addr(r As Range, ByVal n As Long) As String\r\n\
+    Addr = r.Address\r\n\
+End Function\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("RangeProbe.basproj"),
+        "<Project>\r\n\
+  <PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup>\r\n\
+  <ItemGroup>\r\n\
+    <Module Include=\"RangeProbe.bas\"/>\r\n\
+    <COMReference Include=\"Excel\"><Guid>{00020813-0000-0000-C000-000000000046}</Guid><VersionMajor>1</VersionMajor><VersionMinor>9</VersionMinor><Lcid>0</Lcid></COMReference>\r\n\
+  </ItemGroup>\r\n\
+</Project>\r\n",
+    )
+    .unwrap();
+    let (host, _) = UdfHost::load_file(
+        &dir.join("RangeProbe.basproj"),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        None,
+        Run::Vm3,
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut registrar = Registrar::negotiate(|types| types.len() <= 4);
+    let mut text = String::new();
+    registrar.register(&host.functions()[0], |types| {
+        text = types.to_string();
+        Some(1.0)
+    });
+    assert_eq!(text, "QUQU");
 }
 
 /// The areas of an `xltypeSRef` (one area of the calling sheet) and an `xltypeRef` (areas of

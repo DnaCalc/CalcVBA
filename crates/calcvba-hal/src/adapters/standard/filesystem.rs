@@ -1185,68 +1185,87 @@ impl StandardHostServices {
         }))
     }
 
-    /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
-    /// folder of the path up to its last backslash is created if it does not exist, beginning
-    /// with the root; what follows that backslash is a file name and is not created. A drive the
-    /// map does not have, a file in the way, a relative name and `.`, `..`, empty, trailing-dot
-    /// or trailing-space folder names are refused, before anything is created: the reference
-    /// does not give those answers. A folder that exists is only read, so one in a read-only
-    /// mount is there; one to create needs writing where it goes.
+    /// MakeSureDirectoryPathExists through the Windows path map: every folder of the path up to
+    /// its last backslash is created if it does not exist, beginning with the root; what follows
+    /// that backslash is a file name and is not created (Win32 reference). As Excel 16.0.20625
+    /// answered mkpath1.bas (vbe2): `Ok(Ok(made))` says whether a folder was made; a name
+    /// relative to the current directory, `..`, a doubled backslash and a folder name ending in
+    /// a dot or a space are made as Windows names them, and a forward slash is no separator;
+    /// `Ok(Err(Some(87)))` for an empty name, `Ok(Err(None))` (no error code) for a file in
+    /// the way. `Err` for what Excel was not asked: a null name, a wildcard, a UNC name, a
+    /// forward slash among the folders, a drive the map does not have.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
+    pub(super) fn declare_make_sure_directory_path(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<bool, Option<i32>>> {
         const OPERATION: &str = "declare_make_sure_directory_path";
         self.declare_path_ready(OPERATION, true)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/']);
-        if !full {
-            return Err(refused());
+        if text.is_empty() {
+            return Ok(Err(Some(87)));
         }
-        let last = text.rfind('\\').unwrap_or(2);
-        let folders: Vec<&str> = if last > 2 {
-            text[3..last].split('\\').collect()
-        } else {
-            Vec::new()
-        };
-        if folders
-            .iter()
-            .any(|name| matches!(*name, "" | "." | "..") || name.ends_with(['.', ' ']))
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with("\\\\")
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
         {
             return Err(refused());
         }
-        // The root first, also for a root-level file name, which has no folder to create.
-        let drive = self
-            .map_path(&text[..3], CapabilityId::FileSystemIo, OPERATION, false)
-            .map_err(|_| refused())?;
-        if !self.files.is_dir(&drive) {
-            return Err(refused());
-        }
-        let mut missing = Vec::new();
-        for end in 1..=folders.len() {
-            let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
-            let path = self
-                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, false)
-                .map_err(|_| refused())?;
-            if !self.files.entry_exists(&path) {
-                let path = self
-                    .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
-                    .map_err(|_| refused())?;
-                missing.push(path);
-            } else if !self.files.is_dir(&path) {
+        let mut made = false;
+        for (at, _) in text.match_indices('\\') {
+            let prefix = &text[..at];
+            // The root, or the folder a doubled backslash has just named.
+            if prefix.is_empty() || prefix.ends_with([':', '\\']) {
+                continue;
+            }
+            if prefix.contains('/') {
                 return Err(refused());
             }
-        }
-        for path in missing {
+            // Windows drops a folder name's one trailing period, and every trailing period and
+            // space of the name a path ends with.
+            let mut names: Vec<&str> = prefix.split('\\').collect();
+            for name in &mut names {
+                if !matches!(*name, "." | "..") && name.ends_with('.') && !name.ends_with("..") {
+                    *name = &name[..name.len() - 1];
+                }
+            }
+            if let Some(last) = names.last_mut()
+                && !matches!(*last, "." | "..")
+            {
+                *last = last.trim_end_matches(['.', ' ']);
+            }
+            let names: Vec<&str> = names
+                .into_iter()
+                .enumerate()
+                .filter(|(index, name)| *index == 0 || !name.is_empty())
+                .map(|(_, name)| name)
+                .collect();
+            let folder = names.join("\\");
+            let path = self
+                .map_path(&folder, capability, OPERATION, false)
+                .map_err(|_| refused())?;
+            if self.files.is_dir(&path) {
+                continue;
+            }
+            let parent_is_folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            if self.files.entry_exists(&path) || !parent_is_folder {
+                return Ok(Err(None));
+            }
+            let path = self
+                .map_path(&folder, capability, OPERATION, true)
+                .map_err(|_| refused())?;
             self.files
                 .mkdir(&path, self.file_time())
                 .map_err(|_| refused())?;
+            made = true;
         }
-        Ok(())
+        Ok(Ok(made))
     }
 
     /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short

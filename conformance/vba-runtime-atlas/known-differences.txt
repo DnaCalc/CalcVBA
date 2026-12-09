@@ -24,7 +24,6 @@ vm3 logic-edges logic-edges.1049
 vm3 logic-edges logic-edges.1373
 vm3 logic-edges logic-edges.1449
 vm3 logic-edges logic-edges.1773
-vm3 logic-edges logic-edges.2060
 jit logic-edges logic-edges.173
 jit logic-edges logic-edges.249
 jit logic-edges logic-edges.573
@@ -34,7 +33,6 @@ jit logic-edges logic-edges.1049
 jit logic-edges logic-edges.1373
 jit logic-edges logic-edges.1449
 jit logic-edges logic-edges.1773
-jit logic-edges logic-edges.2060
 vm3 maths-edges maths-edges.5
 vm3 maths-edges maths-edges.6
 vm3 maths-edges maths-edges.7

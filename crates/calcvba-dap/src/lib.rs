@@ -45,7 +45,13 @@ enum Input {
     AgentUnreadable(u64, u64, String),
     AgentClosed(u64),
     Output(&'static str, String),
+    /// A launched host's stdout or stderr reached its end.
+    OutputClosed,
 }
+
+/// How long a launched host's exit waits for its last events and output lines: a process it
+/// started can keep its stdout or stderr open.
+const DRAIN: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -108,6 +114,13 @@ struct Adapter<W: Write> {
     data_breakpoints: Option<(Value, Vec<u64>)>,
     /// Agent break watch id -> DAP id for the current host.
     watch_ids: HashMap<u64, u64>,
+    /// Lines of the launched host's Debug.Print output the agent sent whose copy on the host's
+    /// stderr has not been read yet, by text (below zero: the copy came first).
+    echoes: HashMap<String, i64>,
+    /// The launched hosts' stdout and stderr pipes not yet at their end.
+    open_pipes: usize,
+    /// When the launched host was seen to have exited, its exit not yet reported.
+    child_ended: Option<Instant>,
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -146,37 +159,43 @@ pub fn serve(
                 let _ = inputs.send(Input::DapClosed);
             })?;
     }
-    let mut adapter = Adapter {
-        out: output,
-        seq: 0,
-        inputs,
-        agent: None,
-        child: None,
-        mode: None,
-        modules: Vec::new(),
-        next_id: 0,
-        pending: HashMap::new(),
-        frames: Vec::new(),
-        references: Vec::new(),
-        exited: false,
-        terminated: false,
-        agent_connected: false,
-        config,
-        trapping: ErrorTrapping::Off,
-        error: None,
-        paused: false,
-        generation: 0,
-        launched: None,
-        breakpoint_ids: HashMap::new(),
-        next_breakpoint: 0,
-        breakpoint_sets: Vec::new(),
-        data_breakpoints: None,
-        watch_ids: HashMap::new(),
-    };
-    adapter.run(receiver)
+    Adapter::new(output, inputs, config).run(receiver)
 }
 
 impl<W: Write> Adapter<W> {
+    fn new(out: W, inputs: Sender<Input>, config: AdapterConfig) -> Self {
+        Adapter {
+            out,
+            seq: 0,
+            inputs,
+            agent: None,
+            child: None,
+            mode: None,
+            modules: Vec::new(),
+            next_id: 0,
+            pending: HashMap::new(),
+            frames: Vec::new(),
+            references: Vec::new(),
+            exited: false,
+            terminated: false,
+            agent_connected: false,
+            config,
+            trapping: ErrorTrapping::Off,
+            error: None,
+            paused: false,
+            generation: 0,
+            launched: None,
+            breakpoint_ids: HashMap::new(),
+            next_breakpoint: 0,
+            breakpoint_sets: Vec::new(),
+            data_breakpoints: None,
+            watch_ids: HashMap::new(),
+            echoes: HashMap::new(),
+            open_pipes: 0,
+            child_ended: None,
+        }
+    }
+
     fn run(&mut self, receiver: Receiver<Input>) -> io::Result<()> {
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
@@ -214,11 +233,16 @@ impl<W: Write> Adapter<W> {
                 Ok(Input::Agent(..) | Input::AgentUnreadable(..) | Input::AgentClosed(_)) => {}
                 Ok(Input::Output(category, text)) => {
                     // While the agent is connected, Debug.Print reaches the IDE through it; the
-                    // host's own stderr copy would repeat it.
-                    if category == "stdout" || !self.agent_connected || self.agent.is_none() {
+                    // host's own stderr copy would repeat it, also a copy read after the agent
+                    // closed.
+                    let copy = category == "stderr" && self.agent_connected && self.echo(&text);
+                    if !copy
+                        && (category == "stdout" || !self.agent_connected || self.agent.is_none())
+                    {
                         self.event("output", json!({"category": category, "output": text}))?;
                     }
                 }
+                Ok(Input::OutputClosed) => self.open_pipes = self.open_pipes.saturating_sub(1),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -271,12 +295,32 @@ impl<W: Write> Adapter<W> {
         }))
     }
 
+    /// Whether a stderr `line` is the host's copy of Debug.Print output the agent sent.
+    fn echo(&mut self, line: &str) -> bool {
+        let count = self.echoes.entry(line.to_string()).or_default();
+        let copy = *count > 0 || self.agent.is_some();
+        if copy {
+            *count -= 1;
+        }
+        if *count == 0 {
+            self.echoes.remove(line);
+        }
+        copy
+    }
+
     fn poll_child(&mut self) -> io::Result<()> {
         let status = match self.child.as_mut().map(Child::try_wait) {
             Some(Ok(Some(status))) => status,
             _ => return Ok(()),
         };
+        // What the host sent before it ended reaches the IDE before its exit: its agent's last
+        // events and its last output lines.
+        let ended = *self.child_ended.get_or_insert_with(Instant::now);
+        if (self.agent.is_some() || self.open_pipes > 0) && ended.elapsed() < DRAIN {
+            return Ok(());
+        }
         self.child = None;
+        self.child_ended = None;
         if !self.exited {
             self.exited = true;
             self.event("exited", json!({"exitCode": status.code().unwrap_or(-1)}))?;
@@ -293,6 +337,7 @@ impl<W: Write> Adapter<W> {
     }
 
     fn end_child(&mut self) {
+        self.child_ended = None;
         if let Some(mut child) = self.child.take() {
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
@@ -499,6 +544,7 @@ impl<W: Write> Adapter<W> {
         }
         self.breakpoint_ids.clear();
         self.watch_ids.clear();
+        self.echoes.clear();
         if let Err(error) = self.launch(&launch) {
             self.fail(seq, "restart", &error)?;
             return self.terminate_session();
@@ -1036,9 +1082,9 @@ impl<W: Write> Adapter<W> {
         Ok(())
     }
 
-    fn pipe(&self, stream: impl Read + Send + 'static, category: &'static str) {
+    fn pipe(&mut self, stream: impl Read + Send + 'static, category: &'static str) {
         let inputs = self.inputs.clone();
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name(format!("calcvba-dap-{category}"))
             .spawn(move || {
                 let mut lines = BufReader::new(stream);
@@ -1046,7 +1092,7 @@ impl<W: Write> Adapter<W> {
                 loop {
                     line.clear();
                     match lines.read_line(&mut line) {
-                        Ok(0) | Err(_) => return,
+                        Ok(0) | Err(_) => break,
                         Ok(_) => {
                             if inputs.send(Input::Output(category, line.clone())).is_err() {
                                 return;
@@ -1054,7 +1100,11 @@ impl<W: Write> Adapter<W> {
                         }
                     }
                 }
+                let _ = inputs.send(Input::OutputClosed);
             });
+        if spawned.is_ok() {
+            self.open_pipes += 1;
+        }
     }
 
     fn launch(&mut self, arguments: &Value) -> Result<(), String> {
@@ -1535,6 +1585,16 @@ impl<W: Write> Adapter<W> {
                 )
             }
             Event::Output { text, .. } => {
+                // A launched host also prints it on the stderr this adapter reads.
+                if self.mode == Some(Mode::Launch) {
+                    for line in text.split_inclusive('\n') {
+                        let count = self.echoes.entry(line.to_string()).or_default();
+                        *count += 1;
+                        if *count == 0 {
+                            self.echoes.remove(line);
+                        }
+                    }
+                }
                 self.event("output", json!({"category": "console", "output": text}))
             }
             Event::Breakpoint { breakpoint } => {
@@ -1561,5 +1621,119 @@ impl<W: Write> Adapter<W> {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calcvba_debug_wire::{EventMessage, OutputCategory};
+    use std::io::Cursor;
+
+    /// An adapter in a launch session whose host's agent is connected (generation 1), and the
+    /// agent's end of that connection.
+    fn launched() -> (Adapter<Vec<u8>>, Receiver<Input>, TcpStream) {
+        let (inputs, receiver) = mpsc::channel();
+        let mut adapter = Adapter::new(
+            Vec::new(),
+            inputs,
+            AdapterConfig {
+                host: PathBuf::new(),
+                host_args: Vec::new(),
+            },
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (agent_end, _) = listener.accept().unwrap();
+        adapter.mode = Some(Mode::Launch);
+        adapter.agent = Some(stream);
+        adapter.agent_connected = true;
+        adapter.generation = 1;
+        (adapter, receiver, agent_end)
+    }
+
+    fn printed(text: &str) -> Input {
+        Input::Agent(
+            1,
+            Message::Event(EventMessage {
+                event: Event::Output {
+                    category: OutputCategory::Immediate,
+                    text: text.into(),
+                },
+            }),
+        )
+    }
+
+    /// The `output` and `exited` events the adapter sent, in order.
+    fn sent(adapter: &Adapter<Vec<u8>>) -> Vec<String> {
+        let mut input = Cursor::new(adapter.out.clone());
+        let mut events = Vec::new();
+        while let Some(message) = read_dap(&mut input).unwrap() {
+            match message["event"].as_str() {
+                Some("output") => events.push(format!(
+                    "{}: {}",
+                    message["body"]["category"].as_str().unwrap(),
+                    message["body"]["output"].as_str().unwrap()
+                )),
+                Some("exited") => events.push("exited".into()),
+                _ => {}
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn a_debug_print_reaches_the_ide_once_when_its_stderr_copy_comes_after_the_agent_closed() {
+        let (mut adapter, receiver, _agent) = launched();
+        let inputs = adapter.inputs.clone();
+        for input in [
+            printed("r is 42\n"),
+            printed("a\r\nb\n"),
+            Input::AgentClosed(1),
+            // The host's own copies, read from its stderr after its agent connection closed.
+            Input::Output("stderr", "r is 42\n".into()),
+            Input::Output("stderr", "a\r\n".into()),
+            Input::Output("stderr", "b\n".into()),
+            // Not a copy: the IDE shows it.
+            Input::Output("stderr", "thread 'main' panicked\n".into()),
+            Input::DapClosed,
+        ] {
+            inputs.send(input).unwrap();
+        }
+        adapter.run(receiver).unwrap();
+        assert_eq!(
+            sent(&adapter),
+            [
+                "console: r is 42\n",
+                "console: a\r\nb\n",
+                "stderr: thread 'main' panicked\n"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_hosts_exit_reaches_the_ide_after_its_last_output() {
+        let (mut adapter, receiver, _agent) = launched();
+        let mut child = Process::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        adapter.child = Some(child);
+        let inputs = adapter.inputs.clone();
+        // The host has ended; its agent's last event is still on its way.
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            for input in [printed("last\n"), Input::AgentClosed(1)] {
+                inputs.send(input).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            inputs.send(Input::DapClosed).unwrap();
+        });
+        adapter.run(receiver).unwrap();
+        late.join().unwrap();
+        assert_eq!(sent(&adapter), ["console: last\n", "exited"]);
     }
 }

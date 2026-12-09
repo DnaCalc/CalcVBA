@@ -387,7 +387,10 @@ control.
   - the 31-bit ids DAP clients expect;
   - source paths, and source references for modules without a file (workbook
     modules);
-  - launch arguments and the host's stdout/stderr;
+  - launch arguments and the host's stdout/stderr. Debug.Print reaches the
+    IDE once, through the agent: the host's stderr copy is dropped, also a
+    copy read after the agent closed. `exited` follows the host's last
+    events and output lines;
   - client quirks. DNA Kode's client counts `Content-Length` in UTF-16 units,
     so the adapter reads leniently and writes ASCII-only JSON.
 - The wire protocol is the agent's Rust API in JSON:

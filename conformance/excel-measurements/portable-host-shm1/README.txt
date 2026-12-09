@@ -175,3 +175,10 @@ one, and LastDllError after success. Each answer is printed below the scratch fo
 path; root= says whether the volume gave that folder a short name. Creates and removes
 %TEMP%\shm1short1. CalcVBA's windows_paths
 faithful_declare_short_path_name_returns_the_long_path asserts the documented cases.
+
+mkpath1 -> dc-8svfs.7: MakeSureDirectoryPathExists (imagehlp) where the Win32 reference leaves
+the answer open: a file in the way as the first or last folder, LastDllError after success with
+new and with existing folders, a relative name (removed again from the current directory), a
+forward slash, .., a doubled backslash, a trailing dot or space, an empty name, the drive root
+and a bare drive. Creates and removes %TEMP%\shm1mkpath1. CalcVBA's windows_paths
+faithful_declare_make_sure_directory_path_exists_creates_each_folder asserts the documented cases.

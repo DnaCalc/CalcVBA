@@ -38,6 +38,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::CreateDirectoryWide
             | Win32Declare::GetFileAttributesWide
             | Win32Declare::GetShortPathNameWide
+            | Win32Declare::MakeSureDirectoryPathExists
             | Win32Declare::FindFirstFileAnsi
             | Win32Declare::FindFirstFileWide
             | Win32Declare::FindFirstFileExWide
@@ -110,6 +111,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::CreateDirectoryWide => create_directory_wide as *const (),
         Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
         Win32Declare::GetShortPathNameWide => get_short_path_name_wide as *const (),
+        Win32Declare::MakeSureDirectoryPathExists => make_sure_directory_path_exists as *const (),
         Win32Declare::FindFirstFileAnsi => find_first_file_ansi as *const (),
         Win32Declare::FindFirstFileWide => find_first_file_wide as *const (),
         Win32Declare::FindFirstFileExWide => find_first_file_ex_wide as *const (),
@@ -938,6 +940,24 @@ unsafe extern "C" fn get_short_path_name_wide(
         output.add(units.len()).write_unaligned(0);
     }
     length
+}
+
+/// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.
+unsafe extern "C" fn make_sure_directory_path_exists(
+    host: *const StandardHostServices,
+    path: *const std::ffi::c_char,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    let text = unsafe { ansi_argument(path) };
+    match host.declare_make_sure_directory_path(text.as_deref()) {
+        Ok(()) => 1,
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
 }
 
 /// A search handle as the Declare passed it: a Long's upper half is not defined, and the

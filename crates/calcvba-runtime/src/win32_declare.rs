@@ -53,6 +53,7 @@ pub enum Win32Declare {
     CreateDirectoryWide,
     GetFileAttributesWide,
     GetShortPathNameWide,
+    MakeSureDirectoryPathExists,
     FindFirstFileAnsi,
     FindFirstFileWide,
     FindFirstFileExWide,
@@ -232,6 +233,19 @@ impl Win32Declare {
                     Some("Long"),
                 ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
                     Some(Self::CryptStringToBinaryWide)
+                }
+                _ => None,
+            };
+        }
+        let debug_help = ["imagehlp", "imagehlp.dll", "dbghelp", "dbghelp.dll"];
+        if debug_help
+            .iter()
+            .any(|name| library.eq_ignore_ascii_case(name))
+        {
+            // MakeSureDirectoryPathExists takes an ANSI path only.
+            return match (entry, params, result) {
+                ("MakeSureDirectoryPathExists", [("String", false)], Some("Long")) => {
+                    Some(Self::MakeSureDirectoryPathExists)
                 }
                 _ => None,
             };

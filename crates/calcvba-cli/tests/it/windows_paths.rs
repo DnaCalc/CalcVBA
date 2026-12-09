@@ -832,3 +832,46 @@ End Sub
         );
     }
 }
+
+#[test]
+fn faithful_declare_make_sure_directory_path_exists_creates_each_folder() {
+    // Win32 reference (MakeSureDirectoryPathExists, dbghelp; imagehlp exports it too): each
+    // directory in DirPath is created if it does not already exist; the last component is a
+    // file name unless DirPath ends with a backslash; TRUE on success. A file in the way fails
+    // with an error the reference does not give, so it is refused (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-makesure-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function MakeSureDirectoryPathExists Lib "imagehlp.dll" (ByVal DirPath As String) As Long
+Private Declare PtrSafe Function MakeSurePath Lib "dbghelp" Alias "MakeSureDirectoryPathExists" (ByVal DirPath As String) As Long
+
+Sub Main()
+    Dim r As Long
+    r = MakeSureDirectoryPathExists("C:\Data\One\Two\file.txt")
+    Debug.Print r, Dir$("C:\Data\One\Two", vbDirectory), Dir$("C:\Data\One\Two\*.*") = ""
+    Debug.Print MakeSurePath("C:\Data\One\Two\Three\"), Dir$("C:\Data\One\Two\Three", vbDirectory)
+    Debug.Print MakeSurePath("C:\data\one\two\"), MakeSurePath("C:\Data\top.txt")
+    Open "C:\Data\Block" For Output As #1
+    Close #1
+    On Error Resume Next
+    r = MakeSurePath("C:\Data\Block\Inner\")
+    Debug.Print Err.Number
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["1", "Two", "True", "1", "Three", "1", "1", "5"],
+            "{backend}"
+        );
+    }
+}

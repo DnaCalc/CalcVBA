@@ -1118,6 +1118,58 @@ impl StandardHostServices {
         }))
     }
 
+    /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
+    /// folder of the path up to its last backslash is created if it does not exist; what follows
+    /// that backslash is a file name and is not created. A file in the way, a relative name and
+    /// `.`, `..`, empty, trailing-dot or trailing-space folder names are refused, before anything
+    /// is created: the reference does not give those answers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
+        const OPERATION: &str = "declare_make_sure_directory_path";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let text = text.ok_or_else(refused)?;
+        let bytes = text.as_bytes();
+        let full = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !text.contains(['*', '?', '/']);
+        if !full {
+            return Err(refused());
+        }
+        let last = text.rfind('\\').unwrap_or(2);
+        let folders: Vec<&str> = if last > 2 {
+            text[3..last].split('\\').collect()
+        } else {
+            Vec::new()
+        };
+        if folders
+            .iter()
+            .any(|name| matches!(*name, "" | "." | "..") || name.ends_with(['.', ' ']))
+        {
+            return Err(refused());
+        }
+        let mut missing = Vec::new();
+        for end in 1..=folders.len() {
+            let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
+            let path = self
+                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
+                .map_err(|_| refused())?;
+            if !self.files.entry_exists(&path) {
+                missing.push(path);
+            } else if !self.files.is_dir(&path) {
+                return Err(refused());
+            }
+        }
+        for path in missing {
+            self.files
+                .mkdir(&path, self.file_time())
+                .map_err(|_| refused())?;
+        }
+        Ok(())
+    }
+
     /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
     /// names, so an existing file or folder's path comes back as given (Win32 reference: "the
     /// call will succeed, but will return the long-name path instead"). A missing entry, a

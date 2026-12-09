@@ -8,6 +8,10 @@ pub(super) struct Style {
     /// Each node of the document on a line of its own: not in MSXML 6.0 with white space
     /// preserved (Excel, portable-host-shm1 xml3).
     pub lines: bool,
+    /// MSXML 6.0, where a line break in an attribute is a reference and an element is inside the
+    /// default namespace that code declared around it; in 3.0 neither (Excel, portable-host-cpa1
+    /// c6b).
+    pub six: bool,
     /// The XML declaration keeps its encoding: in a saved file, not in `xml`, which is a string.
     pub encoding: bool,
 }
@@ -50,7 +54,7 @@ impl Writer<'_> {
             }
             Kind::Element => self.element(id, depth, default),
             Kind::Attribute => self.attribute(id),
-            Kind::Text => escape(&node.value, false, &mut self.out),
+            Kind::Text => escape(&node.value, None, &mut self.out),
             Kind::CData => {
                 self.out.push_str("<![CDATA[");
                 lines(&node.value, &mut self.out);
@@ -112,12 +116,12 @@ impl Writer<'_> {
                 if named == id {
                     if !declares_default && namespace != default {
                         self.out.push_str(" xmlns=\"");
-                        escape(namespace, true, &mut self.out);
+                        escape(namespace, Some(self.style), &mut self.out);
                         self.out.push('"');
                     }
-                    // The elements inside are compared with this one, whatever an xmlns
-                    // attribute that code set on it says.
-                    inner_default = namespace.clone();
+                    if !(self.style.six && declares_default) {
+                        inner_default = namespace.clone();
+                    }
                 }
             } else if !namespace.is_empty()
                 && used != "xml"
@@ -129,7 +133,7 @@ impl Writer<'_> {
                     .is_none_or(|(_, uri)| uri != namespace)
             {
                 self.out.push_str(&format!(" xmlns:{used}=\""));
-                escape(namespace, true, &mut self.out);
+                escape(namespace, Some(self.style), &mut self.out);
                 self.out.push('"');
                 self.scope.push((used.to_owned(), namespace.clone()));
             }
@@ -166,7 +170,7 @@ impl Writer<'_> {
     fn attribute(&mut self, id: usize) {
         self.out.push_str(&self.nodes[id].name);
         self.out.push_str("=\"");
-        escape(&value(self.nodes, id), true, &mut self.out);
+        escape(&value(self.nodes, id), Some(self.style), &mut self.out);
         self.out.push('"');
     }
 
@@ -186,15 +190,16 @@ fn lines(text: &str, out: &mut String) {
     }
 }
 
-fn escape(text: &str, attribute: bool, out: &mut String) {
+/// Text, or with the document's `attribute` rules an attribute's value.
+fn escape(text: &str, attribute: Option<Style>, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '"' if attribute => out.push_str("&quot;"),
-            '\n' if attribute => out.push_str("&#xA;"),
-            '\r' if attribute => out.push_str("&#xD;"),
+            '"' if attribute.is_some() => out.push_str("&quot;"),
+            '\n' if attribute.is_some_and(|style| style.six) => out.push_str("&#xA;"),
+            '\r' if attribute.is_some_and(|style| style.six) => out.push_str("&#xD;"),
             '\n' => out.push_str("\r\n"),
             c => out.push(c),
         }

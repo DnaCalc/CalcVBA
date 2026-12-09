@@ -17,29 +17,65 @@ pub(super) struct Source<'n> {
     pub namespaces: &'n [(String, String)],
 }
 
-/// The nodes `query` selects from `context`, in document order, or `None` for a query that is
-/// not one, or not understood here.
-pub(super) fn select(source: Source<'_>, context: usize, query: &str) -> Option<Vec<usize>> {
+/// The nodes `query` selects from `context`, in document order. An error has MSXML's text, or
+/// none for a query that is not understood here.
+pub(super) fn select(
+    source: Source<'_>,
+    context: usize,
+    query: &str,
+) -> Result<Vec<usize>, Option<String>> {
+    let chars: Vec<char> = query.chars().collect();
+    let no_nodes = if source.xpath {
+        "Expression must evaluate to a node-set."
+    } else {
+        "Expression does not return a DOM node."
+    };
+    if chars.iter().all(|c| c.is_whitespace()) {
+        return Err(Some(marked(&chars, no_nodes, chars.len(), chars.len())));
+    }
     let mut parser = Parser {
-        chars: query.chars().collect(),
+        chars,
         at: 0,
         xpath: source.xpath,
         depth: 0,
+        prefixes: Vec::new(),
+        error: None,
     };
-    let expression = parser.or()?;
-    parser.spaces();
-    if parser.at < parser.chars.len() {
-        return None;
+    let Some(expression) = parser.whole() else {
+        return Err(parser.error);
+    };
+    if source.xpath
+        && let Some(prefix) = parser
+            .prefixes
+            .iter()
+            .find(|prefix| source.namespace(prefix).is_none())
+    {
+        return Err(Some(format!(
+            "Reference to undeclared namespace prefix: '{prefix}'.\r\n"
+        )));
     }
     let focus = Focus {
         node: context,
         position: 1,
         size: 1,
     };
-    match source.evaluate(&expression, focus)? {
-        Value::Nodes(nodes) => Some(source.ordered(nodes)),
-        _ => None,
+    match source.evaluate(&expression, focus).ok_or(None)? {
+        Value::Nodes(nodes) => Ok(source.ordered(nodes)),
+        _ => Err(Some(marked(&parser.chars, no_nodes, 0, parser.chars.len()))),
     }
+}
+
+/// An error's text: what is wrong, and the query with the wrong part marked (Excel,
+/// portable-host-cpa1 c6b).
+fn marked(query: &[char], text: &str, start: usize, end: usize) -> String {
+    let part = |range: &[char]| range.iter().collect::<String>();
+    let arrow = if start == end { "" } else { "-->" };
+    format!(
+        "{text}\r\n\n{}{arrow}{}<--{}",
+        part(&query[..start]),
+        part(&query[start..end]),
+        part(&query[end..])
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,11 +161,97 @@ struct Parser {
     xpath: bool,
     /// How deep expressions nest, so that a query cannot exhaust the stack.
     depth: usize,
+    /// The namespace prefixes of the names.
+    prefixes: Vec<String>,
+    /// Why this is no query, in MSXML's words.
+    error: Option<String>,
 }
 
 const DEEPEST: usize = 64;
 
+/// The functions of XPath 1.0 and the methods of XSLPattern.
+const FUNCTIONS: [&str; 27] = [
+    "boolean",
+    "ceiling",
+    "concat",
+    "contains",
+    "count",
+    "false",
+    "floor",
+    "id",
+    "lang",
+    "last",
+    "local-name",
+    "name",
+    "namespace-uri",
+    "normalize-space",
+    "not",
+    "number",
+    "position",
+    "round",
+    "starts-with",
+    "string",
+    "string-length",
+    "substring",
+    "substring-after",
+    "substring-before",
+    "sum",
+    "translate",
+    "true",
+];
+const METHODS: [&str; 14] = [
+    "ancestor",
+    "attribute",
+    "cdata",
+    "context",
+    "date",
+    "element",
+    "end",
+    "id",
+    "index",
+    "nodeName",
+    "nodeType",
+    "not",
+    "number",
+    "value",
+];
+
 impl Parser {
+    /// The whole query.
+    fn whole(&mut self) -> Option<Expression> {
+        let expression = self.or()?;
+        self.spaces();
+        if self.at < self.chars.len() {
+            return self.expected("eof");
+        }
+        Some(expression)
+    }
+
+    /// Where the token that comes next ends.
+    fn token_end(&mut self) -> usize {
+        self.spaces();
+        let start = self.at;
+        let end = if self.name().is_some() {
+            self.at
+        } else if self.starts_with("//") || self.starts_with("..") {
+            start + 2
+        } else {
+            self.chars.len().min(start + 1)
+        };
+        self.at = start;
+        end
+    }
+
+    /// Fails for want of `token`.
+    fn expected<T>(&mut self, token: &str) -> Option<T> {
+        let end = self.token_end();
+        let found: String = self.chars[self.at..end].iter().collect();
+        let found = if found.is_empty() { "eof" } else { &found };
+        let text = format!("Expected token '{token}' found '{found}'.");
+        self.error = Some(marked(&self.chars, &text, self.at, end));
+        None
+    }
+
     fn peek(&self) -> Option<char> {
         self.chars.get(self.at).copied()
     }
@@ -380,6 +502,17 @@ impl Parser {
             self.at = start;
             return Some(None);
         }
+        let known = if self.xpath {
+            FUNCTIONS.contains(&name.as_str())
+        } else {
+            METHODS.contains(&name.as_str())
+        };
+        let unknown = "Unknown method.";
+        if !known && !self.xpath {
+            let end = self.token_end();
+            self.error = Some(marked(&self.chars, unknown, start, end));
+            return None;
+        }
         let mut arguments = Vec::new();
         if !self.take(")") {
             loop {
@@ -391,6 +524,10 @@ impl Parser {
                     return None;
                 }
             }
+        }
+        if !known {
+            self.error = Some(marked(&self.chars, unknown, start, self.at));
+            return None;
         }
         Some(Some(Expression::Call(name, arguments)))
     }
@@ -506,7 +643,11 @@ impl Parser {
         }
         let name = self.name()?;
         if self.take(":*") {
+            self.prefixes.push(name.clone());
             return Some(Test::Prefix(name));
+        }
+        if !prefix(&name).is_empty() {
+            self.prefixes.push(prefix(&name).to_owned());
         }
         let call = matches!(
             name.as_str(),
@@ -543,9 +684,18 @@ impl Parser {
     fn predicates(&mut self) -> Option<Vec<Expression>> {
         let mut predicates = Vec::new();
         while self.take("[") {
+            self.spaces();
+            if self.peek().is_none() {
+                if !self.xpath {
+                    return self.expected("]");
+                }
+                let end = self.chars.len();
+                self.error = Some(marked(&self.chars, "Expression expected.", end, end));
+                return None;
+            }
             predicates.push(self.or()?);
             if !self.take("]") {
-                return None;
+                return self.expected("]");
             }
         }
         Some(predicates)
@@ -890,7 +1040,8 @@ impl Source<'_> {
                 }
                 let used = prefix(name);
                 if used.is_empty() {
-                    node.name == *name && node.namespace.is_empty()
+                    // XSLPattern compares the names as they are written (Excel, c6b).
+                    node.name == *name && (!self.xpath || node.namespace.is_empty())
                 } else {
                     match self.namespace(used)? {
                         Some(space) => {
@@ -910,6 +1061,7 @@ impl Source<'_> {
         let found = self.namespaces.iter().find(|(name, _)| name == used);
         match found {
             Some((_, uri)) => Some(Some(uri)),
+            None if used == "xml" => Some(Some("http://www.w3.org/XML/1998/namespace")),
             None if self.xpath => None,
             None => Some(None),
         }

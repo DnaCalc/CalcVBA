@@ -83,6 +83,5 @@ Sub Main()
     Debug.Print Err.Number & "|" & (Right$(Err.Description, 2) = vbCrLf)
     Err.Clear
     Debug.Print d.loadXML("<a b='<'/>") & "|" & (d.documentElement Is Nothing);
-    i = d.parseError.errorCode
-    Debug.Print "|" & Err.Number
+    Debug.Print "|" & d.parseError.errorCode
 End Sub

@@ -8,7 +8,7 @@ mod info;
 mod nav;
 mod rename;
 
-pub use edit::{write_checked, write_destination};
+pub use edit::{write_checked, write_checked_to, write_destination};
 
 use std::time::Instant;
 

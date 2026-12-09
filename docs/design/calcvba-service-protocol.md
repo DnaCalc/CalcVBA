@@ -172,6 +172,7 @@ uses it to replace the text of a document another client changed:
 | `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
 | `not_editable` | `module.save`: the module has no file of its own |
 | `hash_mismatch` | `module.save`: the file changed on disk since it was read or saved |
+| `path_changed` | `module.save`: the file path (a symlink) names another file than when the save began |
 | `conflicting_edits` | `module.save`: another open module read from the same file has other unsaved text |
 | `io_error` | `module.save`: the file could not be read or written |
 | `internal_error` | a fault in the service; the message says where |
@@ -359,7 +360,12 @@ the workspace; the file is not written.
   other unsaved text of its own: then `conflicting_edits`
   (`details.module` names it) and nothing is written. An Include that is
   a symlink is the file it names (cvr1 06:00 finding 2): the save writes
-  that file and the link stays a link, as vbacli's edits do.
+  that file and the link stays a link, as vbacli's edits do. The file the
+  Include names is found once, for the modules it backs and for the write;
+  if the Include names another file when the write starts, just before the
+  replace or once it is done (a checkout retargeted the link meanwhile,
+  cvr1 09:09 finding 4), the file is put back and the save is
+  `path_changed` (`details.expected_target`, `details.actual_target`).
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

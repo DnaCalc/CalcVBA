@@ -179,6 +179,15 @@ activation of its procedure, while that procedure is on the call stack. It
 stops at the next statement entry when the value is true or nonzero (never
 for a string), or when the value has changed.
 
+The Immediate window follows the VBE's rules (RUN-ON-WINDOWS Q7a-b): a `?`
+starts a print statement wherever a statement starts (`? n: ? n + 1`);
+`Option Explicit` does not apply, so a name not in scope (another procedure's
+local, another module's `Private`) is an implicit Empty; a `Dim` or
+`Debug.Assert` is the compile error "Invalid in Immediate pane"; a failed line
+prints nothing and leaves its error in `Err`, which the paused procedure then
+sees; `End` ends the run (`Vm3Error::Halted`; the agent answers the stop with
+Terminate and asks the host for the Reset). Watches keep `Option Explicit`.
+
 ### Edit-and-continue
 
 `OwnedSession::reload` prepares a new session, advances its generation and
@@ -473,8 +482,11 @@ pipes and loopback TCP.
 
 - Breakpoint conditions and hit counts (`dc-jz14k.2`): the VBE has none and the adapter does not
   offer them; a client that sends one anyway gets a breakpoint that says it stops every time.
-- The VBE's rules for `Err`, `End`, `Dim` and a nested break in Immediate lines and watches, and
-  the Watch window's display (`dc-jz14k.3`, jzs1 Windows Q7).
+- A nested break inside a procedure an Immediate line calls (the `[<Debug Window>]` Call Stack
+  row), the Watch window's contexts and display (`<Out of context>`, module and
+  `(All Modules)` contexts), and `Debug.Print`'s item formatting (numbers with sign and trailing
+  spaces, `;` adjacent, `,` print zones; today items are joined by tabs) (`dc-jz14k.3`, jzs1
+  Windows Q7).
 - Which edits the VBE continues after beyond idle procedure bodies, and offering a reset when an
   edit needs one (`dc-jz14k.4`).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP

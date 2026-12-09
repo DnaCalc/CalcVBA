@@ -332,6 +332,8 @@ pub(crate) struct Debugger<'h> {
     next_pause: u64,
     /// A host ended a run with [`DebugResume::Terminate`] since the last take.
     terminated: bool,
+    /// An `End` ended the run at the outermost dispatch loop since the last take.
+    ended: bool,
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
@@ -587,6 +589,7 @@ impl<'h> Vm3<'h> {
             reason: None,
             next_pause: 0,
             terminated: false,
+            ended: false,
             drain_ended: false,
             back_edge_armed: false,
             trapping: ErrorTrapping::Off,
@@ -911,6 +914,13 @@ impl<'h> Vm3<'h> {
         self.maybe_drain();
     }
 
+    /// Note that an `End` ended the run at the outermost dispatch loop.
+    pub(crate) fn debug_note_end(&mut self) {
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.ended = true;
+        }
+    }
+
     /// Note that a `Class_Terminate` a drain ran ended the run (it returned
     /// [`Vm3Error::Halted`]).
     pub(crate) fn debug_note_drain_end(&mut self) {
@@ -1200,7 +1210,12 @@ impl<'h> Vm3<'h> {
     /// against that frame, on this thread, as a separate activation: its variables are the
     /// frame's, its Err mode starts clear and the frame's comes back afterwards, and no stop
     /// happens while it runs. A watch gives its value. The stop and its frames stay as they
-    /// were; what the input assigned stays assigned.
+    /// were; what the input assigned stays assigned, and an error it raised stays in `Err`.
+    ///
+    /// Input that runs `End` ends the run, as the VBE's Immediate window does (RUN-ON-WINDOWS
+    /// Q7b): [`Vm3Error::Halted`]. A stopped [`Vm3::debug_call`] invocation is over then and
+    /// [`Vm3::debug_take_terminated`] says so; an in-place [`DebugHost`] answers its stop with
+    /// [`DebugResume::Terminate`].
     pub fn debug_execute(
         &mut self,
         frame: &DebugFrame,
@@ -1232,6 +1247,16 @@ impl<'h> Vm3<'h> {
             value,
         );
         drop(program);
+        if matches!(outcome, Err(Vm3Error::Halted))
+            && let Some(debugger) = self.debugger.as_mut()
+            && !debugger.in_host
+            && debugger.invocation.is_some()
+        {
+            self.debug_abandon();
+            if let Some(debugger) = self.debugger.as_mut() {
+                debugger.terminated = true;
+            }
+        }
         outcome
     }
 
@@ -1333,7 +1358,18 @@ impl<'h> Vm3<'h> {
         input.saved_error_mode = saved.error_mode;
         input.saved_active_error = saved.active_error;
         self.frames.push(input);
-        let outcome = self.run_loop(base);
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.ended = false;
+        }
+        let mut outcome = self.run_loop(base);
+        // An `End` the input ran unwinds to here, or ends here when this is the outermost loop.
+        if self
+            .debugger
+            .as_mut()
+            .is_some_and(|debugger| std::mem::take(&mut debugger.ended))
+        {
+            outcome = Err(Vm3Error::Halted);
+        }
         let value = match (&outcome, value) {
             (Ok(()), Some(local)) => Some(
                 self.frames

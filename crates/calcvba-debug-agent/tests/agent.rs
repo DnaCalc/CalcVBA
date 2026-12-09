@@ -807,6 +807,29 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
     assert_eq!(log, expected);
 }
 
+/// Q7b: `End` typed in the Immediate window ends the run at once.
+#[test]
+fn end_in_the_immediate_window_ends_the_run() {
+    let (_, outcome) = debug(CALLS, |adapter| {
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[2], revision_text(CALLS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let ended = adapter.call(Command::Evaluate {
+            expression: "End".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        assert!(matches!(ended, Ok(Reply::Evaluate { .. })), "{ended:?}");
+    });
+    assert_eq!(outcome, RunOutcome::Terminated);
+}
+
 #[test]
 fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     let (log, outcome) = debug_project(SHAPES, |adapter| {

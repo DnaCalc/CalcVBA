@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use calcvba_excel::udf::{Registrar, Run, UdfHost};
+use calcvba_excel::udf::{Registrar, Registrations, Run, UdfHost, Unregister};
 use calcvba_excel::xloper::{XLERR_NA, XLERR_VALUE, XlValue};
 use calcvba_symbol::manifest as sym;
 
@@ -305,6 +305,55 @@ fn a_function_excel_refuses_at_255_arguments_registers_with_fewer() {
     });
     assert_eq!(registered, Some((1.0, 15)));
     assert_eq!(widths, [255, 254, 127, 63, 31, 15]);
+}
+
+/// cvr1 finding 17 (dc-ilbmy): `xlfRegister` also defines a hidden name, the function text,
+/// which evaluates to the register id, and `xlfUnregister` of the id leaves that name defined;
+/// it is deleted with `xlfSetName` of the name and no definition (Microsoft, xlfUnregister
+/// (Form 1) and xlfSetName remarks). The XLL's unload does both for every function it
+/// registered, so no name of the unloaded project is left.
+#[test]
+fn unloading_unregisters_each_function_and_deletes_its_name() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    // Excel as documented: each registration a register id and a hidden name.
+    let mut ids: Vec<f64> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut registrations = Registrations::default();
+    for text in ["CALCVBA.RUN", "CALCVBA.STATUS"] {
+        ids.push(ids.len() as f64 + 1.0);
+        names.push(text.to_string());
+        registrations.push(ids.len() as f64, text);
+    }
+    let mut registrar = Registrar::default();
+    for function in host.functions() {
+        let (id, _) = registrar
+            .register(function, |_| Some(ids.len() as f64 + 1.0))
+            .unwrap();
+        ids.push(id);
+        names.push(function.name.clone());
+        registrations.push(id, &function.name);
+    }
+    assert_eq!(registrations.len(), host.functions().len() + 2);
+    let mut calls = Vec::new();
+    registrations.unregister(|call| {
+        match call {
+            Unregister::Id(id) => ids.retain(|registered| *registered != id),
+            Unregister::Name(text) => names.retain(|name| !name.eq_ignore_ascii_case(text)),
+        }
+        calls.push(format!("{call:?}"));
+    });
+    assert!(ids.is_empty(), "still registered: {ids:?}");
+    assert!(names.is_empty(), "names left defined: {names:?}");
+    assert_eq!(
+        calls[..4],
+        [
+            "Id(1.0)",
+            "Name(\"CALCVBA.RUN\")",
+            "Id(2.0)",
+            "Name(\"CALCVBA.STATUS\")"
+        ]
+    );
+    assert_eq!(calls[4..6], ["Id(3.0)", "Name(\"Twice\")"]);
 }
 
 /// A function `xlfRegister` refuses at every width (not for its arguments) is not registered

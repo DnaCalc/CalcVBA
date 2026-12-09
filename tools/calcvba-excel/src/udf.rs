@@ -220,6 +220,49 @@ impl Registrar {
     }
 }
 
+/// The functions Excel registered: each register id with the function text it was registered
+/// under, which the XLL's unload takes back.
+#[derive(Debug, Default, Clone)]
+pub struct Registrations(Vec<(f64, String)>);
+
+/// A C API call that takes a registration back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unregister<'a> {
+    /// `xlfUnregister` of a register id.
+    Id(f64),
+    /// `xlfSetName` of a function text with no definition, which deletes that name.
+    Name(&'a str),
+}
+
+impl Registrations {
+    /// Records the registration of `function_text` as register id `id`.
+    pub fn push(&mut self, id: f64, function_text: &str) {
+        self.0.push((id, function_text.to_string()));
+    }
+
+    /// How many functions Excel registered.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether Excel registered none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Takes every registration back through `excel`, in the order they were made: `xlfUnregister`
+    /// of its register id, then `xlfSetName` of its function text with no definition.
+    /// `xlfRegister` also defines that text as a hidden name evaluating to the register id, and
+    /// unregistering the id leaves the name defined (Microsoft, xlfUnregister (Form 1) and
+    /// xlfSetName remarks; cvr1 finding 17).
+    pub fn unregister(&self, mut excel: impl FnMut(Unregister<'_>)) {
+        for (id, function_text) in &self.0 {
+            excel(Unregister::Id(*id));
+            excel(Unregister::Name(function_text));
+        }
+    }
+}
+
 /// `value` as a parameter of type `ty` takes it: as VBA's conversion function for the type
 /// converts it (`CLng`, `CBool`, `CStr`, ...). A number that does not fit is `#NUM!` (X2: `Long`
 /// of 3E9); anything else the type cannot take, an error value included, is `#VALUE!` (X2:

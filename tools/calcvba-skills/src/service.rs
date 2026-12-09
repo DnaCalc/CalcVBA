@@ -16,10 +16,10 @@
 //! `calcvba-service` next to vbacli) or `off`; `CALCVBA_SERVICE_ENDPOINT`
 //! overrides the endpoint.
 
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -421,37 +421,30 @@ fn start<T>(config: &ServiceConfig, connect: &dyn Fn(&str) -> io::Result<T>) -> 
         return Ok(connection);
     }
     platform::remove_stale(&config.endpoint);
-    let log = File::create(&config.log)
-        .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
-    let mut command = Command::new(exe);
-    command
-        .arg("--listen")
-        .arg(&config.endpoint)
-        .arg("--idle-exit")
-        .arg(config.idle_seconds.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log);
-    platform::detach(&mut command);
-    let mut child = command
-        .spawn()
+    let log = File::create(&config.log).ok();
+    let idle = config.idle_seconds.to_string();
+    let args: [&OsStr; 4] = [
+        "--listen".as_ref(),
+        config.endpoint.as_ref(),
+        "--idle-exit".as_ref(),
+        idle.as_ref(),
+    ];
+    let mut child = platform::start_detached(exe, &args, log)
         .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         if let Ok(connection) = connect(&config.endpoint) {
-            reap(child);
+            child.reap();
             return Ok(connection);
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Some(status) = child.exited() {
             return Err(format!(
                 "calcvba-service exited ({status}) before it listened; see {}",
                 config.log.display()
             ));
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.kill();
             return Err(format!(
                 "calcvba-service did not listen at {} in {} s",
                 config.endpoint,
@@ -462,22 +455,49 @@ fn start<T>(config: &ServiceConfig, connect: &dyn Fn(&str) -> io::Result<T>) -> 
     }
 }
 
-/// Collect the started service's exit status when it ends, if this process
-/// is still running then.
-fn reap(mut child: Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+/// `arg` quoted for a Windows command line as the C runtime and
+/// `CommandLineToArgvW` split it: in quotes when it is empty or has a space,
+/// a tab or a quote, a quote escaped with a backslash, and each run of
+/// backslashes before a quote (or the closing quote) doubled.
+#[cfg(any(windows, test))]
+fn quote_windows_arg(arg: &[u16], out: &mut Vec<u16>) {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let plain = !arg.is_empty()
+        && !arg
+            .iter()
+            .any(|&c| c == u16::from(b' ') || c == u16::from(b'\t') || c == QUOTE);
+    if plain {
+        out.extend_from_slice(arg);
+        return;
+    }
+    out.push(QUOTE);
+    let mut backslashes = 0;
+    for &c in arg {
+        if c == BACKSLASH {
+            backslashes += 1;
+        } else {
+            if c == QUOTE {
+                out.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+    out.push(QUOTE);
 }
 
 #[cfg(unix)]
 mod platform {
+    use std::ffi::OsStr;
+    use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Child, Command, Stdio};
 
     pub(super) type Pair = (Box<dyn Read + Send>, Box<dyn Write + Send>);
 
@@ -526,20 +546,102 @@ mod platform {
         }
     }
 
-    /// Keep the service out of the terminal's process group, so Ctrl+C on
-    /// the caller does not stop it.
-    pub(super) fn detach(command: &mut Command) {
-        command.process_group(0);
+    /// The service process `start_detached` started.
+    pub(super) struct Started(Child);
+
+    impl Started {
+        /// How it exited, once it has.
+        pub(super) fn exited(&mut self) -> Option<String> {
+            self.0.try_wait().ok().flatten().map(|s| s.to_string())
+        }
+
+        pub(super) fn kill(mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+
+        /// Collect its exit status when it ends, if this process is still
+        /// running then.
+        pub(super) fn reap(self) {
+            let mut child = self.0;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+
+    /// Start the service out of the terminal's process group (Ctrl+C on the
+    /// caller does not stop it), stdin and stdout on /dev/null, stderr to
+    /// `log`, and holding no other descriptor of this process (dk3, dk4): an
+    /// IDE's `--shared` bridge has its own stdio and whatever its starter
+    /// let it inherit (a test runner's output pipe), and a service that kept
+    /// those would keep their readers waiting until it idles out.
+    pub(super) fn start_detached(
+        exe: &Path,
+        args: &[&OsStr],
+        log: Option<File>,
+    ) -> io::Result<Started> {
+        close_on_exec_past_stderr();
+        Command::new(exe)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log.map_or_else(Stdio::null, Stdio::from))
+            .process_group(0)
+            .spawn()
+            .map(Started)
+    }
+
+    /// Mark every descriptor of this process past stderr close-on-exec, so
+    /// no program it starts inherits one (the standard library opens its own
+    /// that way; these came from the process that started this one).
+    fn close_on_exec_past_stderr() {
+        let folder = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return;
+        };
+        let descriptors: Vec<i32> = entries
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|fd| *fd > 2)
+            .collect();
+        for fd in descriptors {
+            // SAFETY: F_GETFD and F_SETFD only read and set a descriptor's
+            // flags; a number that is not open (the folder's own, closed
+            // since) fails with EBADF and is left alone.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
     }
 }
 
 #[cfg(windows)]
 mod platform {
+    use std::ffi::OsStr;
+    use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::os::windows::process::CommandExt;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+        InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    };
 
     pub(super) type Pair = (Box<dyn Read + Send>, Box<dyn Write + Send>);
 
@@ -695,17 +797,181 @@ mod platform {
         }
     }
 
-    /// No console window, and out of the caller's Ctrl+C group.
-    pub(super) fn detach(command: &mut Command) {
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    /// The service process `start_detached` started.
+    pub(super) struct Started(OwnedHandle);
+
+    impl Started {
+        /// How it exited, once it has.
+        pub(super) fn exited(&mut self) -> Option<String> {
+            let process = self.0.as_raw_handle();
+            // SAFETY: `process` is this value's open process handle; a zero
+            // timeout only asks whether it has ended.
+            if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0u32;
+            // SAFETY: as above, and `code` is a valid place for the code.
+            unsafe { GetExitCodeProcess(process, &mut code) };
+            Some(format!("exit code {code}"))
+        }
+
+        pub(super) fn kill(self) {
+            let process = self.0.as_raw_handle();
+            // SAFETY: `process` is an open handle CreateProcessW returned
+            // with all access; it stays open until `self` drops.
+            unsafe {
+                TerminateProcess(process, 1);
+                WaitForSingleObject(process, INFINITE);
+            }
+        }
+
+        /// Nothing to collect: the handle closes as `self` drops.
+        pub(super) fn reap(self) {}
+    }
+
+    /// Frees an attribute list `InitializeProcThreadAttributeList` made.
+    struct AttributeList(LPPROC_THREAD_ATTRIBUTE_LIST);
+
+    impl Drop for AttributeList {
+        fn drop(&mut self) {
+            // SAFETY: the list was initialized and is deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.0) };
+        }
+    }
+
+    /// Start the service with no console window, out of the caller's Ctrl+C
+    /// group, stdin and stdout on NUL, stderr to `log`, and inheriting no
+    /// other handle (dk3, dk4): the standard library lets a child inherit
+    /// every inheritable handle, and an IDE's `--shared` bridge has its own
+    /// stdio pipes and whatever its starter let it inherit (a test runner's
+    /// output pipe); a service holding those kept their readers waiting
+    /// until it idled out. `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` names the
+    /// three it inherits.
+    pub(super) fn start_detached(
+        exe: &Path,
+        args: &[&OsStr],
+        log: Option<File>,
+    ) -> io::Result<Started> {
+        let input = OpenOptions::new().read(true).open("NUL")?;
+        let output = OpenOptions::new().write(true).open("NUL")?;
+        let error = match log {
+            Some(file) => file,
+            None => OpenOptions::new().write(true).open("NUL")?,
+        };
+        let handles: [HANDLE; 3] = [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            error.as_raw_handle(),
+        ];
+        for handle in handles {
+            // SAFETY: each is the open handle of a File this function owns.
+            if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
+                == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let mut size = 0usize;
+        // SAFETY: a null list asks for the size a list of one attribute
+        // needs (the call fails with ERROR_INSUFFICIENT_BUFFER and sets it).
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
+        // SAFETY: `buffer` holds at least `size` bytes, pointer-aligned.
+        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let attributes = AttributeList(list);
+        // SAFETY: `handles` lives until after CreateProcessW, as the list
+        // that points at it does; the size is its size in bytes.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                std::mem::size_of_val(&handles),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if updated == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: STARTUPINFOEXW is plain data, empty when zeroed.
+        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[2];
+        startup.lpAttributeList = list;
+        let application: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut command_line = Vec::new();
+        super::quote_windows_arg(
+            &exe.as_os_str().encode_wide().collect::<Vec<_>>(),
+            &mut command_line,
+        );
+        for arg in args {
+            command_line.push(u16::from(b' '));
+            super::quote_windows_arg(&arg.encode_wide().collect::<Vec<_>>(), &mut command_line);
+        }
+        command_line.push(0);
+        // SAFETY: PROCESS_INFORMATION is plain data, empty when zeroed.
+        let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: both strings are NUL-terminated and live through the
+        // call, the command line in a buffer CreateProcessW may write; the
+        // startup information's handles are open and inheritable and its
+        // attribute list names them, so only they are inherited.
+        let created = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                std::ptr::null(),
+                std::ptr::null(),
+                &startup.StartupInfo,
+                &mut process,
+            )
+        };
+        let failure = (created == 0).then(io::Error::last_os_error);
+        drop(attributes);
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        // SAFETY: CreateProcessW returned both handles open, for this
+        // process to close: the thread's now, the process's with `Started`.
+        unsafe {
+            CloseHandle(process.hThread);
+            Ok(Started(OwnedHandle::from_raw_handle(process.hProcess)))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The started service's command line splits back into its arguments.
+    #[test]
+    fn windows_arguments_are_quoted_as_the_c_runtime_splits_them() {
+        let quoted = |arg: &str| {
+            let mut out = Vec::new();
+            quote_windows_arg(&arg.encode_utf16().collect::<Vec<_>>(), &mut out);
+            String::from_utf16(&out).unwrap()
+        };
+        assert_eq!(quoted(r"\\.\pipe\calcvba-1"), r"\\.\pipe\calcvba-1");
+        assert_eq!(
+            quoted(r"C:\Program Files\CalcVBA\calcvba-service.exe"),
+            r#""C:\Program Files\CalcVBA\calcvba-service.exe""#
+        );
+        assert_eq!(quoted(""), r#""""#);
+        assert_eq!(quoted(r#"a "b""#), r#""a \"b\"""#);
+        assert_eq!(quoted(r"C:\a b\"), r#""C:\a b\\""#);
+    }
 
     /// cvr1 0249 finding 8: vbacli and the calcvba-service beside it (an
     /// IDE's `calcvba-service --shared`) find one service.

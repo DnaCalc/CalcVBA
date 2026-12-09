@@ -1138,7 +1138,7 @@ impl Ide {
 
     /// `calcvba-service <mode>` on stdio with `env` set.
     fn spawn(mode: &str, env: &[(&str, &str)]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
+        let child = Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
             .arg(mode)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
@@ -1146,6 +1146,11 @@ impl Ide {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("start calcvba-service --shared");
+        Self::of(child)
+    }
+
+    /// The client of a service process started with piped stdin and stdout.
+    fn of(mut child: std::process::Child) -> Self {
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = std::sync::mpsc::channel();
@@ -1254,6 +1259,58 @@ fn an_ide_on_the_shared_service_and_vbacli_read_one_workspace() {
     assert_eq!(info["ok"], json!(true), "{info}");
     assert_eq!(info["transport"]["mode"], json!("service"), "{info}");
     assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// dk3, dk4: the service `--shared` starts holds nothing of the process that
+// started it but the stdio it was given. DNA Kode (and its test runner) pass
+// their own handles down to the bridge: here a pipe at descriptor 9 of the
+// bridge, as a test runner's output pipe. Once the bridge has exited the pipe
+// is closed, though the service it started runs on; it held the pipe until it
+// idled out (900 s), and whoever read it waited that long.
+#[cfg(unix)]
+#[test]
+fn the_service_shared_starts_does_not_hold_what_its_starter_inherited() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let config = config("ide-handles");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let fd = writer.as_raw_fd();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_calcvba-service"));
+    command
+        .arg("--shared")
+        .env("CALCVBA_SERVICE_ENDPOINT", &config.endpoint)
+        .env("CALCVBA_SERVICE_IDLE_SECONDS", "60")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: the closure runs in the child between fork and exec and only
+    // calls dup2, which is async-signal-safe, on a descriptor the test holds.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(fd, 9) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut ide = Ide::of(command.spawn().expect("start calcvba-service --shared"));
+    drop(writer);
+    ide.call("initialize", json!({}));
+    ide.call("shutdown", json!({}));
+    assert!(ide.exit().success());
+    let (tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        let _ = tx.send(());
+    });
+    let closed = closed.recv_timeout(Duration::from_secs(10)).is_ok();
+    assert!(Router::new(Ok(config), "cli").stop_service());
+    assert!(
+        closed,
+        "the service --shared started holds the pipe its starter inherited"
+    );
 }
 
 // cvr1 06:00 finding 8: an IDE learns from `initialize` whether its edits are

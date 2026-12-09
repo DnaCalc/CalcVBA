@@ -48,7 +48,13 @@ section "Not yet implemented" lists what it does not serve yet.
   calcvba-service executable, or `CALCVBA_SERVICE_ENDPOINT`), starts it
   there when none answers (`--listen <endpoint> --idle-exit
   <CALCVBA_SERVICE_IDLE_SECONDS, default 900>`), and moves lines between
-  its stdio and that connection. So DNA Kode and vbacli (and `vbacli mcp`)
+  its stdio and that connection. The service it (or vbacli) starts holds
+  nothing of its starter but stdin and stdout on the null device and
+  stderr on the service log (dk3, dk4): not the bridge's stdio pipes, nor
+  a handle the IDE or a test runner let the bridge inherit, so whoever
+  reads those sees them close when the bridge exits (on Windows the
+  process is created with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, on Unix
+  every other descriptor is close-on-exec). So DNA Kode and vbacli (and `vbacli mcp`)
   from one installation folder, or with `CALCVBA_SERVICE` naming the same
   executable, work on one workspace: vbacli reads the IDE's unsaved text.
   The IDE's `shutdown` ends only its own connection: the bridge answers it

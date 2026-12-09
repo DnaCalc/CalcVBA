@@ -4676,6 +4676,43 @@ mod tests {
         );
     }
 
+    /// An empty zero section is a missing one: "If you include semicolons with nothing between
+    /// them, the missing section is printed using the format of the positive value" (the Format
+    /// function page, "Different formats for different numeric values"). A value that rounds to
+    /// zero under its section shows a zero in the zero or positive section it falls back to,
+    /// whatever that section's precision (cvr1 12:19 finding 12, dc-5450l).
+    #[test]
+    fn format_empty_zero_section_is_the_positive_one_and_a_rounded_zero_stays_zero() {
+        let text = |s: &str| Variant::from_string(s.to_string());
+        let format_of = |value: Variant, mask: &str| {
+            format(&[value, text(mask)], Calendar::Gregorian)
+                .map(|v| v.as_bstr().map(|b| b.as_str()).unwrap_or_default())
+                .map_err(|e| e.code)
+        };
+        let r8 = Variant::from_f64;
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                let cases: Vec<(Variant, &str, &str)> = vec![
+                    (r8(0.03), "0.0;(0.0);;\"null\"", "0.0"),
+                    (r8(-0.03), "0.0;(0.0);;\"null\"", "0.0"),
+                    (r8(0.0), "0.0;(0.0);;\"null\"", "0.0"),
+                    (r8(0.0), "0.0;(0.0);", "0.0"),
+                    (r8(1.25), "0.0;(0.0);;\"null\"", "1.3"),
+                    (r8(-1.25), "0.0;(0.0);;\"null\"", "(1.3)"),
+                    (r8(0.03), "0.0;(0.0);0.00", "0.00"),
+                    (r8(-0.03), "0.0;(0.0);0.00", "0.00"),
+                    (r8(-0.03), "0.00;(0.0)", "0.00"),
+                    (r8(0.0), "0.0;(0.0);0.00", "0.00"),
+                ];
+                for (value, mask, want) in cases {
+                    let shown = format!("{value:?} {mask:?}");
+                    assert_eq!(format_of(value, mask), Ok(want.to_string()), "{shown}");
+                }
+            },
+        );
+    }
+
     /// Conversions of number and date text on Excel's en-ZA machine (vra1's conv-edges rows):
     /// CDbl/CInt/CCur take a leading "R", CBool(vbNullString) is 5 (CBool("") 13, as in the
     /// library tranche), and CDate/IsDate read "1,000" as January 2000.

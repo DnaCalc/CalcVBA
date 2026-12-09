@@ -887,7 +887,8 @@ fn format_numeric(value: &Variant, mask: &str) -> String {
         (Dec::from_f64_digits(n, significant), n < 0.0, n == 0.0)
     };
     let sections = split_sections(mask);
-    let zero_section = sections.get(2).copied();
+    // An empty section is a missing one, printed with the positive section (the Format page).
+    let zero_section = sections.get(2).copied().filter(|s| !s.is_empty());
     if zero && let Some(section) = zero_section {
         return render_section(section, decimal).text;
     }
@@ -900,10 +901,12 @@ fn format_numeric(value: &Variant, mask: &str) -> String {
     if r.zero {
         // A value that rounds to zero is shown as zero: the zero section, else the positive
         // section, unsigned (Excel: Format(0.3, "0;-0;""zero""") is "zero",
-        // Format(-0.0025@, "$#,##0.00;($#,##0.00)") is "$0.00").
+        // Format(-0.0025@, "$#,##0.00;($#,##0.00)") is "$0.00"). The section it falls back to
+        // shows that zero, whatever its own precision.
+        let rounded = Dec::from_f64(0.0);
         return match (zero_section, negative_section) {
-            (Some(section), _) => render_section(section, decimal).text,
-            (None, Some(_)) => render_section(sections[0], decimal).text,
+            (Some(section), _) => render_section(section, rounded).text,
+            (None, Some(_)) => render_section(sections[0], rounded).text,
             (None, None) => r.text,
         };
     }

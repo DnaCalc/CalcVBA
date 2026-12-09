@@ -313,7 +313,8 @@ fn unregister_call(call: Unregister<'_>) -> bool {
         return false;
     };
     // SAFETY: the result Excel just returned, live until it is freed below.
-    let taken = matches!(unsafe { XlValue::read(&result) }, XlValue::Bool(true));
+    let answer = unsafe { XlValue::read(&result) };
+    let taken = matches!(answer, XlValue::Bool(true));
     let _ = excel(XL_FREE, &mut [&mut result]);
     taken
 }

@@ -455,6 +455,24 @@ impl<'a> ProcLower<'a> {
         if types::is_rejected_array_operand(op, &lhs.ty, &rhs.ty) {
             return Err(BindError::TypeMismatch);
         }
+        // Excel VBA reads a String after a Boolean in `\` and `Mod` as CBool does and answers a
+        // Boolean: True \ "2.5" is -1 \ -1, so True; False \ vbNullString is 5. That is
+        // CBool(b \ CBool(s)), the inner `\` Boolean \ Boolean (an Integer).
+        if matches!(op, CoreBinOp::IntDiv | CoreBinOp::Mod)
+            && types::is_boolean(&lhs.ty)
+            && rhs.ty == VarTypeRef::Builtin(BuiltinType::String)
+        {
+            let boolean = builtin(BuiltinType::Boolean);
+            let integer = builtin(BuiltinType::Integer);
+            let value = CoreValue::Binary {
+                op,
+                lhs: Box::new(lhs.value),
+                rhs: Box::new(self.g.coerce_store(rhs.value, &boolean)),
+                mode: self.info.compare_mode,
+                num: self.g.numeric_mode(&integer),
+            };
+            return Ok(value_bound(self.g.coerce_store(value, &boolean), boolean));
+        }
         // Every op's result type comes from the promotion lattice (`\` and `Mod` yield the
         // wider integer operand type, `LongLong` when either side is 64-bit).
         let ty = self.g.result_type(op, &lhs.ty, &rhs.ty);

@@ -6,12 +6,10 @@
 
 # dc-759hh.3: Maths and numeric coercion. logic-edges: And Or Xor Eqv Imp Not read the text "True" or
 # "False" as a Boolean in Excel (CalcVBA raises 13); a LongLong with the Double 2147483647.5 is
-# LongLong logic in Excel (CalcVBA raises 6); CLngPtr("&H80000000") is -2147483648;
-# typed-shape \ and Mod: Boolean \ String answers a Boolean (the text read as CBool); a Variant
+# LongLong logic in Excel (CalcVBA raises 6); CLngPtr("&H80000000") is -2147483648; a Variant
 # or Double holding an infinity or NaN (maths-edges, typed-shape :D rows), which VM3 refuses with
-# 6 where the JIT keeps the bits;
-# Rnd, Round and the integer conversions at their edges.
-# conv-edges 9/9; logic-edges 182/182; maths-edges 67/37; round-shape 1/1; typed-shape 131/94
+# 6 where the JIT keeps the bits; Rnd, Round and the integer conversions at their edges.
+# conv-edges 9/9; logic-edges 182/182; maths-edges 67/37; round-shape 1/1; typed-shape 75/38
 vm3 conv-edges conv-edges.851
 vm3 conv-edges conv-edges.967
 vm3 conv-edges conv-edges.1083
@@ -506,38 +504,6 @@ vm3 typed-shape typed-shape.1854
 vm3 typed-shape typed-shape.4138
 vm3 typed-shape typed-shape.4148
 vm3 typed-shape typed-shape.4158
-vm3 typed-shape typed-shape.4482
-vm3 typed-shape typed-shape.4483
-vm3 typed-shape typed-shape.4484
-vm3 typed-shape typed-shape.4485
-vm3 typed-shape typed-shape.4487
-vm3 typed-shape typed-shape.4488
-vm3 typed-shape typed-shape.4489
-vm3 typed-shape typed-shape.4490
-vm3 typed-shape typed-shape.4492
-vm3 typed-shape typed-shape.4493
-vm3 typed-shape typed-shape.4494
-vm3 typed-shape typed-shape.4495
-vm3 typed-shape typed-shape.4497
-vm3 typed-shape typed-shape.4498
-vm3 typed-shape typed-shape.4499
-vm3 typed-shape typed-shape.4500
-vm3 typed-shape typed-shape.4502
-vm3 typed-shape typed-shape.4503
-vm3 typed-shape typed-shape.4504
-vm3 typed-shape typed-shape.4505
-vm3 typed-shape typed-shape.4507
-vm3 typed-shape typed-shape.4508
-vm3 typed-shape typed-shape.4509
-vm3 typed-shape typed-shape.4510
-vm3 typed-shape typed-shape.4512
-vm3 typed-shape typed-shape.4513
-vm3 typed-shape typed-shape.4514
-vm3 typed-shape typed-shape.4515
-vm3 typed-shape typed-shape.4517
-vm3 typed-shape typed-shape.4518
-vm3 typed-shape typed-shape.4519
-vm3 typed-shape typed-shape.4520
 vm3 typed-shape typed-shape.7217
 vm3 typed-shape typed-shape.7245
 vm3 typed-shape typed-shape.7269
@@ -607,68 +573,12 @@ vm3 typed-shape typed-shape.8223
 vm3 typed-shape typed-shape.13234
 vm3 typed-shape typed-shape.13235
 vm3 typed-shape typed-shape.13236
-vm3 typed-shape typed-shape.14549
-vm3 typed-shape typed-shape.14550
-vm3 typed-shape typed-shape.14551
-vm3 typed-shape typed-shape.14552
-vm3 typed-shape typed-shape.14554
-vm3 typed-shape typed-shape.14555
-vm3 typed-shape typed-shape.14556
-vm3 typed-shape typed-shape.14557
-vm3 typed-shape typed-shape.14559
-vm3 typed-shape typed-shape.14560
-vm3 typed-shape typed-shape.14561
-vm3 typed-shape typed-shape.14562
-vm3 typed-shape typed-shape.14569
-vm3 typed-shape typed-shape.14570
-vm3 typed-shape typed-shape.14571
-vm3 typed-shape typed-shape.14572
-vm3 typed-shape typed-shape.14574
-vm3 typed-shape typed-shape.14575
-vm3 typed-shape typed-shape.14576
-vm3 typed-shape typed-shape.14577
-vm3 typed-shape typed-shape.14579
-vm3 typed-shape typed-shape.14580
-vm3 typed-shape typed-shape.14581
-vm3 typed-shape typed-shape.14582
 jit typed-shape typed-shape.1852
 jit typed-shape typed-shape.1853
 jit typed-shape typed-shape.1854
 jit typed-shape typed-shape.4138
 jit typed-shape typed-shape.4148
 jit typed-shape typed-shape.4158
-jit typed-shape typed-shape.4482
-jit typed-shape typed-shape.4483
-jit typed-shape typed-shape.4484
-jit typed-shape typed-shape.4485
-jit typed-shape typed-shape.4487
-jit typed-shape typed-shape.4488
-jit typed-shape typed-shape.4489
-jit typed-shape typed-shape.4490
-jit typed-shape typed-shape.4492
-jit typed-shape typed-shape.4493
-jit typed-shape typed-shape.4494
-jit typed-shape typed-shape.4495
-jit typed-shape typed-shape.4497
-jit typed-shape typed-shape.4498
-jit typed-shape typed-shape.4499
-jit typed-shape typed-shape.4500
-jit typed-shape typed-shape.4502
-jit typed-shape typed-shape.4503
-jit typed-shape typed-shape.4504
-jit typed-shape typed-shape.4505
-jit typed-shape typed-shape.4507
-jit typed-shape typed-shape.4508
-jit typed-shape typed-shape.4509
-jit typed-shape typed-shape.4510
-jit typed-shape typed-shape.4512
-jit typed-shape typed-shape.4513
-jit typed-shape typed-shape.4514
-jit typed-shape typed-shape.4515
-jit typed-shape typed-shape.4517
-jit typed-shape typed-shape.4518
-jit typed-shape typed-shape.4519
-jit typed-shape typed-shape.4520
 jit typed-shape typed-shape.7217
 jit typed-shape typed-shape.7245
 jit typed-shape typed-shape.7273
@@ -701,30 +611,6 @@ jit typed-shape typed-shape.8223
 jit typed-shape typed-shape.13234
 jit typed-shape typed-shape.13235
 jit typed-shape typed-shape.13236
-jit typed-shape typed-shape.14549
-jit typed-shape typed-shape.14550
-jit typed-shape typed-shape.14551
-jit typed-shape typed-shape.14552
-jit typed-shape typed-shape.14554
-jit typed-shape typed-shape.14555
-jit typed-shape typed-shape.14556
-jit typed-shape typed-shape.14557
-jit typed-shape typed-shape.14559
-jit typed-shape typed-shape.14560
-jit typed-shape typed-shape.14561
-jit typed-shape typed-shape.14562
-jit typed-shape typed-shape.14569
-jit typed-shape typed-shape.14570
-jit typed-shape typed-shape.14571
-jit typed-shape typed-shape.14572
-jit typed-shape typed-shape.14574
-jit typed-shape typed-shape.14575
-jit typed-shape typed-shape.14576
-jit typed-shape typed-shape.14577
-jit typed-shape typed-shape.14579
-jit typed-shape typed-shape.14580
-jit typed-shape typed-shape.14581
-jit typed-shape typed-shape.14582
 
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with

@@ -52,3 +52,34 @@ fn typed_minimum_mod_minus_one_overflows_as_excel_vba() {
     let body = "    Dim v1 As Variant, v2 As Variant\n    v1 = CInt(-32767) - 1: v2 = CInt(-1)\n    r = v1 Mod v2\n";
     assert_eq!(answers(body), [Ok(izero.clone()), Ok(izero)], "{body}");
 }
+
+/// `Boolean \ String` and `Boolean Mod String` read the String as CBool does and answer a
+/// Boolean (typed-shape \:BS, Mod:BS and their `\=` and `Mod=` forms): True \ "2.5" is
+/// -1 \ -1, so True. `String \ Boolean` stays a Long (\:SB).
+#[test]
+fn boolean_by_text_reads_the_text_as_cbool_as_excel_vba() {
+    let t = Ok(canon(&Variant::from_bool(true)));
+    let f = Ok(canon(&Variant::from_bool(false)));
+    let cases = [
+        ("True", "\\", "\"2.5\"", t.clone()),
+        ("False", "\\", "\"2.5\"", f.clone()),
+        ("True", "Mod", "\"2.5\"", f.clone()),
+        ("True", "\\", "\"True\"", t.clone()),
+        ("False", "\\", "\"2147483648\"", f),
+        ("True", "\\", "\"0.1\"", t),
+        ("False", "\\", "\"-0\"", Err(11)),
+        ("False", "\\", "\"x\"", Err(13)),
+        ("True", "Mod", "vbNullString", Err(5)),
+    ];
+    for (b, op, s, want) in cases {
+        let decl = "    Dim b1 As Boolean, s2 As String\n";
+        let body = format!("{decl}    b1 = {b}: s2 = {s}\n    r = b1 {op} s2\n");
+        assert_eq!(answers(&body), [want.clone(), want.clone()], "{body}");
+        let body = format!("{decl}    b1 = {b}: s2 = {s}\n    b1 = b1 {op} s2\n    r = b1\n");
+        assert_eq!(answers(&body), [want.clone(), want], "{body}");
+    }
+    let long = Ok(canon(&Variant::from_i32(-2)));
+    let body =
+        "    Dim s1 As String, b2 As Boolean\n    s1 = \"2.5\": b2 = True\n    r = s1 \\ b2\n";
+    assert_eq!(answers(body), [long.clone(), long], "{body}");
+}

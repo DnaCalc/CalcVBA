@@ -629,6 +629,19 @@ fn widening_add(l: &Variant, r: &Variant) -> R {
             raw
         });
     }
+    // Text added to a Date reads as a date, as Let to a Date reads it (Excel: "2.5" + #0:00# is
+    // 02:05, "2147483648" + a Date is 13).
+    match (l.vtype(), r.vtype()) {
+        (VarType::String, VarType::Date) => {
+            let text = coerce_numeric(l, NumericCoerceTarget::Date)?;
+            return widening_add(&text, r);
+        }
+        (VarType::Date, VarType::String) => {
+            let text = coerce_numeric(r, NumericCoerceTarget::Date)?;
+            return widening_add(l, &text);
+        }
+        _ => {}
+    }
     if let Some(value) = decimal_lane(l, r, DecimalOp::Add)? {
         return Ok(value);
     }
@@ -1561,6 +1574,36 @@ mod tests {
                 .map(|_| ()),
             Err(6)
         );
+    }
+
+    /// `+` with a String and a Date reads the String as Let to a Date does (Excel, vra1's
+    /// typed-shape +:ST/+:TS rows: "2.5" + #0:00# is 02:05; "2147483648" and "True" are 13);
+    /// `*` still reads it as a number.
+    #[test]
+    fn adding_text_to_a_date_reads_the_text_as_a_date() {
+        let w = NumericMode::Widening;
+        let text = |s: &str| Variant::from_string(s);
+        let day = |x: f64| Variant::from_date_f64(x);
+        let shown = |r: R| r.map(|v| (v.vtype(), v.as_date_f64())).map_err(|e| e.code);
+        let five_past_two = 125.0 / 1440.0;
+        assert_eq!(
+            shown(add(&text("2.5"), &day(0.0), w)),
+            Ok((VarType::Date, Some(five_past_two)))
+        );
+        assert_eq!(
+            shown(add(&day(1.5), &text("2.5"), w)),
+            Ok((VarType::Date, Some(1.5 + five_past_two)))
+        );
+        assert_eq!(
+            shown(add(&text(" 3 "), &day(1.5), w)),
+            Ok((VarType::Date, Some(4.5)))
+        );
+        for bad in ["2147483648", "True", "x"] {
+            assert_eq!(shown(add(&text(bad), &day(0.0), w)), Err(13), "{bad}");
+            assert_eq!(shown(add(&day(0.0), &text(bad), w)), Err(13), "{bad}");
+        }
+        let product = mul(&text("2.5"), &day(2.0), w).map(|v| v.as_f64());
+        assert_eq!(product.map_err(|e| e.code), Ok(Some(5.0)));
     }
 
     /// Let reads number text as the conversion functions do (Excel, vra1's conv-edges rows, an

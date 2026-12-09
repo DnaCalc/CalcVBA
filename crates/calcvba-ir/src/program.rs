@@ -237,6 +237,9 @@ pub struct CalcProgram {
     /// Optional project ANSI code page (e.g. 1252, 1251, 932).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codepage: Option<u16>,
+    /// Whether the project is written in VBA for Mac.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mac_dialect: bool,
 }
 
 impl CalcProgram {

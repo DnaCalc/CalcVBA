@@ -17,3 +17,8 @@ decl2 -> dc-8svfs.7: RtlZeroMemory over a Byte array element, CoCreateGuid's ver
 bits over 200 GUIDs (into a record and a byte buffer), lstrlenA over VBA's ANSI copy (including
 a character outside the code page), and LastDllError after each. CalcVBA's
 portability_modes::faithful_declare_zero_memory_guid_and_ansi_length asserts the same shapes.
+tstream -> dc-8svfs.8: TextStream Read, Skip, SkipLine, WriteBlankLines, AtEndOfLine, Line and
+Column at their edges: CR or LF alone as a line end, the end of the file, zero and negative
+counts, Skip into a CR LF, reading members on a writing stream and the reverse, members after
+Close. It creates and deletes %TEMP%\shm1ts. CalcVBA's portable_com
+faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns asserts the documented cases.

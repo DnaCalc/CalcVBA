@@ -190,6 +190,17 @@ fn faithful_mode_file_system_object_reads_and_writes_mapped_text() {
 }
 
 #[test]
+fn faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns() {
+    // Read, Skip, SkipLine, WriteBlankLines, AtEndOfLine, Line and Column as the VBA language
+    // reference pages describe them; edge cases are asked of Excel (shm1 RUN-ON-WINDOWS 6).
+    assert_probe(
+        "fso-stream-members",
+        include_str!("../fixtures/portable-fso-stream-members.bas"),
+        "1:1|1:4|2:1|4:1|ab:1:3|False:de|2:True|4:xyz:True",
+    );
+}
+
+#[test]
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",

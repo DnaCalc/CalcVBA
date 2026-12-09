@@ -249,6 +249,11 @@ pub unsafe extern "C" fn cvb_drain_terminations(context: *mut Context) -> i32 {
             let state = super::services::runtime(context);
             let owner = (*state).classes.owner.clone();
             let _scope = owner.enter();
+            if (*state).ending {
+                // End destroys these objects without their Class_Terminate.
+                calcvba_runtime::reset_pending_terminations();
+                return Ok(());
+            }
             loop {
                 let pending = calcvba_runtime::take_pending_terminations();
                 if pending.is_empty() {

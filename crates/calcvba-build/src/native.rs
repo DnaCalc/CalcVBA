@@ -549,7 +549,8 @@ fn build_native_artifact(
         .filter_map(|((procedure, _, _), slot)| reached.contains(&procedure).then_some(slot))
         .collect();
     foreign_slots.sort_unstable();
-    let runtime = calcvba_jit::native::NativeRuntime {
+    let mut runtime = calcvba_jit::native::NativeRuntime {
+        end_reset: None,
         foreign_states: foreign_slots,
         values: value_helpers,
         context: state,
@@ -560,6 +561,8 @@ fn build_native_artifact(
             .global_initializer
             .and_then(|id| plans.iter().find(|p| p.procedure == id).map(|p| p.function)),
     };
+    runtime.end_reset = calcvba_jit::native::compile_end_reset(&mut module, program, &runtime)
+        .map_err(native_error)?;
     let mut exports = Vec::new();
     for (index, (selected, root)) in loaded.native_exports.iter().zip(&roots).enumerate() {
         let body = plans
@@ -587,6 +590,7 @@ fn build_native_artifact(
                 com_receiver: com
                     .as_ref()
                     .is_some_and(|com| com.receiver_exports.contains(&selected.exported_name)),
+                end_is_success: required == OutputType::Exe,
             },
         )
         .map_err(native_error)?;

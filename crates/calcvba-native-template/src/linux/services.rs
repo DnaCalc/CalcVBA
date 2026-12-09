@@ -14,6 +14,9 @@ pub(super) struct Runtime {
     pub(super) members: super::members::Calls,
     pub(super) classes: super::classes::Classes,
     pub(super) param_arrays: super::parameters::Arrays,
+    /// The run is ending with `End`: the objects it destroys get no Class_Terminate (the End
+    /// statement page). The export wrapper's reset drops this runtime, and the flag with it.
+    pub(super) ending: bool,
 }
 
 impl Runtime {
@@ -47,6 +50,7 @@ pub(super) unsafe fn runtime(context: *mut Context) -> *mut Runtime {
                 members: Default::default(),
                 classes: Default::default(),
                 param_arrays: Default::default(),
+                ending: false,
             };
             (*context).services = Box::into_raw(Box::new(runtime)).cast();
         }

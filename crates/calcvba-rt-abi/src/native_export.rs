@@ -42,6 +42,17 @@ pub struct NativeComClass {
     pub single_use: bool,
 }
 
+/// The typed status of `End` in native code: the run ends at once, past every `On Error`
+/// handler. No VBA error number takes it (`Err.Raise` turns a number above 65535 into error 5).
+pub const END_STATUS: i32 = 0x1_0000;
+/// The `cvb_error_control` action a native `End` runs before it unwinds: the objects the run
+/// destroys from then on until the reset get no `Class_Terminate`. A template without it
+/// answers error 5, which `End` ignores.
+pub const ERROR_CONTROL_END: u32 = 8;
+/// The error a native export's caller gets for a call that ran `End`: 40040, the 0x800A9C68
+/// Excel's `Application.Run` raises for a procedure that ran End.
+pub const ENDED_ERROR: i32 = 40040;
+
 pub fn hresult(code: i32) -> i32 {
     match code {
         0 => 0,

@@ -15,9 +15,10 @@ impl Directory {
     }
 
     fn project(&self, output_type: &str, exports: &str, source: &str) -> NativeLibraryBuildOptions {
-        self.project_modules(output_type, exports, &[("Code", source)])
+        self.project_modules(output_type, exports, &[("Code.bas", source)])
     }
 
+    /// A project of several files: `.bas` standard modules and `.cls` class modules.
     fn project_modules(
         &self,
         output_type: &str,
@@ -27,7 +28,13 @@ impl Directory {
         let project_path = self.0.join("Project.basproj");
         let items: String = modules
             .iter()
-            .map(|(name, _)| format!("<Module Include=\"{name}.bas\"/>"))
+            .map(|(file, _)| {
+                if file.ends_with(".cls") {
+                    format!("<ClassModule Include=\"{file}\"/>")
+                } else {
+                    format!("<Module Include=\"{file}\"/>")
+                }
+            })
             .collect();
         std::fs::write(
             &project_path,
@@ -36,8 +43,8 @@ impl Directory {
             ),
         )
         .unwrap();
-        for (name, source) in modules {
-            std::fs::write(self.0.join(format!("{name}.bas")), source).unwrap();
+        for (file, source) in modules {
+            std::fs::write(self.0.join(file), source).unwrap();
         }
         NativeLibraryBuildOptions {
             project_path,
@@ -414,13 +421,13 @@ fn linux_native_executable_calls_a_public_declare_from_another_module() {
         "",
         &[
             (
-                "Decls",
+                "Decls.bas",
                 "Attribute VB_Name = \"Decls\"\n\
 Public Declare PtrSafe Function AbsL Lib \"libc.so.6\" Alias \"abs\" (ByVal a As Long) As Long\n\
 Declare PtrSafe Sub CopyMemory Lib \"libc.so.6\" Alias \"memcpy\" (ByRef dst As Any, ByRef src As Any, ByVal n As LongPtr)\n",
             ),
             (
-                "Code",
+                "Code.bas",
                 "Attribute VB_Name = \"Code\"\n\
 Public Sub Main()\n\
     Dim a As Long, b As Long, c As Long\n\
@@ -442,6 +449,113 @@ End Sub\n",
             .collect::<Vec<_>>(),
         ["5|6|42|42"]
     );
+}
+
+/// dc-p55vb: End in a native executable stops the program at once: it runs no On Error handler
+/// (the End statement page: End stops code "without invoking the Unload, QueryUnload, or
+/// Terminate event, or any other Visual Basic code"), no code after the call that reached it
+/// and no Class_Terminate of the objects it destroys; the program exits normally.
+#[test]
+fn linux_native_executable_ends_at_end() {
+    let directory = Directory::new("end");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Private held As Tracer\n\
+Public Sub Main()\n\
+    Set held = New Tracer\n\
+    Debug.Print \"start\"\n\
+    Stopper\n\
+    Debug.Print \"after Stopper\"\n\
+End Sub\n\
+Private Sub Stopper()\n\
+    Dim t As Tracer\n\
+    Set t = New Tracer\n\
+    On Error GoTo Handler\n\
+    Debug.Print \"stopping\"\n\
+    End\n\
+    Debug.Print \"after End\"\n\
+    Exit Sub\n\
+Handler:\n\
+    Debug.Print \"handler\"\n\
+End Sub\n",
+            ),
+            (
+                "Tracer.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n\
+Attribute VB_Name = \"Tracer\"\n\
+Private Sub Class_Terminate()\n\
+    Debug.Print \"terminate\"\n\
+End Sub\n",
+            ),
+        ],
+    );
+    let output = build_native_executable(&options).unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["start", "stopping"]
+    );
+}
+
+/// dc-p55vb: End in a native export ends the call and resets the project, as `Session::call_bound`
+/// does for a hosted run: the caller gets 0x800A9C68 (Excel's `Application.Run` error for a
+/// procedure that ran End) and no value, and the next call sees module-level and Static
+/// variables reset and the file End closed (opening #1 again is not error 55).
+#[test]
+fn linux_native_export_ends_the_call_and_resets_the_project_at_end() {
+    use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+
+    let directory = Directory::new("export-end");
+    let log = directory.0.join("ended.txt");
+    let output = build_native_library(&directory.project(
+        "NativeLibrary",
+        "<NativeExport Include=\"Accumulate\"><Module>Code</Module><Procedure>Accumulate</Procedure>         <CallingConvention>Cdecl</CallingConvention><ErrorPolicy>HResult</ErrorPolicy></NativeExport>",
+        &format!(
+            "Private total As Long\n\
+Public Function Accumulate(ByVal n As Long) As Long\n\
+    Static calls As Long\n\
+    calls = calls + 1\n\
+    If calls = 1 Then Open \"{}\" For Output As #1\n\
+    If n = 0 Then Finish\n\
+    total = total + n\n\
+    Accumulate = total * 100 + calls\n\
+End Function\n\
+Private Sub Finish()\n\
+    On Error Resume Next\n\
+    End\n\
+End Sub\n",
+            log.display()
+        ),
+    ))
+    .unwrap();
+    let library = OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap();
+    let accumulate = get_proc_address(library.handle(), "Accumulate").unwrap();
+    let stop = get_proc_address(library.handle(), "CalcVbaShutdown").unwrap();
+    // SAFETY: both fixed signatures and a live out pointer.
+    unsafe {
+        let accumulate =
+            std::mem::transmute::<usize, extern "C" fn(i32, &mut i32) -> i32>(accumulate);
+        let stop = std::mem::transmute::<usize, extern "C" fn() -> i32>(stop);
+        let mut result = -1;
+        assert_eq!(accumulate(5, &mut result), 0);
+        assert_eq!(result, 501);
+        assert_eq!(accumulate(7, &mut result), 0);
+        assert_eq!(result, 1202);
+        assert_eq!(accumulate(0, &mut result) as u32, 0x800a9c68);
+        assert_eq!(result, 0);
+        assert_eq!(accumulate(3, &mut result), 0);
+        assert_eq!(result, 301);
+        assert_eq!(stop(), 0);
+    }
 }
 
 #[test]

@@ -242,11 +242,16 @@ fn build_artifacts(
 ) -> Result<calcvba_ir::CalcImage, BuildError> {
     let typelibs = BuildTypes(dictionary);
     let programs = calcvba_bind::bind_projects(closure, &typelibs)?;
-    let ox_programs: Vec<calcvba_ir::CalcProgram> = programs
+    let mut ox_programs: Vec<calcvba_ir::CalcProgram> = programs
         .iter()
         .map(|program| calcvba_ir::elaborate::elaborate_with(program, options))
         .collect::<Result<_, _>>()
         .map_err(|err| BuildError::Elaborate(err.to_string()))?;
+    // The image runs without its project files: it keeps the settings that change how it runs.
+    for (program, manifest) in ox_programs.iter_mut().zip(closure) {
+        program.codepage = manifest.codepage;
+        program.mac_dialect = calcvba_symbol::portability::is_mac_dialect(manifest);
+    }
     Ok(calcvba_ir::CalcImage::new(ox_programs))
 }
 

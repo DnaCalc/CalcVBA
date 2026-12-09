@@ -878,6 +878,74 @@ End Sub
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A compiled image runs as its project does: in the project's dialect and code page.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_image_keeps_the_projects_dialect_and_code_page() {
+    let root = std::env::temp_dir().join(format!("calcvba-oxi-dialect-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("Entry.bas"),
+        r#"Option Explicit
+Private Declare PtrSafe Function GetTickCount Lib "kernel32" () As Long
+Public Sub Main()
+    Dim ticks As Long
+    Debug.Print CurDir & "|" & Environ("OS") & "|" & AscW(Chr$(230))
+    On Error Resume Next
+    ticks = GetTickCount()
+    Debug.Print Err.Number
+    CreateObject "Scripting.FileSystemObject"
+    Debug.Print Err.Number
+End Sub
+"#,
+    )
+    .unwrap();
+    for (dialect, expected) in [
+        ("mac", ["/||1078", " 53 ", " 429 "]),
+        ("windows", [r"C:\|Windows_NT|1078", " 0 ", " 0 "]),
+    ] {
+        let project = root.join(format!("{dialect}.basproj"));
+        fs::write(
+            &project,
+            format!(
+                r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>{dialect}</ProjectName><Dialect>{dialect}</Dialect><Codepage>1251</Codepage></PropertyGroup><ItemGroup><Module Include="Entry.bas"/></ItemGroup></Project>"#
+            ),
+        )
+        .unwrap();
+        let build = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .arg("build")
+            .arg(&project)
+            .args(["--target", "OxImage", "--out-dir"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{dialect}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        for backend in ["vm3", "jit"] {
+            for (command, file) in [("run-project", "basproj"), ("run-image", "oxi")] {
+                let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+                    .args([command, "--backend", backend, "--profile", "linux-stdio"])
+                    .args(["--portability-mode", "windows-faithful"])
+                    .arg(root.join(format!("{dialect}.{file}")))
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{dialect}/{command}: {stderr}");
+                assert_eq!(
+                    stderr.lines().collect::<Vec<_>>(),
+                    expected,
+                    "{dialect}/{backend}/{command}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// VBA for Mac's own functions, and its version constant, exist in a Mac project only.
 #[test]
 #[cfg(target_os = "linux")]

@@ -17,8 +17,8 @@ use calcvba_runtime::{
     ObjectRef, ObjectRefExt, VarType, Variant, WIRE_SIZE,
     bstr::BStr,
     com::{
-        DISP_E_UNKNOWNNAME, DISPID_PROPERTYPUT, DISPID_VALUE, DispParams, ExcepInfo, IDispatchVtbl,
-        IID_IDISPATCH, IID_NULL,
+        DISP_E_UNKNOWNNAME, DISPID_NEWENUM, DISPID_PROPERTYPUT, DISPID_VALUE, DispParams,
+        ExcepInfo, Guid, HResult, IDispatchVtbl, IID_IDISPATCH, IID_NULL, IUnknownVtbl,
     },
 };
 use core::{ffi::c_void, mem::ManuallyDrop};
@@ -31,6 +31,22 @@ const DISPATCH_PROPERTYPUT: u16 = 4;
 const DISPATCH_PROPERTYPUTREF: u16 = 8;
 const VT_VARIANT: u16 = 0x000C;
 const VT_BYREF: u16 = 0x4000;
+const IID_IENUMVARIANT: Guid = Guid::new(0x0002_0404, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+
+/// `IEnumVARIANT`.
+#[repr(C)]
+struct EnumVariantVtbl {
+    unknown: IUnknownVtbl,
+    next: unsafe extern "system" fn(
+        this: *mut c_void,
+        count: u32,
+        items: *mut Variant,
+        fetched: *mut u32,
+    ) -> HResult,
+    skip: unsafe extern "system" fn(this: *mut c_void, count: u32) -> HResult,
+    reset: unsafe extern "system" fn(this: *mut c_void) -> HResult,
+    clone: unsafe extern "system" fn(this: *mut c_void, out: *mut *mut c_void) -> HResult,
+}
 
 /// One `VARIANTARG` of the call.
 #[repr(C, align(8))]
@@ -107,6 +123,146 @@ unsafe fn take(text: &mut *mut u16) -> Option<String> {
     (!raw.is_null()).then(|| unsafe { BStr::from_raw_bstr(raw) }.to_string())
 }
 
+/// The interface `iid` of `object`, with the one reference `QueryInterface` gave. Error 438
+/// when the object has none.
+///
+/// # Safety
+/// `object` is a live COM object of this thread.
+unsafe fn interface(object: &ObjectRef, iid: &Guid) -> Result<ObjectRef, TypedFault> {
+    let mut pointer = core::ptr::null_mut();
+    // SAFETY: a live object; QueryInterface is the first entry of every COM interface.
+    let status = unsafe {
+        ((*object.vtbl()).query_interface)(object.raw_iunknown().cast(), iid, &mut pointer)
+    };
+    if status < 0 || pointer.is_null() {
+        return Err(fault(438));
+    }
+    // SAFETY: the reference QueryInterface added.
+    unsafe { ObjectRef::from_raw_iunknown_owned(pointer.cast()) }.ok_or_else(|| fault(438))
+}
+
+/// One `Invoke` of member `dispid`: its result moved into the runtime, or its failure as the
+/// VBA error it is, with the callee's own source and description.
+///
+/// # Safety
+/// `dispatch` is a live `IDispatch` of this thread; `parameters` holds initialised cells that
+/// outlive the call.
+unsafe fn invoke_id(
+    dispatch: &ObjectRef,
+    dispid: i32,
+    flags: u16,
+    parameters: &mut DispParams,
+    context: &mut TypedContext,
+) -> Result<Variant, TypedFault> {
+    let receiver = dispatch.raw_iunknown().cast::<c_void>();
+    // SAFETY: an IDispatch pointer starts with the address of its seven-entry table.
+    let table = unsafe { &*receiver.cast::<*const IDispatchVtbl>().read() };
+    let mut output = ManuallyDrop::new(Variant::empty());
+    let mut exception = ExcepInfo::default();
+    let mut argument_error = u32::MAX;
+    // The callee may call back into this thread's VBA while the call waits.
+    let status = calcvba_host_api::with_native_call(context, || {
+        // SAFETY: inherited, and an empty result cell the callee fills.
+        unsafe {
+            (table.invoke)(
+                receiver,
+                dispid,
+                &IID_NULL,
+                LOCALE_USER_DEFAULT,
+                flags,
+                core::ptr::from_mut(parameters).cast(),
+                (&raw mut *output).cast(),
+                (&raw mut exception).cast(),
+                &mut argument_error,
+            )
+        }
+    });
+    if let Some(fill) = exception.pfn_deferred_fill_in {
+        // SAFETY: the callee's own deferred fill of the EXCEPINFO it was given, called once.
+        unsafe { fill(&mut exception) };
+    }
+    // SAFETY: each BSTR of the EXCEPINFO is the caller's, taken once.
+    let (description, source, help_file) = unsafe {
+        (
+            take(&mut exception.bstr_description),
+            take(&mut exception.bstr_source),
+            take(&mut exception.bstr_help_file),
+        )
+    };
+    if status >= 0 {
+        // SAFETY: a successful Invoke hands the result cell over.
+        return unsafe { adopt(&raw mut *output) };
+    }
+    // SAFETY: the result cell is still this call's; a failed callee leaves it empty.
+    unsafe { calcvba_runtime::oleaut::variant_clear((&raw mut *output).cast()) };
+    let mut failure = fault(crate::hresult::vba_number_from_dispatch_codes(
+        Some(status as u32),
+        Some(exception.scode),
+        Some(exception.w_code),
+    ));
+    if let Some(description) = description {
+        failure.description = description;
+    }
+    failure.source = source;
+    failure.help_file = help_file;
+    failure.help_context =
+        (exception.dw_help_context != 0).then_some(exception.dw_help_context as i32);
+    Err(failure)
+}
+
+/// The items a `For Each` over `object` visits: its `_NewEnum` (`DISPID_NEWENUM`) asked for
+/// `IEnumVARIANT`, read one item at a time to its end. An object without one is error 438.
+///
+/// # Safety
+/// As [`invoke`].
+pub unsafe fn enumerate(
+    object: &ObjectRef,
+    context: &mut TypedContext,
+) -> Result<Vec<Variant>, TypedFault> {
+    // SAFETY: inherited.
+    let dispatch = unsafe { interface(object, &IID_IDISPATCH) }?;
+    let mut parameters = DispParams {
+        rgvarg: core::ptr::null_mut(),
+        rgdispid_named_args: core::ptr::null_mut(),
+        c_args: 0,
+        c_named_args: 0,
+    };
+    let flags = DISPATCH_METHOD | DISPATCH_PROPERTYGET;
+    // SAFETY: the retained IDispatch; the call has no arguments.
+    let source = unsafe { invoke_id(&dispatch, DISPID_NEWENUM, flags, &mut parameters, context) }?;
+    let source = source
+        .as_object_ref()
+        .filter(|object| !object.is_nothing_placeholder())
+        .ok_or_else(|| fault(438))?;
+    // SAFETY: the object `_NewEnum` answered, alive while this holds it.
+    let enumerator = unsafe { interface(&source, &IID_IENUMVARIANT) }?;
+    let this = enumerator.raw_iunknown().cast::<c_void>();
+    // SAFETY: an IEnumVARIANT pointer starts with the address of its table.
+    let table = unsafe { &*this.cast::<*const EnumVariantVtbl>().read() };
+    let mut items = Vec::new();
+    loop {
+        let mut item = ManuallyDrop::new(Variant::empty());
+        let mut fetched = 0;
+        // The enumerator may call back into this thread's VBA too.
+        let status = calcvba_host_api::with_native_call(context, || {
+            // SAFETY: the retained IEnumVARIANT and one empty cell for the item.
+            unsafe { (table.next)(this, 1, &raw mut *item, &mut fetched) }
+        });
+        if status < 0 || fetched == 0 {
+            // SAFETY: the cell is still this call's; without an item it is empty.
+            unsafe { calcvba_runtime::oleaut::variant_clear((&raw mut *item).cast()) };
+            if status < 0 {
+                return Err(fault(crate::hresult::map_com_hresult_vba_number(Some(
+                    status as u32,
+                ))));
+            }
+            return Ok(items);
+        }
+        // SAFETY: Next handed the item over.
+        items.push(unsafe { adopt(&raw mut *item) }?);
+    }
+}
+
 /// Call `call` on `object` with `values` in source order. A ByRef argument's value in
 /// `values` is what the callee left for it, also when the call fails.
 ///
@@ -134,21 +290,8 @@ pub unsafe fn invoke(
     if !values.iter().all(crosses) {
         return Err(fault(13));
     }
-    let mut pointer = core::ptr::null_mut();
-    // SAFETY: a live object; QueryInterface is the first entry of every COM interface.
-    let status = unsafe {
-        ((*object.vtbl()).query_interface)(
-            object.raw_iunknown().cast(),
-            &IID_IDISPATCH,
-            &mut pointer,
-        )
-    };
-    if status < 0 || pointer.is_null() {
-        return Err(fault(438));
-    }
-    // SAFETY: the reference QueryInterface added, released when the call is over.
-    let dispatch =
-        unsafe { ObjectRef::from_raw_iunknown_owned(pointer.cast()) }.ok_or_else(|| fault(438))?;
+    // SAFETY: inherited; the reference is released when the call is over.
+    let dispatch = unsafe { interface(object, &IID_IDISPATCH) }?;
     let receiver = dispatch.raw_iunknown().cast::<c_void>();
     // SAFETY: an IDispatch pointer starts with the address of its seven-entry table.
     let table = unsafe { &*receiver.cast::<*const IDispatchVtbl>().read() };
@@ -256,59 +399,8 @@ pub unsafe fn invoke(
         c_args: arguments.len() as u32,
         c_named_args: named.len() as u32,
     };
-    let mut output = ManuallyDrop::new(Variant::empty());
-    let mut exception = ExcepInfo::default();
-    let mut argument_error = u32::MAX;
-    // The callee may call back into this thread's VBA while the call waits.
-    let status = calcvba_host_api::with_native_call(context, || {
-        // SAFETY: the retained IDispatch, initialised argument cells that outlive the call,
-        // and an empty result cell the callee fills.
-        unsafe {
-            (table.invoke)(
-                receiver,
-                dispid,
-                &IID_NULL,
-                LOCALE_USER_DEFAULT,
-                flags,
-                (&raw mut parameters).cast(),
-                (&raw mut *output).cast(),
-                (&raw mut exception).cast(),
-                &mut argument_error,
-            )
-        }
-    });
-    if let Some(fill) = exception.pfn_deferred_fill_in {
-        // SAFETY: the callee's own deferred fill of the EXCEPINFO it was given, called once.
-        unsafe { fill(&mut exception) };
-    }
-    // SAFETY: each BSTR of the EXCEPINFO is the caller's, taken once.
-    let (description, source, help_file) = unsafe {
-        (
-            take(&mut exception.bstr_description),
-            take(&mut exception.bstr_source),
-            take(&mut exception.bstr_help_file),
-        )
-    };
-    let result = if status >= 0 {
-        // SAFETY: a successful Invoke hands the result cell over.
-        unsafe { adopt(&raw mut *output) }
-    } else {
-        // SAFETY: the result cell is still this call's; a failed callee leaves it empty.
-        unsafe { calcvba_runtime::oleaut::variant_clear((&raw mut *output).cast()) };
-        let mut failure = fault(crate::hresult::vba_number_from_dispatch_codes(
-            Some(status as u32),
-            Some(exception.scode),
-            Some(exception.w_code),
-        ));
-        if let Some(description) = description {
-            failure.description = description;
-        }
-        failure.source = source;
-        failure.help_file = help_file;
-        failure.help_context =
-            (exception.dw_help_context != 0).then_some(exception.dw_help_context as i32);
-        Err(failure)
-    };
+    // SAFETY: the retained IDispatch and initialised argument cells that outlive the call.
+    let result = unsafe { invoke_id(&dispatch, dispid, flags, &mut parameters, context) };
     // What the callee stored through a reference is the argument's value now.
     let mut refused = None;
     for (index, argument) in call.arguments.iter().enumerate() {
@@ -343,7 +435,7 @@ pub unsafe fn invoke(
 mod tests {
     use super::*;
     use calcvba_host_api::object::DynamicArgument;
-    use calcvba_runtime::com::{Guid, HResult, IID_IUNKNOWN, IUnknownVtbl};
+    use calcvba_runtime::com::IID_IUNKNOWN;
     use core::cell::{Cell, RefCell};
 
     /// A foreign object with its own `IDispatch`: it records what each `Invoke` was given.
@@ -352,7 +444,109 @@ mod tests {
         table: *const IDispatchVtbl,
         references: Cell<u32>,
         seen: RefCell<Vec<String>>,
+        /// What `_NewEnum` answers: nothing (no such member), an enumerator, or a number.
+        enumeration: Cell<Enumeration>,
+        /// The enumerators handed out that are still alive.
+        enumerators: Cell<i32>,
     }
+
+    #[derive(Clone, Copy)]
+    enum Enumeration {
+        None,
+        Items,
+        Number,
+    }
+
+    /// The probe's `IEnumVARIANT` over a Long, a String and the probe itself; its last
+    /// `Release` frees it.
+    #[repr(C)]
+    struct Items {
+        table: *const EnumVariantVtbl,
+        references: Cell<u32>,
+        owner: *const Probe,
+        at: Cell<u32>,
+    }
+
+    unsafe extern "system" fn items_query(
+        this: *mut c_void,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> HResult {
+        unsafe {
+            if *iid == IID_IENUMVARIANT || *iid == IID_IUNKNOWN {
+                items_add(this);
+                out.write(this);
+                0
+            } else {
+                out.write(core::ptr::null_mut());
+                E_NOINTERFACE
+            }
+        }
+    }
+    unsafe extern "system" fn items_add(this: *mut c_void) -> u32 {
+        let items = unsafe { &*this.cast::<Items>() };
+        items.references.set(items.references.get() + 1);
+        items.references.get()
+    }
+    unsafe extern "system" fn items_release(this: *mut c_void) -> u32 {
+        unsafe {
+            let items = this.cast::<Items>();
+            let left = (*items).references.get() - 1;
+            (*items).references.set(left);
+            if left == 0 {
+                let owner = &*(*items).owner;
+                owner.enumerators.set(owner.enumerators.get() - 1);
+                drop(Box::from_raw(items));
+            }
+            left
+        }
+    }
+    unsafe extern "system" fn items_next(
+        this: *mut c_void,
+        count: u32,
+        out: *mut Variant,
+        fetched: *mut u32,
+    ) -> HResult {
+        unsafe {
+            let items = &*this.cast::<Items>();
+            assert_eq!(count, 1, "VBA asks for one item at a time");
+            let item = match items.at.get() {
+                0 => Variant::from_i32(7),
+                1 => Variant::from_string("seven"),
+                2 => Variant::from_object_ref(
+                    ObjectRef::from_raw_iunknown_addref(items.owner.cast_mut().cast()).unwrap(),
+                ),
+                _ => {
+                    fetched.write(0);
+                    return 1;
+                }
+            };
+            items.at.set(items.at.get() + 1);
+            out.write(item);
+            fetched.write(1);
+            0
+        }
+    }
+    unsafe extern "system" fn items_skip(_: *mut c_void, _: u32) -> HResult {
+        E_NOTIMPL
+    }
+    unsafe extern "system" fn items_reset(_: *mut c_void) -> HResult {
+        E_NOTIMPL
+    }
+    unsafe extern "system" fn items_clone(_: *mut c_void, _: *mut *mut c_void) -> HResult {
+        E_NOTIMPL
+    }
+    static ITEMS: EnumVariantVtbl = EnumVariantVtbl {
+        unknown: IUnknownVtbl {
+            query_interface: items_query,
+            add_ref: items_add,
+            release: items_release,
+        },
+        next: items_next,
+        skip: items_skip,
+        reset: items_reset,
+        clone: items_clone,
+    };
 
     const E_NOINTERFACE: HResult = 0x8000_4002u32 as i32;
     const E_NOTIMPL: HResult = 0x8000_4001u32 as i32;
@@ -452,14 +646,21 @@ mod tests {
         unsafe {
             let probe = &*this.cast::<Probe>();
             let params = &*params.cast::<DispParams>();
-            let cells = core::slice::from_raw_parts(
-                params.rgvarg.cast::<Argument>().cast_const(),
-                params.c_args as usize,
-            );
-            let named = core::slice::from_raw_parts(
-                params.rgdispid_named_args.cast_const(),
-                params.c_named_args as usize,
-            );
+            // A call without arguments may give null arrays.
+            let cells = match params.c_args {
+                0 => &[][..],
+                count => core::slice::from_raw_parts(
+                    params.rgvarg.cast::<Argument>().cast_const(),
+                    count as usize,
+                ),
+            };
+            let named = match params.c_named_args {
+                0 => &[][..],
+                count => core::slice::from_raw_parts(
+                    params.rgdispid_named_args.cast_const(),
+                    count as usize,
+                ),
+            };
             let tags: Vec<u16> = cells
                 .iter()
                 .map(|cell| u16::from_le_bytes([cell.0[0], cell.0[1]]))
@@ -526,6 +727,28 @@ mod tests {
                     }
                     0
                 }
+                // `_NewEnum`: an enumerator as an IUnknown, a number, or no such member.
+                DISPID_NEWENUM => match probe.enumeration.get() {
+                    Enumeration::None => DISP_E_MEMBERNOTFOUND,
+                    Enumeration::Number => {
+                        result.write(Variant::from_i32(5));
+                        0
+                    }
+                    Enumeration::Items => {
+                        let items = Box::into_raw(Box::new(Items {
+                            table: &ITEMS,
+                            references: Cell::new(1),
+                            owner: probe,
+                            at: Cell::new(0),
+                        }));
+                        probe.enumerators.set(probe.enumerators.get() + 1);
+                        let mut unknown = Argument([0; WIRE_SIZE]);
+                        unknown.0[..2].copy_from_slice(&13u16.to_le_bytes());
+                        unknown.0[8..16].copy_from_slice(&items.expose_provenance().to_le_bytes());
+                        result.cast::<Argument>().write(unknown);
+                        0
+                    }
+                },
                 _ => DISP_E_MEMBERNOTFOUND,
             }
         }
@@ -560,6 +783,8 @@ mod tests {
             table: &TABLE,
             references: Cell::new(1),
             seen: RefCell::new(Vec::new()),
+            enumeration: Cell::new(Enumeration::None),
+            enumerators: Cell::new(0),
         };
         let object = unsafe {
             ObjectRef::from_raw_iunknown_addref(core::ptr::from_ref(&probe).cast_mut().cast())
@@ -696,6 +921,55 @@ mod tests {
                 .unwrap_err()
                 .number,
             450
+        );
+        drop(object);
+        assert_eq!(probe.references.get(), 1, "every reference was given back");
+    }
+
+    #[test]
+    fn for_each_reads_the_objects_enumerator_one_item_at_a_time_to_its_end() {
+        let probe = Probe {
+            table: &TABLE,
+            references: Cell::new(1),
+            seen: RefCell::new(Vec::new()),
+            enumeration: Cell::new(Enumeration::Items),
+            enumerators: Cell::new(0),
+        };
+        let object = unsafe {
+            ObjectRef::from_raw_iunknown_addref(core::ptr::from_ref(&probe).cast_mut().cast())
+        }
+        .unwrap();
+        let mut context = TypedContext {
+            remaining_blocks: 1000,
+        };
+        let items = unsafe { enumerate(&object, &mut context) }.unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].as_i32(), Some(7));
+        assert_eq!(text(&items[1]), "seven");
+        assert_eq!(
+            items[2].as_object_ref().unwrap().raw_iunknown(),
+            object.raw_iunknown(),
+            "an object item is the object"
+        );
+        // `_NewEnum` is asked as a value, with no arguments.
+        assert_eq!(*probe.seen.borrow(), ["id=-4 flags=3 tags=[] named=[]"]);
+        assert_eq!(probe.enumerators.get(), 0, "the enumerator was released");
+        drop(items);
+
+        // An object with no enumerator, or one that answers something else, is error 438.
+        probe.enumeration.set(Enumeration::None);
+        assert_eq!(
+            unsafe { enumerate(&object, &mut context) }
+                .unwrap_err()
+                .number,
+            438
+        );
+        probe.enumeration.set(Enumeration::Number);
+        assert_eq!(
+            unsafe { enumerate(&object, &mut context) }
+                .unwrap_err()
+                .number,
+            438
         );
         drop(object);
         assert_eq!(probe.references.get(), 1, "every reference was given back");

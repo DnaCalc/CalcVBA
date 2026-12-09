@@ -588,6 +588,7 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
         exports,
         imports,
         codepage,
+        mac_dialect,
     } = new;
     [
         (
@@ -616,6 +617,7 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
             "references or exports",
         ),
         (old.codepage == *codepage, "the code page"),
+        (old.mac_dialect == *mac_dialect, "the dialect"),
     ]
     .into_iter()
     .find_map(|(same, what)| (!same).then_some(what))

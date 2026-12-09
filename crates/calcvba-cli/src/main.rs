@@ -355,11 +355,31 @@ fn run_execute(mut cli_args: Vec<String>) {
             println!("BOOTSTRAP:{}", resolved.fingerprint());
         }
     }
+    let image = args
+        .as_ref()
+        .filter(|_| image_mode)
+        .map(|args| calcvba_ir::CalcImage::from_bytes(args.source.as_bytes()))
+        .transpose()
+        .unwrap_or_else(|err| {
+            let diagnostic =
+                Diagnostic::error("RUN-E-IMAGE", DiagnosticPhase::Host, err.to_string());
+            emit_diagnostic(
+                "calcvba-cli: execution failed",
+                &diagnostic,
+                diagnostic_format,
+            );
+            std::process::exit(1);
+        });
     apply_policy(
         &mut engine,
         args.as_ref().and_then(|args| args.source_path.parent()),
         false,
-        false,
+        image.as_ref().is_some_and(|image| {
+            image
+                .programs
+                .get(image.entry)
+                .is_some_and(|program| program.mac_dialect)
+        }),
     );
     let source = args
         .as_ref()
@@ -367,10 +387,9 @@ fn run_execute(mut cli_args: Vec<String>) {
         .unwrap_or_else(|| "Sub Main()\nEnd Sub".to_string());
     let dump_values = args.as_ref().map(|a| a.dump_values).unwrap_or(false);
 
-    let outcome = if image_mode {
-        engine.execute_image_bytes_with_variant_snapshot(source.as_bytes())
-    } else {
-        engine.execute_source_with_variant_snapshot_clean(&source)
+    let outcome = match &image {
+        Some(image) => engine.execute_image_with_variant_snapshot(image),
+        None => engine.execute_source_with_variant_snapshot_clean(&source),
     };
     match outcome {
         Ok(values) => {

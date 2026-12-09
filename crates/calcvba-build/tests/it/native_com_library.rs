@@ -940,7 +940,8 @@ fn com_library_objects_cross_the_boundary_as_themselves() {
 /// `QueryInterface` on a live interface pointer.
 /// A client's own `IDispatch` object, as a host hands one to an in-process server: `Answer(n)`
 /// calls back into the server before it answers, `Bump` adds one to its ByRef argument,
-/// `Note` is a property it keeps and `Fail` raises its own error.
+/// `Note` is a property it keeps and `Fail` raises its own error. Its default member adds
+/// 1000 to its argument, and it enumerates [`LISTENER_ITEMS`].
 #[repr(C)]
 struct Listener {
     table: *const [usize; 7],
@@ -949,6 +950,92 @@ struct Listener {
     account: *mut c_void,
     note: std::cell::RefCell<String>,
     seen: std::cell::RefCell<Vec<String>>,
+    /// The enumerators it handed out that are still alive.
+    enumerators: std::cell::Cell<i32>,
+}
+
+const LISTENER_ITEMS: [i32; 3] = [10, 20, 12];
+const DISPID_NEWENUM: i32 = -4;
+const IID_IENUMVARIANT: &str = "00020404-0000-0000-C000-000000000046";
+const VT_UNKNOWN: u16 = 13;
+
+/// The listener's `IEnumVARIANT`, freed by its last `Release`.
+#[repr(C)]
+struct ListenerItems {
+    table: *const [usize; 7],
+    references: std::cell::Cell<u32>,
+    owner: *const Listener,
+    at: std::cell::Cell<usize>,
+}
+
+static LISTENER_ITEMS_TABLE: std::sync::OnceLock<[usize; 7]> = std::sync::OnceLock::new();
+
+unsafe extern "C" fn items_query(
+    this: *mut ListenerItems,
+    iid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: a live enumerator and the caller's readable IID and writable result.
+    unsafe {
+        if *iid == guid(IID_IUNKNOWN) || *iid == guid(IID_IENUMVARIANT) {
+            items_add(this);
+            out.write(this.cast());
+            0
+        } else {
+            out.write(ptr::null_mut());
+            E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "C" fn items_add(this: *mut ListenerItems) -> u32 {
+    // SAFETY: a live enumerator.
+    let this = unsafe { &*this };
+    this.references.set(this.references.get() + 1);
+    this.references.get()
+}
+
+unsafe extern "C" fn items_release(this: *mut ListenerItems) -> u32 {
+    // SAFETY: a live enumerator the listener boxed; its last reference frees it.
+    unsafe {
+        let left = (*this).references.get() - 1;
+        (*this).references.set(left);
+        if left == 0 {
+            let owner = &*(*this).owner;
+            owner.enumerators.set(owner.enumerators.get() - 1);
+            drop(Box::from_raw(this));
+        }
+        left
+    }
+}
+
+unsafe extern "C" fn items_next(
+    this: *mut ListenerItems,
+    count: u32,
+    items: *mut Variant,
+    fetched: *mut u32,
+) -> i32 {
+    // SAFETY: a live enumerator, `count` writable cells and an optional writable count.
+    unsafe {
+        let this = &*this;
+        let mut given = 0;
+        while given < count && this.at.get() < LISTENER_ITEMS.len() {
+            items
+                .add(given as usize)
+                .write(Variant::from_i32(LISTENER_ITEMS[this.at.get()]));
+            this.at.set(this.at.get() + 1);
+            given += 1;
+        }
+        if !fetched.is_null() {
+            fetched.write(given);
+        }
+        // S_FALSE when the items ran out.
+        i32::from(given < count)
+    }
+}
+
+unsafe extern "C" fn items_unsupported() -> i32 {
+    0x8000_4001u32 as i32
 }
 
 const LISTENER_ANSWER: i32 = 7;
@@ -1081,7 +1168,11 @@ unsafe extern "C" fn listener_invoke(
     unsafe {
         let this = &*this;
         let params = &*params;
-        let named = std::slice::from_raw_parts(params.named, params.named_count as usize);
+        // A call without named arguments may give a null array.
+        let named = match params.named_count {
+            0 => &[][..],
+            count => std::slice::from_raw_parts(params.named, count as usize),
+        };
         this.seen.borrow_mut().push(format!(
             "id={dispid} flags={flags} arguments={} named={named:?}",
             params.count
@@ -1113,6 +1204,38 @@ unsafe extern "C" fn listener_invoke(
             }
             LISTENER_NOTE if flags & GET != 0 && params.count == 0 => {
                 result.write(Variant::from_string(this.note.borrow().as_str()));
+                0
+            }
+            // The default member.
+            0 if flags & (METHOD | GET) != 0 && params.count == 1 => {
+                let (value, _) = listener_long(params.arguments);
+                result.write(Variant::from_i32(value + 1000));
+                0
+            }
+            // `For Each` asks for the enumerator, as an IUnknown.
+            DISPID_NEWENUM if flags & (METHOD | GET) != 0 && params.count == 0 => {
+                let table = LISTENER_ITEMS_TABLE.get_or_init(|| {
+                    [
+                        items_query as *const () as usize,
+                        items_add as *const () as usize,
+                        items_release as *const () as usize,
+                        items_next as *const () as usize,
+                        items_unsupported as *const () as usize,
+                        items_unsupported as *const () as usize,
+                        items_unsupported as *const () as usize,
+                    ]
+                });
+                let items = Box::into_raw(Box::new(ListenerItems {
+                    table,
+                    references: std::cell::Cell::new(1),
+                    owner: this,
+                    at: std::cell::Cell::new(0),
+                }));
+                this.enumerators.set(this.enumerators.get() + 1);
+                let mut cell = Arg([0; 24]);
+                cell.0[..2].copy_from_slice(&VT_UNKNOWN.to_le_bytes());
+                cell.0[8..16].copy_from_slice(&(items as usize).to_le_bytes());
+                result.cast::<Arg>().write(cell);
                 0
             }
             LISTENER_FAIL => {
@@ -1150,6 +1273,7 @@ fn com_library_calls_its_clients_objects_and_takes_their_calls_back() {
         account,
         note: std::cell::RefCell::new(String::new()),
         seen: std::cell::RefCell::new(Vec::new()),
+        enumerators: std::cell::Cell::new(0),
     };
     let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
     // Ask = source.Answer(question) + balance, and Answer = question * 100 + Value: the
@@ -1251,6 +1375,80 @@ fn com_library_calls_its_clients_objects_and_takes_their_calls_back() {
         1,
         "the server kept no reference to its client's object"
     );
+    // SAFETY: the last reference, then the image's shutdown on its owning thread.
+    unsafe {
+        assert_eq!(release(account), 0);
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
+/// `For Each` in a member of the server walks an object of its client through that object's
+/// `_NewEnum` and `IEnumVARIANT`, and `source(4)` calls the object's default member.
+#[test]
+fn com_library_enumerates_its_clients_objects_and_calls_their_default_member() {
+    let directory = Directory::new("enumerate");
+    let server = build(&directory);
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let table: [usize; 7] = [
+        listener_query as *const () as usize,
+        listener_add as *const () as usize,
+        listener_release as *const () as usize,
+        listener_type_info_count as *const () as usize,
+        listener_type_info as *const () as usize,
+        listener_ids as *const () as usize,
+        listener_invoke as *const () as usize,
+    ];
+    let listener = Listener {
+        table: &table,
+        references: std::cell::Cell::new(1),
+        server: &server,
+        account,
+        note: std::cell::RefCell::new(String::new()),
+        seen: std::cell::RefCell::new(Vec::new()),
+        enumerators: std::cell::Cell::new(0),
+    };
+    let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
+    let total = server
+        .invoke(
+            account,
+            "Total",
+            METHOD | GET,
+            vec![Arg::object(object)],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(total.as_i32(), Some(LISTENER_ITEMS.iter().sum()));
+    assert_eq!(
+        *listener.seen.borrow(),
+        [format!(
+            "id={DISPID_NEWENUM} flags={} arguments=0 named=[]",
+            METHOD | GET
+        )]
+    );
+    assert_eq!(
+        listener.enumerators.get(),
+        0,
+        "the enumerator is released when the loop is over"
+    );
+    listener.seen.borrow_mut().clear();
+
+    let fourth = server
+        .invoke(
+            account,
+            "Fourth",
+            METHOD | GET,
+            vec![Arg::object(object)],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(fourth.as_i32(), Some(1004));
+    assert_eq!(
+        *listener.seen.borrow(),
+        [format!("id=0 flags={} arguments=1 named=[]", METHOD | GET)]
+    );
+    assert_eq!(listener.references.get(), 1);
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
     unsafe {
         assert_eq!(release(account), 0);

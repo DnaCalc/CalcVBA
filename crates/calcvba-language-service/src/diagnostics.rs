@@ -43,6 +43,25 @@ impl Solution {
         self.collect_diagnostics(project, false)
     }
 
+    /// What a host reports when it compiles `project` to run it: each
+    /// project of its [`Solution::project_closure`] in load order, referenced
+    /// projects first, as [`Self::compile_diagnostics`] reports it, up to
+    /// the first project that fails.
+    pub fn closure_compile_diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        let mut out = Vec::new();
+        for unit in self.project_closure(project) {
+            let diagnostics = self.compile_diagnostics(unit);
+            let failed = diagnostics
+                .iter()
+                .any(|d| d.diagnostic.severity == calcvba_diagnostics::DiagnosticSeverity::Error);
+            out.extend(diagnostics);
+            if failed {
+                break;
+            }
+        }
+        out
+    }
+
     fn collect_diagnostics(&self, project: ProjectId, every: bool) -> Vec<WorkspaceDiagnostic> {
         let mut out = Vec::new();
         let analysis = self.analysis(project);

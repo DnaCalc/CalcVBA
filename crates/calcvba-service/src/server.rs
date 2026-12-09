@@ -672,9 +672,11 @@ impl Server {
         Ok(json!({"diagnostics": self.diagnostics_json(&diagnostics)}))
     }
 
+    /// `compile`: what `run` compiles, the project and the projects it
+    /// references, referenced projects first, up to the first that fails.
     fn compile(&self, args: &Value) -> Outcome {
         let project = self.project_arg(args)?;
-        let diagnostics = self.ws.compile_diagnostics(project);
+        let diagnostics = self.ws.closure_compile_diagnostics(project);
         let ok = !diagnostics
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);

@@ -27,8 +27,15 @@ fn fault(number: i32) -> TypedFault {
     }
 }
 
-/// Where there is no system COM, an object that is neither the project's nor the host's takes
-/// a late-bound call on its own `IDispatch`: `None` when the host takes the call.
+/// An object this image's runtime did not make and the host does not stand for: a COM object
+/// of the image's client.
+#[cfg(not(windows))]
+fn foreign(object: &ObjectRef) -> bool {
+    !object.is_compat_object() && calcvba_host_api::HostObject::from_object_ref(object).is_none()
+}
+
+/// Where there is no system COM, a client's object takes a late-bound call on its own
+/// `IDispatch`: `None` when the host takes the call.
 ///
 /// # Safety
 /// Receiver is a live COM object of this thread.
@@ -39,8 +46,7 @@ unsafe fn own_dispatch(
     values: &mut [Variant],
     context: &mut TypedContext,
 ) -> Option<Result<Variant, TypedFault>> {
-    calcvba_host_api::HostObject::from_object_ref(receiver)
-        .is_none()
+    foreign(receiver)
         // SAFETY: inherited; the object is a client's own COM object.
         .then(|| unsafe { calcvba_com::late_dispatch::invoke(receiver, call, values, context) })
 }
@@ -54,6 +60,29 @@ unsafe fn own_dispatch(
     _: &mut TypedContext,
 ) -> Option<Result<Variant, TypedFault>> {
     None
+}
+
+/// Where there is no system COM, `For Each` over a client's object reads that object's own
+/// enumerator: `None` when the host enumerates it.
+///
+/// # Safety
+/// Context is the active frame's; object is a live COM object of this thread.
+#[cfg(not(windows))]
+pub(super) unsafe fn own_enumeration(
+    context: *mut Context,
+    object: &ObjectRef,
+) -> Option<Result<Vec<Variant>, i32>> {
+    foreign(object).then(|| {
+        // SAFETY: inherited; a failure is published as the frame's error.
+        unsafe {
+            calcvba_com::late_dispatch::enumerate(object, &mut *context.cast::<TypedContext>())
+                .map_err(|fault| {
+                    super::execution::typed_fault(context, fault)
+                        .err()
+                        .unwrap_or(5)
+                })
+        }
+    })
 }
 
 /// # Safety

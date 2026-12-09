@@ -43,3 +43,10 @@ fso5 -> dc-8svfs.8: GetTempName's text, type and length (five calls); DriveExist
 value or type; GetDrive of a root, a folder, a missing drive, "" and a UNC share; Drives (type,
 Count, Item by letter, first in For Each); File.Drive and Folder.Drive. Reads only. The portable
 FileSystemObject has neither GetTempName nor Drive objects yet (438); these answers decide them.
+xml1 -> dc-8svfs.8: MSXML DOM parsing answers, once for MSXML2.DOMDocument (3.0, XSLPattern by
+default) and once for MSXML2.DOMDocument.6.0 (XPath): TypeName of selectNodes' result, an item and
+an attribute node; item out of range and negative; getAttribute of a missing attribute; [@a='v'],
+[@a], [2] and [0] predicates; attribute steps; *, no match; [child='v'] and [.='v']; ..; whitespace-
+only text nodes (childNodes.length), text and xml normalisation; parseError for "<broken>" and
+after a good load. In memory only. CalcVBA's portable_com
+portable_dom_selects_node_lists_and_reads_attributes asserts the plain cases.

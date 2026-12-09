@@ -1060,6 +1060,12 @@ pub fn compare_declared(
             }
         }
         C::Variant => {
+            // Two Variants that both hold a NaN are equal (Excel: `a = b` is True, `a < b` and
+            // `a > b` False; vra1's conv-edges 3461-3611). Two typed Doubles raise Overflow.
+            if holds_nan(l) && holds_nan(r) {
+                let equal = Variant::from_i32(0);
+                return compare(&equal, &equal, mode, op);
+            }
             if cmp_is_numeric(l) && cmp_is_string(r) {
                 return compare(&Variant::from_i32(0), &Variant::from_i32(1), mode, op);
             }
@@ -1075,6 +1081,14 @@ pub fn compare_declared(
             compare(l, r, mode, op)
         }
     }
+}
+
+/// A Double, Single or Date holding a NaN.
+fn holds_nan(v: &Variant) -> bool {
+    v.as_f64()
+        .or_else(|| v.as_f32().map(f64::from))
+        .or_else(|| v.as_date_f64())
+        .is_some_and(f64::is_nan)
 }
 
 // ── Boolean / bitwise ─────────────────────────────────────────────────────────

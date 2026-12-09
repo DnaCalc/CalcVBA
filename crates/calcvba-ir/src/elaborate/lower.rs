@@ -3096,8 +3096,21 @@ impl<'a> Lowerer<'a> {
                     *operand = CalcOperand::temp(converted);
                 }
                 let cop = bin_cmp(op).expect("cmp op");
+                // A UDT field or element declared numeric loads as a Variant, but two of them
+                // compare as numbers do (two Doubles holding a NaN raise Overflow), where two
+                // Variants holding a NaN are equal (arith::compare_declared).
+                let declared_number = |value: &CoreValue| match value {
+                    CoreValue::Load(place) => {
+                        self.byref_reference_ty(place).as_ref().is_some_and(numeric)
+                    }
+                    _ => false,
+                };
+                let declared_numbers = declared_number(lhs) && declared_number(rhs);
                 self.emit(CalcInst::Compare {
-                    coercion: if l_ty == CalcTy::Variant && r_ty == CalcTy::Variant {
+                    coercion: if l_ty == CalcTy::Variant
+                        && r_ty == CalcTy::Variant
+                        && !declared_numbers
+                    {
                         calcvba_bundle::ComparisonCoercion::Variant
                     } else if l_ty == CalcTy::Variant || r_ty == CalcTy::Variant {
                         if matches!(l_ty, CalcTy::Str | CalcTy::FixedStr(_))

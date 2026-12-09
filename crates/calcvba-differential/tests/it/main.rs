@@ -140,6 +140,7 @@ mod validation_round3;
 mod validation_round4;
 mod variant_date_excel;
 mod variant_layout_excel;
+mod variant_nan_compare_excel;
 mod vba_bench;
 mod vba_runtime_atlas;
 mod vm3_record_and_perf_regressions;

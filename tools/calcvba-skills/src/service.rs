@@ -120,6 +120,9 @@ pub struct Router {
     /// `cli` or `mcp`: the transport mode of a command run in process.
     client: &'static str,
     connection: Option<Connection>,
+    /// Why the service could not start: later calls of this router run in
+    /// process at once rather than wait for another start.
+    unavailable: Option<String>,
     local: Sessions,
 }
 
@@ -129,6 +132,7 @@ impl Router {
             config,
             client,
             connection: None,
+            unavailable: None,
             local: Sessions::default(),
         }
     }
@@ -180,10 +184,19 @@ impl Router {
     /// which may or may not have happened, so it is not run again.
     fn call(&mut self, args: &Value, mutates: bool) -> Result<Result<Value, String>, String> {
         let config = self.config.as_ref().map_err(Clone::clone)?;
+        if let Some(reason) = &self.unavailable {
+            return Err(reason.clone());
+        }
         for attempt in 0..2 {
             let connection = match &mut self.connection {
                 Some(connection) => connection,
-                None => self.connection.insert(open(config)?),
+                None => match open(config) {
+                    Ok(connection) => self.connection.insert(connection),
+                    Err(reason) => {
+                        self.unavailable = Some(reason.clone());
+                        return Err(reason);
+                    }
+                },
             };
             match connection.request("skills.call", args) {
                 Ok(response) if response["ok"] == json!(true) => {

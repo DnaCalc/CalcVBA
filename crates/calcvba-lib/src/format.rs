@@ -15,7 +15,6 @@
 //! have partial coverage.
 
 use calcvba_runtime::coerce::{coerce_to, parse_vba_numeric_string};
-use calcvba_runtime::date::parse_date_text_serial_bits;
 use calcvba_runtime::regional;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{Decimal96, Variant, variant_to_vba_string};
@@ -44,7 +43,11 @@ pub fn apply_with(
     // Only an all-blank mask is no mask: VBA keeps a mask's own spaces (" Fixed" is a date mask
     // with a literal space, not the named format).
     let trimmed = mask.trim();
-    if value.vtype() == VarType::Empty {
+    // Empty, and Null under a string mask, show the mask's empty-text section (Excel:
+    // Format(Null, "@;""empty""") is "empty").
+    if value.vtype() == VarType::Empty
+        || (value.vtype() == VarType::Null && has_string_mask_chars(split_sections(mask)[0]))
+    {
         let sections = split_sections(mask);
         if has_string_mask_chars(sections[0]) {
             return if sections.len() > 1 {
@@ -86,22 +89,11 @@ pub fn apply_with(
     if has_string_mask_chars(mask) {
         return format_string(&general_string(value), mask);
     }
-    if value.vtype() == VarType::String {
-        // A number mask formats numeric text and returns other text unchanged.
-        let numeric = value
-            .as_bstr()
-            .and_then(|b| parse_vba_numeric_string(&b.as_str()))
-            .is_some();
-        let date_text = is_date_mask(mask)
-            && value.as_bstr().is_some_and(|b| match calendar {
-                Calendar::Gregorian => parse_date_text_serial_bits(&b.as_str()).is_some(),
-                Calendar::Hijri => {
-                    crate::pure::date_time_text_serial_in(&b.as_str(), calendar).is_ok()
-                }
-            });
-        if !numeric && !date_text {
-            return general_string(value);
-        }
+    // A number or date mask formats numeric text as its number and date or time text as its
+    // serial, and returns other text unchanged (Excel: Format("13:30", "q") is "4",
+    // Format("13:30", "aaaa") is "aaaa").
+    if value.vtype() == VarType::String && !is_date_or_number_text(value, calendar) {
+        return general_string(value);
     }
     if is_date_mask(mask) {
         format_date(value, split_sections(mask)[0], weeks, calendar)
@@ -326,8 +318,15 @@ fn format_string_units(units: &[u16], mask: &str) -> Vec<u16> {
             other => items.push((None, other)),
         }
     }
-    let mut source = units.iter().copied();
     let placeholders = items.iter().filter(|(kind, _)| kind.is_some()).count();
+    // Filled from the left, text longer than the placeholders keeps its last characters (Excel:
+    // Format(123456789.5, "!@@@@@@") is "6789.5").
+    let units = if left {
+        &units[units.len().saturating_sub(placeholders)..]
+    } else {
+        units
+    };
+    let mut source = units.iter().copied();
     let mut padding = if left {
         0
     } else {
@@ -368,14 +367,12 @@ fn general_string(value: &Variant) -> String {
 }
 
 fn num(value: &Variant) -> f64 {
-    // A String operand parses per VBA's lenient numeric rules ("123.5" -> 123.5)
-    // before defaulting to 0 — Format's inputs are pervasively strings (cell text,
-    // control `.Value`, DB fields), and coerce_to(String, Double) has no arm, so a
-    // numeric string used to silently format as 0.
+    // A String operand parses per VBA's lenient numeric rules ("123.5" -> 123.5), else as a date
+    // or time (its serial), before defaulting to 0 — coerce_to(String, Double) has no arm.
     if value.vtype() == VarType::String {
-        return value
-            .as_bstr()
-            .and_then(|b| parse_vba_numeric_string(&b.as_str()))
+        let text = value.as_bstr().map(|b| b.as_str()).unwrap_or_default();
+        return parse_vba_numeric_string(&text)
+            .or_else(|| crate::pure::date_time_text_serial_in(&text, Calendar::Gregorian).ok())
             .unwrap_or(0.0);
     }
     coerce_to(value, VarType::Double)
@@ -456,12 +453,12 @@ pub fn format_number(
 ) -> String {
     format_signed_fixed(
         num(value),
+        0,
         decimals,
         include_leading_digit,
         parens_for_negative,
         group_digits,
-        "",
-        "",
+        ("", ""),
     )
 }
 
@@ -476,12 +473,12 @@ pub fn format_currency(
 ) -> String {
     format_signed_fixed(
         num(value),
+        0,
         decimals,
         include_leading_digit,
         parens_for_negative,
         group_digits,
-        &regional::current().currency_symbol,
-        "",
+        (&regional::current().currency_symbol, ""),
     )
 }
 
@@ -494,13 +491,13 @@ pub fn format_percent(
     group_digits: bool,
 ) -> String {
     format_signed_fixed(
-        num(value) * 100.0,
+        num(value),
+        2,
         decimals,
         include_leading_digit,
         parens_for_negative,
         group_digits,
-        "",
-        "%",
+        ("", "%"),
     )
 }
 
@@ -521,18 +518,24 @@ pub fn format_date_time(value: &Variant, named_format: i32) -> Option<String> {
     })
 }
 
+/// `value` times 10^`shift` between `affixes` (FormatPercent's 2 moves the decimal digits, so
+/// Infinity shows as "inf00.00%" as in Excel).
 fn format_signed_fixed(
     value: f64,
+    shift: i32,
     decimals: usize,
     include_leading_digit: bool,
     parens_for_negative: bool,
     group_digits: bool,
-    prefix: &str,
-    suffix: &str,
+    (prefix, suffix): (&str, &str),
 ) -> String {
-    let number = format_fixed_abs(value.abs(), decimals, include_leading_digit, group_digits);
+    let mut dec = Dec::from_f64(value);
+    if dec.digits.iter().any(|d| *d != 0) {
+        dec.exp10 += shift;
+    }
+    let number = format_fixed_abs(&dec, decimals, include_leading_digit, group_digits);
     // A value that rounds to zero shows no sign (Excel: FormatNumber(-0.125, 0) is "0").
-    let negative = value < 0.0 && number.chars().any(|c| c.is_ascii_digit() && c != '0');
+    let negative = value < 0.0 && number.chars().any(|c| c.is_alphanumeric() && c != '0');
     let body = format!("{prefix}{number}{suffix}");
     if negative {
         if parens_for_negative {
@@ -546,18 +549,15 @@ fn format_signed_fixed(
 }
 
 fn format_fixed_abs(
-    value: f64,
+    dec: &Dec,
     decimals: usize,
     include_leading_digit: bool,
     group_digits: bool,
 ) -> String {
-    if !value.is_finite() {
-        return value.to_string();
-    }
     // FormatNumber and FormatPercent keep the decimal separator for any positive
     // precision while wrapping the rendered fractional digit count modulo 256.
     let fractional_digits = decimals & 0xFF;
-    let (integer, fraction) = Dec::from_f64(value).to_fixed(fractional_digits);
+    let (integer, fraction) = dec.to_fixed(fractional_digits);
     let mut int_s = if integer.is_empty() {
         "0".to_string()
     } else {
@@ -581,9 +581,6 @@ fn general_number(n: f64) -> String {
     if n == 0.0 {
         // Excel: Format(-0#, "General Number") is "-0".
         return if n.is_sign_negative() { "-0" } else { "0" }.to_string();
-    }
-    if !n.is_finite() {
-        return "0".to_string();
     }
     let dec = Dec::from_f64(n);
     let mut digits = dec.digits.clone();
@@ -691,6 +688,7 @@ fn split_sections(mask: &str) -> Vec<&str> {
 }
 
 /// A number as up to 15 significant decimal digits (what Excel works from), `d.ddd × 10^exp10`.
+#[derive(Clone)]
 struct Dec {
     digits: Vec<u8>,
     exp10: i32,
@@ -713,13 +711,27 @@ impl Dec {
     }
 
     fn from_f64(v: f64) -> Dec {
-        if v == 0.0 || !v.is_finite() {
+        Self::from_f64_digits(v, 15)
+    }
+
+    /// `v` to `significant` digits. Infinity and NaN are the "digits" `inf` and `nan` with three
+    /// integer places, as Excel VBA lays them out (Format(1/0, "Fixed") is "inf.00",
+    /// Format(1/0, "Scientific") "i.nfE+02").
+    fn from_f64_digits(v: f64, significant: usize) -> Dec {
+        if !v.is_finite() {
+            let word = if v.is_nan() { "nan" } else { "inf" };
+            return Dec {
+                digits: word.bytes().map(|b| b.wrapping_sub(b'0')).collect(),
+                exp10: 2,
+            };
+        }
+        if v == 0.0 {
             return Dec {
                 digits: vec![0],
                 exp10: 0,
             };
         }
-        let s = format!("{:.14e}", v.abs());
+        let s = format!("{:.*e}", significant - 1, v.abs());
         let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
         Dec {
             digits: mant
@@ -865,22 +877,37 @@ fn format_numeric(value: &Variant, mask: &str) -> String {
         (decimal, value.is_negative() && !zero, zero)
     } else {
         let n = num(value);
-        (Dec::from_f64(n), n < 0.0, n == 0.0)
+        // A Single shows its own 7 significant digits (Excel: Format(CSng(0.1),
+        // "0.0000000000") is "0.1000000000").
+        let significant = if value.vtype() == VarType::Single {
+            7
+        } else {
+            15
+        };
+        (Dec::from_f64_digits(n, significant), n < 0.0, n == 0.0)
     };
     let sections = split_sections(mask);
-    let (section, force_minus) = if negative {
-        if sections.len() >= 2 && !sections[1].is_empty() {
-            (sections[1], false) // the negative section carries its own sign
-        } else {
-            (sections[0], true)
-        }
-    } else if zero && sections.len() >= 3 {
-        (sections[2], false)
-    } else {
-        (sections[0], false)
-    };
-    let r = render_section(section, decimal);
-    if force_minus && !r.zero {
+    let zero_section = sections.get(2).copied();
+    if zero && let Some(section) = zero_section {
+        return render_section(section, decimal).text;
+    }
+    // The negative section carries its own sign.
+    let negative_section = sections
+        .get(1)
+        .copied()
+        .filter(|s| negative && !s.is_empty());
+    let r = render_section(negative_section.unwrap_or(sections[0]), decimal.clone());
+    if r.zero {
+        // A value that rounds to zero is shown as zero: the zero section, else the positive
+        // section, unsigned (Excel: Format(0.3, "0;-0;""zero""") is "zero",
+        // Format(-0.0025@, "$#,##0.00;($#,##0.00)") is "$0.00").
+        return match (zero_section, negative_section) {
+            (Some(section), _) => render_section(section, decimal).text,
+            (None, Some(_)) => render_section(sections[0], decimal).text,
+            (None, None) => r.text,
+        };
+    }
+    if negative && negative_section.is_none() {
         format!("-{}", r.text)
     } else {
         r.text
@@ -888,7 +915,8 @@ fn format_numeric(value: &Variant, mask: &str) -> String {
 }
 
 fn digit_char(d: u8) -> char {
-    (b'0' + d) as char
+    // wrapping: Infinity's and NaN's "digits" are letters
+    b'0'.wrapping_add(d) as char
 }
 
 /// Lays the integer digits `d` over the placeholder tokens (right to left, the leftmost
@@ -986,9 +1014,11 @@ fn main_bounds(toks: &[Tok]) -> (Option<usize>, usize, Option<usize>) {
 fn render_section(section: &str, mut dec: Dec) -> Rendered {
     let mut toks = tokenize(section);
     let Some(first_digit) = toks.iter().position(|t| matches!(t, Tok::Digit(_))) else {
+        // No placeholders: still signed unless the value rounds to zero (Excel: Format(-1.25,
+        // "aaaa") is "-aaaa").
         return Rendered {
             text: literal_text(section),
-            zero: true,
+            zero: dec.to_fixed(0).0.is_empty(),
         };
     };
     let (_, main_end, dot_at) = main_bounds(&toks);
@@ -1046,6 +1076,10 @@ fn render_section(section: &str, mut dec: Dec) -> Rendered {
             dec.exp10 - (int_places as i32 - 1)
         };
         let (mut d, f) = m.to_fixed(frac_places);
+        if is_zero_value {
+            // Excel: Format(0, "##0.0E+0") is "000.0E+0".
+            d = vec![0; int_places];
+        }
         if d.len() > int_places {
             d.truncate(int_places);
             exp += 1;

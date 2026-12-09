@@ -203,7 +203,8 @@ impl BrowserWorkerHost {
         .with_callbacks(callbacks);
         if let Some(snapshot) = snapshot {
             if !snapshot.is_empty() {
-                *host.settings_state.borrow_mut() = serde_json::from_str(snapshot)?;
+                let state: SettingsState = serde_json::from_str(snapshot)?;
+                *host.settings_state.borrow_mut() = state.refolded();
             }
             host.browser_settings = true;
         }

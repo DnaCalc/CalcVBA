@@ -122,14 +122,14 @@ pub(super) fn read(path: &Path) -> io::Result<SettingsState> {
     };
     let stored = serde_json::from_reader(std::io::BufReader::new(file))?;
     match stored {
-        StoredSettings::Tree(state) => Ok(state),
+        StoredSettings::Tree(state) => Ok(state.refolded()),
         StoredSettings::Flat(rows) => {
             let mut state = SettingsState::default();
             for ((app, section, name), entry) in rows {
                 state.next_seq = state.next_seq.max(entry.seq);
                 state.create_section(app, &section).insert(name, entry);
             }
-            Ok(state)
+            Ok(state.refolded())
         }
     }
 }

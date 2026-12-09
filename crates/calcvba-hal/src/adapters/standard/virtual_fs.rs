@@ -22,7 +22,7 @@ pub(super) struct VirtualFileSystem {
 }
 
 impl VirtualFileSystem {
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(not(windows))]
     pub(super) fn new() -> Self {
         Self {
             entries: BTreeMap::from([(
@@ -134,6 +134,15 @@ impl VirtualFileSystem {
         Ok(())
     }
 
+    /// Adds bytes to the end of an existing file.
+    #[cfg(not(windows))]
+    pub(super) fn append(&mut self, path: &Path, bytes: &[u8], modified: f64) -> io::Result<()> {
+        let entry = self.entries.get_mut(path).ok_or(ErrorKind::NotFound)?;
+        entry.bytes.extend_from_slice(bytes);
+        entry.modified = modified;
+        Ok(())
+    }
+
     pub(super) fn mkdir(&mut self, path: &Path, modified: f64) -> io::Result<()> {
         if self.exists(path) {
             return Err(ErrorKind::AlreadyExists.into());
@@ -225,7 +234,7 @@ impl VirtualFileSystem {
         Ok(())
     }
 
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(not(windows))]
     pub(super) fn snapshot(&self) -> BTreeMap<String, Option<&[u8]>> {
         self.entries
             .iter()

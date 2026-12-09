@@ -190,7 +190,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
         for class in &program.classes {
             for field in &class.as_new_fields {
                 if let CalcAsNew::ComClass { prog_id } = &field.binding {
-                    let support = com_activation_support(false, Some(prog_id), true, host);
+                    let support = com_activation_support(false, Some(prog_id), true, host, browser);
                     record(
                         &mut report,
                         project,
@@ -718,10 +718,15 @@ fn check_builtin(
                 None | Some(CallArgView::Omitted) => Some(!is_get),
                 Some(arg) => arg.literal().map(str::is_empty),
             };
-            let support =
-                com_activation_support(is_get, prog_id, can_activate.unwrap_or(false), host);
+            let support = com_activation_support(
+                is_get,
+                prog_id,
+                can_activate.unwrap_or(false),
+                host,
+                browser,
+            );
             let conditional_activation = can_activate.is_none()
-                && support != com_activation_support(is_get, prog_id, true, host);
+                && support != com_activation_support(is_get, prog_id, true, host, browser);
             let label = if id == GetObject {
                 "GetObject"
             } else {
@@ -1327,7 +1332,7 @@ fn check_inst(
             binding: CalcAsNew::ComClass { prog_id },
             ..
         } => {
-            let support = com_activation_support(false, Some(prog_id), true, host);
+            let support = com_activation_support(false, Some(prog_id), true, host, browser);
             record(
                 report,
                 project,

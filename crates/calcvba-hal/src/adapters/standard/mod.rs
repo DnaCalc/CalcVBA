@@ -187,10 +187,10 @@ impl Drop for StandardHostServices {
 }
 
 /// Services and settings state for one invocation on a browser worker.
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(not(windows))]
 pub struct BrowserWorkerHost(StandardHostServices);
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(not(windows))]
 impl BrowserWorkerHost {
     /// A present snapshot enables VBA settings. An empty snapshot starts a new store.
     pub fn new(

@@ -79,3 +79,19 @@ Public Function Pick(ByVal own As Boolean) As Variant
         Pick = balance
     End If
 End Function
+Public Function Ask(ByVal source As Object, ByVal question As Long) As Long
+    Ask = source.Answer(question) + balance
+End Function
+Public Function Probe(ByVal source As Object) As String
+    Dim tally As Long
+    tally = 5
+    source.Bump tally
+    source.Note = "posted"
+    Probe = source.Note & ":" & CStr(tally) & ":" & CStr(source.Answer(question:=2))
+End Function
+Public Sub Refused(ByVal source As Object)
+    source.Fail
+End Sub
+Public Sub Unknown(ByVal source As Object)
+    source.Missing
+End Sub

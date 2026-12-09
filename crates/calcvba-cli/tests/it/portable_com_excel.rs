@@ -236,3 +236,9 @@ fn type_of_nothing_matches_excel() {
 fn text_stream_edges_match_excel() {
     assert_lines_match_excel("c1", &[]);
 }
+
+#[test]
+fn byte_array_text_matches_excel() {
+    // Excel's description of that error is "Type mismatch".
+    assert_lines_match_excel("c7d", &["LenB(a Variant array)"]);
+}

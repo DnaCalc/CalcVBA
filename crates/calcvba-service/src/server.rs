@@ -808,12 +808,70 @@ impl Server {
         let project = self.project_arg(args)?;
         let name = str_arg(args, "name")?;
         let kind = module_kind(args.get("kind").and_then(Value::as_str))?;
-        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
-        let module = self
+        let supplied = args.get("text").and_then(Value::as_str);
+        let path = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(path)) if !path.is_empty() => {
+                let path = PathBuf::from(path);
+                Some(if path.is_absolute() {
+                    path
+                } else {
+                    let parent = self.ws.project_origin(project).and_then(Path::parent);
+                    parent
+                        .ok_or_else(|| {
+                            fail(
+                                codes::INVALID_ARGS,
+                                "give an absolute `path` for an inline project",
+                            )
+                        })?
+                        .join(path)
+                })
+            }
+            _ => return Err(fail(codes::INVALID_ARGS, "`path` is a nonempty string")),
+        };
+        let disk = if let Some(path) = &path {
+            match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(fail(
+                        codes::IO_ERROR,
+                        format!("cannot read `{}`: {error}", path.display()),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        let text = match (supplied, disk.as_deref()) {
+            (Some(text), _) => text,
+            (None, Some(bytes)) => std::str::from_utf8(bytes).map_err(|error| {
+                fail(
+                    codes::IO_ERROR,
+                    format!("module file is not UTF-8: {error}"),
+                )
+            })?,
+            (None, None) => "",
+        };
+        let (read, module) = self
             .ws
-            .add_module(project, name, kind, text)
+            .with_module_at(project, name, kind, text, path.clone())
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &[TextRange::new(0, text.len() as u32)])?;
+        let (next, listed) =
+            self.list_solution(args, read, module, &[TextRange::new(0, text.len() as u32)]);
+        if let Some(path) = path {
+            let bytes = match &disk {
+                Some(bytes) => bytes,
+                None => {
+                    let bytes = next.module_text(module).unwrap_or_default().as_bytes();
+                    calcvba_skills::commands::write_new(&path, bytes)
+                        .map_err(|error| fail(codes::IO_ERROR, error.message))?;
+                    bytes
+                }
+            };
+            self.saved.insert(module, sha256_hex(bytes));
+        }
+        self.ws = Workspace::from_solution(next);
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
@@ -1053,20 +1111,29 @@ impl Server {
         module: ModuleId,
         given: &[TextRange],
     ) -> Result<Option<Vec<Value>>, Failure> {
+        let base = self.ws.snapshot();
+        let (after, changes) = self.list_solution(args, self.ws.current_solution(), module, given);
+        self.ws.try_apply(base, after).map_err(workspace_failure)?;
+        Ok(changes)
+    }
+
+    fn list_solution(
+        &self,
+        args: &Value,
+        read: Solution,
+        module: ModuleId,
+        given: &[TextRange],
+    ) -> (Solution, Option<Vec<Value>>) {
         if !args
             .get("pretty_list")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            return Ok(None);
+            return (read, None);
         }
-        let read = self.ws.current_solution();
         let (after, edits) = read.with_pretty_listing(module, given);
         let changes = self.changes_json(&read, &edits);
-        self.ws
-            .try_apply(read.snapshot(), after)
-            .map_err(workspace_failure)?;
-        Ok(Some(changes))
+        (after, Some(changes))
     }
 
     /// `info` with the pretty listing's `changes`, when there was one.
@@ -1776,13 +1843,17 @@ impl Server {
     }
 
     fn module_info(&self, module: ModuleId) -> Value {
-        json!({
+        let mut info = json!({
             "name": self.ws.module_name(module),
             "project": self.project_of(module),
             "kind": self.ws.module_kind(module).map(module_kind_name),
             "version": self.ws.module_version(module),
             "line_count": self.ws.line_index(module).map(|i| i.line_count()),
-        })
+        });
+        if let Some(path) = self.ws.module_file(module) {
+            info["file"] = json!(path.to_string_lossy());
+        }
+        info
     }
 
     fn project_infos(&self, projects: &[ProjectId]) -> Vec<Value> {

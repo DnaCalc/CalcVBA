@@ -562,6 +562,62 @@ fn module_save_writes_the_text_under_the_edit_lock_and_only_over_what_was_read()
     assert_eq!(error["code"], json!("not_editable"), "{error}");
 }
 
+#[test]
+fn an_added_module_uses_its_path_and_checked_saves() {
+    let app = app_and_lib("module-add-path");
+    let path = app.parent().unwrap().join("Inserted.bas");
+    let original = "Attribute VB_Name = \"Inserted\"\r\nOption Explicit\r\n";
+    let mut session = Session::started();
+    session.open(&app);
+    let added = session.ok(
+        "module.add",
+        json!({"project": "App", "name": "Inserted", "path": path, "text": original}),
+    );
+    assert_eq!(added["file"], json!(path));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    let edited = format!("{original}Sub A()\r\nEnd Sub\r\n");
+    session.ok(
+        "module.set_text",
+        json!({"module": "App.Inserted", "text": edited}),
+    );
+    session.ok("module.save", json!({"module": "App.Inserted"}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+
+    std::fs::write(&path, "' another writer").unwrap();
+    let conflict = session.error("module.save", json!({"module": "App.Inserted"}));
+    assert_eq!(conflict["code"], "hash_mismatch");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "' another writer");
+}
+
+#[test]
+fn an_added_existing_module_keeps_the_disk_bytes_as_its_save_baseline() {
+    let app = app_and_lib("module-add-existing");
+    let path = app.parent().unwrap().join("Inserted.bas");
+    std::fs::write(&path, "Option Explicit\r\n").unwrap();
+    let mut session = Session::started();
+    session.open(&app);
+    let edited = "Option Explicit\r\nSub Added()\r\nEnd Sub\r\n";
+    session.ok(
+        "module.add",
+        json!({"project": "App", "name": "Inserted", "path": "Inserted.bas", "text": edited}),
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "Option Explicit\r\n"
+    );
+    session.ok("module.save", json!({"module": "App.Inserted"}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+
+    let duplicate = app.parent().unwrap().join("Duplicate.bas");
+    let error = session.error(
+        "module.add",
+        json!({"project": "App", "name": "Inserted", "path": duplicate, "text": edited}),
+    );
+    assert_eq!(error["code"], "duplicate_module");
+    assert!(!duplicate.exists());
+}
+
 const SHARED_TOOLS: &str = "Attribute VB_Name = \"Tools\"\r
 Option Explicit\r
 \r

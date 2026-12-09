@@ -368,6 +368,22 @@ pub fn write_checked_shared(
     )
 }
 
+/// Publish a complete new module file under the edit lock. If another writer
+/// created the path, the link fails and that file is left in place.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), CommandError> {
+    let io_error = |error| {
+        CommandError::new(
+            code::IO_ERROR,
+            format!("cannot create `{}`: {error}", path.display()),
+        )
+    };
+    let _lock = WriteLock::acquire()?;
+    let staged = stage(path, bytes).map_err(io_error)?;
+    let result = std::fs::hard_link(&staged, path);
+    let _ = std::fs::remove_file(staged);
+    result.map_err(io_error)
+}
+
 /// One file a checked write replaces.
 struct FileWrite<'a> {
     /// The path the edit names, for messages and `before_replace`.

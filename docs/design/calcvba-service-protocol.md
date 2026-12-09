@@ -99,7 +99,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.6",
+  "protocol": "1.7",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -132,7 +132,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.6", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.7", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -156,7 +156,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.6", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.7", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 ### Error codes
@@ -190,14 +190,14 @@ uses it to replace the text of a document another client changed:
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.6", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.7", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.6",
+  "protocol": "1.7",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -211,7 +211,7 @@ The response data:
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
-  `watch.check`).
+  `watch.check`, and 1.7 a disk `path` on `module.add`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -342,15 +342,22 @@ each module's text is its stream's source as the compiler compiles it,
 `Attribute` lines included (the VBE's code pane hides them). Edits stay in
 the workspace; the file is not written.
 | `module.text` | `module` | `{module, text, version}` |
-| `module.add` | `project`, `name`, `kind`, `text`, `pretty_list?` | `ModuleInfo` |
+| `module.add` | `project`, `name`, `kind`, `text?`, `pretty_list?`, `path?` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
 | `module.set_text` | `module`, `text`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
 | `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
 | `module.save` | `module`, `expected_sha256?` | `{module, project, file, sha256}` |
 
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
-  `ModuleInfo` is `{name, project, kind, version, line_count}`.
+  `ModuleInfo` is `{name, project, kind, version, line_count, file?}`.
 - `kind` is `standard`, `class`, `document` or `form`.
+- `module.add` with `path` (1.7) inserts a file-backed module. Give an absolute
+  path or a path relative to the project file. For a new file the service
+  creates it with the module text under the edit lock. For an existing file
+  the service reads its bytes as the checked-save baseline and uses supplied
+  `text` as the editor buffer. If `text` is omitted, the buffer starts with
+  the file text or is empty for a new file. `module.add` updates the open
+  workspace. The project system owns the project file and its Includes.
 - `module.save` (1.3) writes the module's text to its file, as an IDE's
   save, under the write lock vbacli's edits take (cvr1 0249 findings 2 and
   8): the file is checked again as it is replaced (on Linux by exchanging

@@ -307,8 +307,20 @@ impl Solution {
         kind: ModuleKind,
         text: &str,
     ) -> Result<(Solution, ModuleId), WorkspaceError> {
+        self.with_module_at(project, name, kind, text, None)
+    }
+
+    /// This solution with a module added and optionally backed by a document path.
+    pub fn with_module_at(
+        &self,
+        project: ProjectId,
+        name: &str,
+        kind: ModuleKind,
+        text: &str,
+        path: Option<PathBuf>,
+    ) -> Result<(Solution, ModuleId), WorkspaceError> {
         let mut next = self.clone();
-        let id = next.add_module(project, name, kind, text)?;
+        let id = next.add_module(project, name, kind, text, path)?;
         Ok((next, id))
     }
 
@@ -507,16 +519,21 @@ impl Solution {
         name: &str,
         kind: ModuleKind,
         text: &str,
+        path: Option<PathBuf>,
     ) -> Result<ModuleId, WorkspaceError> {
+        let (source, document) = match path {
+            Some(path) => (String::new(), Some((path, text.to_string()))),
+            None => (text.to_string(), None),
+        };
         let id = self.add_module_unit(
             project,
             ModuleUnit {
                 module_name: name.to_string(),
                 module_kind: kind,
                 attributes: ModuleAttributes::named(name),
-                source: text.to_string(),
+                source,
             },
-            None,
+            document,
         )?;
         self.changed();
         Ok(id)
@@ -1029,7 +1046,7 @@ impl Workspace {
         kind: ModuleKind,
         text: &str,
     ) -> Result<ModuleId, WorkspaceError> {
-        self.current.add_module(project, name, kind, text)
+        self.current.add_module(project, name, kind, text, None)
     }
 
     /// Remove a module from its project.

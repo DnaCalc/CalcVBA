@@ -9,7 +9,7 @@ mod nav;
 mod rename;
 
 pub use edit::{
-    WriteLock, write_checked, write_checked_shared, write_checked_to, write_destination,
+    WriteLock, write_checked, write_checked_shared, write_checked_to, write_destination, write_new,
 };
 
 use std::time::Instant;

@@ -97,7 +97,7 @@ impl<'a> Lower<'a> {
     pub(crate) fn static_local_inits(
         &'a self,
         decls: &[SyntaxNode<'a>],
-        unavailable: &[Option<String>],
+        unavailable: &[bool],
     ) -> Result<Vec<CoreStmt>, BindError> {
         let mut out = Vec::new();
         for (index, ((info, decl), unavailable)) in self
@@ -108,7 +108,7 @@ impl<'a> Lower<'a> {
             .zip(unavailable)
             .enumerate()
         {
-            if unavailable.is_some() {
+            if *unavailable {
                 continue;
             }
             let Some(block) = decl.body_block() else {

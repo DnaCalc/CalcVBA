@@ -1260,7 +1260,7 @@ pub unsafe extern "C" fn rt_rem_i32(
     out: *mut i32,
 ) -> i32 {
     with_status(|| {
-        match typed::checked_i64_binop(typed::CheckedIntBinOp::Rem, i64::from(lhs), i64::from(rhs))
+        match typed::checked_rem_at_width(i64::from(lhs), i64::from(rhs), i32::MIN.into())
             .and_then(typed::narrow_i64_to_i32)
         {
             // SAFETY: the exported helper contract guarantees live unique state and aligned, initialized, uniquely writable typed output storage.

@@ -393,7 +393,16 @@ pub fn modulo(l: &Variant, r: &Variant, mode: NumericMode) -> R {
     if b == 0 {
         return Err(ArithError::div_by_zero());
     }
-    let m = typed::checked_i64_binop(CheckedIntBinOp::Rem, a, b)?;
+    // A typed Long or Integer minimum Mod -1 overflows; a Variant one is 0.
+    let m = match mode {
+        NumericMode::Checked(NumericCoerceTarget::Integer) => {
+            typed::checked_rem_at_width(a, b, i16::MIN.into())?
+        }
+        NumericMode::Checked(NumericCoerceTarget::Long) => {
+            typed::checked_rem_at_width(a, b, i32::MIN.into())?
+        }
+        _ => typed::checked_i64_binop(CheckedIntBinOp::Rem, a, b)?,
+    };
     coerce_numeric(&Variant::from_i64(m), int_result_type(mode, l, r))
 }
 

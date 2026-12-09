@@ -309,7 +309,8 @@ impl<'p> TypedInterpreter<'p> {
                             if b == 0 {
                                 return Err(11);
                             }
-                            let wide = if *op == ArithOp::IntDiv {
+                            // The Long minimum Mod -1 overflows, as its quotient does.
+                            let wide = if *op == ArithOp::IntDiv || (a == i32::MIN && b == -1) {
                                 i64::from(a) / i64::from(b)
                             } else {
                                 i64::from(a) % i64::from(b)

@@ -1275,6 +1275,15 @@ impl ScalarLower<'_> {
                         let zero = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, c, 0);
                         self.fail_if(b, zero, 11);
                     }
+                    // The Long minimum Mod -1 overflows, as its quotient does (Excel VBA).
+                    if *op == ArithOp::Mod {
+                        let min =
+                            b.ins()
+                                .icmp_imm(ir::condcodes::IntCC::Equal, a, i64::from(i32::MIN));
+                        let minus_one = b.ins().icmp_imm(ir::condcodes::IntCC::Equal, c, -1);
+                        let both = b.ins().band(min, minus_one);
+                        self.fail_if(b, both, 6);
+                    }
                     let wide = match op {
                         ArithOp::Add => b.ins().iadd(a, c),
                         ArithOp::Sub => b.ins().isub(a, c),

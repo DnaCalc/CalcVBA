@@ -9577,13 +9577,15 @@ fn fast_i32_binop(a: i32, b: i32, op: ArithOp) -> Result<i32, Vm3Error> {
             a.checked_div(b)
                 .ok_or_else(|| arith_fault(ArithError::overflow()))
         }
+        // A typed Long minimum Mod -1 overflows (Excel VBA).
         ArithOp::Mod => {
             if b > 0 {
                 Ok(a % b)
             } else if b == 0 {
                 Err(arith_fault(ArithError::div_by_zero()))
             } else {
-                Ok(if a == i32::MIN && b == -1 { 0 } else { a % b })
+                a.checked_rem(b)
+                    .ok_or_else(|| arith_fault(ArithError::overflow()))
             }
         }
     }

@@ -37,6 +37,16 @@ pub fn checked_i64_binop(op: CheckedIntBinOp, lhs: i64, rhs: i64) -> Result<i64,
     }
 }
 
+/// Typed `lhs Mod rhs` at an integer width whose minimum is `min`. The minimum `Mod -1` is
+/// Overflow, as its quotient is (Excel VBA: a typed Long `-2147483648 Mod -1` and a typed
+/// Integer `-32768 Mod -1` raise 6, though the same values held in Variants give 0).
+pub fn checked_rem_at_width(lhs: i64, rhs: i64, min: i64) -> Result<i64, ArithError> {
+    if rhs == -1 && lhs == min {
+        return Err(ArithError::overflow());
+    }
+    checked_i64_binop(CheckedIntBinOp::Rem, lhs, rhs)
+}
+
 pub fn checked_i64_add(lhs: i64, rhs: i64) -> Result<i64, ArithError> {
     lhs.checked_add(rhs).ok_or_else(ArithError::overflow)
 }

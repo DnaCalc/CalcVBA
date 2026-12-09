@@ -7,11 +7,11 @@
 # dc-759hh.3: Maths and numeric coercion. logic-edges: And Or Xor Eqv Imp Not read the text "True" or
 # "False" as a Boolean in Excel (CalcVBA raises 13); a LongLong with the Double 2147483647.5 is
 # LongLong logic in Excel (CalcVBA raises 6); CLngPtr("&H80000000") is -2147483648;
-# typed-shape \ and Mod: Boolean \ String answers a Boolean (the text read as CBool), and typed
-# Long and Integer minimum Mod -1 overflow; a Variant or Double holding an infinity or NaN
-# (maths-edges, typed-shape :D rows), which VM3 refuses with 6 where the JIT keeps the bits;
+# typed-shape \ and Mod: Boolean \ String answers a Boolean (the text read as CBool); a Variant
+# or Double holding an infinity or NaN (maths-edges, typed-shape :D rows), which VM3 refuses with
+# 6 where the JIT keeps the bits;
 # Rnd, Round and the integer conversions at their edges.
-# conv-edges 9/9; logic-edges 182/182; maths-edges 67/37; round-shape 1/1; typed-shape 135/98
+# conv-edges 9/9; logic-edges 182/182; maths-edges 67/37; round-shape 1/1; typed-shape 131/94
 vm3 conv-edges conv-edges.851
 vm3 conv-edges conv-edges.967
 vm3 conv-edges conv-edges.1083
@@ -538,8 +538,6 @@ vm3 typed-shape typed-shape.4517
 vm3 typed-shape typed-shape.4518
 vm3 typed-shape typed-shape.4519
 vm3 typed-shape typed-shape.4520
-vm3 typed-shape typed-shape.5703
-vm3 typed-shape typed-shape.6063
 vm3 typed-shape typed-shape.7217
 vm3 typed-shape typed-shape.7245
 vm3 typed-shape typed-shape.7269
@@ -633,8 +631,6 @@ vm3 typed-shape typed-shape.14579
 vm3 typed-shape typed-shape.14580
 vm3 typed-shape typed-shape.14581
 vm3 typed-shape typed-shape.14582
-vm3 typed-shape typed-shape.15204
-vm3 typed-shape typed-shape.15384
 jit typed-shape typed-shape.1852
 jit typed-shape typed-shape.1853
 jit typed-shape typed-shape.1854
@@ -673,8 +669,6 @@ jit typed-shape typed-shape.4517
 jit typed-shape typed-shape.4518
 jit typed-shape typed-shape.4519
 jit typed-shape typed-shape.4520
-jit typed-shape typed-shape.5703
-jit typed-shape typed-shape.6063
 jit typed-shape typed-shape.7217
 jit typed-shape typed-shape.7245
 jit typed-shape typed-shape.7273
@@ -731,8 +725,6 @@ jit typed-shape typed-shape.14579
 jit typed-shape typed-shape.14580
 jit typed-shape typed-shape.14581
 jit typed-shape typed-shape.14582
-jit typed-shape typed-shape.15204
-jit typed-shape typed-shape.15384
 
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with

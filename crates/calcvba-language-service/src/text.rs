@@ -66,13 +66,16 @@ pub struct LineIndex {
 }
 
 impl LineIndex {
+    /// Lines end at CRLF, CR or LF, as the lexer reads them and as LSP
+    /// counts them.
     pub fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
         let mut line_starts = vec![0];
         let mut utf16_line_starts = vec![0];
         let mut units = 0u32;
         for (i, ch) in text.char_indices() {
             units += ch.len_utf16() as u32;
-            if ch == '\n' {
+            if ch == '\n' || (ch == '\r' && bytes.get(i + 1) != Some(&b'\n')) {
                 line_starts.push(i as u32 + 1);
                 utf16_line_starts.push(units);
             }
@@ -91,15 +94,8 @@ impl LineIndex {
     /// The byte range of `line`'s content, without its line break.
     pub fn line_range(&self, line: u32) -> Option<TextRange> {
         let start = *self.line_starts.get(line as usize)?;
-        let mut end = self
-            .line_starts
-            .get(line as usize + 1)
-            .map(|next| next - 1)
-            .unwrap_or(self.text.len() as u32);
-        if end > start && self.text.as_bytes()[end as usize - 1] == b'\r' {
-            end -= 1;
-        }
-        Some(TextRange::new(start, end))
+        let end = calcvba_syntax::lines::line_end(self.text.as_bytes(), start as usize);
+        Some(TextRange::new(start, end as u32))
     }
 
     /// The zero-based line holding `offset`.
@@ -206,6 +202,34 @@ mod tests {
         assert_eq!(index.offset(Position::new(1, 2)), 11);
         assert_eq!(index.offset(Position::new(0, 99)), 7);
         assert_eq!(index.position(8), Position::new(0, 7));
+    }
+
+    #[test]
+    fn lines_break_at_cr_lf_and_crlf_as_the_lexer_and_lsp_read_them() {
+        // LSP counts '\n', '\r\n' and '\r' as line breaks; so does the lexer.
+        for text in [
+            "Sub A()\r  x = 1\rEnd Sub",
+            "Sub A()\n  x = 1\nEnd Sub",
+            "Sub A()\r\n  x = 1\r\nEnd Sub",
+        ] {
+            let index = LineIndex::new(text);
+            let x = text.find('x').unwrap() as u32;
+            let end = text.find("End").unwrap() as u32;
+            assert_eq!(index.line_count(), 3, "{text:?}");
+            assert_eq!(index.line_range(0), Some(TextRange::new(0, 7)), "{text:?}");
+            assert_eq!(index.position(x), Position::new(1, 2), "{text:?}");
+            assert_eq!(index.offset(Position::new(2, 0)), end, "{text:?}");
+            assert_eq!(index.offset(Position::new(1, 99)), x + 5, "{text:?}");
+            assert_eq!(index.utf16_offset(end), end, "{text:?}");
+            assert_eq!(index.offset_of_utf16(end), end, "{text:?}");
+        }
+        // A CR before CRLF ends an empty line; a CR before a CR ends one too.
+        let index = LineIndex::new("a\r\r\nb\r\rc");
+        assert_eq!(index.line_count(), 5);
+        assert_eq!(index.line_range(1), Some(TextRange::new(2, 2)));
+        assert_eq!(index.line_range(2), Some(TextRange::new(4, 5)));
+        assert_eq!(index.line_range(3), Some(TextRange::new(6, 6)));
+        assert_eq!(index.position(7), Position::new(4, 0));
     }
 
     #[test]

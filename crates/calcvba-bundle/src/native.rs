@@ -151,10 +151,6 @@ native_impl_ids! {
     CVar,
     MacID,
     MacScript,
-    /// VBA for Mac's `AppleScriptTask(script file, handler, parameter)`.
-    AppleScriptTask,
-    /// VBA for Mac's `GrantAccessToMultipleFiles(paths)`.
-    GrantAccessToMultipleFiles,
     IMEStatus,
     ErrObjectValue,
     UserForms,
@@ -272,6 +268,11 @@ native_impl_ids! {
     EvaluateForeign,
     /// Variant date conversion: Null is returned and conversion failures raise 13.
     CVDate,
+    // A native template built earlier finds a function by its place in this list: add at the end.
+    /// VBA for Mac's `AppleScriptTask(script file, handler, parameter)`.
+    AppleScriptTask,
+    /// VBA for Mac's `GrantAccessToMultipleFiles(paths)`.
+    GrantAccessToMultipleFiles,
 }
 
 /// The `VBA`-typelib-style module a library function belongs to. Provenance for

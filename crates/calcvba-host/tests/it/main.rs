@@ -14,6 +14,7 @@ mod allocation;
 mod array_result;
 mod automatic_events;
 mod debugging;
+mod excel_probes;
 mod hosting;
 mod library_qualified;
 mod module_level_enum;

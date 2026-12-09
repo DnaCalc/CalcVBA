@@ -145,7 +145,17 @@ fn fold(units: &[u16]) -> Vec<u32> {
     for decoded in char::decode_utf16(units.iter().copied()) {
         match decoded {
             Ok(value) => {
-                for lower in fold_width_and_kana(value).to_lowercase() {
+                let folded = fold_width_and_kana(value);
+                // A voiced or semi-voiced kana as its letter and combining mark, the one
+                // spelling of its halfwidth, fullwidth and hiragana forms.
+                if let Ok(unit) = u16::try_from(u32::from(folded))
+                    && let Ok(index) = VOICED_KANA.binary_search_by_key(&unit, |&(from, ..)| from)
+                {
+                    let (_, letter, mark) = VOICED_KANA[index];
+                    result.extend([u32::from(letter), u32::from(mark)]);
+                    continue;
+                }
+                for lower in folded.to_lowercase() {
                     // Linguistic text compare expands these letters (`CompareString`).
                     let expansion = match lower {
                         '\u{e6}' => Some("ae"),
@@ -179,6 +189,22 @@ fn fold_width_and_kana(c: char) -> char {
     }
     char::from_u32(point).unwrap_or(c)
 }
+
+/// The canonical decompositions (UnicodeData.txt, Unicode 16.0) of the voiced and semi-voiced
+/// kana the width and kana-type fold leaves: hiragana, and the katakana VA, VI, VE and VO, which
+/// have no hiragana (their letters WA, WI, WE and WO given as the hiragana they fold to). A
+/// halfwidth katakana with its sound mark folds to the same letter and mark. Sorted by code unit.
+#[rustfmt::skip]
+const VOICED_KANA: [(u16, u16, u16); 31] = [
+    (0x304C, 0x304B, 0x3099), (0x304E, 0x304D, 0x3099), (0x3050, 0x304F, 0x3099), (0x3052, 0x3051, 0x3099),
+    (0x3054, 0x3053, 0x3099), (0x3056, 0x3055, 0x3099), (0x3058, 0x3057, 0x3099), (0x305A, 0x3059, 0x3099),
+    (0x305C, 0x305B, 0x3099), (0x305E, 0x305D, 0x3099), (0x3060, 0x305F, 0x3099), (0x3062, 0x3061, 0x3099),
+    (0x3065, 0x3064, 0x3099), (0x3067, 0x3066, 0x3099), (0x3069, 0x3068, 0x3099), (0x3070, 0x306F, 0x3099),
+    (0x3071, 0x306F, 0x309A), (0x3073, 0x3072, 0x3099), (0x3074, 0x3072, 0x309A), (0x3076, 0x3075, 0x3099),
+    (0x3077, 0x3075, 0x309A), (0x3079, 0x3078, 0x3099), (0x307A, 0x3078, 0x309A), (0x307C, 0x307B, 0x3099),
+    (0x307D, 0x307B, 0x309A), (0x3094, 0x3046, 0x3099), (0x309E, 0x309D, 0x3099), (0x30F7, 0x308F, 0x3099),
+    (0x30F8, 0x3090, 0x3099), (0x30F9, 0x3091, 0x3099), (0x30FA, 0x3092, 0x3099),
+];
 
 /// Unicode's `<wide>` and `<narrow>` compatibility mappings (UnicodeData.txt, Unicode 16.0): each
 /// fullwidth or halfwidth form and the character it is a width variant of. Sorted by code unit.
@@ -246,6 +272,73 @@ mod tests {
                 order,
                 "{left:?} {right:?} text={text}"
             );
+        }
+    }
+
+    /// The portable text compare (Linux, macOS) ignores width and kana type for voiced and
+    /// semi-voiced kana too: halfwidth katakana with its separate (semi-)voiced sound mark,
+    /// the precomposed fullwidth katakana, hiragana and a letter followed by the combining
+    /// mark are one spelling, as `NORM_IGNOREWIDTH | NORM_IGNOREKANATYPE` make them on Windows
+    /// (cvr1 12:19 finding 11). The marks still tell voiced kana from plain ones.
+    #[test]
+    fn portable_text_compare_ignores_width_of_voiced_kana() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let portable = |left: &str, right: &str| {
+            word_sort_key(&units(left)).cmp(&word_sort_key(&units(right)))
+        };
+        for spellings in [
+            // GA
+            &[
+                "\u{FF76}\u{FF9E}",
+                "\u{30AC}",
+                "\u{304C}",
+                "\u{30AB}\u{3099}",
+                "\u{304B}\u{3099}",
+            ][..],
+            // PA
+            &[
+                "\u{FF8A}\u{FF9F}",
+                "\u{30D1}",
+                "\u{3071}",
+                "\u{306F}\u{309A}",
+            ],
+            // VU
+            &[
+                "\u{FF73}\u{FF9E}",
+                "\u{30F4}",
+                "\u{3094}",
+                "\u{3046}\u{3099}",
+            ],
+            // VA
+            &["\u{FF9C}\u{FF9E}", "\u{30F7}", "\u{30EF}\u{3099}"],
+            // The voiced iteration mark
+            &["\u{30FE}", "\u{309E}", "\u{309D}\u{3099}"],
+            // In a word: GAKKOU
+            &[
+                "\u{FF76}\u{FF9E}\u{FF6F}\u{FF7A}\u{FF73}",
+                "\u{30AC}\u{30C3}\u{30B3}\u{30A6}",
+                "\u{304C}\u{3063}\u{3053}\u{3046}",
+            ],
+        ] {
+            for left in spellings {
+                for right in spellings {
+                    assert_eq!(portable(left, right), Ordering::Equal, "{left:?} {right:?}");
+                    assert_eq!(
+                        compare_utf16(&units(left), &units(right), true),
+                        Ordering::Equal,
+                        "{left:?} {right:?}"
+                    );
+                }
+            }
+        }
+        for (left, right) in [
+            ("\u{304B}", "\u{304C}"),
+            ("\u{FF76}", "\u{FF76}\u{FF9E}"),
+            ("\u{306F}", "\u{3070}"),
+            ("\u{3070}", "\u{3071}"),
+            ("\u{FF8A}\u{FF9E}", "\u{FF8A}\u{FF9F}"),
+        ] {
+            assert_eq!(portable(left, right), Ordering::Less, "{left:?} {right:?}");
         }
     }
 

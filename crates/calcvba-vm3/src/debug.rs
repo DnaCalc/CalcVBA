@@ -1083,9 +1083,12 @@ impl<'h> Vm3<'h> {
         self.read_loc_ref_fast(loc)
     }
 
-    /// A module-level variable or Static of linked unit `unit`, while stopped.
+    /// A module-level variable or Static of linked unit `unit`, while stopped or while no VBA
+    /// runs.
     pub fn debug_global(&self, unit: usize, global: usize) -> Option<&Variant> {
-        self.debug_stopped()?;
+        if self.debug_stopped().is_none() && !self.frames.is_empty() {
+            return None;
+        }
         self.exec.programs.get(unit)?.globals.get(global)
     }
 
@@ -1541,6 +1544,41 @@ impl<'h> Vm3<'h> {
         }
         self.check_frame_code(frame.at.unit, frame.at.func, &code)?;
         let code = self.fit_frame_code(frame.at.unit, code)?;
+        self.run_input(Some(frame.index), frame.at.unit, code, nested)
+    }
+
+    /// Run a watch compiled in procedure `func` of unit `unit` that names none of the
+    /// procedure's variables: the Watch dialog's Module context (RUN-ON-WINDOWS Q7f). It runs
+    /// as [`Vm3::debug_execute`] input does, at a stop in any procedure or while no VBA runs.
+    pub fn debug_execute_in_module(
+        &mut self,
+        unit: usize,
+        func: FuncId,
+        mut code: FrameCode,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        let debugger = self
+            .debugger
+            .as_ref()
+            .ok_or_else(|| malformed("debugging is not enabled"))?;
+        let idle = self.frames.is_empty() && debugger.invocation.is_none() && !debugger.in_host;
+        if debugger.current.is_none() && !idle {
+            return Err(malformed("VBA is running: a watch is evaluated at a stop"));
+        }
+        self.check_frame_code(unit, func, &code)?;
+        code.aliases.clear();
+        let code = self.fit_frame_code(unit, code)?;
+        self.run_input(None, unit, code, None)
+    }
+
+    /// Run input `code` (checked and fitted) in unit `unit` at the current stop, over frame
+    /// `paused`'s variables. Input that runs `End` ends a stopped [`Vm3::debug_call`].
+    fn run_input(
+        &mut self,
+        paused: Option<usize>,
+        unit: usize,
+        code: FrameCode,
+        nested: Option<Box<dyn DebugHost<'h> + 'h>>,
+    ) -> Result<Option<Variant>, Vm3Error> {
         let FrameCode {
             program,
             func,
@@ -1553,16 +1591,8 @@ impl<'h> Vm3<'h> {
         // `run_in_frame` points the unit back at its own program before returning, and nothing
         // keeps the reference (see `run_in_frame`).
         let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
-        let outcome = self.run_in_frame(
-            Some(frame.index),
-            frame.at.unit,
-            swapped,
-            func,
-            entry,
-            &aliases,
-            value,
-            nested,
-        );
+        let outcome =
+            self.run_in_frame(paused, unit, swapped, func, entry, &aliases, value, nested);
         drop(program);
         if matches!(outcome, Err(Vm3Error::Halted))
             && let Some(debugger) = self.debugger.as_mut()
@@ -1627,7 +1657,7 @@ impl<'h> Vm3<'h> {
         } = code;
         let terminated = debugger.terminated;
         let program = Box::new(program);
-        // SAFETY: as in `execute_in_frame`.
+        // SAFETY: as in `run_input`.
         let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
         let outcome = self.run_in_frame(None, unit, swapped, func, entry, &[], value, host);
         drop(program);

@@ -382,18 +382,32 @@ fn early_bound_scripting_reference_distinguishes_portable_dictionary_from_other_
     .unwrap();
     assert_eq!(encoder.verdict, Verdict::NeedsWindows, "{encoder:#?}");
 
-    // The portable FileSystemObject has no Drive objects (GetDrive and Drives raise 438), so a
-    // project that names them needs the Scripting runtime (cvr1 review finding 10, dc-bkkka).
+    // Drives, and the library's enumerations as types (dc-8svfs.8).
     for source in [
         "Sub Main()\nDim d As Scripting.Drive\nEnd Sub\n",
         "Sub Main()\nDim d As Drive\nEnd Sub\n",
         "Sub Main()\nDim ds As Scripting.Drives\nEnd Sub\n",
+        "Sub Main()\nDim m As Scripting.IOMode\nEnd Sub\n",
         "Sub Main()\nDim fso As New Scripting.FileSystemObject\nDebug.Print fso.GetDrive(\"C:\").FreeSpace\nEnd Sub\n",
         "Sub Main()\nDim fso As New FileSystemObject, v As Variant\nFor Each v In fso.Drives\nNext\nEnd Sub\n",
     ] {
         let drive = check_project(&[make_project(source)], Host::Linux).unwrap();
-        assert_eq!(drive.verdict, Verdict::NeedsWindows, "{source}: {drive:#?}");
+        assert_eq!(
+            drive.verdict,
+            Verdict::PortableWithShims,
+            "{source}: {drive:#?}"
+        );
     }
+
+    // The standard streams and file versions are Windows'.
+    let version = check_project(
+        &[make_project(
+            "Sub Main()\nDim fso As New Scripting.FileSystemObject\nDebug.Print fso.GetFileVersion(\"a\")\nEnd Sub\n",
+        )],
+        Host::Linux,
+    )
+    .unwrap();
+    assert_eq!(version.verdict, Verdict::NeedsWindows, "{version:#?}");
 
     // A project's own Drive class or Drives member is not the Scripting one.
     let own = check_project(

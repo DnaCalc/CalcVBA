@@ -13,8 +13,9 @@ mod native_com;
 mod native_link;
 pub use native::{
     NativeExecutableBuildOptions, NativeExecutableBuildOutput, NativeLibraryBuildOptions,
-    NativeLibraryBuildOutput, build_native_com_executable, build_native_executable,
-    build_native_library, check_native_image, check_native_program, write_native_template,
+    NativeLibraryBuildOutput, build_native_com_executable, build_native_com_library,
+    build_native_executable, build_native_library, check_native_image, check_native_program,
+    write_native_template,
 };
 #[cfg(target_os = "windows")]
 mod oleaut_typelib;
@@ -32,7 +33,7 @@ pub use compile::{
     find_prebuilt_comhost_dll,
 };
 pub use identity::deterministic_uuid;
-pub use idl::generate_idl;
+pub use idl::{generate_idl, generate_native_idl};
 #[cfg(target_os = "windows")]
 pub use oleaut_typelib::emit_typelib_with_oleaut;
 

@@ -158,3 +158,94 @@ End Sub
     fs::remove_dir_all(&root).unwrap();
     assert!(!bad.status.success(), "expected invalid codepage rejection");
 }
+
+/// Runs `body` as Sub Main under `--codepage` on both backends, in a folder holding `files`.
+fn run_under_codepage(
+    name: &str,
+    codepage: &str,
+    files: &[(&str, &[u8])],
+    body: &str,
+) -> Vec<(String, std::path::PathBuf)> {
+    ["vm3", "jit"]
+        .map(|backend| {
+            let root = std::env::temp_dir().join(format!(
+                "calcvba-ansi-{name}-{backend}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            for (file, bytes) in files {
+                fs::write(root.join(file), bytes).unwrap();
+            }
+            let source = root.join("main.bas");
+            fs::write(&source, format!("Sub Main()\n{body}\nEnd Sub\n")).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+                .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+                .args(["--codepage", codepage])
+                .arg(&source)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(output.status.success(), "{backend}: {stderr}");
+            (stderr.trim().to_owned(), root)
+        })
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn every_byte_of_a_single_byte_code_page_survives_a_text_file_round_trip() {
+    // Microsoft's published tables (unicode.org .../VENDORS/MICSFT/WindowsBestFit) give every
+    // byte of a single-byte Windows code page a code unit, the undefined ones a private-use
+    // unit, so Line Input followed by Print keeps the file's bytes (dc-8svfs.5's 128-255 sweep).
+    let high: Vec<u8> = (128..=255).collect();
+    for codepage in [
+        "874", "1250", "1251", "1252", "1253", "1254", "1255", "1256", "1257", "1258",
+    ] {
+        for (line, root) in run_under_codepage(
+            "sweep",
+            codepage,
+            &[("in.txt", &high)],
+            r#"
+    Dim text As String, i As Long, same As Long
+    Open "in.txt" For Input As #1
+    Line Input #1, text
+    Close #1
+    Open "out.txt" For Output As #1
+    Print #1, text;
+    Close #1
+    For i = 128 To 255
+        If Asc(Chr$(i)) = i And Mid$(text, i - 127, 1) = Chr$(i) Then same = same + 1
+    Next
+    Debug.Print CStr(Len(text)) & "|" & CStr(same) & "|" & CStr(LenB(StrConv(text, vbFromUnicode)))
+"#,
+        ) {
+            let written = fs::read(root.join("out.txt")).unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(written, high, "cp{codepage}");
+            assert_eq!(line, "128|128|128", "cp{codepage}");
+        }
+    }
+}
+
+#[test]
+fn a_letter_the_code_page_lacks_is_written_as_its_windows_best_fit() {
+    // bestfit1251.txt: U+00E9 -> "e", U+00C0 -> "A"; U+4E00 has no best fit and stays "?".
+    for (line, root) in run_under_codepage(
+        "bestfit",
+        "1251",
+        &[],
+        r#"
+    Open "out.txt" For Output As #1
+    Print #1, ChrW(233) & ChrW(192) & ChrW(1046) & ChrW(&H4E00)
+    Close #1
+    Debug.Print CStr(Asc(ChrW(233))) & "|" & CStr(Asc(ChrW(192))) & "|" & CStr(Asc(ChrW(&H4E00))) & "|" & CStr(AscB(StrConv(ChrW(233), vbFromUnicode)))
+"#,
+    ) {
+        let written = fs::read(root.join("out.txt")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(written, b"eA\xC6?\r\n");
+        assert_eq!(line, "101|65|63|101");
+    }
+}

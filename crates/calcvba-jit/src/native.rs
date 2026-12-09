@@ -2453,6 +2453,109 @@ fn compile_error_accessor(
     Ok(id)
 }
 
+/// The two exports of a compiled in-process COM server (`OutputType=ComLibrary`).
+/// `DllGetClassObject` writes the address of each compiled entry into the image's entry
+/// table and asks the template for the class object of the CLSID; `DllCanUnloadNow` asks the
+/// template whether an object or a server lock is alive. `class_object` and `can_unload`
+/// are the template helpers `cvb_com_class_object` and `cvb_com_can_unload`; `metadata` is
+/// the [`calcvba_rt_abi::native_export::NativeComLibrary`] JSON, whose indices select
+/// `entries`.
+pub fn compile_com_library_exports(
+    module: &mut impl Module,
+    runtime: &NativeRuntime,
+    entries: &[ClifFuncId],
+    metadata: &[u8],
+    class_object: ClifFuncId,
+    can_unload: ClifFuncId,
+) -> Result<(ClifFuncId, ClifFuncId), JitError> {
+    let table = module
+        .declare_anonymous_data(true, false)
+        .map_err(module_err)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define(vec![0; entries.len().max(1) * 8].into_boxed_slice());
+    description.set_align(8);
+    module
+        .define_data(table, &description)
+        .map_err(module_err)?;
+    let text = module
+        .declare_anonymous_data(false, false)
+        .map_err(module_err)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define(metadata.to_vec().into_boxed_slice());
+    module.define_data(text, &description).map_err(module_err)?;
+
+    let mut signature = module.make_signature();
+    signature.params = vec![AbiParam::new(types::I64); 3];
+    signature.returns.push(AbiParam::new(types::I32));
+    let get = module
+        .declare_function("DllGetClassObject", Linkage::Export, &signature)
+        .map_err(module_err)?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut frontend = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        b.append_block_params_for_function_params(entry);
+        let params = b.block_params(entry).to_vec();
+        let state = module.declare_data_in_func(runtime.context, b.func);
+        let state = b.ins().global_value(types::I64, state);
+        let table = module.declare_data_in_func(table, b.func);
+        let table = b.ins().global_value(types::I64, table);
+        for (index, function) in entries.iter().enumerate() {
+            let function = module.declare_func_in_func(*function, b.func);
+            let address = b.ins().func_addr(types::I64, function);
+            b.ins()
+                .store(ir::MemFlagsData::new(), address, table, (index * 8) as i32);
+        }
+        let count = b.ins().iconst(types::I64, entries.len() as i64);
+        let text = module.declare_data_in_func(text, b.func);
+        let text = b.ins().global_value(types::I64, text);
+        let len = b.ins().iconst(types::I64, metadata.len() as i64);
+        let helper = module.declare_func_in_func(class_object, b.func);
+        let call = b.ins().call(
+            helper,
+            &[
+                state, table, count, text, len, params[0], params[1], params[2],
+            ],
+        );
+        let value = b.inst_results(call)[0];
+        b.ins().return_(&[value]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module
+        .define_function(get, &mut context)
+        .map_err(module_err)?;
+
+    let mut signature = module.make_signature();
+    signature.returns.push(AbiParam::new(types::I32));
+    let unload = module
+        .declare_function("DllCanUnloadNow", Linkage::Export, &signature)
+        .map_err(module_err)?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut frontend = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        let state = module.declare_data_in_func(runtime.context, b.func);
+        let state = b.ins().global_value(types::I64, state);
+        let helper = module.declare_func_in_func(can_unload, b.func);
+        let call = b.ins().call(helper, &[state]);
+        let value = b.inst_results(call)[0];
+        b.ins().return_(&[value]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module
+        .define_function(unload, &mut context)
+        .map_err(module_err)?;
+    Ok((get, unload))
+}
+
 /// Explicitly release module owners on the owning VBA thread before FreeLibrary.
 /// The context stays closed afterward, so initialization still runs only once.
 pub fn compile_shutdown_wrapper(

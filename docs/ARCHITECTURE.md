@@ -262,7 +262,14 @@ the owning STA. The server loads metadata and a TLB, without an executable OxIma
 Public scalar/BSTR boundaries include ByRef arguments; optional parameters,
 Variant/Object boundaries, exported events and custom interfaces are refused.
 The private Counter example tests early-bound and Automation clients with
-temporary HKCU registration and exact owned-process cleanup. Broader
+temporary HKCU registration and exact owned-process cleanup.
+ComLibrary is the in-process form of the same compiled server: the image
+exports `DllGetClassObject` and `DllCanUnloadNow`, generated code that hands
+the template the image's entry table and class table (JSON in the image).
+The template's `com_library.rs` supplies class factories, instances and
+`IDispatch` from that table, calling the typed vtable entries through libffi,
+so it uses no type library, registry or oleaut32 and runs on GNU/Linux, where
+there is no system COM. The Windows templates do not carry it yet. Broader
 language coverage remains unfinished. No XLL target,
 registration metadata or conversion code belongs to CalcVBA.
 The existing bounded .vbp module-list importer is a compatibility adapter, not

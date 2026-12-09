@@ -18,6 +18,7 @@ pub enum BuiltinProgId {
     AdoStream,
     WshShell,
     WshNetwork,
+    ScriptletTypeLib,
     XmlDocument,
 }
 
@@ -29,7 +30,8 @@ impl BuiltinProgId {
             "scripting.filesystemobject" => Self::FileSystemObject,
             "adodb.stream" => Self::AdoStream,
             "wscript.shell" | "wscript.shell.1" => Self::WshShell,
-            "wscript.network" => Self::WshNetwork,
+            "wscript.network" | "wscript.network.1" => Self::WshNetwork,
+            "scriptlet.typelib" => Self::ScriptletTypeLib,
             "msxml2.domdocument" | "msxml2.domdocument.3.0" | "msxml2.domdocument.6.0" => {
                 Self::XmlDocument
             }

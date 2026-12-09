@@ -108,7 +108,8 @@ pub(crate) fn build_loaded_project(
         OutputType::Library
         | OutputType::NativeLibrary
         | OutputType::ComServer
-        | OutputType::ComExe => ProjectKind::Library,
+        | OutputType::ComExe
+        | OutputType::ComLibrary => ProjectKind::Library,
         OutputType::Exe => ProjectKind::Source,
     };
 
@@ -346,6 +347,7 @@ fn validate_top_level_mainline_policy(
             | OutputType::NativeLibrary
             | OutputType::ComServer
             | OutputType::ComExe
+            | OutputType::ComLibrary
     ) {
         return Ok(());
     }
@@ -865,6 +867,7 @@ fn output_type_name(output_type: OutputType) -> &'static str {
         OutputType::NativeLibrary => "NativeLibrary",
         OutputType::ComServer => "ComServer",
         OutputType::ComExe => "ComExe",
+        OutputType::ComLibrary => "ComLibrary",
     }
 }
 
@@ -1990,6 +1993,7 @@ mod tests {
             ("NativeLibrary", "ProjectNativeLibrary"),
             ("ComServer", "ProjectComServer"),
             ("ComExe", "ProjectComExe"),
+            ("ComLibrary", "ProjectComLibrary"),
         ] {
             let unique = format!(
                 "calcvba_project_load_non_exe_mainline_{}_{}_{}",

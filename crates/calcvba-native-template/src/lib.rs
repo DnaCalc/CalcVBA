@@ -6,6 +6,11 @@
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
 ))]
 mod classes;
+// The in-process COM server is in the Linux helper contract only: the Windows templates
+// gain it when they are rebuilt with `cvb_com_class_object` and `cvb_com_can_unload` in
+// `helpers-v1.txt`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod com_library;
 #[cfg(any(
     windows,
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")

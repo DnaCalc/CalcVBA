@@ -374,6 +374,62 @@ Windows early-bound COM calls and native ParamArray alias construction are
 refused. The builder reports unavailable helpers for remaining owning array
 operations.
 
+## In-process COM library
+
+`OutputType=ComLibrary` builds a compiled in-process COM server from the
+project's exposed, creatable classes: a shared object on GNU/Linux x86-64 now,
+a DLL on Windows once its templates carry the two helpers below. The compiler
+generates the same entries as for ComExe (one constructor per class, one
+HRESULT-returning entry per member with the instance as its receiver, one
+release), but exports none of them. The image exports:
+
+- `HRESULT DllGetClassObject(REFCLSID, REFIID, void **)`: generated code stores
+  the address of each entry in a writable entry table and calls the helper
+  `cvb_com_class_object(state, table, count, metadata, len, clsid, iid, out)`.
+  `metadata` is the `NativeComLibrary` JSON in the image: per class its CLSID,
+  default interface IID, constructor and release entry, and per member its name,
+  DISPID, invoke kind, entry, parameter `VARTYPE`s (`VT_BYREF` for ByRef),
+  parameter names, Optional flags and result type.
+- `HRESULT DllCanUnloadNow(void)`: calls `cvb_com_can_unload(state)`, S_OK when
+  no instance and no `LockServer` lock is alive.
+- `CalcVbaGetLastError`, `CalcVbaGetLastErrorHelp`, `CalcVbaShutdown` (and
+  `CalcVbaFreeBstr` on ELF), as a NativeLibrary.
+
+The template builds its class table on the first `DllGetClassObject`. A class
+object is `IUnknown` and `IClassFactory`; aggregation is refused. An instance
+answers `IUnknown`, `IDispatch` and its class's dual interface with one
+pointer: slots 0 to 6 are the template's, slot `7 + n` is member `n`'s compiled
+entry. The object's second word is the project instance, which the entries
+load. `IDispatch` uses no type library: `GetTypeInfoCount` is 0,
+`GetIDsOfNames` resolves the member (case-insensitively) and gives a parameter
+name its position, and `Invoke`
+
+- selects the member by DISPID and by get/method against put/putref;
+- places positional arguments, named arguments and `DISPID_PROPERTYPUT`; an
+  omitted Optional parameter gets the Missing value;
+- converts each by-value argument to the parameter's type with VBA's
+  conversion (`DISP_E_TYPEMISMATCH` or `DISP_E_OVERFLOW` with the argument's
+  index);
+- passes a ByRef parameter the caller's own storage when its type is the
+  parameter's (`VT_BYREF | type`, or a `VT_BYREF | VT_VARIANT` holding that
+  type); otherwise a converted temporary, written back to the caller's Variant
+  (which takes the parameter's type) or typed cell;
+- calls the typed entry through a prepared libffi call interface;
+- returns `DISP_E_EXCEPTION` for a VBA error, with the error's HRESULT in
+  `scode` and its source, description and help in `EXCEPINFO`.
+
+Other failures are `DISP_E_MEMBERNOTFOUND`, `DISP_E_BADPARAMCOUNT`,
+`DISP_E_PARAMNOTOPTIONAL`, `DISP_E_PARAMNOTFOUND` and `DISP_E_UNKNOWNNAME`.
+The first thread to call the library owns it. Calls from other threads return
+`RPC_E_WRONG_THREAD` without running VBA; `AddRef` and `Release` are atomic,
+and an instance whose last reference a foreign thread releases is queued: its
+`Class_Terminate` runs at the owning thread's next call into the server. Call
+`CalcVbaShutdown` on the owning thread after `DllCanUnloadNow` answers S_OK and
+before unloading. The Automation boundary and its refusals are ComExe's
+(events, implemented interfaces, Optional parameters that are not Variants).
+An early-bound caller gets a member's VBA error as its HRESULT and reads its
+text with `CalcVbaGetLastError`; the server sets no `IErrorInfo`.
+
 ## 10. Primary references and corrected historical claims
 
 - [Microsoft PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).

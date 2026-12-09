@@ -5,10 +5,10 @@
 //! `CreateObject("Scripting.FileSystemObject")` does, and members are called on it by name.
 //! `Scripting.Dictionary` is the engine's own class (`crate::scripting`), not this provider's.
 //!
-//! Members, property access and constants follow Microsoft's VBA language reference pages for
-//! the FileSystemObject, TextStream, File, Folder and Drive objects, the Files, Folders and
-//! Drives collections, OpenTextFile, GetSpecialFolder and the Attributes property. A member of
-//! the type library that those pages do not list is a compile error here.
+//! Members, property access, enumerations and default members are the type library's
+//! (scrrun.dll 6.2.26100.9818, exported on Windows; dc-8svfs.8). Where the VBA language
+//! reference differs from it, the library is what Excel compiles against: the reference's
+//! FileSystemObject page lists `Move`, `WriteLine`, `Path` and others that it does not have.
 
 use calcvba_bundle::ProjectMemberKind;
 use calcvba_bundle::coreir::CoreConst;
@@ -30,7 +30,7 @@ enum Access {
 
 use Access::{Method, ReadOnly, ReadWrite};
 
-/// The classes and their members, as the reference pages list them.
+/// The classes and their members.
 const CLASSES: &[(&str, &[(&str, Access)])] = &[
     (
         "FileSystemObject",
@@ -56,17 +56,12 @@ const CLASSES: &[(&str, &[(&str, Access)])] = &[
             ("GetParentFolderName", Method),
             ("GetSpecialFolder", Method),
             ("GetTempName", Method),
-            ("Move", Method),
             ("MoveFile", Method),
             ("MoveFolder", Method),
-            ("OpenAsTextStream", Method),
             ("OpenTextFile", Method),
-            ("WriteLine", Method),
+            ("GetFileVersion", Method),
+            ("GetStandardStream", Method),
             ("Drives", ReadOnly),
-            ("Name", ReadWrite),
-            ("Path", ReadOnly),
-            ("Size", ReadOnly),
-            ("Type", ReadOnly),
         ],
     ),
     (
@@ -149,8 +144,6 @@ const CLASSES: &[(&str, &[(&str, Access)])] = &[
             ("VolumeName", ReadWrite),
         ],
     ),
-    // The collections: Count and Item (the default member), and Add on Folders (the Folder
-    // object's page lists Add, which adds to a Folders collection).
     ("Files", &[("Count", ReadOnly), ("Item", ReadOnly)]),
     (
         "Folders",
@@ -159,30 +152,78 @@ const CLASSES: &[(&str, &[(&str, Access)])] = &[
     ("Drives", &[("Count", ReadOnly), ("Item", ReadOnly)]),
 ];
 
-/// The constants the reference pages name, with their values.
-const CONSTANTS: &[(&str, i32)] = &[
-    // OpenTextFile's iomode and format (Tristate).
-    ("ForReading", 1),
-    ("ForWriting", 2),
-    ("ForAppending", 8),
-    ("TristateUseDefault", -2),
-    ("TristateTrue", -1),
-    ("TristateFalse", 0),
-    // GetSpecialFolder's folderspec.
-    ("WindowsFolder", 0),
-    ("SystemFolder", 1),
-    ("TemporaryFolder", 2),
-    // The Attributes property's settings.
-    ("Normal", 0),
-    ("ReadOnly", 1),
-    ("Hidden", 2),
-    ("System", 4),
-    ("Volume", 8),
-    ("Directory", 16),
-    ("Archive", 32),
-    ("Alias", 1024),
-    ("Compressed", 2048),
+/// The enumerations and their members. Scripting.Dictionary's CompareMethod is here as well as
+/// in the engine's class, for code that qualifies it.
+const ENUMERATIONS: &[(&str, &[(&str, i32)])] = &[
+    (
+        "CompareMethod",
+        &[
+            ("BinaryCompare", 0),
+            ("TextCompare", 1),
+            ("DatabaseCompare", 2),
+        ],
+    ),
+    (
+        "IOMode",
+        &[("ForReading", 1), ("ForWriting", 2), ("ForAppending", 8)],
+    ),
+    (
+        "Tristate",
+        &[
+            ("TristateTrue", -1),
+            ("TristateFalse", 0),
+            ("TristateUseDefault", -2),
+            ("TristateMixed", -2),
+        ],
+    ),
+    (
+        "FileAttribute",
+        &[
+            ("Normal", 0),
+            ("ReadOnly", 1),
+            ("Hidden", 2),
+            ("System", 4),
+            ("Volume", 8),
+            ("Directory", 16),
+            ("Archive", 32),
+            ("Alias", 1024),
+            ("Compressed", 2048),
+        ],
+    ),
+    (
+        "DriveTypeConst",
+        &[
+            ("UnknownType", 0),
+            ("Removable", 1),
+            ("Fixed", 2),
+            ("Remote", 3),
+            ("CDRom", 4),
+            ("RamDisk", 5),
+        ],
+    ),
+    (
+        "SpecialFolderConst",
+        &[
+            ("WindowsFolder", 0),
+            ("SystemFolder", 1),
+            ("TemporaryFolder", 2),
+        ],
+    ),
+    (
+        "StandardStreamTypes",
+        &[("StdIn", 0), ("StdOut", 1), ("StdErr", 2)],
+    ),
 ];
+
+/// The names the library's enumerations go by as types under `qualifier` (`IOMode` and
+/// `Scripting.IOMode`), folded.
+pub(crate) fn enum_type_aliases(qualifier: &str) -> impl Iterator<Item = String> {
+    let qualifier = fold_identifier(qualifier);
+    ENUMERATIONS.iter().flat_map(move |(name, _)| {
+        let name = fold_identifier(name);
+        [format!("{qualifier}.{name}"), name]
+    })
+}
 
 /// The ProgID `New FileSystemObject` creates; the other classes are not creatable.
 const FILE_SYSTEM_OBJECT: &str = "Scripting.FileSystemObject";
@@ -211,9 +252,12 @@ impl ScriptingLibraryProvider {
             .copied()
     }
 
-    fn constant(&self, name: &str) -> Option<Binding> {
-        let (constant, value) = CONSTANTS
+    /// The constant `name`, of the enumeration `enumeration` when one is named.
+    fn constant(&self, enumeration: Option<&str>, name: &str) -> Option<Binding> {
+        let (constant, value) = ENUMERATIONS
             .iter()
+            .filter(|(owner, _)| enumeration.is_none_or(|named| owner.eq_ignore_ascii_case(named)))
+            .flat_map(|(_, constants)| *constants)
             .find(|(constant, _)| constant.eq_ignore_ascii_case(name))?;
         Some(Binding::library_constant(
             &self.qualifier,
@@ -266,12 +310,18 @@ impl Provider for ScriptingLibraryProvider {
     }
 
     fn resolve(&self, name: &str) -> Option<Binding> {
-        self.constant(name)
+        self.constant(None, name)
     }
 
     fn resolve_qualified(&self, parts: &[&str]) -> Option<Binding> {
         match parts {
-            [library, name] if library.eq_ignore_ascii_case(&self.qualifier) => self.constant(name),
+            [library, name] if library.eq_ignore_ascii_case(&self.qualifier) => {
+                self.constant(None, name)
+            }
+            [enumeration, name] => self.constant(Some(enumeration), name),
+            [library, enumeration, name] if library.eq_ignore_ascii_case(&self.qualifier) => {
+                self.constant(Some(enumeration), name)
+            }
             _ => None,
         }
     }
@@ -302,10 +352,12 @@ impl Provider for ScriptingLibraryProvider {
             return None;
         };
         let (class, members) = self.class(type_name)?;
-        if !matches!(class, "Files" | "Folders" | "Drives") {
-            return None;
-        }
-        let mut binding = self.member(class, members, "Item", None)?;
+        let name = match class {
+            "Files" | "Folders" | "Drives" => "Item",
+            "File" | "Folder" | "Drive" => "Path",
+            _ => return None,
+        };
+        let mut binding = self.member(class, members, name, None)?;
         binding.is_default = true;
         Some(binding)
     }

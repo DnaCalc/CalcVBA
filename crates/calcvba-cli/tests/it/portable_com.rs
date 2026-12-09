@@ -90,6 +90,18 @@ fn faithful_mode_runs_early_bound_file_system_object_code() {
 }
 
 #[test]
+fn early_bound_scripting_code_has_the_type_library_s_enums_and_default_members() {
+    // The Scripting type library (scrrun.dll 6.2.26100, portable-host-shm1's Windows export):
+    // its enumerations as types and qualifiers, Drive, and Path as the default member of File,
+    // Folder and Drive (dc-8svfs.8).
+    assert_scripting_project_probe(
+        "fso-type-library",
+        include_str!("../fixtures/portable-fso-type-library.bas"),
+        "8|-1|2|1|-2|C:|True|C|C:\\|Note.txt|C:\\Data|C:\\Data\\Note.txt|2",
+    );
+}
+
+#[test]
 fn faithful_mode_uses_the_portable_regexp() {
     assert_probe(
         "regexp",
@@ -202,12 +214,12 @@ fn faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns() {
 
 #[test]
 fn faithful_mode_get_special_folder_answers_the_temporary_folder() {
-    // TemporaryFolder is the session's TEMP; the Windows and System folders have no portable
-    // counterpart and are refused at the call (dc-8svfs.8).
+    // TemporaryFolder is the session's TEMP; the Windows and System folders are the persona's
+    // (dc-8svfs.8).
     assert_probe(
         "fso-special-folder",
         include_str!("../fixtures/portable-fso-special-folder.bas"),
-        "Folder|True|True|5|5|5",
+        "Folder|True|True|0|0|5",
     );
 }
 
@@ -324,12 +336,30 @@ fn faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines() {
     // binary one, leaving the destination's Position after the last byte copied (the
     // UTF-8-without-BOM idiom); Flush has nothing to flush for an in-memory stream;
     // LineSeparator defaults to adCRLF (-1); SkipLine skips up to and including the next
-    // separator and stays at EOS; ReadText with nothing left returns Null (dc-8svfs.8).
+    // separator and stays at EOS. ReadText with nothing left returns an empty string, where the
+    // reference says Null (Excel, portable-host-shm1 adocopy; dc-8svfs.8).
     assert_probe(
         "ado-stream-copy",
         include_str!("../fixtures/portable-adodb-stream-copy.bas"),
         // `Debug.Print text.Mode` prints the number as " 0 "; the probe trims the output.
-        "0 \n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|True",
+        "0 \n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|False",
+    );
+}
+
+#[test]
+fn faithful_mode_adodb_stream_charsets_lines_and_errors() {
+    // The errors' numbers, source and text are Excel's (ww27 for 3219, 3004 and 3704); 3002 is
+    // the ADO reference's, as are the line separator that adWriteLine writes and the charsets
+    // of the Windows code pages (dc-8svfs.8).
+    assert_probe(
+        "ado-stream-charsets",
+        include_str!("../fixtures/portable-adodb-stream-charsets.bas"),
+        "iso-8859-1:636166E9:True\nWindows-1252:8031:True\nus-ascii:6361663F:False\n\
+         shift_jis:93FA61:True\n8\none|t|5\n\
+         type:3219:ADODB.Stream:Operation is not allowed in this context.\n\
+         save:3004:ADODB.Stream:Write to file failed.\n\
+         load:3002:ADODB.Stream:File could not be opened.\n\
+         close:3704:ADODB.Stream:Operation is not allowed when the object is closed.\n3001",
     );
 }
 
@@ -522,25 +552,11 @@ fn native_dom_load_reads_an_absolute_file_url() {
 }
 
 #[test]
-fn faithful_file_system_object_takes_documented_argument_names() {
-    // VBA reference syntax: CopyFile and CopyFolder (source, destination, [overwrite]),
-    // MoveFile (source, destination), DeleteFile (filespec, [force]), DeleteFolder
-    // (folderspec, [force]), File.Copy (destination, [overwrite]). A name a method does not
-    // have is error 448 and an argument past its last parameter error 450 (cvr1 review
-    // finding 12, dc-bkkka).
-    assert_probe(
-        "fso-named-args",
-        include_str!("../fixtures/portable-fso-named-args.bas"),
-        "True|True\nTrue|450|True|0|True\n448|True|0|False|0|False\n0|True",
-    );
-}
-
-#[test]
 fn faithful_delete_folder_keeps_a_read_only_folder_without_force() {
     // VBA reference, DeleteFolder: "force: True if folders with the read-only attribute set
     // are to be deleted; False (default) if they are not"; Folder.Delete has the same force.
-    // Force also deletes a read-only subfolder with files in it. The error's number is not
-    // yet observed (shm1 fsoargs probe) (cvr1 review finding 6, dc-bkkka).
+    // Force also deletes a read-only subfolder with files in it (cvr1 review finding 6,
+    // dc-bkkka; Excel's error number is in portable_com_excel's fsoargs).
     assert_probe(
         "fso-delete-read-only-folder",
         include_str!("../fixtures/portable-fso-delete-read-only-folder.bas"),

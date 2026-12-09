@@ -296,6 +296,7 @@ fn apply_property(
                 "NativeLibrary" => Some(OutputType::NativeLibrary),
                 "ComServer" => Some(OutputType::ComServer),
                 "ComExe" => Some(OutputType::ComExe),
+                "ComLibrary" => Some(OutputType::ComLibrary),
                 _ => return Err(BasProjError::InvalidOutputType(value.to_string())),
             };
         }

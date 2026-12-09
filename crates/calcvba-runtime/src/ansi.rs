@@ -10,6 +10,8 @@
 
 use std::cell::Cell;
 
+mod windows_tables;
+
 /// Default ANSI code page when a project or host does not configure one off Windows.
 pub const DEFAULT_CODEPAGE: u16 = 1252;
 
@@ -28,6 +30,11 @@ pub fn is_supported_codepage(codepage: u16) -> bool {
 pub fn decode_codepage(bytes: &[u8], codepage: u16, strict: bool) -> Option<String> {
     if codepage == DEFAULT_CODEPAGE {
         return Some(cp1252::decode(bytes));
+    }
+    if let Some(page) = windows_page(codepage) {
+        return page
+            .decode_units(bytes, strict)
+            .map(|units| String::from_utf16_lossy(&units));
     }
     let encoding = configured::encoding_for(codepage)?;
     if strict {
@@ -48,7 +55,8 @@ pub fn encode_codepage(
 ) -> Option<(Vec<u8>, bool)> {
     let mut output = Vec::with_capacity(text.len());
     let mut used_replacement = false;
-    let encoder = if codepage == DEFAULT_CODEPAGE {
+    let page = windows_page(codepage);
+    let encoder = if codepage == DEFAULT_CODEPAGE || page.is_some() {
         None
     } else {
         Some(configured::encoding_for(codepage)?)
@@ -56,16 +64,18 @@ pub fn encode_codepage(
     for ch in text.chars() {
         let mut scalar = [0; 4];
         let utf8: &str = ch.encode_utf8(&mut scalar);
-        let cp1252_byte;
-        let encoded = match encoder {
-            Some(encoding) => {
+        let mut buffer = [0u8; 2];
+        let encoded = match (encoder, page) {
+            (Some(encoding), _) => {
                 let (encoded, _, had_errors) = encoding.encode(utf8);
                 (!had_errors).then_some(encoded)
             }
-            None => {
-                cp1252_byte = [cp1252::encode_char(ch)];
-                (ch == '?' || cp1252_byte[0] != b'?')
-                    .then_some(std::borrow::Cow::Borrowed(cp1252_byte.as_slice()))
+            (None, Some(page)) => page
+                .encode_char(ch, &mut buffer)
+                .map(|length| std::borrow::Cow::Borrowed(&buffer[..length])),
+            (None, None) => {
+                buffer[0] = cp1252::encode_char(ch);
+                (ch == '?' || buffer[0] != b'?').then_some(std::borrow::Cow::Borrowed(&buffer[..1]))
             }
         };
         let encoded = encoded.filter(|bytes| {
@@ -79,6 +89,210 @@ pub fn encode_codepage(
         }
     }
     Some((output, used_replacement))
+}
+
+/// A single-byte Windows code page: Microsoft's MBTABLE and WCTABLE.
+struct SingleByte {
+    /// Bytes 0x80..=0xFF as UTF-16 units (the bytes below are ASCII). A byte the page leaves
+    /// undefined has the control or private-use unit Windows gives it.
+    high: [u16; 128],
+    /// The byte for each unit outside ASCII the page writes, exactly or as a best fit, sorted.
+    encode: &'static [(u16, u8)],
+}
+
+/// A double-byte Windows code page: Microsoft's tables as their differences from the WHATWG
+/// encoding `base`.
+struct DoubleByte {
+    base: &'static encoding_rs::Encoding,
+    lead_ranges: &'static [(u8, u8)],
+    /// What Windows decodes a pair to that is no character of the page.
+    default_unit: u16,
+    /// Each single byte as a UTF-16 unit; a lead byte reads 0.
+    single: [u16; 256],
+    /// Lead and trail byte to unit, where `base` answers otherwise: runs of (first pair, first
+    /// unit, length) whose pairs and units rise together, sorted.
+    decode: &'static [(u16, u16, u16)],
+    /// Unit to its byte or lead and trail byte, where `base` answers otherwise, as runs; 0x3F
+    /// (for a unit other than "?") is a unit the page cannot write.
+    encode: &'static [(u16, u16, u16)],
+}
+
+/// The value `runs` hold for `key`.
+fn run_value(runs: &[(u16, u16, u16)], key: u16) -> Option<u16> {
+    let (first, value, length) = *runs[..runs.partition_point(|run| run.0 <= key)].last()?;
+    let offset = key - first;
+    (offset < length).then(|| value + offset)
+}
+
+/// The WHATWG encoding's unit for a lead and trail byte, when it has one.
+fn base_pair(base: &'static encoding_rs::Encoding, lead: u8, trail: u8) -> Option<u16> {
+    let pair = [lead, trail];
+    let (text, _) = base.decode_without_bom_handling(&pair);
+    let mut units = text.encode_utf16();
+    let first = units.next()?;
+    (units.next().is_none() && first != 0xFFFD).then_some(first)
+}
+
+/// The WHATWG encoding's byte, or lead and trail byte, for a unit outside ASCII.
+fn base_unit(base: &'static encoding_rs::Encoding, unit: u16) -> Option<u16> {
+    let ch = char::from_u32(u32::from(unit))?;
+    let mut utf8 = [0u8; 4];
+    let (encoded, _, had_errors) = base.encode(ch.encode_utf8(&mut utf8));
+    match (had_errors, &*encoded) {
+        (false, &[byte]) => Some(u16::from(byte)),
+        (false, &[lead, trail]) => Some(u16::from_be_bytes([lead, trail])),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WindowsPage {
+    Single(&'static SingleByte),
+    Double(&'static DoubleByte),
+}
+
+/// Microsoft's table for a Windows ANSI code page other than 1252.
+fn windows_page(codepage: u16) -> Option<WindowsPage> {
+    use windows_tables as t;
+    Some(match codepage {
+        874 => WindowsPage::Single(&t::CP874),
+        932 => WindowsPage::Double(&t::CP932),
+        936 => WindowsPage::Double(&t::CP936),
+        949 => WindowsPage::Double(&t::CP949),
+        950 => WindowsPage::Double(&t::CP950),
+        1250 => WindowsPage::Single(&t::CP1250),
+        1251 => WindowsPage::Single(&t::CP1251),
+        1253 => WindowsPage::Single(&t::CP1253),
+        1254 => WindowsPage::Single(&t::CP1254),
+        1255 => WindowsPage::Single(&t::CP1255),
+        1256 => WindowsPage::Single(&t::CP1256),
+        1257 => WindowsPage::Single(&t::CP1257),
+        1258 => WindowsPage::Single(&t::CP1258),
+        _ => return None,
+    })
+}
+
+impl SingleByte {
+    fn decode_byte(&self, byte: u8) -> u16 {
+        match byte.checked_sub(0x80) {
+            Some(index) => self.high[usize::from(index)],
+            None => u16::from(byte),
+        }
+    }
+
+    fn encode_unit(&self, unit: u16) -> Option<u8> {
+        if let Ok(ascii @ 0..0x80) = u8::try_from(unit) {
+            return Some(ascii);
+        }
+        self.encode
+            .binary_search_by_key(&unit, |&(from, _)| from)
+            .ok()
+            .map(|index| self.encode[index].1)
+    }
+}
+
+impl DoubleByte {
+    fn is_lead(&self, byte: u8) -> bool {
+        self.lead_ranges
+            .iter()
+            .any(|&(low, high)| (low..=high).contains(&byte))
+    }
+
+    /// The unit Windows decodes a lead and trail byte to.
+    fn decode_pair(&self, lead: u8, trail: u8) -> u16 {
+        if trail < 0x40 {
+            return self.default_unit;
+        }
+        run_value(self.decode, u16::from_be_bytes([lead, trail]))
+            .or_else(|| base_pair(self.base, lead, trail))
+            .unwrap_or(self.default_unit)
+    }
+
+    /// The byte (below 0x100) or lead and trail byte Windows writes for a unit.
+    fn encode_unit(&self, unit: u16) -> Option<u16> {
+        if unit < 0x80 {
+            return Some(unit);
+        }
+        run_value(self.encode, unit)
+            .or_else(|| base_unit(self.base, unit))
+            .filter(|&code| code != 0x3F)
+    }
+
+    /// Whether a lead and trail byte are a character of the page: not what the default
+    /// character stands in for.
+    fn pair_is_character(&self, lead: u8, trail: u8) -> bool {
+        let unit = self.decode_pair(lead, trail);
+        unit != self.default_unit
+            || self.encode_unit(unit) == Some(u16::from_be_bytes([lead, trail]))
+    }
+}
+
+impl WindowsPage {
+    fn is_lead(self, byte: u8) -> bool {
+        match self {
+            WindowsPage::Single(_) => false,
+            WindowsPage::Double(page) => page.is_lead(byte),
+        }
+    }
+
+    /// The bytes of one character in `buffer`, or `None` when the page cannot write it.
+    fn encode_char(self, ch: char, buffer: &mut [u8; 2]) -> Option<usize> {
+        let unit = u16::try_from(u32::from(ch)).ok()?;
+        match self {
+            WindowsPage::Single(page) => {
+                buffer[0] = page.encode_unit(unit)?;
+                Some(1)
+            }
+            WindowsPage::Double(page) => match page.encode_unit(unit)?.to_be_bytes() {
+                [0, byte] => {
+                    buffer[0] = byte;
+                    Some(1)
+                }
+                pair => {
+                    *buffer = pair;
+                    Some(2)
+                }
+            },
+        }
+    }
+
+    fn encode(self, chars: impl Iterator<Item = Option<char>>, out: &mut Vec<u8>) {
+        let mut buffer = [0u8; 2];
+        for ch in chars {
+            match ch.and_then(|ch| self.encode_char(ch, &mut buffer)) {
+                Some(length) => out.extend_from_slice(&buffer[..length]),
+                None => out.push(b'?'),
+            }
+        }
+    }
+
+    /// Strict decoding refuses a lead byte without a trail byte and a pair that is no
+    /// character of the page; otherwise the page's default character stands for them.
+    fn decode_units(self, bytes: &[u8], strict: bool) -> Option<Vec<u16>> {
+        let page = match self {
+            WindowsPage::Single(page) => {
+                return Some(bytes.iter().map(|&byte| page.decode_byte(byte)).collect());
+            }
+            WindowsPage::Double(page) => page,
+        };
+        let mut units = Vec::with_capacity(bytes.len());
+        let mut rest = bytes.iter().copied();
+        while let Some(byte) = rest.next() {
+            if !page.is_lead(byte) {
+                units.push(page.single[usize::from(byte)]);
+            } else if let Some(trail) = rest.next() {
+                if strict && !page.pair_is_character(byte, trail) {
+                    return None;
+                }
+                units.push(page.decode_pair(byte, trail));
+            } else if strict {
+                return None;
+            } else {
+                units.push(page.default_unit);
+            }
+        }
+        Some(units)
+    }
 }
 
 /// Currently active project/host code-page override on this thread (`None` = host default).
@@ -127,13 +341,7 @@ pub fn is_dbcs_lead_byte(byte: u8) -> bool {
 
 /// True if `byte` starts a two-byte character in the specified code page.
 pub fn is_dbcs_lead_byte_for(codepage: u16, byte: u8) -> bool {
-    match codepage {
-        // Shift-JIS (932)
-        932 => (0x81..=0x9F).contains(&byte) || (0xE0..=0xFC).contains(&byte),
-        // GBK (936), EUC-KR/UHC (949), Big5 (950)
-        936 | 949 | 950 => (0x81..=0xFE).contains(&byte),
-        _ => false,
-    }
+    windows_page(codepage).is_some_and(|page| page.is_lead(byte))
 }
 
 /// Encode a Unicode string to ANSI bytes in the active code page. No terminator.
@@ -201,7 +409,7 @@ pub fn ansi_decode_units(bytes: &[u8]) -> Vec<u16> {
         return if cp == DEFAULT_CODEPAGE {
             cp1252::decode(bytes).encode_utf16().collect()
         } else {
-            configured::decode(bytes, cp).encode_utf16().collect()
+            configured::decode_units(bytes, cp)
         };
     }
     #[cfg(target_os = "windows")]
@@ -395,7 +603,7 @@ mod windows_codec {
 }
 
 mod configured {
-    use super::{cp1252, is_dbcs_lead_byte_for};
+    use super::{cp1252, windows_page};
 
     pub(super) fn encoding_for(cp: u16) -> Option<&'static encoding_rs::Encoding> {
         codepage::to_encoding(cp)
@@ -418,10 +626,14 @@ mod configured {
     }
 
     pub fn encode(text: &str, cp: u16) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
+        if let Some(page) = windows_page(cp) {
+            page.encode(text.chars().map(Some), &mut out);
+            return out;
+        }
         let Some(encoding) = encoding_for(cp) else {
             return cp1252::encode(text);
         };
-        let mut out = Vec::with_capacity(text.len());
         for ch in text.chars() {
             encode_char(encoding, ch, &mut out);
         }
@@ -429,10 +641,17 @@ mod configured {
     }
 
     pub fn encode_units(units: &[u16], cp: u16) -> Vec<u8> {
+        let mut out = Vec::with_capacity(units.len());
+        if let Some(page) = windows_page(cp) {
+            page.encode(
+                char::decode_utf16(units.iter().copied()).map(Result::ok),
+                &mut out,
+            );
+            return out;
+        }
         let Some(encoding) = encoding_for(cp) else {
             return cp1252::encode_units(units);
         };
-        let mut out = Vec::with_capacity(units.len());
         for ch in char::decode_utf16(units.iter().copied()) {
             match ch {
                 Ok(c) => encode_char(encoding, c, &mut out),
@@ -442,22 +661,27 @@ mod configured {
         out
     }
 
-    pub fn decode(bytes: &[u8], cp: u16) -> String {
+    pub fn decode_units(bytes: &[u8], cp: u16) -> Vec<u16> {
+        if let Some(units) = windows_page(cp).and_then(|page| page.decode_units(bytes, false)) {
+            return units;
+        }
         let Some(encoding) = encoding_for(cp) else {
-            return cp1252::decode(bytes);
+            return cp1252::decode(bytes).encode_utf16().collect();
         };
-        encoding.decode_without_bom_handling(bytes).0.into_owned()
+        let (text, _) = encoding.decode_without_bom_handling(bytes);
+        text.encode_utf16().collect()
+    }
+
+    pub fn decode(bytes: &[u8], cp: u16) -> String {
+        String::from_utf16_lossy(&decode_units(bytes, cp))
     }
 
     pub fn decode_dbcs_character(cp: u16, bytes: [u8; 2]) -> Option<u16> {
-        if !is_dbcs_lead_byte_for(cp, bytes[0]) {
+        let super::WindowsPage::Double(page) = windows_page(cp)? else {
             return None;
-        }
-        let encoding = encoding_for(cp)?;
-        let decoded = encoding.decode_without_bom_handling_and_without_replacement(&bytes)?;
-        let mut units = decoded.encode_utf16();
-        let first = units.next()?;
-        units.next().is_none().then_some(first)
+        };
+        (page.is_lead(bytes[0]) && page.pair_is_character(bytes[0], bytes[1]))
+            .then(|| page.decode_pair(bytes[0], bytes[1]))
     }
 }
 
@@ -686,6 +910,120 @@ mod tests {
         );
     }
 
+    /// The portable tables against the host, for every Windows ANSI code page the PC has
+    /// installed and without changing its system code page (dc-8svfs.5): each single byte and,
+    /// on a double-byte page, each lead byte alone and with each trail byte through
+    /// `MultiByteToWideChar(cp, 0, ...)`, and each BMP code unit through
+    /// `WideCharToMultiByte(cp, 0, ...)`. Prints each difference; the first table to correct
+    /// is the generated one (gen_windows_tables.py).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn portable_code_pages_equal_the_win32_conversions() {
+        unsafe extern "system" {
+            fn IsValidCodePage(code_page: u32) -> i32;
+            fn MultiByteToWideChar(
+                code_page: u32,
+                flags: u32,
+                multi_byte: *const u8,
+                multi_byte_len: i32,
+                wide: *mut u16,
+                wide_len: i32,
+            ) -> i32;
+            fn WideCharToMultiByte(
+                code_page: u32,
+                flags: u32,
+                wide: *const u16,
+                wide_len: i32,
+                multi_byte: *mut u8,
+                multi_byte_len: i32,
+                default_char: *const u8,
+                used_default: *mut i32,
+            ) -> i32;
+        }
+        let host_decode = |cp: u16, bytes: &[u8]| {
+            let mut wide = [0u16; 8];
+            // SAFETY: the input bytes and the eight-unit output buffer are live for the call.
+            let written = unsafe {
+                MultiByteToWideChar(
+                    u32::from(cp),
+                    0,
+                    bytes.as_ptr(),
+                    bytes.len() as i32,
+                    wide.as_mut_ptr(),
+                    8,
+                )
+            };
+            wide[..written.max(0) as usize].to_vec()
+        };
+        let host_encode = |cp: u16, unit: u16| {
+            let mut bytes = [0u8; 8];
+            // SAFETY: one input unit and an eight-byte output buffer, both live for the call.
+            let written = unsafe {
+                WideCharToMultiByte(
+                    u32::from(cp),
+                    0,
+                    &unit,
+                    1,
+                    bytes.as_mut_ptr(),
+                    8,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                )
+            };
+            bytes[..written.max(0) as usize].to_vec()
+        };
+        let mut report = Vec::new();
+        for cp in [
+            874u16, 932, 936, 949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258,
+        ] {
+            // SAFETY: the code page number is passed by value.
+            if unsafe { IsValidCodePage(u32::from(cp)) } == 0 {
+                println!("cp{cp}: not installed on this PC, not compared");
+                continue;
+            }
+            let mut differences = Vec::new();
+            let lead = |byte: u8| is_dbcs_lead_byte_for(cp, byte);
+            let portable_decode =
+                |bytes: &[u8]| with_codepage(Some(cp), || ansi_decode_units(bytes));
+            for byte in 0..=255u8 {
+                let (host, portable) = (host_decode(cp, &[byte]), portable_decode(&[byte]));
+                if host != portable {
+                    differences.push(format!(
+                        "MB {byte:02X}: host {host:04X?} portable {portable:04X?}"
+                    ));
+                }
+                if lead(byte) {
+                    for trail in 0..=255u8 {
+                        let pair = [byte, trail];
+                        let (host, portable) = (host_decode(cp, &pair), portable_decode(&pair));
+                        if host != portable {
+                            differences.push(format!(
+                                "DB {byte:02X}{trail:02X}: host {host:04X?} portable {portable:04X?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            for unit in (0..=0xFFFFu16).filter(|unit| !(0xD800..=0xDFFF).contains(unit)) {
+                let host = host_encode(cp, unit);
+                let portable = with_codepage(Some(cp), || ansi_encode_units(&[unit]));
+                if host != portable {
+                    differences.push(format!(
+                        "WC {unit:04X}: host {host:02X?} portable {portable:02X?}"
+                    ));
+                }
+            }
+            println!("cp{cp}: {} differences", differences.len());
+            report.extend(differences.into_iter().map(|line| format!("cp{cp} {line}")));
+        }
+        assert!(
+            report.is_empty(),
+            "{} differences:\n{}",
+            report.len(),
+            report.join("\n")
+        );
+    }
+
     #[test]
     fn ascii_round_trips_and_is_one_byte_per_char() {
         let bytes = ansi_encode("Hello");
@@ -734,6 +1072,155 @@ mod tests {
             assert_eq!(active_codepage(), Some(1251));
         });
         assert_eq!(active_codepage(), None);
+    }
+
+    /// Microsoft's published tables (bestfit1253.txt, bestfit874.txt, bestfit1255.txt,
+    /// bestfit1257.txt): a byte the page leaves undefined decodes to a private-use code unit and
+    /// encodes back to the same byte, so a file read and written again keeps its bytes.
+    #[test]
+    fn configured_single_byte_pages_keep_undefined_bytes_as_windows() {
+        for (cp, byte, unit) in [
+            (1253, 0xAA, 0xF8F9),
+            (1253, 0xD2, 0xF8FA),
+            (1253, 0xFF, 0xF8FB),
+            (874, 0xDB, 0xF8C1),
+            (874, 0xFF, 0xF8C8),
+            (1255, 0xD9, 0xF88D),
+            (1255, 0xFF, 0xF896),
+            (1257, 0xA1, 0xF8FC),
+            (1257, 0xA5, 0xF8FD),
+            (1251, 0x98, 0x0098),
+        ] {
+            with_codepage(Some(cp), || {
+                assert_eq!(ansi_decode_units(&[byte]), [unit], "cp{cp} {byte:02X}");
+                assert_eq!(ansi_encode_units(&[unit]), [byte], "cp{cp} {unit:04X}");
+                assert_eq!(ansi_decode_character(i32::from(byte)), Some(unit));
+            });
+        }
+    }
+
+    /// Microsoft's published WCTABLEs: WideCharToMultiByte without flags, which VBA's
+    /// conversions use, gives a letter the page lacks its best fit, not "?".
+    #[test]
+    fn configured_pages_encode_best_fits_as_windows() {
+        with_codepage(Some(1251), || {
+            // bestfit1251.txt: U+00E9 -> 0x65, U+00C0 -> 0x41, U+0100 -> 0x41, U+FF21 -> 0x41.
+            assert_eq!(ansi_encode("\u{00E9}\u{00C0}\u{0100}\u{FF21}"), b"eAAA");
+            assert_eq!(ansi_encode("\u{4E00}"), b"?");
+        });
+        with_codepage(Some(1250), || {
+            // bestfit1250.txt: U+00C0 -> 0x41, U+00E8 -> 0x65; U+010D is the page's own 0xE8.
+            assert_eq!(ansi_encode("\u{00C0}\u{00E8}\u{010D}"), b"Ae\xE8");
+        });
+        with_codepage(Some(1253), || {
+            // bestfit1253.txt: U+00E9 -> 0x65; U+03A9 is the page's own 0xD9.
+            assert_eq!(ansi_encode("\u{00E9}\u{03A9}"), b"e\xD9");
+        });
+        with_codepage(Some(932), || {
+            // bestfit932.txt: U+00C0 -> 0x41, U+00A2 -> 0x8191, U+00A9 -> 0x63.
+            assert_eq!(ansi_encode("\u{00C0}\u{00A2}\u{00A9}"), b"A\x81\x91c");
+            // 0xA0 and 0xFD..0xFF are single bytes the page maps to private-use units.
+            assert_eq!(
+                ansi_decode_units(&[0xA0, 0xFD, 0xFF]),
+                [0xF8F0, 0xF8F1, 0xF8F3]
+            );
+        });
+        with_codepage(Some(936), || {
+            // bestfit936.txt: 0xA2E3 is U+E76C (the euro sign is the single byte 0x80).
+            assert_eq!(ansi_decode_units(&[0xA2, 0xE3, 0x80]), [0xE76C, 0x20AC]);
+        });
+        // WC_NO_BEST_FIT_CHARS keeps only the characters the page holds.
+        assert_eq!(
+            encode_codepage("\u{00E9}\u{0416}", 1251, false, b"?"),
+            Some((b"?\xC6".to_vec(), true))
+        );
+        assert_eq!(
+            encode_codepage("\u{00E9}\u{0416}", 1251, true, b"?"),
+            Some((b"e\xC6".to_vec(), false))
+        );
+    }
+
+    fn fnv(digest: &mut u64, bytes: &[u8]) {
+        for &byte in bytes {
+            *digest = (*digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+
+    /// Every table against Microsoft's published one, by digest (gen_windows_tables.py computes
+    /// the same digests from the bestfit files alone): each single byte, each lead byte with
+    /// each trail byte from 0x40, and each BMP unit's bytes.
+    #[test]
+    fn configured_pages_equal_microsofts_published_tables() {
+        assert_eq!(windows_tables::DIGESTS.len(), 13);
+        for (cp, decode_digest, encode_digest) in windows_tables::DIGESTS {
+            let page = windows_page(cp).unwrap();
+            let mut decoded = 0xCBF2_9CE4_8422_2325_u64;
+            for byte in 0..=255u8 {
+                let unit = if page.is_lead(byte) {
+                    0
+                } else {
+                    page.decode_units(&[byte], true).unwrap()[0]
+                };
+                fnv(&mut decoded, &unit.to_le_bytes());
+            }
+            for lead in (0..=255u8).filter(|&byte| page.is_lead(byte)) {
+                for trail in 0x40..=0xFFu8 {
+                    let units = page.decode_units(&[lead, trail], false).unwrap();
+                    assert_eq!(units.len(), 1, "cp{cp} {lead:02X}{trail:02X}");
+                    fnv(&mut decoded, &units[0].to_le_bytes());
+                }
+            }
+            assert_eq!(decoded, decode_digest, "cp{cp} decoding");
+
+            let mut encoded = 0xCBF2_9CE4_8422_2325_u64;
+            let mut buffer = [0u8; 2];
+            for unit in (0..=0xFFFFu16).filter(|unit| !(0xD800..=0xDFFF).contains(unit)) {
+                let ch = char::from_u32(u32::from(unit)).unwrap();
+                match page.encode_char(ch, &mut buffer) {
+                    Some(length) => {
+                        fnv(&mut encoded, &[length as u8]);
+                        fnv(&mut encoded, &buffer[..length]);
+                    }
+                    None => fnv(&mut encoded, &[1, b'?']),
+                }
+            }
+            assert_eq!(encoded, encode_digest, "cp{cp} encoding");
+        }
+    }
+
+    /// Writes what gen_windows_tables.py reads as the double-byte pages' base: the WHATWG
+    /// encodings' answers. Run with ANSI_BASE_DUMP=<folder> and --ignored.
+    #[test]
+    #[ignore = "writes the generator's input"]
+    fn dump_double_byte_bases() {
+        use std::fmt::Write as _;
+        let folder = std::env::var("ANSI_BASE_DUMP").expect("ANSI_BASE_DUMP names a folder");
+        for (cp, base) in [
+            (932, encoding_rs::SHIFT_JIS),
+            (936, encoding_rs::GBK),
+            (949, encoding_rs::EUC_KR),
+            (950, encoding_rs::BIG5),
+        ] {
+            let mut text = String::new();
+            for lead in 0x81..=0xFEu8 {
+                for trail in 0x40..=0xFFu8 {
+                    match base_pair(base, lead, trail) {
+                        Some(unit) => writeln!(text, "DB {lead:02x}{trail:02x} {unit:04x}"),
+                        None => writeln!(text, "DB {lead:02x}{trail:02x}"),
+                    }
+                    .unwrap();
+                }
+            }
+            for unit in (0..=0xFFFFu16).filter(|unit| !(0xD800..=0xDFFF).contains(unit)) {
+                let code = if unit < 0x80 {
+                    unit
+                } else {
+                    base_unit(base, unit).unwrap_or(0x3F)
+                };
+                writeln!(text, "WC {unit:04x} {code:x}").unwrap();
+            }
+            std::fs::write(format!("{folder}/base{cp}.txt"), text).unwrap();
+        }
     }
 
     #[test]

@@ -54,6 +54,8 @@ pub enum OutputType {
     NativeLibrary,
     ComServer,
     ComExe,
+    /// A compiled in-process COM server: a DLL on Windows, a shared object on Linux.
+    ComLibrary,
 }
 
 /// Physical packaging/build shape for the project artifact.

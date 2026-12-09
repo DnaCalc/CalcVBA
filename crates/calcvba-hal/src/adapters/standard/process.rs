@@ -62,6 +62,43 @@ impl SettingsState {
             .get(&normalize_setting_name(app))?
             .get(&normalize_setting_name(section))
     }
+
+    /// A store written before names folded beyond ASCII holds some names in the older form.
+    /// Fold each again; names the registry holds as one share an entry, with the first
+    /// spelling and position and the last value.
+    #[cfg(any(target_os = "linux", target_family = "wasm"))]
+    pub(super) fn refolded(self) -> Self {
+        use std::collections::btree_map::Entry;
+        let mut state = SettingsState {
+            apps: BTreeMap::new(),
+            next_seq: self.next_seq,
+        };
+        for (app, sections) in self.apps {
+            let folded_app = state.apps.entry(normalize_setting_name(&app)).or_default();
+            for (section, values) in sections {
+                let folded = folded_app
+                    .entry(normalize_setting_name(&section))
+                    .or_default();
+                for (name, entry) in values {
+                    match folded.entry(normalize_setting_name(&name)) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(entry);
+                        }
+                        Entry::Occupied(mut slot) => {
+                            let kept = slot.get_mut();
+                            if entry.seq < kept.seq {
+                                kept.key_name = entry.key_name;
+                                kept.seq = entry.seq;
+                            } else {
+                                kept.value = entry.value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        state
+    }
 }
 
 /// The executable portion of a command line, without launching it.
@@ -298,6 +335,18 @@ impl ProcessEnvHal for StandardHostServices {
             super::settings_registry::save(&appname, &section, &key_name, &value)
                 .map_err(|error| self.registry_fault(op, error))?;
             return Ok(Variant::empty());
+        }
+        // The registry holds no longer name; Excel's settings are registry keys and values.
+        if !registry_key_path_fits(&appname)
+            || !registry_key_path_fits(&section)
+            || key_name.encode_utf16().count() > REGISTRY_VALUE_NAME_UNITS
+        {
+            return Err(settings_missing_fault(
+                self.profile,
+                capability,
+                op,
+                "setting name is longer than a registry name",
+            ));
         }
         self.with_settings(op, true, |state| {
             let mut next_seq = state.next_seq;
@@ -826,6 +875,8 @@ impl StandardHostServices {
                 .ok()
                 .map(|name| name.trim_end().into())
         });
+        // Windows gives a computer's name in capitals (Excel, portable-host-shm1 wshnet).
+        let hostname = hostname.map(|name| name.to_ascii_uppercase());
         let (home_drive, home_path) = user_profile
             .as_deref()
             .and_then(|path| path.split_once(':'))
@@ -926,8 +977,33 @@ pub(super) fn fold_env_name(name: &str) -> String {
     folded
 }
 
+/// Registry key and value names are not case sensitive ("Structure of the Registry"), for every
+/// letter the registry holds in one UTF-16 unit: a letter outside the BMP, or one whose capital is
+/// more than one character, compares as itself.
 fn normalize_setting_name(value: &str) -> String {
-    value.to_ascii_lowercase()
+    value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii() || ch as u32 > 0xFFFF {
+                return ch.to_ascii_lowercase();
+            }
+            let mut upper = ch.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(single), None) if single as u32 <= 0xFFFF => single.to_ascii_lowercase(),
+                _ => ch,
+            }
+        })
+        .collect()
+}
+
+/// "Registry Element Size Limits": a key name holds 255 characters, a value name 16,383.
+const REGISTRY_KEY_NAME_UNITS: usize = 255;
+const REGISTRY_VALUE_NAME_UNITS: usize = 16_383;
+
+/// Whether the registry can hold this application or section path: each key name within it.
+fn registry_key_path_fits(path: &str) -> bool {
+    path.split('\\')
+        .all(|name| name.encode_utf16().count() <= REGISTRY_KEY_NAME_UNITS)
 }
 
 fn settings_missing_fault(

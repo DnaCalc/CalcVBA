@@ -1051,7 +1051,7 @@ unsafe extern "C" fn wnet_get_connection_wide(
         Some([letter, b':']) if letter.is_ascii_alphabetic() => Some(char::from(*letter)),
         _ => None,
     };
-    if letter.is_some_and(|letter| host.declare_drive_is_mapped(letter)) {
+    if letter.is_some_and(|letter| host.drive_is_mapped(letter)) {
         return ERROR_NOT_CONNECTED;
     }
     host.refuse_declare(host.unsupported(

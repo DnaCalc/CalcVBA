@@ -139,6 +139,8 @@ pub(crate) struct ProjectState {
     /// (folded project name, canonical path): the reference binds only the
     /// project read from that file (cvr1 0249 finding 4).
     pub(crate) reference_origins: Vec<(String, PathBuf)>,
+    /// The startup procedure its project file resolves to, `Module.Procedure`.
+    pub(crate) entry_point: Option<String>,
 }
 
 pub(crate) struct ModuleState {
@@ -424,6 +426,7 @@ impl Solution {
             closed: false,
             origin,
             reference_origins,
+            entry_point: None,
         }));
         for unit in units {
             let document = documents.remove(&fold_identifier(&unit.module_name));
@@ -486,12 +489,14 @@ impl Solution {
                         .then_some((key, (path, text)))
                 })
                 .collect();
-            ids.push(self.add_project_from(
+            let id = self.add_project_from(
                 project.manifest,
                 Some(project.path),
                 documents,
                 project.referenced,
-            )?);
+            )?;
+            Arc::make_mut(&mut self.projects[id.0 as usize]).entry_point = project.entry_point;
+            ids.push(id);
         }
         Ok(ids)
     }
@@ -665,6 +670,12 @@ impl Solution {
     /// `.vbp` or Office file. `None` for a project made in memory.
     pub fn project_origin(&self, project: ProjectId) -> Option<&Path> {
         self.projects[project.0 as usize].origin.as_deref()
+    }
+
+    /// The procedure `project` starts in, `Module.Procedure`: its project file's `EntryPoint`,
+    /// or the one `OutputType=Exe` starts in without it. `None` for a project with neither.
+    pub fn project_entry_point(&self, project: ProjectId) -> Option<&str> {
+        self.projects[project.0 as usize].entry_point.as_deref()
     }
 
     pub fn project_by_name(&self, name: &str) -> Option<ProjectId> {

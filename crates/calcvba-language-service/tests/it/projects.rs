@@ -111,3 +111,51 @@ fn a_closed_project_is_gone_and_its_referrers_lose_it() {
     assert_ne!(reopened, lib);
     assert_eq!(ws.diagnostics(app), vec![]);
 }
+
+/// cvr1 15:29 finding 8: the startup shim a run or a build adds to an executable project is
+/// none of the user's modules; the project knows its startup procedure. A module may call the
+/// project's `Main`, also in a run (the shim's own `Main` does not make the name ambiguous).
+#[test]
+fn an_executable_project_opens_as_its_own_modules_and_knows_where_it_starts() {
+    let folder =
+        std::env::temp_dir().join(format!("calcvba-ls-exe-project-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, text) in [
+        (
+            "App.bas",
+            "Attribute VB_Name = \"App\"\r\nPublic Sub Main()\r\nEnd Sub\r\n",
+        ),
+        (
+            "Other.bas",
+            "Attribute VB_Name = \"Other\"\r\nPublic Sub Boot()\r\n    Main\r\nEnd Sub\r\n",
+        ),
+        (
+            "Exe.basproj",
+            "<Project><PropertyGroup><ProjectName>Exe</ProjectName><OutputType>Exe</OutputType></PropertyGroup></Project>",
+        ),
+        (
+            "Boot.basproj",
+            "<Project><PropertyGroup><ProjectName>Boot</ProjectName><OutputType>Exe</OutputType><EntryPoint>Other.Boot</EntryPoint></PropertyGroup></Project>",
+        ),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    for (file, entry) in [("Exe.basproj", "App.Main"), ("Boot.basproj", "Other.Boot")] {
+        let mut ws = Workspace::new();
+        let project = *ws
+            .load_project_file(&folder.join(file))
+            .unwrap()
+            .last()
+            .unwrap();
+        let names: Vec<&str> = ws
+            .modules(project)
+            .into_iter()
+            .filter_map(|module| ws.module_name(module))
+            .collect();
+        assert_eq!(names, ["App", "Other"], "{file}");
+        assert_eq!(ws.project_entry_point(project), Some(entry), "{file}");
+        let diagnostics = ws.diagnostics(project);
+        assert!(diagnostics.is_empty(), "{file}: {diagnostics:?}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}

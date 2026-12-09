@@ -11,7 +11,7 @@ use calcvba_debug_agent::standalone::{self, Connection, DebugProgram};
 use calcvba_debug_agent::{DebugCompiler, Launch, LaunchedDebugger, ModuleSource};
 use calcvba_debug_wire::RunOutcome;
 use calcvba_engine::{Engine, HostConfig};
-use calcvba_host::{Backend, BoundProcedure, OwnedSession, ProcedureKind};
+use calcvba_host::{Backend, BoundProcedure, OwnedSession, ProcedureKind, Visibility};
 use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_language_service::Workspace;
@@ -217,10 +217,16 @@ impl DebugCompiler for Compiler<'_> {
     }
 }
 
-/// The procedure `--entry` names in the project (its `Sub Main` without one): a public Sub or
-/// Function of a standard module, as the VBE's Macros dialog runs.
-fn project_entry(session: &OwnedSession, entry: Option<&str>) -> Result<BoundProcedure, String> {
-    let (module, name) = match entry.map(|entry| entry.split_once('.').ok_or(entry)) {
+/// The procedure a launch runs: the one `--entry` names, else the project file's startup
+/// procedure, else the project's `Sub Main`. It is one the host can run: a public Sub or
+/// Function of a standard module with no parameters, as the VBE's Macros dialog runs.
+fn project_entry(
+    session: &OwnedSession,
+    entry: Option<&str>,
+    startup: Option<&str>,
+) -> Result<BoundProcedure, String> {
+    let named = entry.or(startup);
+    let (module, name) = match named.map(|entry| entry.split_once('.').ok_or(entry)) {
         Some(Ok((module, name))) => (Some(module), name),
         Some(Err(name)) => (None, name),
         None => (None, "Main"),
@@ -230,6 +236,8 @@ fn project_entry(session: &OwnedSession, entry: Option<&str>) -> Result<BoundPro
         .filter(|procedure| {
             procedure.name.eq_ignore_ascii_case(name)
                 && module.is_none_or(|module| procedure.module.eq_ignore_ascii_case(module))
+                && procedure.visibility == Visibility::Public
+                && procedure.parameters.is_empty()
                 && match entry {
                     None => procedure.kind == ProcedureKind::Sub,
                     Some(_) => {
@@ -238,12 +246,12 @@ fn project_entry(session: &OwnedSession, entry: Option<&str>) -> Result<BoundPro
                 }
         })
         .collect();
-    match (found.as_slice(), entry) {
+    match (found.as_slice(), named) {
         ([procedure], _) => session
             .bind(&procedure.module, &procedure.name, procedure.kind)
             .map_err(|error| error.to_string()),
         ([], None) => Err("no Sub Main: pass --entry [Module.]Procedure".into()),
-        ([], Some(entry)) => Err(format!("no public procedure {entry}")),
+        ([], Some(entry)) => Err(format!("no public procedure {entry} without parameters")),
         (_, _) => Err(format!(
             "{name} is a procedure of more than one module: pass --entry Module.{name}"
         )),
@@ -330,7 +338,11 @@ fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
     let entry = if args.design {
         None
     } else {
-        Some(project_entry(&session, args.entry.as_deref())?)
+        Some(project_entry(
+            &session,
+            args.entry.as_deref(),
+            solution.project_entry_point(project),
+        )?)
     };
     let debugger = LaunchedDebugger::connect(
         Rc::clone(&session),

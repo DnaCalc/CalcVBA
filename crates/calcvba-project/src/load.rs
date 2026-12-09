@@ -403,6 +403,8 @@ fn prepare_unique_top_level_mainline_entry(
     }
 }
 
+/// Add the module whose `Sub Main` calls the startup procedure. Its `Main` is Private: a
+/// Public one would make a call to the project's own `Main` from another module ambiguous.
 fn inject_entry_point_startup_shim(
     modules: &mut Vec<ModuleUnit>,
     entry_point: &str,
@@ -419,7 +421,7 @@ fn inject_entry_point_startup_shim(
     let shim_source = format!(
         "Attribute VB_Name = \"{shim_module_name}\"\n\
          Option Private Module\n\
-         Public Sub Main()\n\
+         Private Sub Main()\n\
          Call {target_module}.{target_procedure}()\n\
          End Sub"
     );

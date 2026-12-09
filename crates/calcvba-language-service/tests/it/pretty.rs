@@ -229,3 +229,107 @@ fn a_sign_is_not_spaced_like_an_operator() {
         "Sub a()\r\ny = 2 * -1\r\nFor i = -1 To -3 Step -1\r\nNext\r\ny = foo(-1)\r\nEnd Sub\r\n"
     );
 }
+
+/// A referenced type library's names are spelled as the library spells them:
+/// its name, its classes and their members.
+mod type_library_names {
+    use super::*;
+    use calcvba_com::{
+        TypeLibMemberInvokeKind as Kind, TypeLibMemberMetadata, TypeLibMetadataBlob,
+        TypeLibResolveRequest, TypeLibResolvedIdentity,
+    };
+    use calcvba_symbol::TypeLibResolver;
+    use calcvba_symbol::manifest::ProjectReference;
+    use std::sync::Arc;
+
+    struct Widgets;
+
+    fn member(name: &str, token: i32, invoke_kind: Kind) -> TypeLibMemberMetadata {
+        TypeLibMemberMetadata {
+            name: name.into(),
+            token,
+            vtable_slot: None,
+            requires_argument: false,
+            invoke_kind,
+            parameter_names: Vec::new(),
+            parameter_optional: Vec::new(),
+            parameter_optional_defaults: Vec::new(),
+            is_default_member: false,
+            parameter_wire_types: Vec::new(),
+            parameter_iids: Vec::new(),
+            parameter_types: Vec::new(),
+            return_type: None,
+            return_wire_type: None,
+            callconv_is_stdcall: false,
+            is_dual: false,
+            interface_iid: None,
+            source_typekind: None,
+            vtable_slot_bound: None,
+        }
+    }
+
+    impl TypeLibResolver for Widgets {
+        fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            if !request.reference_name.eq_ignore_ascii_case("Widgets") {
+                return None;
+            }
+            let members = vec![
+                member("Count", 1, Kind::PropertyGet),
+                member("Caption", 2, Kind::PropertyGet),
+                member("Refresh", 3, Kind::Method),
+            ];
+            Some(TypeLibMetadataBlob {
+                constants: Vec::new(),
+                identity: TypeLibResolvedIdentity {
+                    reference_name: request.reference_name.clone(),
+                    requested_coclass: request.requested_coclass.clone(),
+                    importlib: "descriptor".into(),
+                    libid: request.libid_hint.clone(),
+                    major_version: 1,
+                    minor_version: 0,
+                    lcid: None,
+                    cache_key: "pretty-widgets".into(),
+                },
+                activation_prog_id: Some("Widgets.Widget".into()),
+                member_name_to_token: members.iter().map(|m| (m.name.clone(), m.token)).collect(),
+                members,
+                events: Vec::new(),
+                coclass_names: vec!["Widget".into()],
+                enum_type_names: Vec::new(),
+                coclass_prog_ids: vec![("Widget".into(), "Widgets.Widget".into())],
+                app_objects: Vec::new(),
+                extensible: false,
+            })
+        }
+    }
+
+    #[test]
+    fn a_library_name_takes_the_library_spelling() {
+        let text = "Sub Main(w As widgets.widget)\r\n    debug.print w.count, w.caption\r\n    w.REFRESH\r\nEnd Sub\r\n";
+        let mut manifest = project(
+            "VBAProject",
+            vec![module("Module1", ModuleKind::Procedural, text)],
+            &[],
+        );
+        manifest.references.push(ProjectReference::TypeLibrary {
+            name: "Widgets".into(),
+            guid: Some("{1967BEAC-A012-4000-8000-000000000003}".into()),
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: Some(0),
+            import_lib: None,
+        });
+        let mut ws = Workspace::with_type_libraries(Arc::new(Widgets));
+        let project = ws.add_project(manifest).unwrap();
+        let m1 = module_id(&ws, project, "Module1");
+        list(&mut ws, m1, TextRange::new(0, text.len() as u32));
+        assert_eq!(
+            text_of_module(&ws, m1),
+            "Sub Main(w As Widgets.Widget)\r\n    Debug.Print w.Count, w.Caption\r\n    w.Refresh\r\nEnd Sub\r\n"
+        );
+    }
+
+    fn text_of_module(ws: &Workspace, module: ModuleId) -> String {
+        ws.module_text(module).unwrap().to_string()
+    }
+}

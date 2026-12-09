@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use calcvba_skills::service::{ServiceConfig, reach};
 use serde_json::{Value, json};
 
+use crate::listen::connect;
 use crate::protocol::PROTOCOL_VERSION;
 
 pub(crate) type Reader = Box<dyn Read + Send>;
@@ -38,17 +39,6 @@ pub fn bridge() -> Result<ExitCode, String> {
     let config = ServiceConfig::from_env_for(&me)?;
     let (reader, writer) = reach(&config, &connect)?;
     Ok(relay(reader, writer, &config.endpoint))
-}
-
-#[cfg(unix)]
-fn connect(endpoint: &str) -> io::Result<(Reader, Writer)> {
-    let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
-    Ok((Box::new(stream.try_clone()?), Box::new(stream)))
-}
-
-#[cfg(windows)]
-fn connect(endpoint: &str) -> io::Result<(Reader, Writer)> {
-    crate::listen::client(endpoint)
 }
 
 fn relay(reader: Reader, mut writer: Writer, endpoint: &str) -> ExitCode {

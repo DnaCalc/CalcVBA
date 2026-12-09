@@ -18,13 +18,14 @@
 //! Under the debugger a worksheet function stops at a breakpoint inside its XLL call, below
 //! Excel's recalculation, as the VBE stops a VBA worksheet function (dba1 D1): the agent's
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
-//! Keyboard input is dropped meanwhile, as Excel ignores it with the VBE stopped there
-//! ([`crate::stopped`]). While stopped the XLL answers
-//! incoming COM calls on this thread `SERVERCALL_RETRYLATER` through its own message filter
-//! (Excel rejected every external COM call while the VBE was stopped in a recalculation:
-//! `RPC_E_CALL_REJECTED`), and a call Excel makes into the stopped project (a conditional
-//! format repainting) runs no VBA and gives `#VALUE!`. A `WM_QUIT` the pump takes is posted
-//! again once the stopped call returns. Between recalculations a message-only window on the
+//! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
+//! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
+//! thread `SERVERCALL_RETRYLATER` through its own message filter, as the VBE stopped in a
+//! recalculation does (xll1 X4: reject type 2; a caller without a filter of its own gets
+//! `RPC_E_CALL_REJECTED`). A call into the stopped project from the pump runs no VBA and gives
+//! `#VALUE!` (Excel does not evaluate a conditional format when it repaints, xll1 X3, so no
+//! such call is known). A `WM_QUIT` the pump takes is posted again once the stopped call
+//! returns. Between recalculations a message-only window on the
 //! calculation thread receives the agent's wake-up and lets it answer the IDE.
 //!
 //! The hosting Excel is found from `xlGetHwnd`: its `XLMAIN` window, the `EXCEL7` child, and
@@ -474,8 +475,8 @@ impl Drop for Call {
 }
 
 /// The agent's pump while a worksheet function is stopped: Excel's messages, so its windows
-/// paint and answer UI Automation, with external COM calls refused and keyboard input
-/// dropped ([`while_stopped`]).
+/// paint and answer UI Automation, with external COM calls refused and keyboard and mouse
+/// wheel input dropped ([`while_stopped`]).
 fn pump() {
     if CALLS.with(Cell::get) > 0 && FILTER.with(|filter| filter.get().is_none()) {
         let mut previous: *mut core::ffi::c_void = core::ptr::null_mut();

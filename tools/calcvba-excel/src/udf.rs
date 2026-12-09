@@ -13,8 +13,8 @@
 //! runs on VM3 and a call stops in place at a breakpoint: the agent's command loop runs inside
 //! the XLL call, below Excel's recalculation, so the cell keeps its old value until the IDE
 //! continues (Excel, dba1 D1 a, c). The host's pump keeps Excel's window alive meanwhile; a call
-//! Excel makes into the stopped project from there (a conditional format repainting) runs no
-//! VBA and is `#VALUE!`. The VBE's Reset at a stop ends the call as `End` does: `#VALUE!`
+//! into the stopped project from there runs no VBA and is `#VALUE!` (Excel does not evaluate a
+//! conditional format when it repaints, xll1 X3, so no such call is known). The VBE's Reset at a stop ends the call as `End` does: `#VALUE!`
 //! (dba1 D1 d).
 
 use std::cell::RefCell;

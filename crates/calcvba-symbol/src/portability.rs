@@ -1202,7 +1202,7 @@ fn is_friend_decl(node: SyntaxNode<'_>) -> bool {
 fn is_explicit_public_decl(node: SyntaxNode<'_>) -> bool {
     node.child_tokens()
         .iter()
-        .any(|t| t.kind == K::KwPublic || t.text.eq_ignore_ascii_case("global"))
+        .any(|t| matches!(t.kind, K::KwPublic | K::KwGlobal))
 }
 
 fn has_option_private_module(syntax: SyntaxNode<'_>) -> bool {

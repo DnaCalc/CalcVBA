@@ -50,6 +50,9 @@ pub enum SyntaxKind {
     KwPrivate,
     KwStatic,
     KwFriend,
+    /// `Global` as a module-level modifier. The lexer keeps `Global` an identifier
+    /// (`RegExp.Global`); the parser gives a modifier this kind.
+    KwGlobal,
     KwSet,
     KwLet,
     KwLSet,

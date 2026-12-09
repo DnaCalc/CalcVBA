@@ -2,9 +2,8 @@
 //! inside the XLL call, as the VBE stops a VBA worksheet function (dba1 D1): the cell gets no
 //! value while stopped, F5 gives the new value, Reset gives `#VALUE!`. The test thread plays
 //! Excel's calculation thread: it idles in its message loop until the IDE is set up, then
-//! calls the function as the recalculation does; the pump plays Excel repainting while
-//! stopped, which calls the function again (a conditional format) and gets `#VALUE!` with no
-//! VBA run.
+//! calls the function as the recalculation does; the pump calls the function again while
+//! stopped, as a host might from its message loop, and gets `#VALUE!` with no VBA run.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};

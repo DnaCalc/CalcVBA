@@ -1,47 +1,82 @@
-//! The XLL loader: the same DLL opened by `RegisterXLL`. `xlAutoOpen` registers
-//! `CALCVBA.RUN(source, module, entry, backend)`, which compiles `source` as the standard
-//! module `module` (with Excel's type library referenced), registers the hosting Excel's
-//! `Application` as the instance of `Excel.Global`, and returns `module.entry()` as text.
+//! The XLL loader: the same DLL opened by `RegisterXLL`.
+//!
+//! `xlAutoOpen` registers `CALCVBA.RUN(source, module, entry, backend)`, which compiles
+//! `source` as the standard module `module` (with Excel's type library referenced), registers
+//! the hosting Excel's `Application` as the instance of `Excel.Global`, and returns
+//! `module.entry()` as text; and `CALCVBA.STATUS()`, which says what the XLL loaded.
+//!
+//! With `CALCVBA_XLL_PROJECT` naming a project file (`.basproj`, `.vbp`) in Excel's
+//! environment, `xlAutoOpen` also loads that project and registers its public functions as
+//! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
+//! on its calculation (main) thread. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the
+//! default is VM3. `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
+//! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
+//! process id (`calcvba-cli dap`, `attach {processId}`).
+//!
+//! Under the debugger a worksheet function stops at a breakpoint inside its XLL call, below
+//! Excel's recalculation, as the VBE stops a VBA worksheet function (dba1 D1): the agent's
+//! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
+//! Excel decides what its windows do with input meanwhile. While stopped the XLL answers
+//! incoming COM calls on this thread `SERVERCALL_RETRYLATER` through its own message filter
+//! (Excel rejected every external COM call while the VBE was stopped in a recalculation:
+//! `RPC_E_CALL_REJECTED`), and a call Excel makes into the stopped project (a conditional
+//! format repainting) runs no VBA and gives `#VALUE!`. A `WM_QUIT` the pump takes is posted
+//! again once the stopped call returns. Between recalculations a message-only window on the
+//! calculation thread receives the agent's wake-up and lets it answer the IDE.
 //!
 //! The hosting Excel is found from `xlGetHwnd`: its `XLMAIN` window, the `EXCEL7` child, and
 //! `AccessibleObjectFromWindow(OBJID_NATIVEOM)` (the bd-p5bb identity rule), never the
-//! Running Object Table. No VBA project is involved, so this checks CalcVBA alone in Excel.
+//! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
+use crate::udf::{DebugOptions, MAX_ARGUMENTS, Run, UdfHost};
+use crate::xloper::{
+    XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
+};
 use calcvba_engine::{Engine, HostConfig};
+use calcvba_hal::HostServices;
 use calcvba_hal::model::HostPolicy;
 use calcvba_symbol::manifest as sym;
-use std::cell::RefCell;
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumThreadWindows, GetClassNameW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
+    EnumThreadWindows, GetClassNameW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, TranslateMessage, WM_APP, WM_QUIT, WNDCLASSW,
 };
 use windows_sys::core::GUID;
 
-/// `XLOPER12`: a 24-byte value union and its type tag.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Xloper12 {
-    val: [u64; 3],
-    xltype: u32,
-}
-
-const XLTYPE_NUM: u32 = 0x0001;
-const XLTYPE_STR: u32 = 0x0002;
-const XLTYPE_INT: u32 = 0x0800;
 const XL_SPECIAL: i32 = 0x4000;
 const XL_FREE: i32 = XL_SPECIAL;
 const XL_GET_NAME: i32 = 9 | XL_SPECIAL;
 const XL_GET_HWND: i32 = 8 | XL_SPECIAL;
-const XLTYPE_ERR: u32 = 0x0010;
 const XLF_REGISTER: i32 = 149;
+const XLF_UNREGISTER: i32 = 201;
 const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
 const IID_IDISPATCH: GUID = GUID::from_u128(0x0002_0400_0000_0000_c000_0000_0000_0046);
+
+/// The environment variables that choose the project and how it runs.
+const PROJECT_VARIABLE: &str = "CALCVBA_XLL_PROJECT";
+const DEBUG_VARIABLE: &str = "CALCVBA_XLL_DEBUG";
+const BACKEND_VARIABLE: &str = "CALCVBA_XLL_BACKEND";
+
+/// How often the stopped call pumps Excel's messages while no request arrives.
+const PUMP_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The wake-up the agent's transport threads post to the message-only window.
+const WM_CALCVBA_WAKE: u32 = WM_APP + 0x0C5A;
 
 type MdCallBack12 = unsafe extern "system" fn(i32, i32, *mut *mut Xloper12, *mut Xloper12) -> i32;
 
@@ -96,17 +131,10 @@ impl XlString {
 /// # Safety
 /// `oper` is null or a live XLOPER12 from Excel.
 unsafe fn oper_text(oper: *const Xloper12) -> String {
-    // SAFETY: a string XLOPER12 points at a length-prefixed UTF-16 buffer.
-    unsafe {
-        if oper.is_null() || (*oper).xltype & 0x0FFF != XLTYPE_STR {
-            return String::new();
-        }
-        let text = (*oper).val[0] as *const u16;
-        if text.is_null() {
-            return String::new();
-        }
-        let len = usize::from(*text);
-        String::from_utf16_lossy(std::slice::from_raw_parts(text.add(1), len))
+    // SAFETY: per the caller.
+    match unsafe { XlValue::read(oper) } {
+        XlValue::Str(units) => String::from_utf16_lossy(&units),
+        _ => String::new(),
     }
 }
 
@@ -115,16 +143,10 @@ unsafe fn oper_text(oper: *const Xloper12) -> String {
 /// # Safety
 /// `oper` is null or a live XLOPER12 from Excel.
 unsafe fn oper_number(oper: *const Xloper12) -> Option<f64> {
-    // SAFETY: the tag says which union member is live.
-    unsafe {
-        if oper.is_null() {
-            return None;
-        }
-        match (*oper).xltype & 0x0FFF {
-            XLTYPE_NUM => Some(f64::from_bits((*oper).val[0])),
-            XLTYPE_INT => Some(f64::from((*oper).val[0] as i32)),
-            _ => None,
-        }
+    // SAFETY: per the caller.
+    match unsafe { XlValue::read(oper) } {
+        XlValue::Num(number) => Some(number),
+        _ => None,
     }
 }
 
@@ -133,52 +155,656 @@ fn register_succeeded(result: &Xloper12) -> bool {
     result.xltype & 0x0FFF != XLTYPE_ERR
 }
 
-/// Registers `CALCVBA.RUN`.
-#[unsafe(no_mangle)]
-pub extern "system" fn xlAutoOpen() -> i32 {
-    let Some(mut name) = excel(XL_GET_NAME, &mut []) else {
-        return 0;
-    };
-    let mut procedure = XlString::new("calcvba_xll_run");
-    // Q result, four Q arguments; `#` (a macro-sheet function) may use the C API and the
-    // object model while it runs.
-    let mut types = XlString::new("QQQQQ#");
-    let mut function = XlString::new("CALCVBA.RUN");
-    let mut arguments = XlString::new("source,module,entry,backend");
-    let mut kind = Xloper12 {
-        val: [1f64.to_bits(), 0, 0],
-        xltype: XLTYPE_NUM,
-    };
-    let (mut procedure, mut types, mut function, mut arguments) = (
+/// `xlfRegister` of export `procedure` as worksheet function `function`: its register id.
+fn register_function(
+    dll: &mut Xloper12,
+    procedure: &str,
+    types: &str,
+    function: &str,
+    arguments: &str,
+) -> Option<f64> {
+    let mut procedure = XlString::new(procedure);
+    let mut types = XlString::new(types);
+    let mut function = XlString::new(function);
+    let mut arguments = XlString::new(arguments);
+    let mut category = XlString::new("CalcVBA");
+    // 1: a worksheet function.
+    let mut kind = Xloper12::number(1.0);
+    let (mut procedure, mut types, mut function, mut arguments, mut category) = (
         procedure.oper(),
         types.oper(),
         function.oper(),
         arguments.oper(),
+        category.oper(),
     );
-    let registered = excel(
+    let mut registered = excel(
         XLF_REGISTER,
         &mut [
-            &mut name,
+            dll,
             &mut procedure,
             &mut types,
             &mut function,
             &mut arguments,
             &mut kind,
+            &mut category,
         ],
-    );
-    let succeeded = registered.as_ref().is_some_and(register_succeeded);
-    if let Some(mut result) = registered {
-        // xlfRegister's result (a register id or an error) is Excel's to free.
-        let _ = excel(XL_FREE, &mut [&mut result]);
-    }
-    let _ = excel(XL_FREE, &mut [&mut name]);
-    i32::from(succeeded)
+    )?;
+    let id = (register_succeeded(&registered) && registered.kind() == XLTYPE_NUM)
+        .then(|| f64::from_bits(registered.val[0]));
+    // xlfRegister's result (a register id or an error) is Excel's to free.
+    let _ = excel(XL_FREE, &mut [&mut registered]);
+    id
 }
 
-/// Releases nothing the add-in keeps: every `CALCVBA.RUN` closes its project.
+/// The XLL's state on Excel's calculation thread.
+#[derive(Default)]
+struct Loaded {
+    host: Option<Rc<UdfHost>>,
+    /// What `CALCVBA.STATUS()` says.
+    status: String,
+    /// The register ids `xlAutoClose` unregisters.
+    registered: Vec<f64>,
+    /// The project's host services, until Excel's `Application` is registered in them (it
+    /// needs a workbook window).
+    pending_application: Option<Arc<dyn HostServices>>,
+    /// The message-only window the agent's wake-up is posted to.
+    window: Option<WakeWindow>,
+}
+
+thread_local! {
+    static LOADED: RefCell<Loaded> = RefCell::new(Loaded::default());
+    /// The text of the last result, which Excel copies before the next call.
+    static RESULT: RefCell<XlString> = RefCell::new(XlString::new(""));
+    static RESULT_OPER: RefCell<Xloper12> = const { RefCell::new(Xloper12 { val: [0; 3], xltype: XLTYPE_STR }) };
+}
+
+/// Registers `CALCVBA.RUN` and `CALCVBA.STATUS`, and the project's worksheet functions.
+#[unsafe(no_mangle)]
+pub extern "system" fn xlAutoOpen() -> i32 {
+    let Some(mut name) = excel(XL_GET_NAME, &mut []) else {
+        return 0;
+    };
+    // Q result, four Q arguments; `#` (a macro-sheet function) may use the C API and the
+    // object model while it runs.
+    let run = register_function(
+        &mut name,
+        "calcvba_xll_run",
+        "QQQQQ#",
+        "CALCVBA.RUN",
+        "source,module,entry,backend",
+    );
+    let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
+    let mut registered: Vec<f64> = run.into_iter().chain(status).collect();
+    let text = open_project(&mut name, &mut registered);
+    LOADED.with(|loaded| {
+        let mut loaded = loaded.borrow_mut();
+        loaded.status = text;
+        loaded.registered = registered;
+    });
+    let _ = excel(XL_FREE, &mut [&mut name]);
+    i32::from(run.is_some())
+}
+
+/// Turns the debugger off, unregisters the worksheet functions and drops the project.
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
+    let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
+    for id in &loaded.registered {
+        let mut id = Xloper12::number(*id);
+        if let Some(mut result) = excel(XLF_UNREGISTER, &mut [&mut id]) {
+            let _ = excel(XL_FREE, &mut [&mut result]);
+        }
+    }
+    if let Some(host) = &loaded.host {
+        let _ = host.stop_debugging();
+    }
+    drop(loaded);
     1
+}
+
+/// Gives back a result the XLL made (`xlbitDLLFree`).
+///
+/// # Safety
+/// `oper` is a result one of this XLL's worksheet functions returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn xlAutoFree12(oper: *mut Xloper12) {
+    // SAFETY: per the caller, a result `XlValue::into_result` made.
+    unsafe { free_result(oper) };
+}
+
+/// `CALCVBA.STATUS()`: the project the XLL loaded, how it runs, or why it did not load.
+#[unsafe(no_mangle)]
+pub extern "system" fn calcvba_xll_status() -> *mut Xloper12 {
+    let text = LOADED.with(|loaded| loaded.borrow().status.clone());
+    XlValue::text(&text).into_result()
+}
+
+/// Loads the project `CALCVBA_XLL_PROJECT` names and registers its worksheet functions; the
+/// status text.
+fn open_project(dll: &mut Xloper12, registered: &mut Vec<f64>) -> String {
+    let Ok(path) = std::env::var(PROJECT_VARIABLE) else {
+        return format!("no project: {PROJECT_VARIABLE} is not set");
+    };
+    let run = if std::env::var(DEBUG_VARIABLE).is_ok_and(|value| value == "1") {
+        Run::Debugging
+    } else if std::env::var(BACKEND_VARIABLE).is_ok_and(|value| value.eq_ignore_ascii_case("jit")) {
+        Run::Jit
+    } else {
+        Run::Vm3
+    };
+    let mut engine = Engine::new(HostConfig::vm3());
+    engine.set_host_policy(HostPolicy::native());
+    let services = engine.host_services();
+    let pending = (!register_application(&*services)).then(|| Arc::clone(&services));
+    let (host, paths) = match UdfHost::load_file(
+        std::path::Path::new(&path),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        Some(services),
+        run,
+    ) {
+        Ok(loaded) => loaded,
+        Err(error) => return format!("{path}: {error}"),
+    };
+    let host = Rc::new(host);
+    let slots = SLOTS.len();
+    let mut count = 0;
+    let mut skipped = Vec::new();
+    for (index, function) in host.functions().iter().enumerate() {
+        if index >= slots {
+            skipped.push(function.name.clone());
+            continue;
+        }
+        let types = "Q".repeat(MAX_ARGUMENTS + 1);
+        match register_function(
+            dll,
+            SLOTS[index],
+            &types,
+            &function.name,
+            &function.argument_names().join(","),
+        ) {
+            Some(id) => {
+                registered.push(id);
+                count += 1;
+            }
+            None => skipped.push(function.name.clone()),
+        }
+    }
+    let mut status = format!(
+        "{path}: {count} worksheet functions on {}",
+        match run {
+            Run::Vm3 => "VM3",
+            Run::Jit => "the JIT",
+            Run::Debugging => "VM3 under the debugger",
+        }
+    );
+    if !skipped.is_empty() {
+        status.push_str(&format!("; not registered: {}", skipped.join(", ")));
+    }
+    if run == Run::Debugging {
+        match WakeWindow::create() {
+            Ok(window) => {
+                let wake = window.waker();
+                let listened = host.listen(DebugOptions {
+                    program: path.clone(),
+                    paths,
+                    wake: Some(wake),
+                    pump: Some((Box::new(pump), PUMP_INTERVAL)),
+                });
+                match listened {
+                    Ok(()) => status.push_str(&format!(
+                        "; attach an IDE to process {} ({})",
+                        std::process::id(),
+                        host.rendezvous()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default()
+                    )),
+                    Err(error) => {
+                        status.push_str(&format!("; the debugger did not start: {error}"))
+                    }
+                }
+                LOADED.with(|loaded| loaded.borrow_mut().window = Some(window));
+            }
+            Err(error) => status.push_str(&format!("; the debugger did not start: {error}")),
+        }
+    }
+    LOADED.with(|loaded| {
+        let mut loaded = loaded.borrow_mut();
+        loaded.host = Some(host);
+        loaded.pending_application = pending;
+    });
+    status
+}
+
+/// Registers the hosting Excel's `Application` as the instance of `Excel.Global` in
+/// `services`; false while Excel has no workbook window to find it from.
+fn register_application(services: &dyn HostServices) -> bool {
+    let Ok(application) = host_application() else {
+        return false;
+    };
+    // SAFETY: a retained reference, which the registry takes over.
+    unsafe {
+        services
+            .com()
+            .register_app_object(EXCEL_GLOBAL, application.retained())
+    }
+    .is_ok()
+}
+
+macro_rules! udf_slots {
+    ($($name:ident $index:literal),* $(,)?) => {
+        $(
+            /// A worksheet function slot: the project's function registered here.
+            ///
+            /// # Safety
+            /// Excel passes `MAX_ARGUMENTS` live XLOPER12 arguments (`xltypeMissing` for the
+            /// omitted ones).
+            #[unsafe(no_mangle)]
+            #[allow(clippy::too_many_arguments)]
+            pub unsafe extern "system" fn $name(
+                a0: *const Xloper12, a1: *const Xloper12, a2: *const Xloper12,
+                a3: *const Xloper12, a4: *const Xloper12, a5: *const Xloper12,
+                a6: *const Xloper12, a7: *const Xloper12, a8: *const Xloper12,
+                a9: *const Xloper12, a10: *const Xloper12, a11: *const Xloper12,
+                a12: *const Xloper12, a13: *const Xloper12, a14: *const Xloper12,
+                a15: *const Xloper12,
+            ) -> *mut Xloper12 {
+                // SAFETY: Excel's live arguments.
+                unsafe {
+                    call_slot(
+                        $index,
+                        [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15],
+                    )
+                }
+            }
+        )*
+        /// The exports worksheet functions are registered to, in registration order.
+        const SLOTS: &[&str] = &[$(stringify!($name)),*];
+    };
+}
+
+udf_slots! {
+    calcvba_udf_0 0, calcvba_udf_1 1, calcvba_udf_2 2, calcvba_udf_3 3,
+    calcvba_udf_4 4, calcvba_udf_5 5, calcvba_udf_6 6, calcvba_udf_7 7,
+    calcvba_udf_8 8, calcvba_udf_9 9, calcvba_udf_10 10, calcvba_udf_11 11,
+    calcvba_udf_12 12, calcvba_udf_13 13, calcvba_udf_14 14, calcvba_udf_15 15,
+    calcvba_udf_16 16, calcvba_udf_17 17, calcvba_udf_18 18, calcvba_udf_19 19,
+    calcvba_udf_20 20, calcvba_udf_21 21, calcvba_udf_22 22, calcvba_udf_23 23,
+    calcvba_udf_24 24, calcvba_udf_25 25, calcvba_udf_26 26, calcvba_udf_27 27,
+    calcvba_udf_28 28, calcvba_udf_29 29, calcvba_udf_30 30, calcvba_udf_31 31,
+    calcvba_udf_32 32, calcvba_udf_33 33, calcvba_udf_34 34, calcvba_udf_35 35,
+    calcvba_udf_36 36, calcvba_udf_37 37, calcvba_udf_38 38, calcvba_udf_39 39,
+    calcvba_udf_40 40, calcvba_udf_41 41, calcvba_udf_42 42, calcvba_udf_43 43,
+    calcvba_udf_44 44, calcvba_udf_45 45, calcvba_udf_46 46, calcvba_udf_47 47,
+    calcvba_udf_48 48, calcvba_udf_49 49, calcvba_udf_50 50, calcvba_udf_51 51,
+    calcvba_udf_52 52, calcvba_udf_53 53, calcvba_udf_54 54, calcvba_udf_55 55,
+    calcvba_udf_56 56, calcvba_udf_57 57, calcvba_udf_58 58, calcvba_udf_59 59,
+    calcvba_udf_60 60, calcvba_udf_61 61, calcvba_udf_62 62, calcvba_udf_63 63,
+}
+
+/// Worksheet function `index` called by Excel with its arguments.
+///
+/// # Safety
+/// `args` are live XLOPER12s from Excel.
+unsafe fn call_slot(index: usize, args: [*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
+    // The project is taken out of the thread's state first: a call Excel makes while this
+    // one is stopped reads it again.
+    let (host, pending) = LOADED.with(|loaded| {
+        let loaded = loaded.borrow();
+        (loaded.host.clone(), loaded.pending_application.clone())
+    });
+    let Some(host) = host else {
+        return XlValue::Err(XLERR_VALUE).into_result();
+    };
+    if let Some(services) = pending
+        && register_application(&*services)
+    {
+        LOADED.with(|loaded| loaded.borrow_mut().pending_application = None);
+    }
+    // SAFETY: Excel's live arguments, per the caller.
+    let values: Vec<XlValue> = args
+        .iter()
+        .map(|&arg| unsafe { XlValue::read(arg) })
+        .collect();
+    let call = Call::enter();
+    let value = host.call(index, &values);
+    drop(call);
+    value.into_result()
+}
+
+thread_local! {
+    /// How many worksheet function calls are on this thread's stack.
+    static CALLS: Cell<u32> = const { Cell::new(0) };
+    /// The message filter the stopped call registered, and the one it replaced.
+    static FILTER: Cell<Option<*mut core::ffi::c_void>> = const { Cell::new(None) };
+    /// A `WM_QUIT` the pump took while stopped, posted again once the call returns.
+    static QUIT: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+/// One worksheet function call on this thread: the outermost call, once it returns, gives
+/// back the message filter its stop registered and posts a `WM_QUIT` the pump took.
+struct Call;
+
+impl Call {
+    fn enter() -> Self {
+        CALLS.with(|calls| calls.set(calls.get() + 1));
+        Self
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        let outermost = CALLS.with(|calls| {
+            calls.set(calls.get() - 1);
+            calls.get() == 0
+        });
+        if !outermost {
+            return;
+        }
+        if let Some(previous) = FILTER.with(Cell::take) {
+            PREVIOUS_FILTER.with(|slot| slot.set(core::ptr::null_mut()));
+            // SAFETY: puts back the filter registered before the stop.
+            unsafe { CoRegisterMessageFilter(previous, core::ptr::null_mut()) };
+            if !previous.is_null() {
+                // SAFETY: the reference CoRegisterMessageFilter gave for the old filter, which
+                // the registration above took its own reference to.
+                unsafe { com_release(previous) };
+            }
+        }
+        if let Some(code) = QUIT.with(Cell::take) {
+            // SAFETY: posts to this thread's own queue.
+            unsafe { PostQuitMessage(code) };
+        }
+    }
+}
+
+/// The agent's pump while a worksheet function is stopped: Excel's messages, so its windows
+/// paint and answer UI Automation, with external COM calls refused.
+fn pump() {
+    if CALLS.with(Cell::get) > 0 && FILTER.with(|filter| filter.get().is_none()) {
+        let mut previous: *mut core::ffi::c_void = core::ptr::null_mut();
+        // SAFETY: a static filter object on this STA thread; the previous one comes back
+        // with a reference, kept until the call returns.
+        let registered = unsafe {
+            CoRegisterMessageFilter(
+                core::ptr::from_ref(&STOPPED_FILTER).cast_mut().cast(),
+                &mut previous,
+            )
+        };
+        if registered >= 0 {
+            FILTER.with(|filter| filter.set(Some(previous)));
+            // Excel's own filter still answers the calls this one does not.
+            PREVIOUS_FILTER.with(|slot| slot.set(previous));
+        }
+    }
+    // SAFETY: MSG is plain data; this thread's own queue, each message dispatched to its
+    // window procedure.
+    unsafe {
+        let mut message: MSG = core::mem::zeroed();
+        while PeekMessageW(&mut message, core::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if message.message == WM_QUIT {
+                QUIT.with(|quit| quit.set(Some(message.wParam as i32)));
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoRegisterMessageFilter(
+        filter: *mut core::ffi::c_void,
+        previous: *mut *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+/// Calls IUnknown::Release.
+///
+/// # Safety
+/// `pointer` is a live COM interface with a reference the caller owns.
+unsafe fn com_release(pointer: *mut core::ffi::c_void) {
+    type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+    // SAFETY: slot 2 of a live interface's vtable is Release.
+    unsafe {
+        let vtable = *(pointer as *const *const Release);
+        (*vtable.add(2))(pointer);
+    }
+}
+
+const SERVERCALL_RETRYLATER: u32 = 2;
+const PENDINGMSG_WAITDEFPROCESS: u32 = 2;
+const S_OK: i32 = 0;
+const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+const IID_IUNKNOWN: GUID = GUID::from_u128(0x0000_0000_0000_0000_c000_0000_0000_0046);
+const IID_IMESSAGEFILTER: GUID = GUID::from_u128(0x0000_0016_0000_0000_c000_0000_0000_0046);
+
+/// `IMessageFilter`'s vtable.
+#[repr(C)]
+struct FilterVtable {
+    query_interface: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const GUID,
+        *mut *mut core::ffi::c_void,
+    ) -> i32,
+    add_ref: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+    handle_in_coming_call: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        isize,
+        u32,
+        *const core::ffi::c_void,
+    ) -> u32,
+    retry_rejected_call: unsafe extern "system" fn(*mut core::ffi::c_void, isize, u32, u32) -> u32,
+    message_pending: unsafe extern "system" fn(*mut core::ffi::c_void, isize, u32, u32) -> u32,
+}
+
+/// The message filter registered while a worksheet function is stopped: a static object.
+#[repr(C)]
+struct StoppedFilter {
+    vtable: &'static FilterVtable,
+}
+
+// SAFETY: the filter holds only a static vtable; COM calls it on the thread that registered it.
+unsafe impl Sync for StoppedFilter {}
+
+static STOPPED_FILTER: StoppedFilter = StoppedFilter {
+    vtable: &FilterVtable {
+        query_interface: filter_query_interface,
+        add_ref: filter_add_ref,
+        release: filter_add_ref,
+        handle_in_coming_call: filter_handle_in_coming_call,
+        retry_rejected_call: filter_retry_rejected_call,
+        message_pending: filter_message_pending,
+    },
+};
+
+thread_local! {
+    /// The filter the stopped call replaced (Excel's), for our own outgoing calls.
+    static PREVIOUS_FILTER: Cell<*mut core::ffi::c_void> = const { Cell::new(core::ptr::null_mut()) };
+}
+
+unsafe extern "system" fn filter_query_interface(
+    this: *mut core::ffi::c_void,
+    iid: *const GUID,
+    out: *mut *mut core::ffi::c_void,
+) -> i32 {
+    // SAFETY: COM passes a live IID and a writable out slot.
+    unsafe {
+        let iid = &*iid;
+        let known = [IID_IUNKNOWN, IID_IMESSAGEFILTER].iter().any(|known| {
+            known.data1 == iid.data1
+                && known.data2 == iid.data2
+                && known.data3 == iid.data3
+                && known.data4 == iid.data4
+        });
+        if known {
+            *out = this;
+            S_OK
+        } else {
+            *out = core::ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+}
+
+/// A static object: every reference count is 1.
+unsafe extern "system" fn filter_add_ref(_this: *mut core::ffi::c_void) -> u32 {
+    1
+}
+
+/// Every incoming call waits until the stop ends: the caller gets `RPC_E_CALL_REJECTED`
+/// unless its own filter retries.
+unsafe extern "system" fn filter_handle_in_coming_call(
+    _this: *mut core::ffi::c_void,
+    _call_type: u32,
+    _caller: isize,
+    _tick_count: u32,
+    _interface: *const core::ffi::c_void,
+) -> u32 {
+    SERVERCALL_RETRYLATER
+}
+
+/// An outgoing call from VBA run at the stop (an Immediate line) that its callee rejected:
+/// as the replaced filter says, else cancel it.
+unsafe extern "system" fn filter_retry_rejected_call(
+    _this: *mut core::ffi::c_void,
+    callee: isize,
+    tick_count: u32,
+    reject_type: u32,
+) -> u32 {
+    let previous = PREVIOUS_FILTER.with(Cell::get);
+    if previous.is_null() {
+        return u32::MAX;
+    }
+    // SAFETY: the replaced filter, alive while this one is registered (FILTER holds it).
+    unsafe {
+        let vtable = *(previous as *const *const FilterVtable);
+        ((*vtable).retry_rejected_call)(previous, callee, tick_count, reject_type)
+    }
+}
+
+/// A message arriving while VBA run at the stop waits on an outgoing call: as the replaced
+/// filter says, else Windows' default.
+unsafe extern "system" fn filter_message_pending(
+    _this: *mut core::ffi::c_void,
+    callee: isize,
+    tick_count: u32,
+    pending_type: u32,
+) -> u32 {
+    let previous = PREVIOUS_FILTER.with(Cell::get);
+    if previous.is_null() {
+        return PENDINGMSG_WAITDEFPROCESS;
+    }
+    // SAFETY: as in `filter_retry_rejected_call`.
+    unsafe {
+        let vtable = *(previous as *const *const FilterVtable);
+        ((*vtable).message_pending)(previous, callee, tick_count, pending_type)
+    }
+}
+
+/// A message-only window on the calculation thread: the agent's transport threads post its
+/// wake-up there, and its window procedure lets the agent answer while no VBA runs.
+struct WakeWindow {
+    window: HWND,
+    posted: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The wake-up is posted at most once until the window procedure takes it.
+    static WAKE_POSTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+impl WakeWindow {
+    fn create() -> Result<Self, String> {
+        let class: Vec<u16> = "CalcVBAXllWake\0".encode_utf16().collect();
+        // SAFETY: this DLL's module handle from one of its own functions; a window class of
+        // that module and a message-only window of this thread.
+        unsafe {
+            let mut module = core::ptr::null_mut();
+            if GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                wake_procedure as *const () as *const u16,
+                &mut module,
+            ) == 0
+            {
+                return Err("GetModuleHandleExW failed".into());
+            }
+            let mut description: WNDCLASSW = core::mem::zeroed();
+            description.lpfnWndProc = Some(wake_procedure);
+            description.hInstance = module;
+            description.lpszClassName = class.as_ptr();
+            // A second registration (the XLL opened again) fails with the class still there.
+            RegisterClassW(&description);
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                core::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                core::ptr::null_mut(),
+                module,
+                core::ptr::null(),
+            );
+            if window.is_null() {
+                return Err("CreateWindowExW failed".into());
+            }
+            let posted = Arc::new(AtomicBool::new(false));
+            WAKE_POSTED.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&posted)));
+            Ok(Self { window, posted })
+        }
+    }
+
+    /// The wake-up for the agent's transport threads.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let window = self.window as isize;
+        let posted = Arc::clone(&self.posted);
+        Arc::new(move || {
+            if !posted.swap(true, Ordering::AcqRel) {
+                // SAFETY: posting to a window handle is allowed from any thread; a window
+                // destroyed meanwhile makes the post fail.
+                unsafe { PostMessageW(window as HWND, WM_CALCVBA_WAKE, 0, 0) };
+            }
+        })
+    }
+}
+
+impl Drop for WakeWindow {
+    fn drop(&mut self) {
+        WAKE_POSTED.with(|slot| slot.borrow_mut().take());
+        // SAFETY: this thread's own window.
+        unsafe { DestroyWindow(self.window) };
+    }
+}
+
+/// The wake-up's window procedure: let the agent answer the IDE while no VBA runs (while a
+/// call runs or is stopped the agent answers there, and this does nothing).
+unsafe extern "system" fn wake_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_CALCVBA_WAKE {
+        WAKE_POSTED.with(|slot| {
+            if let Some(posted) = slot.borrow().as_ref() {
+                posted.store(false, Ordering::Release);
+            }
+        });
+        let host = LOADED.with(|loaded| loaded.try_borrow().ok().and_then(|l| l.host.clone()));
+        if let Some(host) = host {
+            host.idle();
+        }
+        return 0;
+    }
+    // SAFETY: every other message goes to the default procedure.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
 /// The hosting Excel's `Application`, from its main window (one owned reference).
@@ -312,12 +938,6 @@ fn property(object: &Dispatch, name: &str) -> Result<Dispatch, (i32, String)> {
     }
 }
 
-thread_local! {
-    /// The text of the last result, which Excel copies before the next call.
-    static RESULT: RefCell<XlString> = RefCell::new(XlString::new(""));
-    static RESULT_OPER: RefCell<Xloper12> = const { RefCell::new(Xloper12 { val: [0; 3], xltype: XLTYPE_STR }) };
-}
-
 /// `CALCVBA.RUN(source, module, entry, backend)`: the result text, or `#ERROR: …`.
 ///
 /// # Safety
@@ -403,18 +1023,14 @@ mod tests {
         // xlcall.h: xlGetHwnd is 8 | xlSpecial, xlEnableXLMsgs is 10 | xlSpecial.
         assert_eq!(XL_GET_HWND, 0x4008);
         assert_eq!(XL_GET_NAME, 0x4009);
+        // xlfUnregister is 201.
+        assert_eq!(XLF_UNREGISTER, 201);
     }
 
     #[test]
     fn a_registration_error_result_is_a_failure() {
-        let id = Xloper12 {
-            val: [3f64.to_bits(), 0, 0],
-            xltype: XLTYPE_NUM,
-        };
-        let error = Xloper12 {
-            val: [42, 0, 0],
-            xltype: XLTYPE_ERR,
-        };
+        let id = Xloper12::number(3.0);
+        let error = Xloper12::error(42);
         assert!(register_succeeded(&id));
         assert!(!register_succeeded(&error));
     }
@@ -425,10 +1041,21 @@ mod tests {
             val: [0; 3],
             xltype: XLTYPE_STR,
         };
-        assert_eq!(unsafe { oper_text(&null_string) }, "");
-        assert_eq!(unsafe { oper_text(core::ptr::null()) }, "");
-        let mut text = XlString::new("abc");
-        let oper = text.oper();
-        assert_eq!(unsafe { oper_text(&oper) }, "abc");
+        // SAFETY: a string XLOPER12 with no buffer, a null argument, and a live one.
+        unsafe {
+            assert_eq!(oper_text(&null_string), "");
+            assert_eq!(oper_text(core::ptr::null()), "");
+            let mut text = XlString::new("abc");
+            let oper = text.oper();
+            assert_eq!(oper_text(&oper), "abc");
+        }
+    }
+
+    #[test]
+    fn every_slot_is_exported_under_its_registered_name() {
+        assert_eq!(SLOTS.len(), 64);
+        for (index, name) in SLOTS.iter().enumerate() {
+            assert_eq!(*name, format!("calcvba_udf_{index}"));
+        }
     }
 }

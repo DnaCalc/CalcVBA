@@ -38,7 +38,7 @@ impl Dispatch {
     }
 
     /// Another reference, for a consumer that takes one over.
-    fn retained(&self) -> *mut core::ffi::c_void {
+    pub(crate) fn retained(&self) -> *mut core::ffi::c_void {
         // SAFETY: this value's reference keeps the interface live.
         unsafe { vtable_call(self.0, 1) };
         self.0

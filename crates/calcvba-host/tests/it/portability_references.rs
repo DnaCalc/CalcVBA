@@ -189,6 +189,51 @@ End Sub
     }
 }
 
+/// VBScript_RegExp_55 is implemented off Windows (`PORTABLE_EXECUTION.md` 5.2): with no
+/// registered type library, its classes are the engine's RegExp, as `CreateObject
+/// ("VBScript.RegExp")` already is, so early-bound code compiles and runs.
+#[test]
+#[cfg(target_os = "linux")]
+fn early_bound_vbscript_regexp_runs_on_the_engine_regexp() {
+    use calcvba_host::portability::Mode;
+    use calcvba_host_api::RuntimeProvider;
+
+    let mut project = api::Project::module(
+        "Main",
+        r#"Option Explicit
+Public Function Matches() As String
+    Dim re As New VBScript_RegExp_55.RegExp
+    Dim found As VBScript_RegExp_55.MatchCollection
+    Dim m As VBScript_RegExp_55.Match
+    Dim parts As VBScript_RegExp_55.SubMatches
+    re.Pattern = "(a+)(t?)"
+    re.Global = True
+    Set found = re.Execute("caat baa")
+    For Each m In found
+        Set parts = m.SubMatches
+        Matches = Matches & m.Value & ":" & m.FirstIndex & ":" & parts(0) & ","
+    Next
+    Matches = Matches & found.Count & "|" & re.Test("xyz") & "|" & re.Replace("caat", "o")
+End Function
+"#,
+    );
+    let mut reference = api::TypeLibraryReference::named("VBScript_RegExp_55");
+    reference.libid = Some("{3F4DACA7-160D-11D2-A8E9-00104B365C9F}".into());
+    project.references.push(reference);
+    let provider = Provider::default().with_portability_mode(Mode::WindowsFaithful);
+    for backend in [api::Backend::Interpreter, api::Backend::Jit] {
+        let session = provider.load(&project, backend, api::HOST_API_ABI).unwrap();
+        let matches = session
+            .bind("Main", "Matches", api::ProcedureKind::Function)
+            .unwrap();
+        assert_eq!(
+            session.call_bound(&matches, &[], 10_000).unwrap(),
+            api::Variant::from_string("aat:1:aa,aa:6:aa,2|False|co"),
+            "{backend:?}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod types_only {
     use super::*;

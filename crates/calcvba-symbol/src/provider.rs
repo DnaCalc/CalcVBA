@@ -20,7 +20,9 @@ use crate::providers::com::ComTypeLibProvider;
 use crate::providers::host::HostProvider;
 use crate::providers::project::ProjectProvider;
 use crate::providers::surface_provider::SurfaceProvider;
-use crate::providers::vba_library::VbaLibraryProvider;
+use crate::providers::vba_library::{
+    RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
+};
 use crate::scanner::{self, ModuleScan};
 use crate::signature::{SignatureTable, VarTypeRef};
 use crate::surface::{
@@ -2233,12 +2235,45 @@ fn build_environment(
             });
         }
     }
-    let (com_providers, unavailable_type_libraries) = resolve_typelib_provider_closures(
+    let (com_providers, mut unavailable_type_libraries) = resolve_typelib_provider_closures(
         typelibs,
         type_library_roots,
         &library_requests,
         &used_type_names,
     );
+    // VBScript_RegExp_55 with no registered type library, where the engine serves the
+    // portable classes, is the engine's RegExp.
+    let regexp_libraries: Vec<String> = if typelibs.dictionary_source() == DictionarySource::Engine
+    {
+        manifest
+            .references
+            .iter()
+            .filter_map(|reference| match reference {
+                ProjectReference::TypeLibrary { name, guid, .. }
+                    if guid.as_deref().map_or_else(
+                        || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
+                        |guid| {
+                            guid.trim()
+                                .trim_matches(['{', '}'])
+                                .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
+                        },
+                    ) && unavailable_type_libraries
+                        .iter()
+                        .any(|missing| missing.eq_ignore_ascii_case(name)) =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    unavailable_type_libraries.retain(|missing| {
+        !regexp_libraries
+            .iter()
+            .any(|library| library.eq_ignore_ascii_case(missing))
+    });
     let (host_blobs, _) = resolve_typelib_provider_closures(
         typelibs,
         host_roots,
@@ -2258,6 +2293,9 @@ fn build_environment(
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
+    for library in regexp_libraries {
+        providers.push(Box::new(RegExpLibraryProvider::new(library)));
+    }
     providers.push(Box::new(HostProvider::from_providers(host_blobs)));
     let com_enum_aliases: Vec<String> = com_providers
         .iter()

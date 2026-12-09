@@ -311,6 +311,70 @@ fn collection_member(name: &str) -> Option<Binding> {
     ))
 }
 
+/// The VBScript Regular Expressions 5.5 library where no type library is registered and the
+/// engine serves the portable classes: its classes are the engine's RegExp classes, as
+/// `CreateObject("VBScript.RegExp")` is (`PORTABLE_EXECUTION.md` 5.2, implemented), named
+/// through the reference's qualifier (`VBScript_RegExp_55.RegExp`).
+pub struct RegExpLibraryProvider {
+    qualifier: String,
+}
+
+/// The library id `VBProject.References` stores for VBScript_RegExp_55.
+pub const VBSCRIPT_REGEXP_LIBRARY: &str = "3F4DACA7-160D-11D2-A8E9-00104B365C9F";
+
+impl RegExpLibraryProvider {
+    pub fn new(qualifier: impl Into<String>) -> Self {
+        Self {
+            qualifier: qualifier.into(),
+        }
+    }
+
+    /// `VBScript_RegExp_55.Match` as the VBA library names it (`VBA.Match`).
+    fn vba_type(&self, type_name: &str) -> Option<String> {
+        let (library, class) = type_name.split_once('.')?;
+        let class = ["RegExp", "Match", "MatchCollection", "SubMatches"]
+            .into_iter()
+            .find(|known| known.eq_ignore_ascii_case(class))?;
+        library
+            .eq_ignore_ascii_case(&self.qualifier)
+            .then(|| format!("VBA.{class}"))
+    }
+
+    fn vba_receiver(&self, recv: &VarTypeRef) -> Option<VarTypeRef> {
+        match recv {
+            VarTypeRef::Object(type_name) => self.vba_type(type_name).map(VarTypeRef::Object),
+            _ => None,
+        }
+    }
+}
+
+impl Provider for RegExpLibraryProvider {
+    fn is_library_name(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&self.qualifier)
+    }
+
+    fn resolve_member(
+        &self,
+        recv: &VarTypeRef,
+        name: &str,
+        want: Option<ProjectMemberKind>,
+    ) -> Option<Binding> {
+        VbaLibraryProvider.resolve_member(&self.vba_receiver(recv)?, name, want)
+    }
+
+    fn resolve_default_member(&self, recv: &VarTypeRef) -> Option<Binding> {
+        VbaLibraryProvider.resolve_default_member(&self.vba_receiver(recv)?)
+    }
+
+    fn resolve_coclass(&self, name: &str) -> Option<String> {
+        VbaLibraryProvider.resolve_coclass(&self.vba_type(name)?)
+    }
+
+    fn is_known_object_type(&self, type_name: &str) -> bool {
+        self.vba_type(type_name).is_some()
+    }
+}
+
 /// VBA 7.1 regex class members use the native object's ordinary late dispatch.
 fn regexp_member(type_name: &str, name: &str, want: Option<ProjectMemberKind>) -> Option<Binding> {
     let lower = fold_identifier(type_name);

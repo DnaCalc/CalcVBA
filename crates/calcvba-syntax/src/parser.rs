@@ -942,6 +942,7 @@ impl<'a> Parser<'a> {
                 // Peek past the modifier to see what follows
                 self.parse_modified_declaration()
             }
+            SyntaxKind::Ident if self.at_global_modifier() => self.parse_modified_declaration(),
             SyntaxKind::KwStatic => self.parse_modified_declaration(),
             SyntaxKind::KwSub => self.parse_sub_decl(),
             SyntaxKind::KwFunction => self.parse_function_decl(),
@@ -956,7 +957,52 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse a declaration preceded by an access modifier (Public/Private/Friend/Static).
+    /// Whether the module-level item here starts with `Global` (it lexes as an identifier), the
+    /// public modifier of a standard module's variables and constants ([MS-VBAL] 5.2.3.1
+    /// global-variable-declaration, 5.2.3.2 public-const-declaration): `Global` then a name or
+    /// `Const`.
+    fn at_global_modifier(&self) -> bool {
+        let mut j = self.pos;
+        while j < self.tokens.len() && self.tokens[j].0.is_trivia() {
+            j += 1;
+        }
+        if !self
+            .tokens
+            .get(j)
+            .is_some_and(|(k, t)| *k == SyntaxKind::Ident && t.eq_ignore_ascii_case("global"))
+        {
+            return false;
+        }
+        j += 1;
+        if self.tokens.get(j).map(|t| t.0) != Some(SyntaxKind::Whitespace) {
+            return false;
+        }
+        while j < self.tokens.len()
+            && matches!(
+                self.tokens[j].0,
+                SyntaxKind::Whitespace | SyntaxKind::LineContinuation
+            )
+        {
+            j += 1;
+        }
+        self.tokens.get(j).is_some_and(|(k, _)| {
+            matches!(
+                k,
+                SyntaxKind::Ident | SyntaxKind::BracketedIdent | SyntaxKind::KwConst
+            ) || k.is_contextual_name_keyword()
+        })
+    }
+
+    /// Take a leading `Global` modifier (see [`Self::at_global_modifier`]).
+    fn eat_global_modifier(&mut self) {
+        if self.at_global_modifier() {
+            self.eat_trivia();
+            self.bump();
+            self.eat_whitespace();
+        }
+    }
+
+    /// Parse a declaration preceded by an access modifier (Public/Private/Friend/Static/Global).
     fn parse_modified_declaration(&mut self) {
         // We don't know yet what follows the modifier, so peek ahead
         let mut j = self.pos;
@@ -1379,6 +1425,7 @@ impl<'a> Parser<'a> {
     fn parse_dim_stmt(&mut self) {
         self.start_node(SyntaxKind::DimStmt);
         self.eat_trivia();
+        self.eat_global_modifier();
         while self.at_any(&[
             SyntaxKind::KwPublic,
             SyntaxKind::KwPrivate,
@@ -1397,6 +1444,7 @@ impl<'a> Parser<'a> {
     fn parse_const_stmt(&mut self) {
         self.start_node(SyntaxKind::ConstStmt);
         self.eat_trivia();
+        self.eat_global_modifier();
         while self.at_any(&[
             SyntaxKind::KwPublic,
             SyntaxKind::KwPrivate,
@@ -3194,6 +3242,9 @@ impl<'a> Parser<'a> {
         // first `=` is a call whose first argument holds the comparison, not an assignment.
         let mut previous = SyntaxKind::Whitespace;
         let mut after_whitespace = false;
+        // A line continuation in that white space keeps a following `.` a member access of the
+        // target (`Range("A1") _` / `.Font.Bold = True`), as `parse_expr_bp` reads it.
+        let mut continued = false;
 
         while j < self.tokens.len() {
             let k = self.tokens[j].0;
@@ -3217,12 +3268,12 @@ impl<'a> Parser<'a> {
                         | SyntaxKind::KwByVal
                         | SyntaxKind::KwByRef
                         | SyntaxKind::DateLiteral
-                        | SyntaxKind::Dot
-                ) || (matches!(k, SyntaxKind::Minus | SyntaxKind::Plus)
-                    && !matches!(
-                        self.tokens.get(j + 1).map(|t| t.0),
-                        Some(SyntaxKind::Whitespace | SyntaxKind::LineContinuation)
-                    ));
+                ) || (k == SyntaxKind::Dot && !continued)
+                    || (matches!(k, SyntaxKind::Minus | SyntaxKind::Plus)
+                        && !matches!(
+                            self.tokens.get(j + 1).map(|t| t.0),
+                            Some(SyntaxKind::Whitespace | SyntaxKind::LineContinuation)
+                        ));
                 let value_end = matches!(
                     previous,
                     SyntaxKind::Ident
@@ -3245,8 +3296,10 @@ impl<'a> Parser<'a> {
             }
             if k == SyntaxKind::Whitespace || k == SyntaxKind::LineContinuation {
                 after_whitespace = true;
+                continued |= k == SyntaxKind::LineContinuation;
             } else {
                 after_whitespace = false;
+                continued = false;
                 previous = k;
             }
             j += 1;
@@ -4108,6 +4161,59 @@ End Property
             assert_eq!(p.syntax().text(), src.as_str());
             assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
         }
+    }
+
+    /// dc-jdsp6: an assignment whose target continues across ` _` onto `.Member` is an
+    /// assignment (corpus 27c3e1cddb462c8a: `wksCur.Range(..) _` / `.Font.Strikethrough = True`),
+    /// as the continued member already is in a call statement and in an expression.
+    #[test]
+    fn a_continued_member_target_is_an_assignment() {
+        for line in [
+            "Range(\"A1\") _\n        .Font.Bold = True",
+            "Range(\"A1\") _\n        .Value = 1",
+            "wksCur.Range(wksCur.Cells(rowCur, colID), _\n            wksCur.Cells(rowCur, colName)) _\n            .Font.Strikethrough = True",
+            "With Range(\"A1\")\n        .Font _\n            .Bold = True\n    End With",
+        ] {
+            let src = format!("Sub T()\n    {line}\nEnd Sub\n");
+            let p = parse(&src);
+            assert_eq!(p.syntax().text(), src.as_str());
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+            let assigns = collect_nodes(&p.syntax(), SyntaxKind::AssignStmt);
+            assert_eq!(assigns.len(), 1, "{line}");
+            assert!(
+                collect_nodes(&p.syntax(), SyntaxKind::CallStmt).is_empty(),
+                "{line}"
+            );
+        }
+        // A call statement keeps its continued member, and a value its own.
+        for (line, kind) in [
+            ("Range(\"A1\") _\n        .Select", SyntaxKind::CallStmt),
+            ("x = Range(\"A1\") _\n        .Row", SyntaxKind::AssignStmt),
+        ] {
+            let src = format!("Sub T()\n    {line}\nEnd Sub\n");
+            let p = parse(&src);
+            assert!(p.errors().is_empty(), "{line}: {:?}", p.errors());
+            assert_eq!(collect_nodes(&p.syntax(), kind).len(), 1, "{line}");
+        }
+    }
+
+    /// dc-jdsp6: `Global` declares module-level public variables and constants in a
+    /// standard module ([MS-VBAL] 5.2.3.1 global-variable-declaration, 5.2.3.2
+    /// public-const-declaration); corpus 075ab7f7845fe242 `Global CAMPO(1 To 82) As Object`.
+    #[test]
+    fn global_declares_module_variables_and_constants() {
+        let src = "Global CAMPO(1 To 82) As Object\nGlobal USUARIO As String\nglobal a, b As Long\nGlobal Const K = 1\n\nSub T()\nEnd Sub\n";
+        let p = parse(src);
+        assert_eq!(p.syntax().text(), src);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        let dims = collect_nodes(&p.syntax(), SyntaxKind::DimStmt);
+        assert_eq!(dims.len(), 3);
+        assert_eq!(
+            collect_nodes(&p.syntax(), SyntaxKind::VarDeclarator).len(),
+            5
+        );
+        assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::ConstStmt).len(), 1);
+        assert!(collect_nodes(&p.syntax(), SyntaxKind::CallStmt).is_empty());
     }
 
     /// dc-f9ua5: the macro recorder splits `Sheets(..) _` / `.Select Replace:=False`; the

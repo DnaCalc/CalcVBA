@@ -639,3 +639,19 @@ fn missing_withevents_source_types_are_located_and_do_not_stop_analysis() {
         "vbaproject.eventsink.readtotal.total"
     );
 }
+
+/// dc-jdsp6: `Global` at module level of a standard module declares public
+/// variables and constants ([MS-VBAL] 5.2.3.1, 5.2.3.2): another module of
+/// the project uses them under Option Explicit, as it does a `Public` one and
+/// not a `Private` one.
+#[test]
+fn global_declarations_are_public() {
+    let declared = "Global CAMPO(1 To 82) As Object\r\nGlobal USUARIO As String\r\nGlobal Const LIMITE = 3\r\nPrivate oculto As Long\r\n";
+    let user = "Option Explicit\r\nSub T()\r\n    USUARIO = \"x\"\r\n    Set CAMPO(LIMITE) = Nothing\r\n    oculto = 1\r\nEnd Sub\r\n";
+    let found = errors(&[("Globals", declared), ("Uses", user)]);
+    let found: Vec<(&str, &str, &str)> = found
+        .iter()
+        .map(|(m, t, e)| (m.as_str(), t.as_str(), e.as_str()))
+        .collect();
+    assert_eq!(found, [("Uses", "oculto", "Variable not defined: oculto")]);
+}

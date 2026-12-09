@@ -462,7 +462,13 @@ of the original text. `message` and `code` are the compiler's own.
   text of the snapshot the command read.
 - The edits are the declaration, every name the compiler binds to it (a
   type-declaration character or `[...]` around a name is kept) and, for a
-  module-level member, its `Attribute Name.VB_...` lines.
+  module-level member, its `Attribute Name.VB_...` lines. A file two
+  projects include (cvr1 12:19 finding 1) has one text: the edits to it
+  are made in every open module read from it, each a `ModuleChange` of its
+  own with the same edits, and the rename is checked in each project, so a
+  name the file binds to another declaration in another project refuses
+  it (`breaks_compile` or `conflict`). A module read from that file with
+  other text refuses it too (`conflict`).
   `late_bound_uses` are calls of a member of the old name on an `Object`
   or `Variant` value, made by name at run time; they are not renamed.
   vbacli's `edit.rename_symbol` is the same rename.

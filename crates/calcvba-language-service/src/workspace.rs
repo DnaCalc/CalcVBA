@@ -716,6 +716,24 @@ impl Solution {
             .and_then(|m| m.file.as_deref())
     }
 
+    /// The other open modules read from the file `module` was read from (a
+    /// file two projects include: Roslyn's linked documents), the file
+    /// known by its canonical path (a symlink is the file it names). None
+    /// for a module with no file.
+    pub fn linked_modules(&self, module: ModuleId) -> Vec<ModuleId> {
+        let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let Some(file) = self.module_file(module).map(identity) else {
+            return Vec::new();
+        };
+        self.projects()
+            .into_iter()
+            .flat_map(|project| self.modules(project))
+            .filter(|other| {
+                *other != module && self.module_file(*other).map(identity).as_ref() == Some(&file)
+            })
+            .collect()
+    }
+
     /// The text the compiler compiles for the module: its document with a
     /// class or form file's export header blanked (offsets unchanged).
     pub fn module_compiler_text(&self, module: ModuleId) -> Option<Cow<'_, str>> {

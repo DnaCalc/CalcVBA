@@ -679,3 +679,94 @@ fn a_linked_write_gives_every_module_of_the_file_its_text_in_one_snapshot() {
     let lib = session.ok("module.text", json!({"project": "Lib", "module": "Tools"}));
     assert_eq!(lib["text"], json!(changed), "{lib}");
 }
+
+/// The ranges a rename's `changes` give for `project`.`module`, as
+/// `(start offset, end offset, new_text)`.
+fn rename_edits(changes: &Value, project: &str, module: &str) -> Vec<(u64, u64, String)> {
+    let mut out: Vec<(u64, u64, String)> = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["project"] == json!(project) && c["module"] == json!(module))
+        .flat_map(|c| c["edits"].as_array().unwrap().iter())
+        .map(|e| {
+            (
+                e["range"]["start"]["offset"].as_u64().unwrap(),
+                e["range"]["end"]["offset"].as_u64().unwrap(),
+                e["new_text"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+// cvr1 12:19 finding 1: a rename is planned for every project that includes
+// a file. Its edits to the file are made in each module the file is, and the
+// rename is checked there: in Root, `Base()` in Tools.bas is Root's own
+// Module1.Base, in Lib it is Lib's. Renaming Root's from Tools would make
+// Lib's copy call a name Lib does not have, and renaming Lib's would make
+// Root's copy call Lib's renamed function: both are refused. `Increment`,
+// Lib's in both, renames in both copies alike.
+#[test]
+fn a_rename_in_a_file_two_projects_include_is_planned_and_checked_in_both() {
+    let root = root_and_lib_sharing_tools("linked-rename");
+    let mut session = Session::started();
+    session.open(&root);
+    let tools = SHARED_TOOLS;
+
+    let refused = session.error(
+        "edit.rename",
+        json!({"project": "Root", "module": "Tools", "position": at(tools, "Base()"),
+            "new_name": "RootBase", "apply": true}),
+    );
+    assert_eq!(refused["code"], json!("rename_refused"), "{refused}");
+    assert_eq!(
+        refused["details"]["reason"],
+        json!("breaks_compile"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["details"]["new_errors"][0]["module"],
+        json!("Tools"),
+        "{refused}"
+    );
+    let refused = session.error(
+        "edit.rename",
+        json!({"project": "Lib", "module": "Tools", "position": at(tools, "Base()"),
+            "new_name": "LibBase", "apply": true}),
+    );
+    assert_eq!(refused["code"], json!("rename_refused"), "{refused}");
+    assert_eq!(refused["details"]["reason"], json!("conflict"), "{refused}");
+    for project in ["Root", "Lib"] {
+        let text = session.ok(
+            "module.text",
+            json!({"project": project, "module": "Tools"}),
+        );
+        assert_eq!(text["text"], json!(tools), "{project}: {text}");
+    }
+
+    let renamed = session.ok(
+        "edit.rename",
+        json!({"project": "Root", "module": "Tools", "position": at(tools, "Increment()"),
+            "new_name": "Bump", "apply": true}),
+    );
+    let changes = &renamed["changes"];
+    let root_edits = rename_edits(changes, "Root", "Tools");
+    assert_eq!(root_edits.len(), 1, "{renamed}");
+    assert_eq!(
+        rename_edits(changes, "Lib", "Tools"),
+        root_edits,
+        "{renamed}"
+    );
+    let stepped = tools.replace("Increment()", "Bump()");
+    for project in ["Root", "Lib"] {
+        let text = session.ok(
+            "module.text",
+            json!({"project": project, "module": "Tools"}),
+        );
+        assert_eq!(text["text"], json!(stepped), "{project}: {text}");
+    }
+    let compiled = session.ok("compile", json!({"project": "Root"}));
+    assert_eq!(compiled["ok"], json!(true), "{compiled}");
+}

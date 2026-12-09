@@ -155,6 +155,7 @@ impl Solution {
                 ranges.insert((declaration.module, range));
             }
         }
+        self.link_sites(&mut ranges)?;
         let edits: Vec<TextEdit> = ranges
             .into_iter()
             .map(|(module, range)| TextEdit {
@@ -193,6 +194,43 @@ impl Solution {
         }
         self.check_rename(&plan, new_name)?;
         Ok(plan)
+    }
+
+    /// The sites in each other module read from a file a site is in (a file
+    /// two projects include, cvr1 12:19 finding 1): the file has one text,
+    /// so the rename edits it in every project that includes it, and
+    /// `check_rename` checks the rename in each. A linked module holding
+    /// other text than the one edited refuses the rename.
+    fn link_sites(&self, ranges: &mut BTreeSet<(ModuleId, TextRange)>) -> Result<(), RenameError> {
+        let edited: BTreeSet<ModuleId> = ranges.iter().map(|(module, _)| *module).collect();
+        for module in edited {
+            for other in self.linked_modules(module) {
+                if self.module_text(other) != self.module_text(module) {
+                    return Err(RenameError::Conflict(format!(
+                        "the rename edits the file of {}, which {} also reads with other text: \
+                         give the two the same text first",
+                        self.qualified_name(module),
+                        self.qualified_name(other)
+                    )));
+                }
+                let sites: Vec<TextRange> = ranges
+                    .iter()
+                    .filter(|(m, _)| *m == module)
+                    .map(|(_, range)| *range)
+                    .collect();
+                ranges.extend(sites.into_iter().map(|range| (other, range)));
+            }
+        }
+        Ok(())
+    }
+
+    /// `Project.Module`.
+    fn qualified_name(&self, module: ModuleId) -> String {
+        let project = self
+            .module_project(module)
+            .map(|p| self.project_name(p))
+            .unwrap_or("?");
+        format!("{project}.{}", self.module_name(module).unwrap_or("?"))
     }
 
     /// The name within a bound token: past a `[` and before a `]` or a

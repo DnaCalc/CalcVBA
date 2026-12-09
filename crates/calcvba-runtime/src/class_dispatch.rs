@@ -79,8 +79,9 @@ fn vtable_cache() -> &'static Mutex<HashMap<usize, SyncVtableSlice>> {
     CLASS_DUAL_VTBLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Compiled member entries of AOT classes, by descriptor pointer and vtable slot. An entry is
-/// a function address in the image that registered it, which outlives every object of it.
+/// Compiled member entries of AOT classes, by the address of the class descriptor (its dual
+/// vtable) or of one of its `Implements` interface descriptors, and vtable slot. An entry is a
+/// function address in the image that registered it, which outlives every object of it.
 static COMPILED_SLOTS: OnceLock<Mutex<HashMap<usize, HashMap<usize, usize>>>> = OnceLock::new();
 
 fn compiled_slots() -> &'static Mutex<HashMap<usize, HashMap<usize, usize>>> {
@@ -118,6 +119,32 @@ pub unsafe fn set_class_compiled_slots(
                 .map(|(slot, entry)| (usize::from(*slot), *entry as usize)),
         );
     true
+}
+
+/// Give the vtable of the interface `iid` that `descriptor`'s class `Implements` the compiled
+/// entries of an AOT image for its member slots (`7 + n`): each is the class's
+/// `Interface_Member` procedure with the dual-interface signature
+/// `HRESULT member(this, args..., [out, retval] result*)`, where `this` is the interface
+/// pointer, whose second word is the object. A slot without one keeps the generic entry.
+/// `false` when the class has no such interface, or its vtable already exists (it is built
+/// with the class's first instance) and the entries were not taken.
+///
+/// # Safety
+/// Each entry is a function with its member's dual-interface signature that stays loaded for
+/// as long as an object of the class can be called.
+pub unsafe fn set_interface_compiled_slots(
+    descriptor: &'static RuntimeClassDescriptor,
+    iid: &Guid,
+    entries: &[(u16, *const c_void)],
+) -> bool {
+    descriptor
+        .interfaces
+        .iter()
+        .find(|interface| {
+            interface.id == crate::object_ref::RuntimeInterfaceId::Unsupported
+                && interface.identity.guid == *iid
+        })
+        .is_some_and(|interface| implements::set_compiled_slots(interface, entries))
 }
 
 /// Build (or return cached) `ClassDualVtbl` for `descriptor`, as an `IUnknownVtbl` pointer
@@ -1900,6 +1927,112 @@ mod tests {
             calcvba_automation::com::S_FALSE
         );
         assert!(cleared.is_null());
+    }
+
+    /// An AOT image's compiled entries are the member slots of a class's own vtable and of
+    /// the vtable of an interface the class implements, when it gives them before the first
+    /// instance; an interface entry's `this` is the interface pointer, whose second word is
+    /// the object.
+    #[test]
+    fn compiled_entries_fill_class_and_interface_vtable_slots() {
+        use crate::class_descriptor::{
+            RuntimeImplementedInterfaceSpec, default_class_interface_iid,
+        };
+
+        unsafe extern "system" fn own(_this: *mut c_void, out: *mut i32) -> HResult {
+            unsafe { out.write(11) };
+            S_OK
+        }
+        unsafe extern "system" fn face(this: *mut c_void, out: *mut *mut c_void) -> HResult {
+            unsafe { out.write(this.cast::<*mut c_void>().add(1).read()) };
+            S_OK
+        }
+        let member = |name: &str, backing| RuntimeMemberSpec {
+            name: name.into(),
+            dispatch_id: None,
+            vtable_slot: Some(7),
+            invoke_kind: RuntimeMemberInvokeKind::Method,
+            params: Vec::new(),
+            return_type: Some(RuntimeValueType::Long),
+            is_default_member: false,
+            is_enumerator_member: false,
+            externally_visible: true,
+            func_flags: 0,
+            backing: RuntimeMemberBacking::Proc(backing),
+        };
+        let shape_iid = default_class_interface_iid("CompiledSlotsUnit", "IShape");
+        let descriptor = build_runtime_class_descriptor(&RuntimeClassSpec {
+            unit_name: "CompiledSlotsUnit".into(),
+            class_index: 0,
+            name: "Square".into(),
+            runtime_type_name: None,
+            default_interface_iid: None,
+            source_interface_iid: None,
+            predeclared: false,
+            lifecycle: RUNTIME_CLASS_LIFECYCLE_NONE,
+            record_members: Vec::new(),
+            project_records: Vec::new(),
+            fields: Vec::new(),
+            as_new_fields: Vec::new(),
+            implements: vec!["IShape".into()],
+            methods: vec![member("Side", 1)],
+            implemented_interfaces: vec![RuntimeImplementedInterfaceSpec {
+                name: "IShape".into(),
+                qualified_name: "CompiledSlotsUnit.IShape".into(),
+                guid: Some(shape_iid),
+                members: vec![member("Area", 2)],
+            }],
+            events: Vec::new(),
+        });
+        let other_iid = default_class_interface_iid("CompiledSlotsUnit", "IOther");
+        unsafe {
+            assert!(set_class_compiled_slots(
+                descriptor,
+                &[(7, own as *const c_void)]
+            ));
+            assert!(
+                !set_interface_compiled_slots(descriptor, &other_iid, &[]),
+                "the class does not implement it"
+            );
+            assert!(set_interface_compiled_slots(
+                descriptor,
+                &shape_iid,
+                &[(7, face as *const c_void)]
+            ));
+        }
+        let object = ObjectRef::from_project_instance(1, 0, 0, false, descriptor);
+        let primary = object.raw_iunknown();
+        unsafe {
+            let slot = |pointer: *mut c_void, index: usize| {
+                (*pointer.cast::<*const *const c_void>()).add(index).read()
+            };
+            assert_eq!(slot(primary.cast(), 7), own as *const c_void);
+            let mut value = 0;
+            assert_eq!(own(primary.cast(), &mut value), S_OK);
+            assert_eq!(value, 11);
+            let mut shape = core::ptr::null_mut();
+            assert_eq!(
+                ((*(*primary).vtbl).query_interface)(primary.cast(), &shape_iid, &mut shape),
+                S_OK
+            );
+            assert_ne!(shape, primary.cast());
+            assert_eq!(slot(shape, 7), face as *const c_void);
+            let entry = core::mem::transmute::<
+                *const c_void,
+                unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HResult,
+            >(slot(shape, 7));
+            let mut owner = core::ptr::null_mut();
+            assert_eq!(entry(shape, &mut owner), S_OK);
+            assert_eq!(owner, primary.cast(), "the interface pointer's second word");
+            let release = core::mem::transmute::<
+                *const c_void,
+                unsafe extern "system" fn(*mut c_void) -> u32,
+            >(slot(shape, 2));
+            assert_eq!(release(shape), 1, "one count for the object");
+            // Both vtables exist now: they take no more entries.
+            assert!(!set_class_compiled_slots(descriptor, &[]));
+            assert!(!set_interface_compiled_slots(descriptor, &shape_iid, &[]));
+        }
     }
 
     #[test]

@@ -52,6 +52,32 @@ fn impl_vtable_cache() -> &'static Mutex<HashMap<usize, SyncVtableSlice>> {
     IMPL_VTBLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Record an AOT image's compiled entries for `interface`'s member slots, before the
+/// interface's vtable is built: `false` when it already exists.
+pub(super) fn set_compiled_slots(
+    interface: &'static RuntimeInterfaceDescriptor,
+    entries: &[(u16, *const c_void)],
+) -> bool {
+    let key = interface as *const RuntimeInterfaceDescriptor as usize;
+    let cache = impl_vtable_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.contains_key(&key) {
+        return false;
+    }
+    super::compiled_slots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key)
+        .or_default()
+        .extend(
+            entries
+                .iter()
+                .map(|(slot, entry)| (usize::from(*slot), *entry as usize)),
+        );
+    true
+}
+
 pub(crate) fn impl_vtable_slot_count(interface: &'static RuntimeInterfaceDescriptor) -> usize {
     impl_vtable_slice(interface).len()
 }
@@ -112,8 +138,18 @@ fn impl_vtable_slice(interface: &'static RuntimeInterfaceDescriptor) -> &'static
     );
     let placeholder = compat_slot_not_implemented
         as unsafe extern "system" fn(*mut c_void) -> HResult as *const c_void;
+    let compiled = super::compiled_slots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
     while slots.len() < member_end_slot {
-        slots.push(slot_thunks::slot_entry(slots.len()).unwrap_or(placeholder));
+        let slot = slots.len();
+        slots.push(match compiled.get(&slot) {
+            Some(entry) => *entry as *const c_void,
+            None => slot_thunks::slot_entry(slot).unwrap_or(placeholder),
+        });
     }
 
     let leaked: &'static [*const c_void] = Box::leak(slots.into_boxed_slice());

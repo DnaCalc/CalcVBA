@@ -1285,8 +1285,9 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
 #[cfg(target_os = "linux")]
 fn faithful_declare_guid_strings_parse_to_guid_records() {
     // COM reference: IIDFromString and CLSIDFromString turn "{XXXXXXXX-XXXX-XXXX-XXXX-
-    // XXXXXXXXXXXX}" into a GUID and return S_OK. A ProgID (which CLSIDFromString looks up in
-    // the registry) or other text is refused here (dc-8svfs.7).
+    // XXXXXXXXXXXX}" into a GUID and return S_OK. Excel 16.0.20625 (vbe2, decl3.bas):
+    // CLSIDFromString gives a ProgID's class (Scripting.Dictionary), and CO_E_CLASSSTRING with a
+    // zeroed GUID for one nobody registered (dc-8svfs.7).
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/portable-declare-guid-parse.bas"
@@ -1309,7 +1310,7 @@ fn faithful_declare_guid_strings_parse_to_guid_records() {
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.trim(),
-            "0|20400|0|0|C0|46\n0|D452EE1|E08F|101A|85|B4\nTrue",
+            "0|20400|0|0|C0|46\n0|D452EE1|E08F|101A|85|B4\n0|EE09B103|6F|0\n800401F3|0|0",
             "{backend}"
         );
     }

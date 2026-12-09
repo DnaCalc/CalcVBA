@@ -85,8 +85,8 @@ fn week_numbers_follow_first_day_and_first_week() {
 
 #[test]
 fn dateserial_windows_years_and_carries_months() {
-    check("CStr(Year(DateSerial(29, 1, 1)))", "2029");
-    check("CStr(Year(DateSerial(30, 1, 1)))", "1930");
+    check("CStr(Year(DateSerial(49, 1, 1)))", "2049");
+    check("CStr(Year(DateSerial(50, 1, 1)))", "1950");
     check(
         "Format(DateSerial(2000, 15, 1), \"yyyy-mm-dd\")",
         "2001-03-01",

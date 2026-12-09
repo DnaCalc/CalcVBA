@@ -14,6 +14,7 @@ use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::calendar::{self, Calendar};
 use calcvba_runtime::coerce::RadixTarget;
 use calcvba_runtime::date_text::{self, DateTextError};
+use calcvba_runtime::pow::pow;
 use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
     Decimal96, Variant, default_error_message,
@@ -3434,7 +3435,7 @@ fn annuity_terms(i: f64, n: f64, t: f64) -> (f64, f64) {
         if base.is_finite() && n.fract() == 0.0 && (1.0..=ROUNDED_INTEGER_POWER_MAX).contains(&n) {
             pow_rounded(base, n)
         } else {
-            base.powf(n)
+            pow(base, n)
         };
     (growth, 1.0 + i * t)
 }
@@ -3659,8 +3660,8 @@ pub fn ddb(args: &[Variant]) -> LibResult<Variant> {
     // Excel rounds the powers to Double, then evaluates each payment/total
     // expression in extended precision before storing it as a Double.
     let x = X80::of;
-    let growth = rate.powf(period - 1.0);
-    let end = rate.powf(period);
+    let growth = pow(rate, period - 1.0);
+    let end = pow(rate, period);
     if !growth.is_finite() || !end.is_finite() {
         return Err(LibError::overflow("DDB power is not finite"));
     }
@@ -3819,11 +3820,11 @@ pub fn mirr(args: &[Variant]) -> LibResult<Variant> {
         return Err(LibError::new(11, "MIRR has no negative cash flow"));
     }
     let positive = present_value(reinvest, true);
-    let growth = -positive * (reinvest + 1.0).powf(n) / (negative * (finance + 1.0));
+    let growth = -positive * pow(reinvest + 1.0, n) / (negative * (finance + 1.0));
     if growth < 0.0 {
         return Err(invalid());
     }
-    finite_result(growth.powf(1.0 / (n - 1.0)) - 1.0)
+    finite_result(pow(growth, 1.0 / (n - 1.0)) - 1.0)
 }
 
 /// An x87 80-bit extended value: a 64-bit significand rounded to nearest-even after every

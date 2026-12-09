@@ -67,6 +67,17 @@ pub enum SymbolKind {
     ComEvent,
 }
 
+impl SymbolKind {
+    /// Whether the name can stand where a type is written, alone (`As Widget`) or as a
+    /// qualifier (`As Module1.Widget`).
+    pub fn names_a_type(self) -> bool {
+        matches!(
+            self,
+            Self::Class | Self::Module | Self::Type | Self::Enum | Self::Project
+        )
+    }
+}
+
 /// The declared visibility of a module-level member. `Public` participates in
 /// project-level unqualified and module-qualified lookup; `Private` stays in the
 /// declaring module's source scope; `Friend` is class/internal visibility and is

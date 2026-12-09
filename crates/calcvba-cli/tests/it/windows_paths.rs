@@ -365,9 +365,9 @@ End Sub
 fn faithful_declare_delete_file_removes_a_mapped_file() {
     // Win32 reference, DeleteFile: nonzero on success; "If an application attempts to delete
     // a file that does not exist, the DeleteFile function fails with ERROR_FILE_NOT_FOUND";
-    // "If the file is a read-only file, the function fails with ERROR_ACCESS_DENIED". The
-    // reference does not say what a directory or a name with a trailing separator gives, so
-    // those calls are refused (dc-8svfs.7; shm1 RUN-ON-WINDOWS 19 asks Excel).
+    // "If the file is a read-only file, the function fails with ERROR_ACCESS_DENIED". Excel
+    // 16.0.20625 (vbe2, decl3.bas) for what the reference leaves open: a folder fails with 5,
+    // and a file named with a trailing backslash is deleted (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-deletefile-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function DeleteFileW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
@@ -389,12 +389,12 @@ Sub Main()
     Debug.Print r <> 0, Dir$("C:\Data\Keep.txt") = ""
     On Error Resume Next
     r = DeleteFileW(StrPtr("C:\Data\Sub"))
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\Sub", vbDirectory) <> ""
+    Debug.Print r, Err.LastDllError, Err.Number <> 0, Dir$("C:\Data\Sub", vbDirectory) <> ""
     Err.Clear
     Open "C:\Data\Slash.txt" For Output As #1
     Close #1
     r = DeleteFileW(StrPtr("C:\Data\Slash.txt\"))
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\Slash.txt") <> ""
+    Debug.Print r, Err.Number <> 0, Dir$("C:\Data\Slash.txt") <> ""
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -412,8 +412,8 @@ End Sub
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
             [
-                "True", "True", "0", "2", "0", "5", "True", "True", "True", "True", "True", "True",
-                "True"
+                "True", "True", "0", "2", "0", "5", "True", "True", "True", "0", "5", "False",
+                "True", "1", "False", "False"
             ],
             "{backend}"
         );
@@ -934,8 +934,8 @@ fn faithful_declare_wnet_get_connection_reports_a_mapped_drive_as_local() {
     // Win32 reference (WNetGetConnectionW): the return value is the error code, and
     // ERROR_NOT_CONNECTED (2250) means "the device specified by lpLocalName is not a redirected
     // device". The path map's drives are host folders, never network redirections, so a mapped
-    // drive answers 2250 and leaves the buffer and its length alone. Other names are refused
-    // until Excel answers (dc-8svfs.7).
+    // drive answers 2250 and leaves the buffer and its length alone. Excel 16.0.20625 (vbe2,
+    // wnet1.bas): a UNC name is 1200 (ERROR_BAD_DEVICE), with no run-time error (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-wnet-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function WNetGetConnectionW Lib "mpr.dll" (ByVal lpszLocalName As LongPtr, ByVal lpszRemoteName As LongPtr, cbRemoteName As Long) As Long
@@ -949,7 +949,7 @@ Sub Main()
     Debug.Print WNetGetConnectionW(StrPtr("c:"), StrPtr(buffer), size)
     On Error Resume Next
     r = WNetGetConnectionW(StrPtr("\\server\share"), StrPtr(buffer), size)
-    Debug.Print Err.Number
+    Debug.Print r, Err.Number
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -965,7 +965,7 @@ End Sub
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
-            ["2250", "260", "True", "2250", "5"],
+            ["2250", "260", "True", "2250", "1200", "0"],
             "{backend}"
         );
     }

@@ -7,5 +7,8 @@
     <Module Include="Totals.bas"/>
     <ClassModule Include="Account.cls"><Instancing>MultiUse</Instancing></ClassModule>
     <ClassModule Include="Entry.cls"><Instancing>PublicNotCreatable</Instancing></ClassModule>
+    <ClassModule Include="IShape.cls"><Instancing>PublicNotCreatable</Instancing></ClassModule>
+    <ClassModule Include="Square.cls"><Instancing>MultiUse</Instancing></ClassModule>
+    <ClassModule Include="Rectangle.cls"><Instancing>MultiUse</Instancing></ClassModule>
   </ItemGroup>
 </Project>

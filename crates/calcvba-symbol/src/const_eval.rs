@@ -1912,7 +1912,7 @@ pub(crate) fn fold_const_binary(
         IntDiv => int_const(li.checked_div(ri)?),
         Mod => int_const(li.checked_rem(ri)?),
         Pow => {
-            let p = lf.powf(rf);
+            let p = calcvba_runtime::pow::pow(lf, rf);
             if p.is_finite() {
                 f64_const(p)
             } else {

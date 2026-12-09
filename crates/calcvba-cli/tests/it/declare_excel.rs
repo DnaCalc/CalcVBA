@@ -109,14 +109,17 @@ fn assert_matches_excel(case: &str, env: &[(&str, &str)], open: &[&str]) {
         let ours = calcvba(case, backend, env);
         let actual = fields(&ours);
         let mut differences = Vec::new();
-        for (index, (name, field)) in expected.iter().enumerate() {
+        // A name that comes twice (decl4's `empty`) pairs in order.
+        let mut taken = vec![false; actual.len()];
+        for (name, field) in &expected {
+            let found = (0..actual.len()).find(|&at| !taken[at] && actual[at].0 == *name);
+            if let Some(at) = found {
+                taken[at] = true;
+            }
             if open.contains(&name.as_str()) {
                 continue;
             }
-            let answer = actual
-                .get(index)
-                .filter(|(actual_name, _)| actual_name == name)
-                .map(|(_, field)| field.as_str());
+            let answer = found.map(|at| actual[at].1.as_str());
             if answer != Some(field.as_str()) {
                 differences.push(format!(
                     "  Excel:   {field}\n  CalcVBA: {}",
@@ -178,33 +181,15 @@ fn tz1_host_zone_information_has_excels_biases_and_dates() {
 }
 
 /// DeleteFileW straight after `SetLastError 5` succeeds with LastDllError 5, DeleteFileA (a
-/// String argument) with 0.
+/// String argument) with 0. Failures: 2 a missing file, 3 a missing folder or an empty name,
+/// 5 a read-only file or a folder, 123 a wildcard, 32 a file VBA has open; a file named with a
+/// trailing backslash is deleted. IIDFromString: E_INVALIDARG and the GUID untouched for text
+/// that is not 38 characters in braces, CO_E_IIDSTRING and the digits read so far for a bad
+/// digit. CLSIDFromString: CO_E_CLASSSTRING, the GUID untouched for an empty string and zeroed
+/// for a ProgID nobody registered; Scripting.Dictionary's CLSID.
 #[test]
 fn decl3_delete_file_and_guid_strings_answer_as_excel() {
-    assert_matches_excel(
-        "decl3",
-        &[],
-        &[
-            "missingFolder",
-            "folder",
-            "wildcard",
-            "empty",
-            "emptyAnsi",
-            "trailingSlash",
-            "openInput",
-            "iidUnbraced",
-            "clsidUnbraced",
-            "iidShort",
-            "iidBadHex",
-            "iidSpaces",
-            "iidEmpty",
-            "clsidEmpty",
-            "iidProgId",
-            "clsidProgId",
-            "clsidProgIdVersioned",
-            "clsidProgIdMissing",
-        ],
-    );
+    assert_matches_excel("decl3", &[], &[]);
 }
 
 /// MoveFileExW after a concatenation succeeds with LastDllError 0; CreateDirectoryW and
@@ -253,4 +238,21 @@ fn env1_environment_variables_answer_as_excel() {
 #[test]
 fn cmp1_logical_string_compare_answers_as_excel() {
     assert_matches_excel("cmp1", &[], &[]);
+}
+
+/// GetTempPathA leaves LastDllError 126 on every call, as GetTempPathW does. `nullSized`: the
+/// call with a size and a null buffer ends Excel, so vbe2's variant makes none there and the
+/// field only shows the TMP path's length.
+#[test]
+fn temp1v_temp_path_ansi_answers_as_excel() {
+    assert_matches_excel("temp1v", &[], &["nullSized"]);
+}
+
+/// WNetGetConnectionW: 2250 for a drive of this PC (either case), 1200 for any name that is not
+/// a letter and a colon, and LastDllError the same code; the buffer and length untouched.
+/// `unusedFound`: Excel's PC had no unused drive letter, so that row has no answer and stays
+/// refused here.
+#[test]
+fn wnet1_network_connection_answers_as_excel() {
+    assert_matches_excel("wnet1", &[], &["unusedFound"]);
 }

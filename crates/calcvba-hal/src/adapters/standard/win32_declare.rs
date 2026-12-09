@@ -6,6 +6,7 @@ use calcvba_runtime::ansi::{
     is_supported_codepage,
 };
 use calcvba_runtime::win32_declare::Win32Declare;
+use calcvba_runtime::{bstr::BStr, oleaut};
 use std::time::Duration;
 
 /// Whether the shim receives the owning host ahead of the VBA arguments.
@@ -22,6 +23,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::SetCurrentDirectoryAnsi
             | Win32Declare::SetCurrentDirectoryWide
             | Win32Declare::GetEnvironmentVariableWide
+            | Win32Declare::SysReAllocString
     )
 }
 
@@ -60,6 +62,10 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::StringCopyAnsi => string_copy_ansi as *const (),
         Win32Declare::StringCopyWide => string_copy_wide as *const (),
         Win32Declare::GetEnvironmentVariableWide => get_environment_variable_wide as *const (),
+        Win32Declare::SysAllocString => sys_alloc_string as *const (),
+        Win32Declare::SysFreeString => sys_free_string as *const (),
+        Win32Declare::SysStringLen => sys_string_len as *const (),
+        Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
     };
     address.expose_provenance()
 }
@@ -164,6 +170,55 @@ unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize 
         std::ptr::copy(src.cast::<u8>(), dest.cast::<u8>(), units * 2);
     }
     dest.expose_provenance()
+}
+
+/// SysAllocString: a new BSTR holding the string at `text`; NULL for a NULL pointer.
+unsafe extern "C" fn sys_alloc_string(text: *const u16) -> *mut u16 {
+    if text.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let units = unsafe { wide_units(text) };
+    BStr::from_utf16_units(&units).map_or(std::ptr::null_mut(), BStr::into_raw_bstr)
+}
+
+/// SysFreeString: frees a BSTR of VBA's allocator (NULL is allowed).
+unsafe extern "C" fn sys_free_string(bstr: *mut u16) {
+    // SAFETY: the caller hands over a BSTR it owns, as the native function requires.
+    unsafe { oleaut::sys_free_string(bstr) };
+}
+
+/// SysStringLen: the characters in a BSTR, not counting the terminator; 0 for NULL.
+unsafe extern "C" fn sys_string_len(bstr: *const u16) -> u32 {
+    // SAFETY: the caller passes a live BSTR or NULL.
+    unsafe { oleaut::sys_string_byte_len(bstr) / 2 }
+}
+
+/// SysReAllocString: `*slot` becomes a new BSTR copied from `text` and the old one is freed;
+/// TRUE (1). A NULL slot or source is refused: the reference does not say what it does.
+unsafe extern "C" fn sys_re_alloc_string(
+    host: *const StandardHostServices,
+    slot: *mut *mut u16,
+    text: *const u16,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if slot.is_null() || text.is_null() {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::DynamicLinking,
+            "sys_re_alloc_string",
+        ));
+        return 0;
+    }
+    // SAFETY: as SysAllocString; the slot holds a BSTR the caller owns, read and written
+    // unaligned. The copy is made before the old string is freed, so `text` may point into it.
+    unsafe {
+        let fresh = sys_alloc_string(text);
+        let old = slot.read_unaligned();
+        slot.write_unaligned(fresh);
+        oleaut::sys_free_string(old);
+    }
+    1
 }
 
 /// The units of a NUL-terminated UTF-16 string at an address a Declare passed, which need not

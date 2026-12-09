@@ -1028,3 +1028,39 @@ fn faithful_declare_get_environment_variable_reads_the_session_environment() {
         assert_eq!(stderr.trim(), "True|True|True|True|0\n0|203", "{backend}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_bstr_functions_share_the_string_allocator() {
+    // OLE Automation reference: SysAllocString copies a string into a new BSTR (NULL for a NULL
+    // pointer, a zero-length BSTR for ""), SysStringLen counts its characters (0 for NULL),
+    // SysReAllocString replaces *pbstr with a new copy and returns TRUE, SysFreeString frees one
+    // (NULL allowed). The BSTRs are VBA's own strings', so one handed to a String variable is
+    // owned and freed by it (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-bstr.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "True|True|4|0|3\n1|11\nlonger text|11\n0|0\n0\n0",
+            "{backend}"
+        );
+    }
+}

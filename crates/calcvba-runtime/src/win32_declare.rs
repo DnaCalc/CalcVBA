@@ -31,6 +31,10 @@ pub enum Win32Declare {
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
+    SysAllocString,
+    SysFreeString,
+    SysStringLen,
+    SysReAllocString,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -107,6 +111,23 @@ impl Win32Declare {
                 ("GetUserNameW", [("LongPtr", false), ("Long", true)], Some("Long")) => {
                     Some(Self::GetUserNameWide)
                 }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("oleaut32") || library.eq_ignore_ascii_case("oleaut32.dll")
+        {
+            // BSTRs: VBA's strings are BSTRs from the same allocator, on every platform.
+            return match (entry, params, result) {
+                ("SysAllocString", [("LongPtr", false)], Some("LongPtr")) => {
+                    Some(Self::SysAllocString)
+                }
+                ("SysFreeString", [("LongPtr", false)], None) => Some(Self::SysFreeString),
+                ("SysStringLen", [("LongPtr", false)], Some("Long")) => Some(Self::SysStringLen),
+                (
+                    "SysReAllocString",
+                    [("LongPtr" | "Any", true), ("LongPtr", false)],
+                    Some("Long"),
+                ) => Some(Self::SysReAllocString),
                 _ => None,
             };
         }

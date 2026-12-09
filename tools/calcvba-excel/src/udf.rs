@@ -3,11 +3,14 @@
 //! Excel's recalculation on its calculation thread with worksheet values ([`XlValue`]).
 //!
 //! An argument reaches the function as VBA's worksheet call passes it: a number as a Double,
-//! an error value as `CVErr`, an empty cell as Empty, an array as a two-dimensional Variant
-//! array based at 1; a declared parameter type converts it as an assignment does, and a value
-//! it cannot take is `#VALUE!` without a call. An omitted optional argument takes its default
-//! (Missing for a Variant without one); an omitted required one, or one past the last
-//! parameter, is `#VALUE!`. A run-time error the function does not handle is `#VALUE!`.
+//! an error value as `CVErr`, an empty cell as Empty, an array as a Variant array based at 1,
+//! one-dimensional for one row (xll1 X2: `{1,2,3}` is `(1 To 3)`, `{1;2;3}` `(1 To 3, 1 To 1)`).
+//! A declared parameter type converts it as VBA's conversion function does (`CLng`, `CBool`,
+//! `CStr`, ...); a number that does not fit is `#NUM!` and anything else it cannot take, an
+//! error value included, `#VALUE!`, without a call (X2: `Long` of 3E9 `#NUM!`, `String` of
+//! `#N/A` `#VALUE!`). An omitted optional argument takes its default (Missing for a Variant
+//! without one); an omitted required one, or one past the last parameter, is `#VALUE!`. A
+//! run-time error the function does not handle is `#VALUE!`.
 //!
 //! Under the debugger ([`UdfHost::listen`], docs/design/vm3-debugger.md, Hosts) the project
 //! runs on VM3 and a call stops in place at a breakpoint: the agent's command loop runs inside
@@ -24,22 +27,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use calcvba_bundle::NativeImplId;
 use calcvba_bundle::coreir::CoreConst;
 use calcvba_debug_agent::SessionDebugger;
 use calcvba_debug_agent::hosted::Options;
 use calcvba_hal::HostServices;
+use calcvba_hal::adapters::builder::HostBuilder;
 use calcvba_host::{
     Backend, BoundProcedure, Error, Module, OwnedSession, Parameter, ProcedureKind, Visibility,
     portability,
 };
 use calcvba_ir::CalcTy;
-use calcvba_runtime::coerce::coerce_to;
 use calcvba_runtime::safe_array::SafeArray;
 use calcvba_runtime::{VarType, Variant};
 use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::manifest as sym;
 
-use crate::xloper::{XLERR_VALUE, XlValue};
+use crate::xloper::{XLERR_NUM, XLERR_VALUE, XlValue};
 
 /// What the handshake names as the host kind.
 pub const HOST: &str = "excel-xll";
@@ -128,9 +132,9 @@ impl WorksheetFunction {
         text
     }
 
-    /// The Variants the procedure gets for these worksheet arguments, or `None` when VBA's
-    /// call would fail before the procedure runs (`#VALUE!`).
-    fn arguments(&self, args: &[Variant]) -> Option<Vec<Variant>> {
+    /// The Variants the procedure gets for these worksheet arguments, or the worksheet error
+    /// (`XLERR_*`) when Excel's call fails before the procedure runs.
+    fn arguments(&self, args: &[Variant], host: &dyn HostServices) -> Result<Vec<Variant>, i32> {
         let missing = |value: &Variant| value.as_scode() == Some(DISP_E_PARAMNOTFOUND);
         let mut values = Vec::with_capacity(self.parameters.len());
         for (index, parameter) in self.parameters.iter().enumerate() {
@@ -140,12 +144,12 @@ impl WorksheetFunction {
                     rest.pop();
                 }
                 values.push(Variant::from_safearray(SafeArray::from_variants(rest)));
-                return Some(values);
+                return Ok(values);
             }
             let value = match args.get(index) {
-                Some(value) if !missing(value) => convert(value.clone(), &parameter.ty)?,
-                _ if !parameter.optional => return None,
-                _ => default_value(parameter)?,
+                Some(value) if !missing(value) => convert(value.clone(), &parameter.ty, host)?,
+                _ if !parameter.optional => return Err(XLERR_VALUE),
+                _ => default_value(parameter, host)?,
             };
             values.push(value);
         }
@@ -155,9 +159,9 @@ impl WorksheetFunction {
             .skip(self.parameters.len())
             .any(|value| !missing(value))
         {
-            return None;
+            return Err(XLERR_VALUE);
         }
-        Some(values)
+        Ok(values)
     }
 }
 
@@ -216,37 +220,53 @@ impl Registrar {
     }
 }
 
-/// `value` as a parameter of type `ty` takes it, as an assignment converts it.
-fn convert(value: Variant, ty: &CalcTy) -> Option<Variant> {
-    let target = match ty {
-        CalcTy::Variant => return Some(value),
-        CalcTy::Object(_) => return (value.vtype() == VarType::Object).then_some(value),
-        CalcTy::Bool => VarType::Boolean,
-        CalcTy::Byte => VarType::Byte,
-        CalcTy::Integer => VarType::Integer,
-        CalcTy::Long => VarType::Long,
-        CalcTy::LongLong => VarType::LongLong,
-        CalcTy::Single => VarType::Single,
-        CalcTy::Double => VarType::Double,
-        CalcTy::Currency => VarType::Currency,
-        CalcTy::Date => VarType::Date,
-        CalcTy::Decimal => VarType::Decimal,
-        CalcTy::Str | CalcTy::FixedStr(_) => VarType::String,
-        _ => return None,
+/// `value` as a parameter of type `ty` takes it: as VBA's conversion function for the type
+/// converts it (`CLng`, `CBool`, `CStr`, ...). A number that does not fit is `#NUM!` (X2: `Long`
+/// of 3E9); anything else the type cannot take, an error value included, is `#VALUE!` (X2:
+/// `String` of `#N/A`, where `CStr` would give "Error 2042").
+fn convert(value: Variant, ty: &CalcTy, host: &dyn HostServices) -> Result<Variant, i32> {
+    let conversion = match ty {
+        CalcTy::Variant => return Ok(value),
+        CalcTy::Object(_) if value.vtype() == VarType::Object => return Ok(value),
+        CalcTy::Bool => NativeImplId::CBool,
+        CalcTy::Byte => NativeImplId::CByte,
+        CalcTy::Integer => NativeImplId::CInt,
+        CalcTy::Long => NativeImplId::CLng,
+        CalcTy::LongLong => NativeImplId::CLngLng,
+        CalcTy::Single => NativeImplId::CSng,
+        CalcTy::Double => NativeImplId::CDbl,
+        CalcTy::Currency => NativeImplId::CCur,
+        CalcTy::Date => NativeImplId::CDate,
+        CalcTy::Decimal => NativeImplId::CDec,
+        CalcTy::Str | CalcTy::FixedStr(_) => NativeImplId::CStr,
+        _ => return Err(XLERR_VALUE),
     };
-    coerce_to(&value, target).ok()
+    if matches!(
+        value.vtype(),
+        VarType::Error | VarType::Null | VarType::Object
+    ) || value.holds_array()
+    {
+        return Err(XLERR_VALUE);
+    }
+    match calcvba_lib::invoke_context_free(conversion, std::slice::from_ref(&value), host) {
+        Ok(converted) => Ok(converted),
+        Err(calcvba_lib::ContextFreeInvokeError::Library(error)) if error.code == 6 => {
+            Err(XLERR_NUM)
+        }
+        Err(_) => Err(XLERR_VALUE),
+    }
 }
 
 /// An omitted optional argument: its declared default, else Missing for a Variant and the
 /// type's zero value for any other type.
-fn default_value(parameter: &Parameter) -> Option<Variant> {
+fn default_value(parameter: &Parameter, host: &dyn HostServices) -> Result<Variant, i32> {
     let value = match &parameter.default {
         None if parameter.ty == CalcTy::Variant => Variant::from_scode(DISP_E_PARAMNOTFOUND),
         None => Variant::empty(),
         Some(constant) => match constant {
             CoreConst::Empty => Variant::empty(),
             CoreConst::Null => Variant::null(),
-            CoreConst::Nothing => return None,
+            CoreConst::Nothing => return Err(XLERR_VALUE),
             CoreConst::Bool(value) => Variant::from_bool(*value),
             CoreConst::I16(value) => Variant::from_i16(*value),
             CoreConst::I32(value) => Variant::from_i32(*value),
@@ -260,17 +280,18 @@ fn default_value(parameter: &Parameter) -> Option<Variant> {
             CoreConst::Missing => Variant::from_scode(DISP_E_PARAMNOTFOUND),
         },
     };
-    if value.as_scode() == Some(DISP_E_PARAMNOTFOUND) {
-        return (parameter.ty == CalcTy::Variant).then_some(value);
+    if value.as_scode() == Some(DISP_E_PARAMNOTFOUND) && parameter.ty != CalcTy::Variant {
+        return Err(XLERR_VALUE);
     }
-    convert(value, &parameter.ty)
+    convert(value, &parameter.ty, host)
 }
 
 /// Why a call gave no value.
 #[derive(Debug)]
 pub enum CallError {
-    /// No such function, or arguments VBA's call refuses.
-    Arguments,
+    /// No such function, or arguments Excel's call refuses: the worksheet error (`XLERR_*`)
+    /// for the cell.
+    Arguments(i32),
     /// The session refused or the run failed (`Error::Reentry` while the project is stopped
     /// in the debugger, `Error::Ended` after the VBE's Reset, a run-time error).
     Session(Error),
@@ -293,6 +314,8 @@ pub struct DebugOptions {
 /// The project's worksheet functions in one session on Excel's calculation thread.
 pub struct UdfHost {
     session: Rc<OwnedSession>,
+    /// The host services arguments are converted with (the session's).
+    services: Arc<dyn HostServices>,
     functions: Vec<WorksheetFunction>,
     debugger: RefCell<Option<SessionDebugger>>,
 }
@@ -351,10 +374,8 @@ impl UdfHost {
             }
         }
         .map_err(|error| error.to_string())?;
-        let module = match host {
-            Some(host) => module.with_host(host),
-            None => module,
-        };
+        let services = host.unwrap_or_else(|| HostBuilder::new().build());
+        let module = module.with_host(Arc::clone(&services));
         let backend = if run == Run::Jit {
             Backend::Jit
         } else {
@@ -396,6 +417,7 @@ impl UdfHost {
         }
         Ok(Self {
             session: Rc::new(session),
+            services,
             functions,
             debugger: RefCell::new(None),
         })
@@ -445,14 +467,20 @@ impl UdfHost {
         let args: Vec<Variant> = args.iter().map(XlValue::to_variant).collect();
         match self.invoke(index, &args) {
             Ok(value) => XlValue::from_result(&value),
-            Err(_) => XlValue::Err(XLERR_VALUE),
+            Err(CallError::Arguments(code)) => XlValue::Err(code),
+            Err(CallError::Session(_)) => XlValue::Err(XLERR_VALUE),
         }
     }
 
     /// Call worksheet function `index` with the Variants VBA's worksheet call passes.
     pub fn invoke(&self, index: usize, args: &[Variant]) -> Result<Variant, CallError> {
-        let function = self.functions.get(index).ok_or(CallError::Arguments)?;
-        let args = function.arguments(args).ok_or(CallError::Arguments)?;
+        let function = self
+            .functions
+            .get(index)
+            .ok_or(CallError::Arguments(XLERR_VALUE))?;
+        let args = function
+            .arguments(args, &*self.services)
+            .map_err(CallError::Arguments)?;
         // Excel's recalculation sets no step limit.
         self.session
             .call_bound(&function.bound, &args, u64::MAX)

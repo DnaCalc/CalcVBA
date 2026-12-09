@@ -74,7 +74,7 @@ pub fn host(modules: &[(&str, &str)], run: Run) -> UdfHost {
     .unwrap()
 }
 
-fn call(host: &UdfHost, name: &str, args: &[XlValue]) -> XlValue {
+pub fn call(host: &UdfHost, name: &str, args: &[XlValue]) -> XlValue {
     let index = host
         .functions()
         .iter()

@@ -38,17 +38,21 @@ use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
 
 impl Solution {
-    /// The edits that pretty-list the lines of `module` that `range` touches
+    /// The edits that pretty-list the lines of `module` that `ranges` touch
     /// (each extended over its line continuations), as the VBE does to lines
     /// it takes in: on those lines and, for a name they declare, across the
-    /// module's project. Ranges are this snapshot's; none when nothing
-    /// changes.
-    pub fn pretty_list(&self, module: ModuleId, range: TextRange) -> Vec<TextEdit> {
+    /// module's project. Lines between the ranges are not listed. Ranges are
+    /// this snapshot's; none when nothing changes.
+    pub fn pretty_list(&self, module: ModuleId, ranges: &[TextRange]) -> Vec<TextEdit> {
         let (Some(text), Some(project)) = (self.module_text(module), self.module_project(module))
         else {
             return Vec::new();
         };
-        let region = logical_lines(text, range);
+        let regions = regions(text, ranges);
+        if regions.is_empty() {
+            return Vec::new();
+        }
+        let in_regions = |range: TextRange| regions.iter().any(|r| r.contains_range(range));
         let modules = self.modules(project);
         let declared: HashMap<ModuleId, HashSet<u32>> = modules
             .iter()
@@ -73,9 +77,8 @@ impl Solution {
             let Some(module_text) = self.module_text(*m) else {
                 continue;
             };
-            let skip = (*m == module).then_some(region);
             for name in names(module_text, 0, &declared[m]) {
-                if skip.is_none_or(|r| !r.contains_range(name.range)) {
+                if *m != module || !in_regions(name.range) {
                     existing.note(&name);
                 }
             }
@@ -83,18 +86,19 @@ impl Solution {
 
         // These lines' names, in order: a declaration sets its name's spelling,
         // a name new to the project keeps the spelling it first has.
-        let start = region.start as usize;
-        let lines = &text[start..region.end as usize];
         let mut here = Spellings::default();
         let mut recased = HashSet::new();
-        for name in names(lines, region.start, &declared[&module]) {
-            if name.declared {
-                recased.insert(name.folded.clone());
-                here.note(&name);
-            } else if existing.spelling(&name.folded, false).is_none()
-                && library_spelling(&name.text).is_none()
-            {
-                here.note(&name);
+        for region in &regions {
+            let lines = &text[region.start as usize..region.end as usize];
+            for name in names(lines, region.start, &declared[&module]) {
+                if name.declared {
+                    recased.insert(name.folded.clone());
+                    here.note(&name);
+                } else if existing.spelling(&name.folded, false).is_none()
+                    && library_spelling(&name.text).is_none()
+                {
+                    here.note(&name);
+                }
             }
         }
         let spell = |folded: &str, member: bool| -> Option<(bool, String)> {
@@ -104,14 +108,19 @@ impl Solution {
                 .or_else(|| here.spelling(folded, member))
         };
 
-        let mut edits: Vec<TextEdit> = list_lines(lines, &spell)
-            .into_iter()
-            .map(|(range, new_text)| TextEdit {
-                module,
-                range: TextRange::new(range.start + region.start, range.end + region.start),
-                new_text,
-            })
-            .collect();
+        let mut edits = Vec::new();
+        for region in &regions {
+            let lines = &text[region.start as usize..region.end as usize];
+            edits.extend(
+                list_lines(lines, &spell)
+                    .into_iter()
+                    .map(|(range, new_text)| TextEdit {
+                        module,
+                        range: TextRange::new(range.start + region.start, range.end + region.start),
+                        new_text,
+                    }),
+            );
+        }
 
         // A declaration on these lines re-cases its name everywhere.
         for m in &modules {
@@ -119,9 +128,7 @@ impl Solution {
                 continue;
             };
             for name in names(module_text, 0, &declared[m]) {
-                if !recased.contains(&name.folded)
-                    || (*m == module && region.contains_range(name.range))
-                {
+                if !recased.contains(&name.folded) || (*m == module && in_regions(name.range)) {
                     continue;
                 }
                 if let Some(spelling) = here.declared(&name.folded)
@@ -144,9 +151,9 @@ impl Solution {
     pub fn with_pretty_listing(
         &self,
         module: ModuleId,
-        range: TextRange,
+        ranges: &[TextRange],
     ) -> (Solution, Vec<TextEdit>) {
-        let edits = self.pretty_list(module, range);
+        let edits = self.pretty_list(module, ranges);
         if edits.is_empty() {
             return (self.clone(), edits);
         }
@@ -163,30 +170,105 @@ impl Solution {
     }
 }
 
-/// The part of `new` that is not `old`: the range in `new` between the text
-/// the two start with and the text they end with (empty where text was only
-/// removed).
-pub fn changed_range(old: &str, new: &str) -> TextRange {
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
+/// The lines of `new` that are not lines of `old`: each run of lines a line
+/// diff finds inserted or changed, as a range in `new` (line breaks not
+/// included). None when `new` only lost lines.
+pub fn changed_ranges(old: &str, new: &str) -> Vec<TextRange> {
+    let old_lines = line_spans(old);
+    let new_lines = line_spans(new);
+    let head = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a.1 == b.1)
         .count();
-    while !new.is_char_boundary(prefix) || !old.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let max_suffix = old.len().min(new.len()) - prefix;
-    let mut suffix = old
-        .bytes()
+    let tail = old_lines[head..]
+        .iter()
         .rev()
-        .zip(new.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
+        .zip(new_lines[head..].iter().rev())
+        .take_while(|(a, b)| a.1 == b.1)
         .count();
-    while !new.is_char_boundary(new.len() - suffix) || !old.is_char_boundary(old.len() - suffix) {
-        suffix -= 1;
+    let a: Vec<&str> = old_lines[head..old_lines.len() - tail]
+        .iter()
+        .map(|l| l.1)
+        .collect();
+    let b = &new_lines[head..new_lines.len() - tail];
+    let kept = common_lines(&a, &b.iter().map(|l| l.1).collect::<Vec<_>>());
+    let mut out: Vec<TextRange> = Vec::new();
+    let mut previous_changed = false;
+    for (line, kept) in b.iter().zip(kept) {
+        let range = TextRange::new(line.0 as u32, (line.0 + line.1.len()) as u32);
+        match out.last_mut() {
+            Some(last) if previous_changed && !kept => {
+                *last = TextRange::new(last.start, range.end);
+            }
+            _ if !kept => out.push(range),
+            _ => {}
+        }
+        previous_changed = !kept;
     }
-    TextRange::new(prefix as u32, (new.len() - suffix) as u32)
+    out
+}
+
+/// Each line of `text`: its start and its content without the line break.
+fn line_spans(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        out.push((start, line.strip_suffix('\r').unwrap_or(line)));
+        start += line.len() + 1;
+    }
+    out
+}
+
+/// For each line of `b`, whether a longest common subsequence of `a` and
+/// `b` keeps it. Past a size where that costs too much, none.
+fn common_lines(a: &[&str], b: &[&str]) -> Vec<bool> {
+    const MAX_CELLS: usize = 4_000_000;
+    let mut kept = vec![false; b.len()];
+    if a.is_empty() || b.is_empty() || (a.len() + 1) * (b.len() + 1) > MAX_CELLS {
+        return kept;
+    }
+    let width = b.len() + 1;
+    // lcs[i * width + j]: the longest common subsequence of a[i..], b[j..].
+    let mut lcs = vec![0u32; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * width + j] = if a[i] == b[j] {
+                lcs[(i + 1) * width + j + 1] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            kept[j] = true;
+            i += 1;
+            j += 1;
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
+/// The logical lines `ranges` touch, in order, overlapping ones joined.
+fn regions(text: &str, ranges: &[TextRange]) -> Vec<TextRange> {
+    let mut lines: Vec<TextRange> = ranges.iter().map(|r| logical_lines(text, *r)).collect();
+    lines.sort_by_key(|r| r.start);
+    let mut out: Vec<TextRange> = Vec::new();
+    for range in lines {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => {
+                *last = TextRange::new(last.start, last.end.max(range.end));
+            }
+            _ => out.push(range),
+        }
+    }
+    out
 }
 
 /// The whole lines `range` touches, extended over line continuations, up to

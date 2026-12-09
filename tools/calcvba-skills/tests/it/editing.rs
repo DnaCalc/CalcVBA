@@ -617,3 +617,30 @@ fn a_transaction_pretty_lists_the_text_it_gives() {
     assert!(read(&dir, "Module1.bas").contains("\r\ndim counter as long\r\n"));
     assert!(read(&dir, "Class1.cls").contains("COUNTER = COUNTER + 1"));
 }
+
+/// Two operations with a line between them list their own lines; the line
+/// between, written by hand, stays as written.
+#[test]
+fn a_transaction_lists_only_the_lines_it_changes() {
+    let dir = scratch("pretty-list-lines");
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nSub Main()\r\n    x=1\r\n    y=2\r\n    z=3\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "x=1", "new_text": "x=10"},
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "z=3", "new_text": "z=30"},
+        ]}),
+    ));
+    assert_eq!(data["pretty_listed"], json!(["Module1"]), "{data:#}");
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nSub Main()\r\n    x = 10\r\n    y=2\r\n    z = 30\r\nEnd Sub\r\n"
+    );
+}

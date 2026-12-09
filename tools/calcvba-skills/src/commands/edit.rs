@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use calcvba_language_service::pretty::changed_range;
+use calcvba_language_service::pretty::changed_ranges;
 use calcvba_language_service::{DiagnosticSeverity, LineIndex, ModuleId, ModuleKind, Position};
 use serde_json::{Map, Value, json};
 
@@ -569,14 +569,14 @@ fn pretty_list(session: &Session, texts: &mut BTreeMap<ModuleId, String>) -> Vec
         };
         let module_text = file.module_text_of(file_text);
         let old = before.module_text(*module).unwrap_or("");
-        changed.push((*module, changed_range(old, &module_text)));
+        changed.push((*module, changed_ranges(old, &module_text)));
         let version = before.module_version(*module).unwrap_or(0) + 1;
         if let Ok(with_text) = next.with_module_text(*module, &module_text, version) {
             next = with_text;
         }
     }
-    for (module, range) in changed {
-        next = next.with_pretty_listing(module, range).0;
+    for (module, ranges) in changed {
+        next = next.with_pretty_listing(module, &ranges).0;
     }
     let mut listed = Vec::new();
     for (module, file) in &session.files {

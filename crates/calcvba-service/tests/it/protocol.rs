@@ -553,6 +553,42 @@ fn pretty_listing_of_lines_and_of_given_text() {
     );
 }
 
+/// Changes with lines between them list their own lines, as the VBE lists
+/// each `ReplaceLine` and `InsertLines` it is given; the lines between stay
+/// as written.
+#[test]
+fn given_changes_list_only_their_own_lines() {
+    let mut session = Session::started();
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Probe3", "kind": "standard",
+               "text": "Sub p()\r\nx=1\r\ny=2\r\nz=3\r\nEnd Sub"}),
+    );
+    let pos = |line: u32, column: u32| json!({"line": line, "column": column});
+    session.ok(
+        "module.change",
+        json!({"module": "Probe3", "pretty_list": true, "changes": [
+            {"range": {"start": pos(2, 1), "end": pos(2, 4)}, "text": "x=10"},
+            {"range": {"start": pos(4, 1), "end": pos(4, 4)}, "text": "z=30"},
+            {"range": {"start": pos(3, 1), "end": pos(3, 1)}, "text": "w=5\r\n"}]}),
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe3"}))["text"],
+        json!("Sub p()\r\nx = 10\r\nw = 5\r\ny=2\r\nz = 30\r\nEnd Sub")
+    );
+
+    // A whole text: the lines that differ from the module's are listed.
+    session.ok(
+        "module.set_text",
+        json!({"module": "Probe3", "pretty_list": true,
+               "text": "Sub p()\r\nx = 10\r\nw=6\r\ny=2\r\nz = 30\r\nq=1\r\nEnd Sub"}),
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe3"}))["text"],
+        json!("Sub p()\r\nx = 10\r\nw = 6\r\ny=2\r\nz = 30\r\nq = 1\r\nEnd Sub")
+    );
+}
+
 // cvr1 finding 13: the editor's list has every compile error; `compile`
 // stops at the first, as Debug > Compile does.
 #[test]

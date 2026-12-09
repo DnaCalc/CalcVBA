@@ -5,7 +5,7 @@
 //! `ReplaceLine` and `InsertLines`, read back with `CodeModule.Lines`, and
 //! lines typed into a code pane.
 
-use calcvba_language_service::pretty::changed_range;
+use calcvba_language_service::pretty::changed_ranges;
 use calcvba_language_service::{ModuleId, ModuleKind, ProjectId, TextRange, Workspace};
 
 use crate::common::*;
@@ -29,7 +29,7 @@ fn add_from_string(ws: &mut Workspace, project: ProjectId, name: &str, text: &st
 /// Pretty-list the lines `range` touches and make the edits current.
 fn list(ws: &mut Workspace, module: ModuleId, range: TextRange) {
     let base = ws.snapshot();
-    let (next, _) = ws.with_pretty_listing(module, range);
+    let (next, _) = ws.with_pretty_listing(module, &[range]);
     ws.try_apply(base, next).unwrap();
 }
 
@@ -164,13 +164,13 @@ fn only_the_given_lines_are_listed() {
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
     let line2 = find(source, "x=1", 0);
-    let edits = ws.pretty_list(m, line2);
+    let edits = ws.pretty_list(m, &[line2]);
     let shown: Vec<_> = edits
         .iter()
         .map(|e| (e.range.start, e.range.end, e.new_text.as_str()))
         .collect();
     assert_eq!(shown, vec![(10, 10, " "), (11, 11, " ")]);
-    let (next, _) = ws.with_pretty_listing(m, line2);
+    let (next, _) = ws.with_pretty_listing(m, &[line2]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "sub a()\r\nx = 1\r\ny=2\r\nend sub\r\n"
@@ -184,22 +184,44 @@ fn a_continued_line_is_listed_whole() {
     let source = "Sub a()\r\nx=1+ _\r\n    2\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, find(source, "2", 0));
+    let (next, _) = ws.with_pretty_listing(m, &[find(source, "2", 0)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\nx = 1 + _\r\n    2\r\nEnd Sub\r\n"
     );
 }
 
+/// Two changes with a line between them list their own lines; the line
+/// between was not given, so it stays as written.
 #[test]
-fn changed_range_is_the_new_text_between_common_ends() {
+fn only_the_changed_lines_are_listed() {
+    let before = "sub a()\r\nx=1\r\ny=2\r\nz=3\r\nend sub\r\n";
+    let after = "sub a()\r\nx=10\r\ny=2\r\nz=30\r\nend sub\r\n";
+    let (ws, project) = workspace(&[("M", before)]);
+    let m = module_id(&ws, project, "M");
+    let changed = changed_ranges(before, after);
+    let next = ws.with_module_text(m, after, 2).unwrap();
+    let (next, _) = next.with_pretty_listing(m, &changed);
     assert_eq!(
-        changed_range("ab\r\ncd", "ab\r\nXY\r\ncd"),
-        TextRange::new(4, 8)
+        next.module_text(m).unwrap(),
+        "sub a()\r\nx = 10\r\ny=2\r\nz = 30\r\nend sub\r\n"
     );
-    assert_eq!(changed_range("abc", "abc"), TextRange::new(3, 3));
-    assert_eq!(changed_range("aXc", "ac"), TextRange::new(1, 1));
-    assert_eq!(changed_range("aé", "aè"), TextRange::new(1, 3));
+}
+
+#[test]
+fn changed_ranges_are_the_lines_a_line_diff_finds_new() {
+    let r = TextRange::new;
+    assert_eq!(changed_ranges("ab\r\ncd", "ab\r\nXY\r\ncd"), vec![r(4, 6)]);
+    assert_eq!(changed_ranges("abc", "abc"), vec![]);
+    assert_eq!(changed_ranges("aXc", "ac"), vec![r(0, 2)]);
+    assert_eq!(changed_ranges("aé", "aè"), vec![r(0, 3)]);
+    assert_eq!(
+        changed_ranges("a\nb\nc\nd", "a\nB\nc\nD"),
+        vec![r(2, 3), r(6, 7)]
+    );
+    assert_eq!(changed_ranges("a\nb\nc", "a\nc"), vec![]);
+    assert_eq!(changed_ranges("a\nb", "a\nX\nY\nb"), vec![r(2, 5)]);
+    assert_eq!(changed_ranges("x\ny\nx", "y\nx\ny"), vec![r(4, 5)]);
 }
 
 /// What the VBE was not seen to change stays as written: comments, strings,
@@ -210,7 +232,7 @@ fn what_was_not_observed_stays_as_written() {
     let source = "Sub a()\r\n    debug.print -1 ' keep  THIS\r\n\tfoo (1)\r\n    foo a:=1, b := 2\r\n    x = \"dim  y\" & 1.0\r\n    print #1, x\r\n    x = name - 1\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, TextRange::new(0, source.len() as u32));
+    let (next, _) = ws.with_pretty_listing(m, &[TextRange::new(0, source.len() as u32)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\n    Debug.Print -1 ' keep  THIS\r\n\tfoo (1)\r\n    foo a:=1, b := 2\r\n    x = \"dim  y\" & 1.0\r\n    Print #1, x\r\n    x = Name - 1\r\nEnd Sub\r\n"
@@ -223,7 +245,7 @@ fn a_sign_is_not_spaced_like_an_operator() {
     let source = "Sub a()\r\ny=2*-1\r\nfor i=-1 to -3 step -1\r\nnext\r\ny=foo(-1)\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, TextRange::new(0, source.len() as u32));
+    let (next, _) = ws.with_pretty_listing(m, &[TextRange::new(0, source.len() as u32)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\ny = 2 * -1\r\nFor i = -1 To -3 Step -1\r\nNext\r\ny = foo(-1)\r\nEnd Sub\r\n"

@@ -292,8 +292,11 @@ the workspace; the file is not written.
 - With `pretty_list: true` (default `false`) the text the command gives is
   pretty-listed as the VBE does text given through
   `CodeModule.AddFromString`, `InsertLines` or `ReplaceLine` (see
-  `edit.pretty_list`): the lines it changed (for `module.add` the whole
-  module) and, for a name they declare, every use of it in the project.
+  `edit.pretty_list`): the lines its text went into (for `module.add` the
+  whole module, for `module.change` the lines of each change, for
+  `module.set_text` the lines a line diff finds new or changed; lines
+  between them are not listed) and, for a name they declare, every use of
+  it in the project.
   `ModuleInfo` then has `changes: [ModuleChange]`, the edits the listing
   made, with ranges in the text the command itself left (what the client
   has after making its own change). The command makes one snapshot more.

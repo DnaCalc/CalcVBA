@@ -794,6 +794,69 @@ fn a_save_to_a_file_two_projects_share_gives_both_the_text_or_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&util).unwrap(), theirs);
 }
 
+// cvr1 06:00 finding 2: App includes Util through a symlink, Lib includes the
+// file itself. A save or an edit through the link writes the file the link
+// names and leaves the link a link, so both projects (and a fresh open of
+// Lib) read the same text from disk.
+#[cfg(unix)]
+#[test]
+fn a_save_or_edit_through_a_symlink_include_writes_the_file_it_names() {
+    let (app, lib, util) = shared_file_projects("shared-symlink");
+    let link = app.with_file_name("Util.bas");
+    std::os::unix::fs::symlink(&util, &link).unwrap();
+    std::fs::write(
+        &app,
+        "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"Util.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let is_link = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+    let lib_text_on_open = |text: &str| {
+        let mut fresh = initialized();
+        request(&mut fresh, 1, "workspace.open", json!({"path": lib}));
+        let read = request(&mut fresh, 2, "module.text", json!({"module": "Lib.Util"}));
+        assert_eq!(read["data"]["text"], json!(text), "{read}");
+    };
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    request(&mut server, 2, "workspace.open", json!({"path": lib}));
+
+    let saved = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    request(
+        &mut server,
+        3,
+        "module.set_text",
+        json!({"module": "App.Util", "text": saved}),
+    );
+    request(&mut server, 4, "module.save", json!({"module": "App.Util"}));
+    assert!(is_link(&link), "the save replaced the link with a file");
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), saved);
+    let lib_util = request(&mut server, 5, "module.text", json!({"module": "Lib.Util"}));
+    assert_eq!(lib_util["data"]["text"], json!(saved), "{lib_util}");
+    lib_text_on_open(&saved);
+
+    let edited = skills_call(
+        &mut server,
+        6,
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+            "operations": [{"kind": "replace_text", "file_path": "App.Util", "old_text": "Base = 2", "new_text": "Base = 7"}]}}),
+    );
+    assert_eq!(edited["ok"], json!(true), "{edited}");
+    let seven = SHARED_UTIL.replace("Base = 1", "Base = 7");
+    assert!(is_link(&link), "the edit replaced the link with a file");
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), seven);
+    lib_text_on_open(&seven);
+    // Lib's own save then finds the file as the service last wrote it.
+    request(&mut server, 7, "module.save", json!({"module": "Lib.Util"}));
+    assert!(is_link(&link));
+}
+
 // cvr1 0249 finding 5: a rename in a file two projects share gives the other
 // project the renamed declaration too; where that project still calls the
 // old name, the rename adds a compile error there and is refused.

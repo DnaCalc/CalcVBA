@@ -179,13 +179,12 @@ fn by_file(
     session: &Session,
     new_texts: BTreeMap<ModuleId, String>,
 ) -> Result<BTreeMap<ModuleId, String>, CommandError> {
-    let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut files: BTreeMap<PathBuf, ModuleId> = BTreeMap::new();
     for (module, text) in &new_texts {
         let Some(file) = session.file(*module) else {
             continue;
         };
-        let path = identity(&file.path);
+        let path = write_destination(&file.path);
         match files.get(&path) {
             Some(first) if new_texts[first] != *text => {
                 let (a, b) = (
@@ -212,7 +211,7 @@ fn by_file(
     let mut out = new_texts.clone();
     for (module, file) in &session.files {
         if !out.contains_key(module)
-            && let Some(first) = files.get(&identity(&file.path))
+            && let Some(first) = files.get(&write_destination(&file.path))
         {
             out.insert(*module, new_texts[first].clone());
         }
@@ -336,6 +335,15 @@ pub fn write_checked(path: &Path, read_sha256: &str, bytes: &[u8]) -> Result<(),
     )
 }
 
+/// The file a write to `path` replaces, which is also the identity of the
+/// modules that one file backs: the file a symlink names (cvr1 06:00
+/// finding 2). Grouping, staging, the hash checks and the replace all use
+/// it, so a save through a link writes the file and leaves the link, and
+/// every path to that file reads what was written.
+pub fn write_destination(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Write every module file.
 fn write_all(
     session: &Session,
@@ -348,11 +356,7 @@ fn write_all(
         .iter()
         .filter_map(|(module, text)| {
             let file = session.file(*module)?;
-            let identity = file
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| file.path.clone());
-            if !seen.insert(identity) {
+            if !seen.insert(write_destination(&file.path)) {
                 return None;
             }
             let read = sha256_hex(originals[module].as_bytes());
@@ -364,7 +368,10 @@ fn write_all(
 
 /// A new file's bytes written beside the file they replace.
 struct Staged {
+    /// The path the edit names, for messages and `before_replace`.
     path: PathBuf,
+    /// The file replaced (`write_destination`).
+    target: PathBuf,
     temp: PathBuf,
     /// The file's bytes before the edit, to put back if a later file fails.
     original: Vec<u8>,
@@ -402,9 +409,13 @@ fn write_files(
     before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), CommandError> {
     let _lock = WriteLock::acquire()?;
+    let targets: Vec<PathBuf> = files
+        .iter()
+        .map(|(path, _, _)| write_destination(path))
+        .collect();
     let mut originals = Vec::new();
-    for (path, read, _) in files {
-        let current = std::fs::read(path).map_err(|e| {
+    for ((path, read, _), target) in files.iter().zip(&targets) {
+        let current = std::fs::read(target).map_err(|e| {
             CommandError::new(
                 code::IO_ERROR,
                 format!(
@@ -420,10 +431,11 @@ fn write_files(
         originals.push(current);
     }
     let mut staged: Vec<Staged> = Vec::new();
-    for ((path, _, bytes), original) in files.iter().zip(originals) {
-        match stage(path, bytes) {
+    for (((path, _, bytes), target), original) in files.iter().zip(targets).zip(originals) {
+        match stage(&target, bytes) {
             Ok(temp) => staged.push(Staged {
                 path: path.clone(),
+                target,
                 temp,
                 original,
                 installed: sha256_hex(bytes),
@@ -444,7 +456,7 @@ fn write_files(
     }
     for (at, (file, (_, read, _))) in staged.iter().zip(files).enumerate() {
         let failed = match before_replace(&file.path) {
-            Ok(()) => replace_if(&file.temp, &file.path, read),
+            Ok(()) => replace_if(&file.temp, &file.target, read),
             Err(e) => {
                 let _ = std::fs::remove_file(&file.temp);
                 Err(NotReplaced::Io(e))
@@ -459,9 +471,9 @@ fn write_files(
         let mut kept = Vec::new();
         for done in &staged[..at] {
             let restored = match before_replace(&done.path) {
-                Ok(()) => stage(&done.path, &done.original)
+                Ok(()) => stage(&done.target, &done.original)
                     .map_err(NotReplaced::Io)
-                    .and_then(|temp| replace_if(&temp, &done.path, &done.installed)),
+                    .and_then(|temp| replace_if(&temp, &done.target, &done.installed)),
                 Err(e) => Err(NotReplaced::Io(e)),
             };
             match restored {

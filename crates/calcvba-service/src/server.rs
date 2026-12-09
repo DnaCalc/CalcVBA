@@ -795,9 +795,10 @@ impl Server {
         }))
     }
 
-    /// The other open modules read from `path`, the file of `module`.
+    /// The other open modules read from `path`, the file of `module`: one
+    /// file is one `write_destination`, the file `write_checked` replaces.
     fn sharing_file(&self, module: ModuleId, path: &Path) -> Vec<ModuleId> {
-        let identity = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let identity = calcvba_skills::commands::write_destination;
         let file = identity(path);
         self.ws
             .projects()

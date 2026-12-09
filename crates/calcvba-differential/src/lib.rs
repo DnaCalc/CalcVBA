@@ -22293,28 +22293,27 @@ End Sub
         );
     }
 
-    /// `TypeOf Nothing Is X` is False, not error 91 — and so is the test on an unset object
-    /// variable. Closes the `typeof-nothing-raises-91` gap.
+    /// `TypeOf` on Nothing raises 91 (Excel, portable-host-cpa1 d10; MS-VBAL 5.6.7), as it does
+    /// on an unset object variable.
     #[test]
-    fn vm3_typeof_nothing_is_false() {
+    fn vm3_typeof_nothing_raises_91() {
         use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
         let snap = run_obj_ok(&[
             (
                 "Main",
                 Procedural,
-                "Public gNothing As Boolean\nPublic gUnset As Boolean\nSub Main()\n  Dim w As Widget\n  gNothing = (TypeOf Nothing Is Widget)\n  gUnset = (TypeOf w Is Widget)\nEnd Sub\n",
+                "Public gNothing As Long\nPublic gUnset As Long\nSub Main()\n  Dim w As Widget, b As Boolean\n  On Error Resume Next\n  b = (TypeOf Nothing Is Widget)\n  gNothing = Err.Number\n  Err.Clear\n  b = (TypeOf w Is Widget)\n  gUnset = Err.Number\nEnd Sub\n",
             ),
             ("Widget", Class, "' widget\n"),
         ]);
-        // Neither raised (run_obj_ok asserts that); both are False.
         assert_eq!(
             snap.first(),
-            Some(&canon(&Variant::from_bool(false))),
+            Some(&canon(&Variant::from_i32(91))),
             "{snap:?}"
         );
         assert_eq!(
             snap.get(1),
-            Some(&canon(&Variant::from_bool(false))),
+            Some(&canon(&Variant::from_i32(91))),
             "{snap:?}"
         );
     }

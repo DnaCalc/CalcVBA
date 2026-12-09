@@ -1,7 +1,7 @@
 # VBA runtime atlas rows CalcVBA still answers differently from Excel VBA (vba_runtime_atlas.rs).
 # One per line: <backend> <set> <id>, backend vm3 or jit; "vm3-jit" marks a row of a set Excel
-# has not answered on which VM3 and the JIT disagree (none now: vra1-r1 answered every set).
-# Every group names its owning bead. Linux, CalcVBA fbbb66915, Excel answers vra1-r1
+# has not answered on which VM3 and the JIT disagree (none now).
+# Every group names its owning bead. Linux, Excel answers vra1-r1 and wfx1-r1
 # (Excel 16.0.20625, 2026-12-09); counts are VM3/JIT rows per set.
 
 # dc-759hh.3: Maths and numeric coercion. logic-edges: a LongLong with the Double 2147483647.5 is
@@ -9,24 +9,10 @@
 # or Double holding an infinity or NaN (maths-edges, typed-shape :D rows, CVar of one), which VM3
 # refuses with 6 where the JIT keeps the bits, and a signalling NaN, which Excel refuses (CStr,
 # Str, Format, CBool); Rnd, Round and the integer conversions at their edges.
-# conv-edges 12/12; logic-edges 10/10; maths-edges 67/37; probe-cells 3/1; round-shape 1/1;
+# conv-edges 5/5; logic-edges 10/10; maths-edges 67/37; probe-cells 3/1; round-shape 1/1;
 # typed-shape 94/45
-vm3 conv-edges conv-edges.851
-vm3 conv-edges conv-edges.967
-vm3 conv-edges conv-edges.1083
-vm3 conv-edges conv-edges.1198
-vm3 conv-edges conv-edges.1199
-vm3 conv-edges conv-edges.1314
-vm3 conv-edges conv-edges.1315
 vm3 conv-edges conv-edges.5158
 vm3 conv-edges conv-edges.5180
-jit conv-edges conv-edges.851
-jit conv-edges conv-edges.967
-jit conv-edges conv-edges.1083
-jit conv-edges conv-edges.1198
-jit conv-edges conv-edges.1199
-jit conv-edges conv-edges.1314
-jit conv-edges conv-edges.1315
 jit conv-edges conv-edges.5158
 jit conv-edges conv-edges.5180
 vm3 logic-edges logic-edges.173
@@ -305,46 +291,221 @@ jit typed-shape typed-shape.7552
 jit typed-shape typed-shape.7553
 jit typed-shape typed-shape.7581
 
-# dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
-# rounding (2.4703282292062328e-324, 9007199254740993.0000001), ww with vbTuesday and
-# vbFirstFourDays (the questions are the unanswered sets conv-text-edges and week-shape).
-# conv-edges 17/17; format-shape 1/1
+# dc-759hh.4: Conversion: number text just above the ties at 0.5, 1.5 and 2.5 times 2^-1074 and at
+# 2^-1021 ("2.4703282292062328E-324"), which Excel reads below the nearest Double; Val of number text
+# of 25 digits and more; CDate of "1." + forty zeros + "1" (the questions are the unanswered
+# set numtext-shape).
+# conv-edges 7/7; conv-text-edges 98/98
 vm3 conv-edges conv-edges.642
-vm3 conv-edges conv-edges.647
 vm3 conv-edges conv-edges.758
 vm3 conv-edges conv-edges.1454
 vm3 conv-edges conv-edges.1570
-vm3 conv-edges conv-edges.5267
-vm3 conv-edges conv-edges.5268
-vm3 conv-edges conv-edges.5418
-vm3 conv-edges conv-edges.5419
-vm3 conv-edges conv-edges.5570
-vm3 conv-edges conv-edges.5749
-vm3 conv-edges conv-edges.5872
 vm3 conv-edges conv-edges.6046
-vm3 conv-edges conv-edges.6051
-vm3 conv-edges conv-edges.6174
 vm3 conv-edges conv-edges.6348
 vm3 conv-edges conv-edges.6499
 jit conv-edges conv-edges.642
-jit conv-edges conv-edges.647
 jit conv-edges conv-edges.758
 jit conv-edges conv-edges.1454
 jit conv-edges conv-edges.1570
-jit conv-edges conv-edges.5267
-jit conv-edges conv-edges.5268
-jit conv-edges conv-edges.5418
-jit conv-edges conv-edges.5419
-jit conv-edges conv-edges.5570
-jit conv-edges conv-edges.5749
-jit conv-edges conv-edges.5872
 jit conv-edges conv-edges.6046
-jit conv-edges conv-edges.6051
-jit conv-edges conv-edges.6174
 jit conv-edges conv-edges.6348
 jit conv-edges conv-edges.6499
-vm3 format-shape format-shape.4697
-jit format-shape format-shape.4697
+vm3 conv-text-edges conv-text-edges.3033
+vm3 conv-text-edges conv-text-edges.3035
+vm3 conv-text-edges conv-text-edges.3037
+vm3 conv-text-edges conv-text-edges.3039
+vm3 conv-text-edges conv-text-edges.3053
+vm3 conv-text-edges conv-text-edges.3055
+vm3 conv-text-edges conv-text-edges.3057
+vm3 conv-text-edges conv-text-edges.3069
+vm3 conv-text-edges conv-text-edges.3071
+vm3 conv-text-edges conv-text-edges.3073
+vm3 conv-text-edges conv-text-edges.3075
+vm3 conv-text-edges conv-text-edges.3323
+vm3 conv-text-edges conv-text-edges.3344
+vm3 conv-text-edges conv-text-edges.3363
+vm3 conv-text-edges conv-text-edges.3381
+vm3 conv-text-edges conv-text-edges.3382
+vm3 conv-text-edges conv-text-edges.3400
+vm3 conv-text-edges conv-text-edges.3401
+vm3 conv-text-edges conv-text-edges.3419
+vm3 conv-text-edges conv-text-edges.3420
+vm3 conv-text-edges conv-text-edges.3517
+vm3 conv-text-edges conv-text-edges.3519
+vm3 conv-text-edges conv-text-edges.3533
+vm3 conv-text-edges conv-text-edges.3535
+vm3 conv-text-edges conv-text-edges.3537
+vm3 conv-text-edges conv-text-edges.3553
+vm3 conv-text-edges conv-text-edges.3555
+vm3 conv-text-edges conv-text-edges.3568
+vm3 conv-text-edges conv-text-edges.3570
+vm3 conv-text-edges conv-text-edges.3572
+vm3 conv-text-edges conv-text-edges.3586
+vm3 conv-text-edges conv-text-edges.3588
+vm3 conv-text-edges conv-text-edges.3590
+vm3 conv-text-edges conv-text-edges.3602
+vm3 conv-text-edges conv-text-edges.3604
+vm3 conv-text-edges conv-text-edges.3606
+vm3 conv-text-edges conv-text-edges.3620
+vm3 conv-text-edges conv-text-edges.3622
+vm3 conv-text-edges conv-text-edges.3624
+vm3 conv-text-edges conv-text-edges.3629
+vm3 conv-text-edges conv-text-edges.3631
+vm3 conv-text-edges conv-text-edges.3633
+vm3 conv-text-edges conv-text-edges.3635
+vm3 conv-text-edges conv-text-edges.3637
+vm3 conv-text-edges conv-text-edges.3639
+vm3 conv-text-edges conv-text-edges.3641
+vm3 conv-text-edges conv-text-edges.3643
+vm3 conv-text-edges conv-text-edges.3649
+vm3 conv-text-edges conv-text-edges.3651
+vm3 conv-text-edges conv-text-edges.3653
+vm3 conv-text-edges conv-text-edges.3655
+vm3 conv-text-edges conv-text-edges.3657
+vm3 conv-text-edges conv-text-edges.3659
+vm3 conv-text-edges conv-text-edges.3661
+vm3 conv-text-edges conv-text-edges.3665
+vm3 conv-text-edges conv-text-edges.3667
+vm3 conv-text-edges conv-text-edges.3669
+vm3 conv-text-edges conv-text-edges.3671
+vm3 conv-text-edges conv-text-edges.3673
+vm3 conv-text-edges conv-text-edges.3675
+vm3 conv-text-edges conv-text-edges.3677
+vm3 conv-text-edges conv-text-edges.3679
+vm3 conv-text-edges conv-text-edges.3697
+vm3 conv-text-edges conv-text-edges.3716
+vm3 conv-text-edges conv-text-edges.3760
+vm3 conv-text-edges conv-text-edges.3762
+vm3 conv-text-edges conv-text-edges.3764
+vm3 conv-text-edges conv-text-edges.3783
+vm3 conv-text-edges conv-text-edges.3801
+vm3 conv-text-edges conv-text-edges.3856
+vm3 conv-text-edges conv-text-edges.3908
+vm3 conv-text-edges conv-text-edges.3909
+vm3 conv-text-edges conv-text-edges.3919
+vm3 conv-text-edges conv-text-edges.4225
+vm3 conv-text-edges conv-text-edges.4227
+vm3 conv-text-edges conv-text-edges.4229
+vm3 conv-text-edges conv-text-edges.4231
+vm3 conv-text-edges conv-text-edges.4245
+vm3 conv-text-edges conv-text-edges.4247
+vm3 conv-text-edges conv-text-edges.4249
+vm3 conv-text-edges conv-text-edges.4261
+vm3 conv-text-edges conv-text-edges.4263
+vm3 conv-text-edges conv-text-edges.4265
+vm3 conv-text-edges conv-text-edges.4267
+vm3 conv-text-edges conv-text-edges.4515
+vm3 conv-text-edges conv-text-edges.6013
+vm3 conv-text-edges conv-text-edges.6015
+vm3 conv-text-edges conv-text-edges.6017
+vm3 conv-text-edges conv-text-edges.6019
+vm3 conv-text-edges conv-text-edges.6033
+vm3 conv-text-edges conv-text-edges.6035
+vm3 conv-text-edges conv-text-edges.6037
+vm3 conv-text-edges conv-text-edges.6049
+vm3 conv-text-edges conv-text-edges.6051
+vm3 conv-text-edges conv-text-edges.6053
+vm3 conv-text-edges conv-text-edges.6055
+vm3 conv-text-edges conv-text-edges.6297
+vm3 conv-text-edges conv-text-edges.6303
+jit conv-text-edges conv-text-edges.3033
+jit conv-text-edges conv-text-edges.3035
+jit conv-text-edges conv-text-edges.3037
+jit conv-text-edges conv-text-edges.3039
+jit conv-text-edges conv-text-edges.3053
+jit conv-text-edges conv-text-edges.3055
+jit conv-text-edges conv-text-edges.3057
+jit conv-text-edges conv-text-edges.3069
+jit conv-text-edges conv-text-edges.3071
+jit conv-text-edges conv-text-edges.3073
+jit conv-text-edges conv-text-edges.3075
+jit conv-text-edges conv-text-edges.3323
+jit conv-text-edges conv-text-edges.3344
+jit conv-text-edges conv-text-edges.3363
+jit conv-text-edges conv-text-edges.3381
+jit conv-text-edges conv-text-edges.3382
+jit conv-text-edges conv-text-edges.3400
+jit conv-text-edges conv-text-edges.3401
+jit conv-text-edges conv-text-edges.3419
+jit conv-text-edges conv-text-edges.3420
+jit conv-text-edges conv-text-edges.3517
+jit conv-text-edges conv-text-edges.3519
+jit conv-text-edges conv-text-edges.3533
+jit conv-text-edges conv-text-edges.3535
+jit conv-text-edges conv-text-edges.3537
+jit conv-text-edges conv-text-edges.3553
+jit conv-text-edges conv-text-edges.3555
+jit conv-text-edges conv-text-edges.3568
+jit conv-text-edges conv-text-edges.3570
+jit conv-text-edges conv-text-edges.3572
+jit conv-text-edges conv-text-edges.3586
+jit conv-text-edges conv-text-edges.3588
+jit conv-text-edges conv-text-edges.3590
+jit conv-text-edges conv-text-edges.3602
+jit conv-text-edges conv-text-edges.3604
+jit conv-text-edges conv-text-edges.3606
+jit conv-text-edges conv-text-edges.3620
+jit conv-text-edges conv-text-edges.3622
+jit conv-text-edges conv-text-edges.3624
+jit conv-text-edges conv-text-edges.3629
+jit conv-text-edges conv-text-edges.3631
+jit conv-text-edges conv-text-edges.3633
+jit conv-text-edges conv-text-edges.3635
+jit conv-text-edges conv-text-edges.3637
+jit conv-text-edges conv-text-edges.3639
+jit conv-text-edges conv-text-edges.3641
+jit conv-text-edges conv-text-edges.3643
+jit conv-text-edges conv-text-edges.3649
+jit conv-text-edges conv-text-edges.3651
+jit conv-text-edges conv-text-edges.3653
+jit conv-text-edges conv-text-edges.3655
+jit conv-text-edges conv-text-edges.3657
+jit conv-text-edges conv-text-edges.3659
+jit conv-text-edges conv-text-edges.3661
+jit conv-text-edges conv-text-edges.3665
+jit conv-text-edges conv-text-edges.3667
+jit conv-text-edges conv-text-edges.3669
+jit conv-text-edges conv-text-edges.3671
+jit conv-text-edges conv-text-edges.3673
+jit conv-text-edges conv-text-edges.3675
+jit conv-text-edges conv-text-edges.3677
+jit conv-text-edges conv-text-edges.3679
+jit conv-text-edges conv-text-edges.3697
+jit conv-text-edges conv-text-edges.3716
+jit conv-text-edges conv-text-edges.3760
+jit conv-text-edges conv-text-edges.3762
+jit conv-text-edges conv-text-edges.3764
+jit conv-text-edges conv-text-edges.3783
+jit conv-text-edges conv-text-edges.3801
+jit conv-text-edges conv-text-edges.3856
+jit conv-text-edges conv-text-edges.3908
+jit conv-text-edges conv-text-edges.3909
+jit conv-text-edges conv-text-edges.3919
+jit conv-text-edges conv-text-edges.4225
+jit conv-text-edges conv-text-edges.4227
+jit conv-text-edges conv-text-edges.4229
+jit conv-text-edges conv-text-edges.4231
+jit conv-text-edges conv-text-edges.4245
+jit conv-text-edges conv-text-edges.4247
+jit conv-text-edges conv-text-edges.4249
+jit conv-text-edges conv-text-edges.4261
+jit conv-text-edges conv-text-edges.4263
+jit conv-text-edges conv-text-edges.4265
+jit conv-text-edges conv-text-edges.4267
+jit conv-text-edges conv-text-edges.4515
+jit conv-text-edges conv-text-edges.6013
+jit conv-text-edges conv-text-edges.6015
+jit conv-text-edges conv-text-edges.6017
+jit conv-text-edges conv-text-edges.6019
+jit conv-text-edges conv-text-edges.6033
+jit conv-text-edges conv-text-edges.6035
+jit conv-text-edges conv-text-edges.6037
+jit conv-text-edges conv-text-edges.6049
+jit conv-text-edges conv-text-edges.6051
+jit conv-text-edges conv-text-edges.6053
+jit conv-text-edges conv-text-edges.6055
+jit conv-text-edges conv-text-edges.6297
+jit conv-text-edges conv-text-edges.6303
 
 # dc-759hh.5: Text: Like, StrConv, case mapping, Split/Join/Filter, the trim family and the length
 # edges of Left Right Mid Space String.

@@ -110,15 +110,16 @@ fn number_text_parts(s: &str) -> Option<(bool, &str)> {
 pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
     let text = number_text_body(s);
     let t = text.as_str();
-    if let Some(value) = parse_vba_prefixed_integer(t) {
-        return Ok(value as f64);
+    if let Some(value) = radix_text(t, RadixTarget::Double) {
+        return value.map(|value| value as f64);
     }
     let (negative, body) = number_text_parts(t).ok_or(NumberTextError::Mismatch)?;
     let (mantissa, exponent) = match body.find(['e', 'E', 'd', 'D']) {
         Some(i) => (&body[..i], &body[i + 1..]),
         None => (body, "0"),
     };
-    let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mantissa = first_significant_digits(mantissa, 20);
+    let (whole, frac) = mantissa.split_once('.').unwrap_or((&mantissa, ""));
     let whole = if whole.is_empty() { "0" } else { whole };
     let frac = if frac.is_empty() { "0" } else { frac };
     let value: f64 = format!("{whole}.{frac}e{exponent}")
@@ -128,6 +129,25 @@ pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
         return Err(NumberTextError::Overflow);
     }
     Ok(if negative { -value } else { value })
+}
+
+/// `digits[.digits]` with every digit after the first `count` significant ones made 0. Excel VBA
+/// reads number text into a Double this way: `CDbl("1.000000000000000111022303")` is 1, below the
+/// nearest Double's 1.0000000000000002 (wfx1's conv-text-edges).
+fn first_significant_digits(mantissa: &str, count: usize) -> String {
+    let mut significant = 0;
+    mantissa
+        .chars()
+        .map(|c| {
+            if c.is_ascii_digit() && (significant > 0 || c != '0') {
+                significant += 1;
+                if significant > count {
+                    return '0';
+                }
+            }
+            c
+        })
+        .collect()
 }
 
 /// Number text as VBA's conversions read it: trimmed, the regional currency symbol dropped from
@@ -151,17 +171,33 @@ fn number_text_body(s: &str) -> String {
 
 /// The exact integer a number string spells when it is plain digits (with any of the sign
 /// forms of [`parse_vba_number`]) or a radix literal, so a `LongLong` Let keeps digits beyond
-/// a Double's 53 bits (`"9007199254740993"`). `None` for other text or outside `i64`.
+/// a Double's 53 bits (`"9007199254740993"`), where a fraction rounds half to even
+/// (`"9007199254740993.0000001"`, conv-edges.5749). `None` for other text or outside `i64`.
 pub fn parse_vba_integer_text(s: &str) -> Option<i64> {
     let t = s.trim();
-    if let Some(value) = parse_vba_prefixed_integer(t) {
-        return Some(value);
+    if let Some(value) = radix_text(t, RadixTarget::LongLong) {
+        return value.ok();
     }
     let (negative, body) = number_text_parts(t)?;
-    if !body.bytes().all(|b| b.is_ascii_digit()) {
+    let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    let magnitude: i128 = body.parse().ok()?;
+    let mut magnitude: i128 = whole.parse().ok()?;
+    if whole.len() < body.len() {
+        if magnitude < 1 << 53 {
+            return None;
+        }
+        magnitude += match fraction.trim_end_matches('0').cmp("5") {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Equal => magnitude & 1,
+            std::cmp::Ordering::Greater => 1,
+        };
+    }
     i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
@@ -170,91 +206,89 @@ pub fn parse_vba_numeric_string(s: &str) -> Option<f64> {
     parse_vba_number(s).ok()
 }
 
-fn parse_vba_prefixed_integer(t: &str) -> Option<i64> {
-    let (value, rest) = parse_vba_prefixed_integer_token(t)?;
-    if rest.trim().is_empty() {
-        Some(value)
-    } else {
-        None
+/// The numeric types hex and octal text converts to, where Excel's rules differ (see
+/// [`radix_text`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadixTarget {
+    /// Integer and Byte.
+    Integer,
+    Long,
+    Single,
+    /// Double, and what converts through one: Date, Boolean, IsNumeric and the operators.
+    Double,
+    LongLong,
+    Currency,
+}
+
+impl RadixTarget {
+    /// The significant digits past which the text is a type mismatch.
+    const fn max_digits(self) -> usize {
+        match self {
+            Self::Long => 11,
+            Self::Integer | Self::Single => 12,
+            Self::Double => 20,
+            Self::LongLong | Self::Currency => 21,
+        }
     }
 }
 
-/// Hex or octal text as an Integer reads it (CInt, and Let into an Integer): up to 16 bits it is
-/// the Integer's two's complement, as a literal of that width is (Excel: "&HFFFF" is -1 and
-/// "&H8000" -32768, where CLng reads them as 65535 and 32768); wider text reads as
-/// [`parse_vba_integer_text`] does. `None` for any other text.
-pub fn parse_vba_radix_text_as_integer(s: &str) -> Option<i64> {
-    let (sign, magnitude, rest) = parse_vba_prefixed_magnitude(s.trim())?;
+/// Hex or octal text (`&HFF`, `&O17`) as a conversion to `target` reads it; `None` for any other
+/// text. Up to 16 bits an Integer reads the Integer of that width ("&HFFFF" is -1 where CLng
+/// gives 65535); wider, an Integer keeps the low 32 bits as a Long ("&H100000001" is 1), and the
+/// other targets read up to 32 bits as a Long and up to 64 as a LongLong, more being Overflow.
+/// A minus sign, or more significant digits than the target's limit, is a type mismatch; Currency
+/// overflows past 15 (Excel VBA, vra1's conv-edges and wfx1's conv-text-edges).
+pub fn radix_text(text: &str, target: RadixTarget) -> Option<Result<i64, NumberTextError>> {
+    let (negative, radix, digits, rest) = radix_text_parts(text.trim())?;
     if !rest.trim().is_empty() {
         return None;
     }
-    let value = if magnitude <= u64::from(u16::MAX) {
-        i64::from(magnitude as u16 as i16)
+    let digits = digits.trim_start_matches('0');
+    if negative || digits.len() > target.max_digits() {
+        return Some(Err(NumberTextError::Mismatch));
+    }
+    if target == RadixTarget::Currency && digits.len() > 15 {
+        return Some(Err(NumberTextError::Overflow));
+    }
+    let magnitude = if digits.is_empty() {
+        0
     } else {
-        numeric_string_radix_value(magnitude)
-    };
-    value.checked_mul(sign)
-}
-
-fn parse_vba_prefixed_integer_token(t: &str) -> Option<(i64, &str)> {
-    let (sign, magnitude, rest) = parse_vba_prefixed_magnitude(t)?;
-    let parsed = numeric_string_radix_value(magnitude);
-    Some((parsed.checked_mul(sign)?, rest))
-}
-
-/// The sign, unsigned digit value and remaining text of a `&H`/`&O`/`&` prefixed number.
-fn parse_vba_prefixed_magnitude(t: &str) -> Option<(i64, u64, &str)> {
-    let bytes = t.as_bytes();
-    let mut pos = 0;
-    let (sign, rest) = if let Some(rest) = t.strip_prefix('-') {
-        pos = 1;
-        (-1_i64, rest)
-    } else if let Some(rest) = t.strip_prefix('+') {
-        pos = 1;
-        (1_i64, rest)
-    } else {
-        (1_i64, t)
-    };
-
-    rest.strip_prefix('&')?;
-    pos += 1;
-    let (radix, digit_start) = match bytes.get(pos) {
-        Some(b'H' | b'h') => (16, pos + 1),
-        Some(b'O' | b'o') => (8, pos + 1),
-        _ => (8, pos),
-    };
-    pos = digit_start;
-
-    let start = pos;
-    while let Some(&byte) = bytes.get(pos) {
-        let is_digit = match radix {
-            16 => byte.is_ascii_hexdigit(),
-            8 => (b'0'..=b'7').contains(&byte),
-            _ => false,
-        };
-        if !is_digit {
-            break;
+        match u64::from_str_radix(digits, radix) {
+            Ok(magnitude) => magnitude,
+            Err(_) => return Some(Err(NumberTextError::Overflow)),
         }
-        pos += 1;
-    }
-    if start == pos {
-        return None;
-    }
-    let digits = &t[start..pos];
-    if matches!(bytes.get(pos), Some(b'%' | b'&' | b'^')) {
-        return None;
-    }
-
-    let magnitude = u64::from_str_radix(digits, radix).ok()?;
-    Some((sign, magnitude, &t[pos..]))
+    };
+    let as_long = |magnitude: u64| i64::from(magnitude as u32 as i32);
+    Some(Ok(match target {
+        RadixTarget::Integer if magnitude <= u64::from(u16::MAX) => {
+            i64::from(magnitude as u16 as i16)
+        }
+        RadixTarget::Integer => as_long(magnitude),
+        _ if magnitude <= u64::from(u32::MAX) => as_long(magnitude),
+        _ => magnitude as i64,
+    }))
 }
 
-fn numeric_string_radix_value(magnitude: u64) -> i64 {
-    if magnitude <= u32::MAX as u64 {
-        (magnitude as u32) as i32 as i64
+/// The sign, radix, digits and remaining text of a `&H`/`&O`/`&` prefixed number.
+fn radix_text_parts(t: &str) -> Option<(bool, u32, &str, &str)> {
+    let (negative, body) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let body = body.strip_prefix('&')?;
+    let (radix, body) = if let Some(rest) = body.strip_prefix(['h', 'H']) {
+        (16, rest)
     } else {
-        magnitude as i64
+        (8, body.strip_prefix(['o', 'O']).unwrap_or(body))
+    };
+    let end = body
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(body.len());
+    let (digits, rest) = body.split_at(end);
+    if digits.is_empty() || rest.starts_with(['%', '&', '^']) {
+        return None;
     }
+    Some((negative, radix, digits, rest))
 }
 
 pub fn coerce_to(value: &Variant, target: VarType) -> Result<Variant, String> {
@@ -508,7 +542,19 @@ fn string_to_number(text: &str, target: VarType) -> Result<Variant, String> {
     {
         return Ok(Variant::from_i64(n));
     }
-    let x = parse_vba_number(text).map_err(NumberTextError::message)?;
+    let radix = match target {
+        VarType::Byte | VarType::Integer => RadixTarget::Integer,
+        VarType::Long => RadixTarget::Long,
+        VarType::Single => RadixTarget::Single,
+        VarType::LongLong => RadixTarget::LongLong,
+        VarType::Currency => RadixTarget::Currency,
+        _ => RadixTarget::Double,
+    };
+    let x = match radix_text(text, radix) {
+        Some(value) => value.map(|value| value as f64),
+        None => parse_vba_number(text),
+    }
+    .map_err(NumberTextError::message)?;
     let int = |min: f64, max: f64| {
         let r = x.round_ties_even();
         if r >= min && r <= max {
@@ -585,8 +631,10 @@ pub fn currency_scaled_from_f64(value: f64) -> Option<i64> {
 pub fn currency_scaled_from_text(text: &str) -> Result<i64, NumberTextError> {
     let text = number_text_body(text);
     let t = text.as_str();
-    if let Some(integer) = parse_vba_prefixed_integer(t) {
-        return integer.checked_mul(10_000).ok_or(NumberTextError::Overflow);
+    if let Some(integer) = radix_text(t, RadixTarget::Currency) {
+        return integer?
+            .checked_mul(10_000)
+            .ok_or(NumberTextError::Overflow);
     }
     let (negative, body) = number_text_parts(t).ok_or(NumberTextError::Mismatch)?;
     let (mantissa, exponent) = match body.find(['e', 'E', 'd', 'D']) {
@@ -982,6 +1030,14 @@ mod tests {
             Some(9_007_199_254_740_993)
         );
         assert_eq!(super::parse_vba_integer_text("1.5"), None);
+        for (text, want) in [
+            ("9007199254740993.0000001", 9_007_199_254_740_993),
+            ("9007199254740993.", 9_007_199_254_740_993),
+            ("-9007199254740993.5", -9_007_199_254_740_994),
+            ("9007199254740992.50", 9_007_199_254_740_992),
+        ] {
+            assert_eq!(super::parse_vba_integer_text(text), Some(want), "{text}");
+        }
         assert_eq!(parse_bool_text("#TRUE#"), Some(true));
         assert_eq!(parse_bool_text("#false#"), Some(false));
     }
@@ -1105,6 +1161,78 @@ mod tests {
         assert_eq!(parse_bool_text("5"), None);
         assert_eq!(parse_bool_text("yes"), None);
         assert_eq!(parse_bool_text(""), None);
+    }
+
+    /// Excel VBA, wfx1's conv-text-edges (CDbl and a Let into a Double).
+    #[test]
+    fn number_text_reads_twenty_significant_digits() {
+        for (text, want) in [
+            ("1.0000000000000001110", 1.0),
+            ("1.00000000000000011103E0", 1.0),
+            ("1.000000000000000111022303E0", 1.0),
+            ("1.00000000000000012491E-1", 0.1),
+            ("9007199254740993", 9_007_199_254_740_992.0),
+            ("0.00000000000000000000000000125", 1.25e-27),
+            (
+                "123456789012345678901234567890",
+                123456789012345678900000000000.0,
+            ),
+        ] {
+            assert_eq!(super::parse_vba_number(text), Ok(want), "{text}");
+        }
+    }
+
+    /// Excel VBA, vra1's conv-edges and wfx1's conv-text-edges (CInt, CLng, CSng, CDbl, CLngLng
+    /// and CCur of hex and octal text).
+    #[test]
+    fn radix_text_reads_as_excel_vba_for_each_target() {
+        use super::RadixTarget::{Currency, Double, Integer, Long, LongLong, Single};
+        use NumberTextError::{Mismatch, Overflow};
+        for (text, target, want) in [
+            ("&HFFFF", Integer, Ok(-1)),
+            ("&HFFFF", Long, Ok(65_535)),
+            ("&HFFFF", Double, Ok(65_535)),
+            ("&H80000000", LongLong, Ok(-2_147_483_648)),
+            ("&H100000001", Integer, Ok(1)),
+            ("&HFFFFFFFF0", Integer, Ok(-16)),
+            ("&HFFFFFFFF0", Double, Ok(68_719_476_720)),
+            ("&H8000000000000000", Double, Ok(i64::MIN)),
+            // The digit limits: Long 11, Integer and Single 12, Double 20, LongLong 21.
+            ("&O77777777777", Long, Ok(8_589_934_591)),
+            ("&O100000000000", Long, Err(Mismatch)),
+            ("&O777777777777", Integer, Ok(-1)),
+            ("&O1000000000000", Integer, Err(Mismatch)),
+            ("&O1000000000000", Single, Err(Mismatch)),
+            (
+                "&O77777777777777777777",
+                Double,
+                Ok(1_152_921_504_606_846_975),
+            ),
+            ("&O100000000000000000000", Double, Err(Mismatch)),
+            (
+                "&O100000000000000000000",
+                LongLong,
+                Ok(1_152_921_504_606_846_976),
+            ),
+            ("&O1000000000000000000000", LongLong, Err(Mismatch)),
+            // Leading zeros are not significant digits.
+            ("&H00000000000000000001", Integer, Ok(1)),
+            // Past 64 bits, and Currency past 15 digits.
+            ("&H10000000000000000", LongLong, Err(Overflow)),
+            ("&O777777777777777", Currency, Ok(35_184_372_088_831)),
+            ("&O7777777777777777", Currency, Err(Overflow)),
+            ("&O7777777777777777777777", Currency, Err(Mismatch)),
+            ("-&H1", Double, Err(Mismatch)),
+        ] {
+            assert_eq!(
+                super::radix_text(text, target),
+                Some(want),
+                "{text} {target:?}"
+            );
+        }
+        assert_eq!(super::radix_text("&HFFFF&", Double), None);
+        assert_eq!(super::radix_text("&H", Double), None);
+        assert_eq!(super::radix_text("12", Double), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod navigate;
 pub mod outline;
+pub mod pretty;
 pub mod rename;
 mod resolve;
 pub mod signature;

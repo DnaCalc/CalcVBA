@@ -1370,9 +1370,11 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
     }
 
     // A LocaleID "different than the system LocaleID" converts with that locale's ANSI code
-    // page; a locale without one, like no LocaleID, uses the active page. So does a language
-    // without a country (Excel: 1, Arabic alone, converts with 1252).
-    let _locale_page = (raw_lcid & !0x03FF != 0 && !matches!(raw_lcid, 0x0400 | 0x0800))
+    // page; a locale without one, like no LocaleID, uses the active page. A language without a
+    // country has its language's page (Excel: 25, Russian alone, gives 1251's bytes and 17,
+    // Japanese alone, 932's), except 1, Arabic alone, with which Excel changes case through
+    // 1252 (text-edges.2121-2126).
+    let _locale_page = (!matches!(raw_lcid, 0 | 1 | 0x0400 | 0x0800))
         .then(|| calcvba_runtime::regional::ansi_codepage_for_lcid(effective_lcid))
         .flatten()
         .filter(|&page| calcvba_runtime::ansi::is_supported_codepage(page))
@@ -5017,7 +5019,7 @@ mod tests {
 
     /// Excel VBA under code page 1252 (the atlas's text-edges.2085-2126): the case conversions
     /// go through the code page of a LocaleID that names a country, East Asian ones too, and
-    /// the active page for a language alone; upper case keeps a dotless i.
+    /// the active page for LocaleID 1; upper case keeps a dotless i.
     #[test]
     fn strconv_casing_converts_through_the_locales_code_page() {
         for (lcid, dotted, sharp) in [

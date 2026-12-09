@@ -40,3 +40,27 @@ differing byte and code unit against MultiByteToWideChar and WideCharToMultiByte
 regional::tests::portable_locale_code_pages_equal_get_locale_info each locale's page. CalcVBA's
 line is for code page 1252 (own=, and the fields without a LocaleID, follow the PC's page).
 It writes no file and no setting.
+
+excel-answers.tsv -> Excel's lines (columns as portable-host-shm1: case, compile result, line,
+job, session). cp1: Excel 16.0 build 20625 (64-bit), Windows 11 Pro 10.0.26300, ANSI code page
+1252, lane vbe2, 2026-12-09 (visible VBE Debug > Compile ok, Main run, no dialog). The CLI test
+text_ansi::cp1_code_pages_convert_as_excel holds CalcVBA to it field by field. What it changed:
+astral= (two "?" for a surrogate pair, not one), the U+2000-2FFF block of every single-byte page
+but 1252 (Windows has best fits there that the published tables lack), U+3000-D7FF of 932, and
+a lead byte before trail byte 00 on the four double-byte pages (it does not take the 00). The
+rows themselves are crates/calcvba-runtime/src/ansi/windows11_rows.txt, as the Windows-only test
+named above printed them on that PC. neutral= had turned wrong in between (929e01695 gave every
+language-only LocaleID the PC's page, from Excel's answers for LocaleID 1): see cp2.
+
+cp2 -> dc-8svfs.5: which page StrConv takes from a LocaleID that names a language without a
+country. Excel has answered two of these and they point apart: 25 and 17 convert to bytes with
+1251 and 932 (cp1's neutral=), while 1 changes case through the PC's page (the atlas's
+text-edges.2121-2126). CalcVBA gives every such LocaleID its language's page except 1; cp2 asks
+the rest. One field per LocaleID, named L and the identifier in hexadecimal (Arabic 1, English
+9, Hebrew D, Japanese 11, Russian 19, Greek 8, Thai 1E, Turkish 1F, Chinese 4, Hindi 39, the
+invariant locale 7F, Arabic (Saudi Arabia) 401, Hebrew (Israel) 40D, traditional Chinese 7C04,
+the custom-locale identifiers C00 and 1000, Serbian 7C1A with its Cyrillic 6C1A and Latin 701A),
+of five answers joined by ":": sharp s, Cyrillic Pe, Hiragana A, dotless i, Hebrew Alef and
+Arabic Alef to bytes (1252 gives DF3F3F693F3F); the bytes 82 A0 CF F0 to Unicode; and sharp s,
+small Cyrillic pe, dotless i, i and capital I with dot through vbUpperCase, vbLowerCase and
+vbProperCase. It writes no file and no setting.

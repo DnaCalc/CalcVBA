@@ -44,8 +44,14 @@ use crate::xloper::{XLERR_VALUE, XlValue};
 /// What the handshake names as the host kind.
 pub const HOST: &str = "excel-xll";
 
-/// The most worksheet arguments a function takes here (a `ParamArray` takes what is left).
-pub const MAX_ARGUMENTS: usize = 16;
+/// The most arguments Excel passes a worksheet function: its limit for a function call. Every
+/// function is registered with that many, so a formula that passes more arguments than the
+/// function has parameters is accepted and gives `#VALUE!`, as for a VBA worksheet function,
+/// and a `ParamArray` takes every argument the formula passes.
+pub const MAX_ARGUMENTS: usize = 255;
+
+/// The longest argument text `xlfRegister` takes, in characters.
+const MAX_ARGUMENT_TEXT: usize = 255;
 
 /// `DISP_E_PARAMNOTFOUND`: the SCODE an omitted argument's Variant holds (`IsMissing`).
 const DISP_E_PARAMNOTFOUND: i32 = 0x8002_0004_u32 as i32;
@@ -86,6 +92,31 @@ impl WorksheetFunction {
     /// The parameter names Excel's Function Arguments dialog shows.
     pub fn argument_names(&self) -> Vec<String> {
         self.parameters.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// `xlfRegister`'s type text: a value result and [`MAX_ARGUMENTS`] value arguments.
+    pub fn type_text(&self) -> String {
+        "Q".repeat(MAX_ARGUMENTS + 1)
+    }
+
+    /// `xlfRegister`'s argument text: the parameter names, cut after the last whole name that
+    /// fits its 255 characters (only Excel's Function Arguments dialog shows them).
+    pub fn argument_text(&self) -> String {
+        let mut text = String::new();
+        let mut length = 0;
+        for name in self.argument_names() {
+            let comma = usize::from(!text.is_empty());
+            let units = name.encode_utf16().count();
+            if length + comma + units > MAX_ARGUMENT_TEXT {
+                break;
+            }
+            if comma == 1 {
+                text.push(',');
+            }
+            text.push_str(&name);
+            length += comma + units;
+        }
+        text
     }
 
     /// The Variants the procedure gets for these worksheet arguments, or `None` when VBA's

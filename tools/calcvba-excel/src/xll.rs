@@ -8,7 +8,9 @@
 //! With `CALCVBA_XLL_PROJECT` naming a project file (`.basproj`, `.vbp`) in Excel's
 //! environment, `xlAutoOpen` also loads that project and registers its public functions as
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
-//! on its calculation (main) thread. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the
+//! on its calculation (main) thread. Each takes up to 255 arguments, Excel's limit for a
+//! function call; the XLL exports 1024 of them (build.rs), and `CALCVBA.STATUS()` names any
+//! function past those as not registered. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the
 //! default is VM3. `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
 //! process id (`calcvba-cli dap`, `attach {processId}`).
@@ -316,13 +318,12 @@ fn open_project(dll: &mut Xloper12, registered: &mut Vec<f64>) -> String {
             skipped.push(function.name.clone());
             continue;
         }
-        let types = "Q".repeat(MAX_ARGUMENTS + 1);
         match register_function(
             dll,
             SLOTS[index],
-            &types,
+            &function.type_text(),
             &function.name,
-            &function.argument_names().join(","),
+            &function.argument_text(),
         ) {
             Some(id) => {
                 registered.push(id);
@@ -392,62 +393,15 @@ fn register_application(services: &dyn HostServices) -> bool {
     .is_ok()
 }
 
-macro_rules! udf_slots {
-    ($($name:ident $index:literal),* $(,)?) => {
-        $(
-            /// A worksheet function slot: the project's function registered here.
-            ///
-            /// # Safety
-            /// Excel passes `MAX_ARGUMENTS` live XLOPER12 arguments (`xltypeMissing` for the
-            /// omitted ones).
-            #[unsafe(no_mangle)]
-            #[allow(clippy::too_many_arguments)]
-            pub unsafe extern "system" fn $name(
-                a0: *const Xloper12, a1: *const Xloper12, a2: *const Xloper12,
-                a3: *const Xloper12, a4: *const Xloper12, a5: *const Xloper12,
-                a6: *const Xloper12, a7: *const Xloper12, a8: *const Xloper12,
-                a9: *const Xloper12, a10: *const Xloper12, a11: *const Xloper12,
-                a12: *const Xloper12, a13: *const Xloper12, a14: *const Xloper12,
-                a15: *const Xloper12,
-            ) -> *mut Xloper12 {
-                // SAFETY: Excel's live arguments.
-                unsafe {
-                    call_slot(
-                        $index,
-                        [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15],
-                    )
-                }
-            }
-        )*
-        /// The exports worksheet functions are registered to, in registration order.
-        const SLOTS: &[&str] = &[$(stringify!($name)),*];
-    };
-}
-
-udf_slots! {
-    calcvba_udf_0 0, calcvba_udf_1 1, calcvba_udf_2 2, calcvba_udf_3 3,
-    calcvba_udf_4 4, calcvba_udf_5 5, calcvba_udf_6 6, calcvba_udf_7 7,
-    calcvba_udf_8 8, calcvba_udf_9 9, calcvba_udf_10 10, calcvba_udf_11 11,
-    calcvba_udf_12 12, calcvba_udf_13 13, calcvba_udf_14 14, calcvba_udf_15 15,
-    calcvba_udf_16 16, calcvba_udf_17 17, calcvba_udf_18 18, calcvba_udf_19 19,
-    calcvba_udf_20 20, calcvba_udf_21 21, calcvba_udf_22 22, calcvba_udf_23 23,
-    calcvba_udf_24 24, calcvba_udf_25 25, calcvba_udf_26 26, calcvba_udf_27 27,
-    calcvba_udf_28 28, calcvba_udf_29 29, calcvba_udf_30 30, calcvba_udf_31 31,
-    calcvba_udf_32 32, calcvba_udf_33 33, calcvba_udf_34 34, calcvba_udf_35 35,
-    calcvba_udf_36 36, calcvba_udf_37 37, calcvba_udf_38 38, calcvba_udf_39 39,
-    calcvba_udf_40 40, calcvba_udf_41 41, calcvba_udf_42 42, calcvba_udf_43 43,
-    calcvba_udf_44 44, calcvba_udf_45 45, calcvba_udf_46 46, calcvba_udf_47 47,
-    calcvba_udf_48 48, calcvba_udf_49 49, calcvba_udf_50 50, calcvba_udf_51 51,
-    calcvba_udf_52 52, calcvba_udf_53 53, calcvba_udf_54 54, calcvba_udf_55 55,
-    calcvba_udf_56 56, calcvba_udf_57 57, calcvba_udf_58 58, calcvba_udf_59 59,
-    calcvba_udf_60 60, calcvba_udf_61 61, calcvba_udf_62 62, calcvba_udf_63 63,
-}
+// The worksheet function slots `calcvba_udf_0` ... and `SLOTS`, their names (build.rs): each
+// takes `MAX_ARGUMENTS` arguments and calls `call_slot` with its index.
+include!(concat!(env!("OUT_DIR"), "/udf_slots.rs"));
 
 /// Worksheet function `index` called by Excel with its arguments.
 ///
 /// # Safety
 /// `args` are live XLOPER12s from Excel.
-unsafe fn call_slot(index: usize, args: [*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
+unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
     // The project is taken out of the thread's state first: a call Excel makes while this
     // one is stopped reads it again.
     let (host, pending) = LOADED.with(|loaded| {
@@ -1061,7 +1015,7 @@ mod tests {
 
     #[test]
     fn every_slot_is_exported_under_its_registered_name() {
-        assert_eq!(SLOTS.len(), 64);
+        assert_eq!(SLOTS.len(), 1024);
         for (index, name) in SLOTS.iter().enumerate() {
             assert_eq!(*name, format!("calcvba_udf_{index}"));
         }

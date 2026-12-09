@@ -21,6 +21,7 @@ are numbers.
 | `AtlasProbe.bas` | The VBA probe module we wrote. Excel VBA and CalcVBA run this same file. |
 | `AtlasText.bas` | Its `Option Compare Text` companion: Like, `=`, `<` and InStr in text compare. |
 | `atlas.py` | The file side: `rows` (generated sets), `spec` and `save` (the Excel run), `judge` (status lines, digests, bank rows). |
+| `test_atlas.py` | Tests of the file side: `python -I conformance/vba-runtime-atlas/test_atlas.py`. |
 | `rows/<set>.rows` | Input rows. |
 | `excel/<set>.tsv` | Excel's answers to a set, with the reading and digests in `#` lines. `excel/runs.tsv` has one line per Excel run and set. |
 | `notes/` | Notes for the Handbook: `financial-vba-vs-worksheet` sets VBA's captured financial answers against the worksheet functions. |

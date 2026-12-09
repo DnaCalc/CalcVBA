@@ -529,6 +529,7 @@ impl Server {
                             "kind": match line.kind {
                                 ExcludedKind::Directive => "directive",
                                 ExcludedKind::Inactive => "inactive",
+                                ExcludedKind::Header => "header",
                             },
                         })
                     })
@@ -1259,7 +1260,9 @@ const OFFICE_EXTENSIONS: &[&str] = &[
 
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
-        WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
+        WorkspaceError::DuplicateProject(_) | WorkspaceError::ProjectNameTaken { .. } => {
+            fail(codes::DUPLICATE_PROJECT, error.to_string())
+        }
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
         WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
         WorkspaceError::UnknownProject => fail(codes::PROJECT_NOT_FOUND, error.to_string()),

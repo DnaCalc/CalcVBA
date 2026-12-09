@@ -25,7 +25,8 @@ pub enum Classification {
     Punctuation,
     /// A conditional-compilation directive line (`#If`, `#Const`, ...).
     Preprocessor,
-    /// A line conditional compilation leaves out.
+    /// A line the compiler does not compile: code conditional compilation
+    /// leaves out, or a class or form file's export header.
     Inactive,
     /// A name, by what it resolves to.
     Name(NameKind),
@@ -74,7 +75,7 @@ impl Solution {
                 range: line.range,
                 class: match line.kind {
                     ExcludedKind::Directive => Classification::Preprocessor,
-                    ExcludedKind::Inactive => Classification::Inactive,
+                    ExcludedKind::Inactive | ExcludedKind::Header => Classification::Inactive,
                 },
             })
             .collect();

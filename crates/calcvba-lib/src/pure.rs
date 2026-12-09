@@ -2679,10 +2679,16 @@ pub fn cdate(args: &[Variant]) -> LibResult<Variant> {
         VarType::String => cdate_from_string(&as_str(v)?),
         VarType::Error => Err(LibError::type_mismatch("cannot convert Error to Date")),
         _ => {
-            // Numeric CDate overflow is 6; text conversion failures are 13.
+            // A number outside the Date range is a type mismatch and a NaN a NaN Date, as for
+            // any Variant converted to a Date (Excel: CDate of a Variant holding -657435 or
+            // 2958466 raises 13, of a NaN is the NaN; vra1's date-edges.3340-3345). The binder
+            // converts a typed number argument to a Date first, where the range is Overflow.
             let serial = conv_f64(v)?;
+            if serial.is_nan() {
+                return Ok(Variant::from_date_f64(serial));
+            }
             if !calcvba_runtime::coerce::is_date_serial(serial) {
-                return Err(LibError::overflow("value does not fit in Date"));
+                return Err(LibError::type_mismatch("value does not fit in Date"));
             }
             Ok(Variant::from_date_f64(validate_vba_date_serial(serial)?))
         }

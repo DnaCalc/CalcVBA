@@ -138,6 +138,7 @@ mod val_incomplete_parse_vm3;
 mod validation_round2;
 mod validation_round3;
 mod validation_round4;
+mod variant_date_excel;
 mod variant_layout_excel;
 mod vba_bench;
 mod vba_runtime_atlas;

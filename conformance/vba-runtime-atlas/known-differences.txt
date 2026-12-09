@@ -269,9 +269,8 @@ jit typed-shape typed-shape.13236
 
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
-# vbTuesday and vbFirstFourDays, Let of a Variant number past the Date range (13, not 6), Date
-# and String subtraction, CVDate of NaN, CVar of infinities.
-# conv-edges 48/48; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
+# vbTuesday and vbFirstFourDays, CDate and CVDate of NaN, CVar of infinities.
+# conv-edges 41/41; date-edges 1/1; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195
 vm3 conv-edges conv-edges.383
@@ -312,13 +311,6 @@ vm3 conv-edges conv-edges.6046
 vm3 conv-edges conv-edges.6051
 vm3 conv-edges conv-edges.6174
 vm3 conv-edges conv-edges.6348
-vm3 conv-edges conv-edges.6396
-vm3 conv-edges conv-edges.6397
-vm3 conv-edges conv-edges.6398
-vm3 conv-edges conv-edges.6401
-vm3 conv-edges conv-edges.6404
-vm3 conv-edges conv-edges.6410
-vm3 conv-edges conv-edges.6413
 vm3 conv-edges conv-edges.6499
 jit conv-edges conv-edges.7
 jit conv-edges conv-edges.195
@@ -360,23 +352,8 @@ jit conv-edges conv-edges.6046
 jit conv-edges conv-edges.6051
 jit conv-edges conv-edges.6174
 jit conv-edges conv-edges.6348
-jit conv-edges conv-edges.6396
-jit conv-edges conv-edges.6397
-jit conv-edges conv-edges.6398
-jit conv-edges conv-edges.6401
-jit conv-edges conv-edges.6404
-jit conv-edges conv-edges.6410
-jit conv-edges conv-edges.6413
 jit conv-edges conv-edges.6499
-vm3 date-edges date-edges.3340
-vm3 date-edges date-edges.3342
-vm3 date-edges date-edges.3343
-vm3 date-edges date-edges.3344
 vm3 date-edges date-edges.3345
-jit date-edges date-edges.3340
-jit date-edges date-edges.3342
-jit date-edges date-edges.3343
-jit date-edges date-edges.3344
 jit date-edges date-edges.3345
 vm3 format-shape format-shape.4697
 jit format-shape format-shape.4697

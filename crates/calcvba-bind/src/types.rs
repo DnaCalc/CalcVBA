@@ -247,12 +247,41 @@ pub(crate) fn coerce_with(
     if matches!(from, VarTypeRef::Array(_)) {
         return value;
     }
+    let value = variant_into_date(value, from, to);
     match coerce_target_with(ctx, to) {
         Some(target) => CoreValue::Coerce {
             value: Box::new(value),
             to: target,
         },
         None => value,
+    }
+}
+
+/// A Variant converted to a Date reads as CDate of a Variant does: a number past the Date
+/// range is a type mismatch (13) and a NaN a NaN Date (Excel, vra1's conv-edges LetDate rows:
+/// `d = v` with v holding 1E+300 raises 13), where a typed number past the range is Overflow (6;
+/// Excel: `d = 3000000`). An operator's result is typed in VBA even where its type here is
+/// Variant (Excel: with t As Date and s As String, `t = t - s` past the range raises 6), so it
+/// keeps the typed conversion.
+pub(crate) fn variant_into_date(value: CoreValue, from: &VarTypeRef, to: &VarTypeRef) -> CoreValue {
+    if !matches!(from, VarTypeRef::Variant)
+        || !matches!(to, VarTypeRef::Builtin(BuiltinType::Date))
+        || is_operator_value(&value)
+    {
+        return value;
+    }
+    CoreValue::Call {
+        callee: CoreCallee::Native(NativeImplId::CDate),
+        args: vec![CoreArg::ByVal(value)],
+    }
+}
+
+/// An operator expression (`a - b`, `-a`, `Not a`), whose VBA type is fixed by its operands.
+pub(crate) fn is_operator_value(value: &CoreValue) -> bool {
+    match value {
+        CoreValue::Unary { .. } | CoreValue::Binary { .. } => true,
+        CoreValue::Coerce { value, .. } | CoreValue::LetValue(value) => is_operator_value(value),
+        _ => false,
     }
 }
 

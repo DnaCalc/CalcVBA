@@ -288,6 +288,12 @@ impl<'a> ProcLower<'a> {
                     Some((expr, passing)) if udt_ok => {
                         vec![self.bind_extern_one_with(expr, param_types.first(), passing, true)?]
                     }
+                    Some((expr, _))
+                        if unit.eq_ignore_ascii_case("VBA")
+                            && member.eq_ignore_ascii_case("CDate") =>
+                    {
+                        vec![self.bind_cdate_arg(expr, false)?]
+                    }
                     _ => self.bind_extern_proc_args(
                         arglist,
                         param_types,
@@ -707,7 +713,11 @@ impl<'a> ProcLower<'a> {
                             "positional argument cannot follow named argument".into(),
                         ));
                     }
-                    let arg = self.bind_one_arg_with(expr, None, passing, udt_ok)?;
+                    let arg = if id == NativeImplId::CDate && pos == 0 {
+                        self.bind_cdate_arg(expr, udt_ok)?
+                    } else {
+                        self.bind_one_arg_with(expr, None, passing, udt_ok)?
+                    };
                     if pos < slots.len() {
                         slots[pos] = Some(arg);
                     } else {
@@ -874,6 +884,27 @@ impl<'a> ProcLower<'a> {
         passing: CallSitePassing,
     ) -> Result<CoreArg, BindError> {
         self.bind_one_arg_with(expr, param, passing, false)
+    }
+
+    /// CDate's argument. A typed number, or an operator's result (typed in VBA), converts to a
+    /// Date as Let does, where a number past the Date range is Overflow (Excel: CDate of a
+    /// Double variable holding 1E+300 raises 6); a Variant reaches the library, where it is a
+    /// type mismatch (13), as in Excel.
+    fn bind_cdate_arg(&mut self, expr: SyntaxNode<'_>, udt_ok: bool) -> Result<CoreArg, BindError> {
+        let bound = self.bind_expr(expr)?;
+        self.reject_udt_variant_arg(None, &bound.ty, udt_ok)?;
+        let typed = match &bound.ty {
+            VarTypeRef::Variant => types::is_operator_value(&bound.value),
+            VarTypeRef::Builtin(kind) => !matches!(kind, BuiltinType::String | BuiltinType::Date),
+            _ => false,
+        };
+        let value = if typed {
+            let date = VarTypeRef::Builtin(BuiltinType::Date);
+            self.g.coerce(bound.value, &bound.ty, &date)
+        } else {
+            bound.value
+        };
+        Ok(CoreArg::ByVal(value))
     }
 
     /// VBA refuses a project UDT where a Variant is expected: a Variant parameter, a

@@ -1399,13 +1399,15 @@ fn collect_locals(
 
 /// Whether every Scripting class a project names is one the engine serves off Windows: the
 /// Dictionary, or a file-system class of the portable FileSystemObject
-/// (`providers::scripting_library`).
+/// (`providers::scripting_library`). The portable FileSystemObject has no Drive objects, so
+/// Drive, Drives and the members that reach them (GetDrive, Drives, DriveExists) are not
+/// served; the provider still declares them for the editor.
 fn scripting_reference_uses_portable_classes(
     prepared: &[(&ModuleUnit, calcvba_syntax::Parse)],
     project_names: &HashSet<String>,
 ) -> bool {
     /// Scripting classes the engine does not serve.
-    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder"];
+    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder", "drive", "drives"];
     const SERVED_SCRIPTING_TYPES: &[&str] = &[
         "dictionary",
         "idictionary",
@@ -1413,11 +1415,11 @@ fn scripting_reference_uses_portable_classes(
         "textstream",
         "file",
         "folder",
-        "drive",
         "files",
         "folders",
-        "drives",
     ];
+    /// FileSystemObject members the portable one does not have.
+    const UNSERVED_SCRIPTING_MEMBERS: &[&str] = &["getdrive", "drives", "driveexists"];
 
     fn check_type_name(raw: &str, project_names: &HashSet<String>) -> bool {
         let trimmed = raw.trim();
@@ -1439,6 +1441,15 @@ fn scripting_reference_uses_portable_classes(
     fn walk_types(node: SyntaxNode<'_>, project_names: &HashSet<String>) -> bool {
         if matches!(node.kind(), K::TypeRef | K::NewExpr)
             && !check_type_name(&node.text(), project_names)
+        {
+            return false;
+        }
+        if node.kind() == K::MemberExpr
+            && node.member_name_token().is_some_and(|token| {
+                let name = crate::model::fold_identifier(token.text.trim_matches(['[', ']']));
+                UNSERVED_SCRIPTING_MEMBERS.contains(&name.as_str())
+                    && !project_names.contains(&name)
+            })
         {
             return false;
         }

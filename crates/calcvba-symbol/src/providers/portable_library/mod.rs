@@ -11,6 +11,7 @@
 //! others that it does not have.
 
 mod adodb;
+mod excel;
 mod msforms;
 mod msxml;
 mod scripting;
@@ -34,6 +35,7 @@ const LIBRARIES: &[Library] = &[
     adodb::ADODB,
     wsh::WSH,
     msforms::MSFORMS,
+    excel::EXCEL,
 ];
 
 /// A library and the part of it the engine serves.
@@ -275,7 +277,9 @@ impl PortableLibraryProvider {
 
 impl Provider for PortableLibraryProvider {
     fn is_library_name(&self, name: &str) -> bool {
-        name.eq_ignore_ascii_case(&self.qualifier)
+        // An enum-only descriptor resolves individual qualified constants.
+        // Unresolved object members still depend on the host's type library.
+        !self.library.classes.is_empty() && name.eq_ignore_ascii_case(&self.qualifier)
     }
 
     fn resolve(&self, name: &str) -> Option<Binding> {

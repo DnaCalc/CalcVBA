@@ -237,6 +237,18 @@ fn faithful_mode_will_not_copy_or_move_a_file_onto_a_folder() {
 }
 
 #[test]
+fn faithful_mode_file_system_object_takes_wildcards_in_the_last_component() {
+    // CopyFile, MoveFile, CopyFolder, MoveFolder, DeleteFile and DeleteFolder take wildcards in
+    // the source's last path component; the destination is then the folder that receives each
+    // match, and a wildcard that matches nothing is an error (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-wildcards",
+        include_str!("../fixtures/portable-fso-wildcards.bas"),
+        "2:True:False|2|0:2|2|1|0|53|76|53",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

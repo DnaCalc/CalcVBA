@@ -875,6 +875,8 @@ impl StandardHostServices {
                 .ok()
                 .map(|name| name.trim_end().into())
         });
+        // Windows gives a computer's name in capitals (Excel, portable-host-shm1 wshnet).
+        let hostname = hostname.map(|name| name.to_ascii_uppercase());
         let (home_drive, home_path) = user_profile
             .as_deref()
             .and_then(|path| path.split_once(':'))

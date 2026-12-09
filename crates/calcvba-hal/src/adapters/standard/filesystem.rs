@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 
-use super::{
-    StandardHostServices, local_fs::LocalFileSystem, time::system_time_to_local_vba_serial,
-};
+use super::{StandardHostServices, local_fs::LocalFileSystem, time::file_time_to_local_vba_serial};
 
 // VBA file-attribute bits. These are deliberately identical to the Win32
 // `FILE_ATTRIBUTE_*` values, which is what `GetAttr`/`SetAttr` expose.
@@ -3000,7 +2998,7 @@ impl FileSystemHal for StandardHostServices {
             })?;
             // VBA `FileDateTime` reports the local wall-clock timestamp shown by
             // the host filesystem, matching the native `Now`/`Date`/`Time` facet.
-            Ok(Variant::from_date_f64(system_time_to_local_vba_serial(
+            Ok(Variant::from_date_f64(file_time_to_local_vba_serial(
                 modified,
             )))
         } else {
@@ -3318,8 +3316,25 @@ pub(super) fn dir_listing(
             }
         }
     }
-    names.sort_by_key(|name| name.to_lowercase());
+    names.sort_by_cached_key(|name| ntfs_name_key(name));
     Ok(names)
+}
+
+/// The order NTFS lists names in, which Dir and the FileSystemObject's collections give: by
+/// UTF-16 unit with each letter in upper case, so `_x` follows `Zeta` (Excel,
+/// portable-host-shm1 fso2).
+pub(super) fn ntfs_name_key(name: &str) -> Vec<u16> {
+    name.encode_utf16()
+        .map(|unit| {
+            let mut upper = char::from_u32(u32::from(unit))
+                .into_iter()
+                .flat_map(char::to_uppercase);
+            match (upper.next(), upper.next()) {
+                (Some(single), None) => u16::try_from(u32::from(single)).unwrap_or(unit),
+                _ => unit,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn path_contains_wildcards(path: &Path) -> bool {
@@ -3376,7 +3391,7 @@ pub(super) fn expand_host_wildcard_paths(
         &mut matches,
         case_insensitive,
     )?;
-    matches.sort_by_key(|path| wildcard_casefold(&path.to_string_lossy()));
+    matches.sort_by_cached_key(|path| ntfs_name_key(&path.to_string_lossy()));
     matches.dedup();
     Ok(matches)
 }

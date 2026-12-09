@@ -105,6 +105,14 @@ impl NativeTemplate<'_> {
             Self::Elf(template) => template.manifest.features,
         }
     }
+
+    /// Whether the template carries version `version` of the helper `name`.
+    fn has_helper(&self, name: &str, version: u16) -> bool {
+        match self {
+            Self::Pe(template) => template.manifest.resolve(name, version).is_ok(),
+            Self::Elf(template) => template.manifest.resolve(name, version).is_ok(),
+        }
+    }
 }
 
 /// Where the first `End` statement of `modules` is, as `module:line:1`.
@@ -295,12 +303,26 @@ pub fn build_native_com_executable(
     })
 }
 
+/// Build an in-process COM server containing compiled VBA entries: a DLL on Windows, a
+/// shared object on GNU/Linux. It exports `DllGetClassObject` and `DllCanUnloadNow`; its
+/// class factories, dual interfaces and `IDispatch` need no registry and no type library.
+pub fn build_native_com_library(
+    options: &NativeLibraryBuildOptions,
+) -> Result<NativeLibraryBuildOutput, BuildError> {
+    let output = build_native_artifact(options, OutputType::ComLibrary)?;
+    Ok(NativeLibraryBuildOutput {
+        dll_path: output.image_path,
+        map_path: output.map_path,
+    })
+}
+
 fn build_native_artifact(
     options: &NativeLibraryBuildOptions,
     required: OutputType,
 ) -> Result<NativeBuildOutput, BuildError> {
     let mut loaded = load_single_project(&options.project_path)?;
-    let executable = required != OutputType::NativeLibrary;
+    let com_library = required == OutputType::ComLibrary;
+    let executable = required != OutputType::NativeLibrary && !com_library;
     let com_executable = required == OutputType::ComExe;
     if LINUX_ELF && com_executable {
         return Err(native_error("ComExe requires Windows"));
@@ -310,16 +332,17 @@ fn build_native_artifact(
             "{required:?} requires OutputType={required:?}"
         )));
     }
-    if !executable && loaded.native_exports.is_empty() {
+    if required == OutputType::NativeLibrary && loaded.native_exports.is_empty() {
         return Err(native_error(
             "NativeLibrary requires at least one NativeExport",
         ));
     }
     let mut closure = calcvba_project::load_project_closure(&options.project_path)?;
-    let com = if com_executable {
+    let com = if com_executable || com_library {
         Some(crate::native_com::prepare(
             &mut loaded,
             closure.last_mut().expect("root project"),
+            if com_library { "ComLibrary" } else { "ComExe" },
         )?)
     } else {
         None
@@ -482,6 +505,16 @@ fn build_native_artifact(
         include_bytes!("../../../assets/native/calcvba-native-x64.dll").to_vec()
     };
     let template = NativeTemplate::parse(&template_bytes, executable)?;
+    if com_library
+        && !["cvb_com_class_object", "cvb_com_can_unload"]
+            .iter()
+            .all(|helper| template.has_helper(helper, 1))
+    {
+        return Err(native_error(
+            "ComLibrary needs a native template with the in-process COM server; this template \
+             predates it (build the templates again with scripts/build-native-template.ps1)",
+        ));
+    }
     let mut module = native_module()?;
     let mut enter_signature = module.make_signature();
     enter_signature.returns.push(AbiParam::new(types::I32));
@@ -618,6 +651,7 @@ fn build_native_artifact(
     runtime.end_reset = calcvba_jit::native::compile_end_reset(&mut module, program, &runtime)
         .map_err(native_error)?;
     let mut exports = Vec::new();
+    let mut com_entries = Vec::new();
     for (index, (selected, root)) in loaded.native_exports.iter().zip(&roots).enumerate() {
         let body = plans
             .iter()
@@ -648,7 +682,39 @@ fn build_native_artifact(
             },
         )
         .map_err(native_error)?;
-        exports.push((selected.exported_name.clone(), selected.ordinal, wrapper));
+        if com_library {
+            // A COM library's entries are reached through its class objects only.
+            com_entries.push(wrapper);
+        } else {
+            exports.push((selected.exported_name.clone(), selected.ordinal, wrapper));
+        }
+    }
+    if let (true, Some(com)) = (com_library, &com) {
+        let metadata = serde_json::to_vec(&com.library(&loaded.native_exports)?)
+            .map_err(BuildError::DescriptorSerialize)?;
+        let mut signature = module.make_signature();
+        signature.params = vec![AbiParam::new(ptr); 8];
+        signature.returns.push(AbiParam::new(types::I32));
+        let class_object = module
+            .declare_helper("cvb_com_class_object", 1, &signature)
+            .map_err(native_error)?;
+        let mut signature = module.make_signature();
+        signature.params = vec![AbiParam::new(ptr)];
+        signature.returns.push(AbiParam::new(types::I32));
+        let can_unload = module
+            .declare_helper("cvb_com_can_unload", 1, &signature)
+            .map_err(native_error)?;
+        let (get, unload) = calcvba_jit::native::compile_com_library_exports(
+            &mut module,
+            &runtime,
+            &com_entries,
+            &metadata,
+            class_object,
+            can_unload,
+        )
+        .map_err(native_error)?;
+        exports.push(("DllGetClassObject".into(), None, get));
+        exports.push(("DllCanUnloadNow".into(), None, unload));
     }
     let error_accessor = calcvba_jit::native::compile_last_error_wrapper(&mut module, &runtime)
         .map_err(native_error)?;
@@ -705,6 +771,10 @@ fn build_native_artifact(
             .unwrap_or_else(|| {
                 if name == calcvba_pe::elf::FREE_BSTR {
                     "runtime BSTR release".into()
+                } else if name == "DllGetClassObject" {
+                    "COM class objects".into()
+                } else if name == "DllCanUnloadNow" {
+                    "COM server lifetime".into()
                 } else {
                     "runtime error accessor".into()
                 }
@@ -721,7 +791,11 @@ fn build_native_artifact(
     write_native_image(&image_path, &patched.bytes, executable)?;
     write_bytes(&map_path, map.as_bytes())?;
     if let Some(com) = com {
-        crate::native_com::write(&options.out_dir, &name, &com)?;
+        if com_library {
+            crate::native_com::write_library(&options.out_dir, &name, &com)?;
+        } else {
+            crate::native_com::write(&options.out_dir, &name, &com)?;
+        }
     }
     Ok(NativeBuildOutput {
         image_path,

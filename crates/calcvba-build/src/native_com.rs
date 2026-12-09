@@ -5,7 +5,9 @@ use crate::{BuildError, ComInvokeKind, ComParamType, ComServerDescriptor};
 use calcvba_project::{
     CallingConvention, ErrorPolicy, LoadedProject, NativeExportDescriptor, StringEncoding,
 };
-use calcvba_rt_abi::native_export::{NativeComClass, NativeComServer};
+use calcvba_rt_abi::native_export::{
+    NativeComClass, NativeComLibrary, NativeComLibraryClass, NativeComMember, NativeComServer,
+};
 use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit, SymbolProjectManifest};
 use std::{collections::HashSet, path::Path};
 
@@ -14,6 +16,8 @@ pub(super) struct Prepared {
     descriptor: ComServerDescriptor,
     server: NativeComServer,
     pub receiver_exports: HashSet<String>,
+    /// Each class's members as its compiled entries take them, in `server.classes` order.
+    members: Vec<Vec<NativeComMember>>,
 }
 /// The generated helpers every ComExe entry relies on. `CvbComIsMissing` reads the
 /// Automation Missing marker through an Optional Variant, so `CVErr(448)` stays a value.
@@ -60,7 +64,7 @@ fn declaration(ty: ComParamType) -> Result<(&'static str, &'static str), BuildEr
         ByRefObject => ("ByRef", "Object"),
         _ => {
             return Err(error(format!(
-                "ComExe Automation boundary {ty:?} is not implemented"
+                "compiled COM Automation boundary {ty:?} is not implemented"
             )));
         }
     })
@@ -79,21 +83,23 @@ fn export(name: String) -> NativeExportDescriptor {
         return_type: None,
     }
 }
+/// `target` is the output type's name (`ComExe` or `ComLibrary`), for the refusals.
 pub(super) fn prepare(
     loaded: &mut LoadedProject,
     root: &mut SymbolProjectManifest,
+    target: &str,
 ) -> Result<Prepared, BuildError> {
     if !loaded.native_exports.is_empty() {
-        return Err(error(
-            "ComExe selects exposed classes; NativeExport declarations require NativeLibrary",
-        ));
+        return Err(error(format!(
+            "{target} selects exposed classes; NativeExport declarations require NativeLibrary"
+        )));
     }
     if root
         .modules
         .iter()
         .any(|module| module.module_name.eq_ignore_ascii_case(MODULE))
     {
-        return Err(error(format!("reserved ComExe module {MODULE}")));
+        return Err(error(format!("reserved {target} module {MODULE}")));
     }
     let descriptor = crate::build_com_descriptor(root)?;
     let mut source = String::from(HELPER_SOURCE);
@@ -102,10 +108,11 @@ pub(super) fn prepare(
         classes: Vec::new(),
     };
     let mut receiver_exports = HashSet::new();
+    let mut members = Vec::new();
     for (class_index, class) in descriptor.classes.iter().enumerate() {
         if !class.events.is_empty() || !class.implemented_interfaces.is_empty() {
             return Err(error(format!(
-                "ComExe class {}: exported events/custom interfaces are not implemented",
+                "{target} class {}: exported events/custom interfaces are not implemented",
                 class.class_name
             )));
         }
@@ -119,6 +126,7 @@ pub(super) fn prepare(
         ));
         loaded.native_exports.push(export(constructor.clone()));
         let mut entries = Vec::new();
+        let mut class_members = Vec::new();
         for (member_index, member) in class.members.iter().enumerate() {
             // An omitted Optional Variant arrives as the Automation Missing value (Error 448).
             // The generated entry tests each one and calls the member without it, so the
@@ -133,7 +141,7 @@ pub(super) fn prepare(
                     Some(ComParamType::Variant)
                 ) {
                     return Err(error(format!(
-                        "ComExe {}.{}: Optional parameter {} is not a Variant; only Optional Variant Automation parameters are implemented",
+                        "{target} {}.{}: Optional parameter {} is not a Variant; only Optional Variant Automation parameters are implemented",
                         class.class_name, member.name, index
                     )));
                 }
@@ -141,12 +149,14 @@ pub(super) fn prepare(
             }
             if optional.len() > 4 {
                 return Err(error(format!(
-                    "ComExe {}.{}: more than four Optional parameters are not implemented",
+                    "{target} {}.{}: more than four Optional parameters are not implemented",
                     class.class_name, member.name
                 )));
             }
             if member.vtable_slot != Some(7 + member_index as u16) {
-                return Err(error("ComExe requires contiguous dual-interface slots"));
+                return Err(error(format!(
+                    "{target} requires contiguous dual-interface slots"
+                )));
             }
             let name = format!("CvbComEntry{class_index}_{member_index}");
             let mut params = format!("ByVal instance As {}", class.class_name);
@@ -159,7 +169,7 @@ pub(super) fn prepare(
                 Some(ty) => {
                     let (passing, ty) = declaration(ty)?;
                     if passing != "ByVal" {
-                        return Err(error("ComExe retval cannot be ByRef"));
+                        return Err(error(format!("{target} retval cannot be ByRef")));
                     }
                     ty == "Object"
                 }
@@ -289,7 +299,28 @@ pub(super) fn prepare(
             loaded.native_exports.push(export(name.clone()));
             receiver_exports.insert(name.clone());
             entries.push(name);
+            class_members.push(NativeComMember {
+                name: member.name.clone(),
+                dispid: member.dispid,
+                kind: match member.invoke_kind {
+                    ComInvokeKind::Method => 1,
+                    ComInvokeKind::PropertyGet => 2,
+                    ComInvokeKind::PropertyPut => 4,
+                    ComInvokeKind::PropertyPutRef => 8,
+                },
+                // The image's entry table follows `loaded.native_exports`.
+                entry: (loaded.native_exports.len() - 1) as u32,
+                parameters: member
+                    .parameter_types
+                    .iter()
+                    .map(|ty| vartype(*ty))
+                    .collect::<Result<_, _>>()?,
+                parameter_names: member.parameter_names.clone(),
+                optional: member.parameter_optional.clone(),
+                result: member.return_type.map(vartype).transpose()?,
+            });
         }
+        members.push(class_members);
         let single_use = loaded
             .class_module_metadata
             .get(&class.class_name)
@@ -312,7 +343,9 @@ pub(super) fn prepare(
         });
     }
     if server.classes.is_empty() {
-        return Err(error("ComExe requires at least one creatable class"));
+        return Err(error(format!(
+            "{target} requires at least one creatable class"
+        )));
     }
     root.modules.push(ModuleUnit {
         module_name: MODULE.into(),
@@ -336,8 +369,91 @@ pub(super) fn prepare(
         descriptor,
         server,
         receiver_exports,
+        members,
     })
 }
+
+/// The `VARTYPE` a compiled entry takes for an Automation parameter or result, with
+/// `VT_BYREF` for a ByRef parameter.
+fn vartype(ty: ComParamType) -> Result<u16, BuildError> {
+    const BYREF: u16 = 0x4000;
+    let (passing, name) = declaration(ty)?;
+    let base = match name {
+        "Integer" => 2,
+        "Long" => 3,
+        "Single" => 4,
+        "Double" => 5,
+        "Currency" => 6,
+        "Date" => 7,
+        "String" => 8,
+        "Object" => 9,
+        "Boolean" => 11,
+        "Variant" => 12,
+        "Byte" => 17,
+        // LongPtr is LongLong in a 64-bit image.
+        "LongLong" | "LongPtr" => 20,
+        other => return Err(error(format!("Automation type {other} has no VARTYPE"))),
+    };
+    Ok(if passing == "ByRef" {
+        base | BYREF
+    } else {
+        base
+    })
+}
+
+impl Prepared {
+    /// The class table a ComLibrary image carries. `exports` is the build's export list,
+    /// whose order is the image's entry table.
+    pub(super) fn library(
+        &self,
+        exports: &[NativeExportDescriptor],
+    ) -> Result<NativeComLibrary, BuildError> {
+        let index = |name: &str| {
+            exports
+                .iter()
+                .position(|export| export.exported_name == name)
+                .map(|index| index as u32)
+                .ok_or_else(|| error(format!("missing compiled COM entry {name}")))
+        };
+        let mut classes = Vec::new();
+        for (class, members) in self.server.classes.iter().zip(&self.members) {
+            classes.push(NativeComLibraryClass {
+                name: class.name.clone(),
+                clsid: class.clsid.clone(),
+                iid: class.iid.clone(),
+                constructor: index(&class.constructor)?,
+                release: index(&class.release)?,
+                members: members.clone(),
+            });
+        }
+        Ok(NativeComLibrary { classes })
+    }
+}
+/// What an in-process server ships beside its image: the COM descriptor (class and
+/// interface identities, ProgIDs and members: the registration-free manifest) and its IDL;
+/// on Windows also the type library early-bound clients reference.
+pub(super) fn write_library(
+    directory: &Path,
+    name: &str,
+    prepared: &Prepared,
+) -> Result<(), BuildError> {
+    crate::write_bytes(
+        &directory.join(format!("{name}.comserver.json")),
+        &serde_json::to_vec_pretty(&prepared.descriptor)
+            .map_err(BuildError::DescriptorSerialize)?,
+    )?;
+    crate::write_text(
+        &directory.join(format!("{name}.idl")),
+        &crate::generate_native_idl(&prepared.descriptor),
+    )?;
+    #[cfg(windows)]
+    crate::oleaut_typelib::emit_native_typelib(
+        &prepared.descriptor,
+        &directory.join(format!("{name}.tlb")),
+    )?;
+    Ok(())
+}
+
 pub(super) fn write(directory: &Path, name: &str, prepared: &Prepared) -> Result<(), BuildError> {
     crate::write_bytes(
         &directory.join(format!("{name}.native-com.json")),

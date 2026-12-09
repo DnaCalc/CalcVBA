@@ -65,6 +65,9 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
             std::process::id()
         ));
         fs::create_dir_all(root.join("Temp")).unwrap();
+        // The file Environ("ComSpec") names.
+        fs::create_dir_all(root.join("Windows/System32")).unwrap();
+        fs::write(root.join("Windows/System32/cmd.exe"), "").unwrap();
         let path = root.join("Probe.bas");
         fs::write(&path, &source).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
@@ -105,4 +108,44 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
 #[test]
 fn text_stream_matches_excel() {
     assert_matches_excel("tstream", &[]);
+}
+
+#[test]
+fn folder_collections_match_excel() {
+    // `modified` ends in the time of day.
+    assert_matches_excel("fso2", &["modified"]);
+}
+
+#[test]
+fn file_and_folder_objects_match_excel() {
+    assert_matches_excel("fso3", &[]);
+}
+
+#[test]
+fn folder_copies_wildcards_and_paths_match_excel() {
+    // `dateCreated` asks whether a date of whole seconds survives a multiplication and a division
+    // by 86400, which depends on the time of day.
+    assert_matches_excel("fso4", &["dateCreated"]);
+}
+
+#[test]
+fn drives_match_excel() {
+    // `temp` is five random names.
+    assert_matches_excel("fso5", &["temp"]);
+}
+
+#[test]
+fn file_system_argument_names_match_excel() {
+    assert_matches_excel("fsoargs", &[]);
+}
+
+#[test]
+fn windows_script_host_classes_match_excel() {
+    // `guidTailCodes` starts with the code of the GUID's last digit.
+    assert_matches_excel("wshnet", &["guidTailCodes"]);
+}
+
+#[test]
+fn ado_stream_matches_excel() {
+    assert_matches_excel("adocopy", &[]);
 }

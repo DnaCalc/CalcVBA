@@ -1,4 +1,7 @@
-//! Scripting.FileSystemObject path text helpers and file copy/move/delete.
+//! Scripting.FileSystemObject: path text helpers, files and folders. Where the VBA reference
+//! leaves an answer open, Excel 16.0.20625's is followed (portable-host-ww33 fso1 and
+//! portable-host-shm1 fso2 to fso5 and fsoargs); argument names are the Scripting type
+//! library's.
 
 use std::cell::RefCell;
 use std::fs;
@@ -12,8 +15,10 @@ use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
 use crate::adapters::standard::StandardHostServices;
-use crate::adapters::standard::filesystem::{VB_READONLY, expand_host_wildcard_paths};
-use crate::adapters::standard::time::system_time_to_local_vba_serial;
+use crate::adapters::standard::filesystem::{
+    VB_READONLY, expand_host_wildcard_paths, ntfs_name_key,
+};
+use crate::adapters::standard::time::file_time_to_local_vba_serial;
 use crate::traits::FileSystemHal;
 use crate::{CapabilityId, HalResult};
 
@@ -24,6 +29,10 @@ const COLON: u16 = b':' as u16;
 
 fn is_separator(unit: u16) -> bool {
     unit == BACKSLASH || unit == SLASH
+}
+
+fn is_wildcard(unit: u16) -> bool {
+    unit == u16::from(b'*') || unit == u16::from(b'?')
 }
 
 fn has_drive(path: &[u16]) -> bool {
@@ -92,9 +101,10 @@ pub(super) fn path_text(
             parent_folder_name(&text(host, path)?)
         }
         "getabsolutepathname" => {
-            let [path] = ordered_arguments(host, args, ["pathspec"])?;
+            let [path] = ordered_arguments(host, args, ["path"])?;
             absolute_path_name(host, &text(host, path)?)?
         }
+        "gettempname" if args.is_empty() => temp_name().encode_utf16().collect(),
         "getdrivename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
@@ -107,6 +117,14 @@ pub(super) fn path_text(
         _ => return Ok(None),
     };
     Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+/// `GetTempName`: "rad", five hexadecimal digits and ".tmp" (Excel, fso5), a new name at each
+/// call. Nothing is created.
+fn temp_name() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let digits = RandomState::new().hash_one(std::time::SystemTime::now()) & 0xF_FFFF;
+    format!("rad{digits:05X}.tmp")
 }
 
 /// `GetAbsolutePathName`, as the VBA reference's table has it: a path without a drive or root
@@ -175,9 +193,17 @@ fn absolute_path_name(host: &StandardHostServices, spec: &[u16]) -> HalResult<Ve
             _ => parts.push(part),
         }
     }
+    // Windows drops the periods and spaces a path ends with ("x. " is x; fso4).
+    let blank = |unit: &u16| *unit == DOT || *unit == u16::from(b' ');
+    if windows && let Some(last) = parts.pop() {
+        let end = last.iter().rposition(|unit| !blank(unit));
+        parts.extend(end.map(|end| &last[..=end]));
+    }
     let separator = separator(host);
+    let share = root.len() > 2;
     let mut result = root;
-    if parts.is_empty() {
+    // A drive's root is "C:\", a share's "\\server\share" (fso4).
+    if parts.is_empty() && !share {
         result.push(separator);
     }
     for part in parts {
@@ -206,7 +232,8 @@ fn parent_folder_name(path: &[u16]) -> Vec<u16> {
     }
 }
 
-/// The File or Folder objects of a folder's `Files` or `SubFolders`, in Dir's name order.
+/// The File or Folder objects of a folder's `Files` or `SubFolders`, in Dir's name order
+/// (Excel, fso2).
 pub(super) fn entries(
     host: &StandardHostServices,
     folders: bool,
@@ -226,20 +253,11 @@ pub(super) fn entries(
         .filter(|entry| fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir() == folders))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    let separator = if host.uses_windows_paths() {
-        BACKSLASH
-    } else {
-        SLASH
-    };
+    names.sort_by_key(|name| ntfs_name_key(name));
     names
         .into_iter()
         .map(|name| {
-            let mut entry = path.to_vec();
-            if !entry.last().copied().is_some_and(is_separator) {
-                entry.push(separator);
-            }
-            entry.extend(name.encode_utf16());
+            let entry = child_path(host, path, &name.encode_utf16().collect::<Vec<_>>());
             BuiltinObject::Entry {
                 folder: folders,
                 path: entry.into(),
@@ -247,6 +265,34 @@ pub(super) fn entries(
             .retain(host)
         })
         .collect()
+}
+
+/// `name` within the folder `path`.
+fn child_path(host: &StandardHostServices, path: &[u16], name: &[u16]) -> Vec<u16> {
+    let mut child = path.to_vec();
+    if !child.last().copied().is_some_and(is_separator) {
+        child.push(separator(host));
+    }
+    child.extend(name);
+    child
+}
+
+/// `Files.Item(name)` and `Folders.Item(name)`: the file or subfolder of that name.
+pub(super) fn entry_named(
+    host: &StandardHostServices,
+    folders: bool,
+    path: &[u16],
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    let [key] = ordered_arguments(host, args, ["key"])?;
+    let name = text(host, key)?;
+    let missing = if folders { 76 } else { 53 };
+    if name.is_empty() || name.iter().copied().any(is_separator) {
+        return Err(fault(host, missing));
+    }
+    let named = Variant::from_utf16_units(&child_path(host, path, &name));
+    let member = if folders { "getfolder" } else { "getfile" };
+    entry(host, member, &[positional(named)])?.ok_or_else(|| fault(host, missing))
 }
 
 /// The paths a source or filespec names: each match of wildcards in its last component (files
@@ -259,18 +305,16 @@ fn matching(
     write: bool,
 ) -> HalResult<(Vec<PathBuf>, bool)> {
     let shown = text(host, spec)?;
-    let wild = |unit: &u16| *unit == u16::from(b'*') || *unit == u16::from(b'?');
     let last = shown
         .iter()
         .rposition(|&unit| is_separator(unit))
         .map_or(0, |index| index + 1);
-    if !shown[last..].iter().any(wild) {
-        return Ok((vec![com_file_path(host, spec, op, write)?], false));
+    // Wildcards are allowed in the last component only (VBA reference; error 5 in Excel, fso4).
+    if shown[..last].iter().copied().any(is_wildcard) {
+        return Err(fault(host, 5));
     }
-    // Wildcards are allowed in the last component only (VBA reference); a folder named with
-    // one cannot exist.
-    if shown[..last].iter().any(wild) {
-        return Err(fault(host, 76));
+    if !shown[last..].iter().copied().any(is_wildcard) {
+        return Ok((vec![com_file_path(host, spec, op, write)?], false));
     }
     let pattern = com_file_path(host, spec, "fso_wildcard_source", write)?;
     // Each match is authorized again under its own name, as a path named without wildcards
@@ -322,11 +366,12 @@ pub(super) fn file_operation(
                 "copyfolder" => "fso_copy_folder",
                 _ => "fso_move_folder",
             };
-            // VBA reference syntax: CopyFile and CopyFolder (source, destination,
-            // [overwrite]); MoveFile and MoveFolder (source, destination).
+            // The type library's names: CopyFile and CopyFolder (Source, Destination,
+            // [OverWriteFiles]); MoveFile and MoveFolder (Source, Destination). The reference's
+            // "overwrite" is error 448 in Excel (fsoargs).
             let (source, destination, overwrite) = if copy {
                 let [source, destination, overwrite] =
-                    ordered_arguments(host, args, ["source", "destination", "overwrite"])?;
+                    ordered_arguments(host, args, ["source", "destination", "overwritefiles"])?;
                 (source, destination, overwrite)
             } else {
                 let [source, destination] =
@@ -340,6 +385,9 @@ pub(super) fn file_operation(
                     .unwrap_or(true),
                 None => true,
             };
+            if text(host, destination)?.into_iter().any(is_wildcard) {
+                return Err(fault(host, 5));
+            }
             let target = com_file_path(host, destination, op, true)?;
             let (sources, wildcards) = matching(host, op, source, folder, !copy)?;
             // With wildcards in the source, or a destination ending in a separator, the
@@ -383,29 +431,16 @@ pub(super) fn file_operation(
             };
             let (paths, _) = matching(host, op, spec, !file, true)?;
             for path in paths {
-                let result = if file {
+                if !file {
+                    if !path.is_dir() {
+                        return Err(fault(host, 76));
+                    }
+                    delete_folder(host, op, &path, force)?;
+                } else if !path.is_dir() {
                     // DeleteFile of a folder deletes nothing and raises nothing (ww33 fso1
                     // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
-                    if path.is_dir() {
-                        continue;
-                    }
-                    refuse_read_only(host, op, &path, force)?;
-                    fs::remove_file(&path)
-                } else if path.is_dir() {
-                    refuse_read_only(host, op, &path, force)?;
-                    if force {
-                        unlock_folders(&path);
-                    }
-                    fs::remove_dir_all(&path)
-                } else {
-                    return Err(com_file_error(
-                        host,
-                        op,
-                        &path,
-                        io::ErrorKind::NotADirectory.into(),
-                    ));
-                };
-                result.map_err(|error| com_file_error(host, op, &path, error))?;
+                    delete_file(host, op, &path, force)?;
+                }
             }
         }
         _ => return Ok(None),
@@ -413,57 +448,84 @@ pub(super) fn file_operation(
     Ok(Some(Variant::empty()))
 }
 
-/// DeleteFile and DeleteFolder: "force: True if files [folders] with the read-only attribute
-/// set are to be deleted; False (default) if they are not" (VBA reference). The error's number
-/// is not yet observed (shm1 fso3 and fsoargs probes).
-fn refuse_read_only(
+fn is_read_only(host: &StandardHostServices, path: &Path) -> bool {
+    host.file_attributes(path)
+        .is_ok_and(|bits| bits & VB_READONLY != 0)
+}
+
+/// Deletes one file: "force: True if files with the read-only attribute set are to be deleted;
+/// False (default) if they are not" (VBA reference), which is error 70 in Excel (fso3, fso4).
+fn delete_file(
     host: &StandardHostServices,
     op: &'static str,
     path: &Path,
     force: bool,
 ) -> HalResult<()> {
-    if !force
-        && host
-            .file_attributes(path)
-            .is_ok_and(|bits| bits & VB_READONLY != 0)
-    {
-        return Err(com_file_error(
-            host,
-            op,
-            path,
-            io::ErrorKind::PermissionDenied.into(),
-        ));
+    if !force && is_read_only(host, path) {
+        return Err(fault(host, 70));
     }
-    Ok(())
+    fs::remove_file(path).map_err(|error| com_file_error(host, op, path, error))
 }
 
-/// Makes every folder of the tree at `folder` writable by its owner, so a forced DeleteFolder
-/// can remove what read-only subfolders hold: Windows keeps a folder's read-only attribute
-/// apart from the right to delete its files, while the Unix mapping of that attribute removes
-/// the folder's write permission. Linked folders are not followed; failures are left for the
-/// deletion to report.
-fn unlock_folders(folder: &Path) {
+/// Deletes a folder: what it holds first, then the folder itself. Without `force` a read-only
+/// file or folder stops it with error 70, and what went before it is gone (Excel: a read-only
+/// subfolder stays, the file in it does not; fsoargs, fso4). A link is deleted, not followed.
+fn delete_folder(
+    host: &StandardHostServices,
+    op: &'static str,
+    folder: &Path,
+    force: bool,
+) -> HalResult<()> {
+    let failed = |error| com_file_error(host, op, folder, error);
+    let read_only = is_read_only(host, folder);
+    let locked = unlock_folder(folder);
+    let contents = || -> HalResult<()> {
+        let mut listing = fs::read_dir(folder)
+            .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+            .map_err(failed)?;
+        listing.sort_by_cached_key(|item| ntfs_name_key(&item.file_name().to_string_lossy()));
+        for item in listing {
+            if item.file_type().map_err(failed)?.is_dir() {
+                delete_folder(host, op, &item.path(), force)?;
+            } else {
+                delete_file(host, op, &item.path(), force)?;
+            }
+        }
+        if read_only && !force {
+            return Err(fault(host, 70));
+        }
+        fs::remove_dir(folder).map_err(failed)
+    };
+    let deleted = contents();
+    if deleted.is_err()
+        && let Some(locked) = locked
+    {
+        let _ = fs::set_permissions(folder, locked);
+    }
+    deleted
+}
+
+/// Makes a folder writable by its owner so that what it holds can be deleted, and returns the
+/// permissions it had: Windows keeps a folder's read-only attribute apart from the right to
+/// delete its files, while the Unix mapping of that attribute removes the folder's write
+/// permission. `None` when nothing changed; a failure is left for the deletion to report.
+fn unlock_folder(folder: &Path) -> Option<fs::Permissions> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = fs::symlink_metadata(folder) else {
-            return;
-        };
-        if !meta.is_dir() {
-            return;
-        }
+        let meta = fs::symlink_metadata(folder).ok()?;
         let mode = meta.permissions().mode();
-        if mode & 0o700 != 0o700 {
-            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700));
+        if !meta.is_dir() || mode & 0o700 == 0o700 {
+            return None;
         }
-        if let Ok(listing) = fs::read_dir(folder) {
-            for item in listing.flatten() {
-                unlock_folders(&item.path());
-            }
-        }
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700)).ok()?;
+        Some(meta.permissions())
     }
     #[cfg(not(unix))]
-    let _ = folder;
+    {
+        let _ = folder;
+        None
+    }
 }
 
 /// CopyFile or MoveFile of one file `from` as `to`.
@@ -476,14 +538,9 @@ fn transfer_file(
     overwrite: bool,
 ) -> HalResult<()> {
     // "If destination is a directory, an error occurs" (VBA reference, CopyFile and
-    // MoveFile). The error's number is not yet observed (shm1 fso4 probe).
+    // MoveFile): 70 for a copy, 58 for a move (Excel, fso4).
     if to.is_dir() {
-        return Err(com_file_error(
-            host,
-            op,
-            to,
-            io::ErrorKind::PermissionDenied.into(),
-        ));
+        return Err(fault(host, if copy { 70 } else { 58 }));
     }
     if !from.is_file() {
         return Err(com_file_error(
@@ -568,7 +625,12 @@ fn transfer_folder(
     if let (Ok(from), Some(to)) = (fs::canonicalize(from), canonical_to)
         && to.starts_with(&from)
     {
-        return Err(fault(host, 5));
+        // Onto itself is no error (Excel, fso4).
+        return if to == from && overwrite {
+            Ok(())
+        } else {
+            Err(fault(host, if to == from { 58 } else { 5 }))
+        };
     }
     copy_tree(host, op, from, to, overwrite)
 }
@@ -693,26 +755,36 @@ pub(super) fn entry(
     .map(Some)
 }
 
-/// `GetSpecialFolder(folderspec)`: TemporaryFolder (2) is the session's temporary folder, as
-/// Environ("TEMP") and GetTempPath give it; WindowsFolder (0) and SystemFolder (1) have no
-/// portable counterpart and are refused at the call.
+/// `GetSpecialFolder(SpecialFolder)`: WindowsFolder (0) and SystemFolder (1) are the Windows
+/// persona's, as Environ("SystemRoot") gives them, and TemporaryFolder (2) the session's
+/// temporary folder, as Environ("TEMP") and GetTempPath give it. Off the persona only the
+/// temporary folder has a counterpart.
 fn special_folder(host: &StandardHostServices, args: &[DynamicCallArg]) -> HalResult<Variant> {
-    let [spec] = ordered_arguments(host, args, ["folderspec"])?;
+    let [spec] = ordered_arguments(host, args, ["specialfolder"])?;
     let spec = spec.ok_or_else(|| fault(host, 449))?;
-    match super::text_stream::long_arg(host, Some(spec), 0)? {
-        0 | 1 => Err(host.unsupported(CapabilityId::FileSystemIo, "fso_get_special_folder")),
-        2 => {
-            let path = host
-                .windows_temp_dir()
-                .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
-            BuiltinObject::Entry {
-                folder: true,
-                path: path.encode_utf16().collect::<Vec<_>>().into(),
+    let path = match super::text_stream::long_arg(host, Some(spec), 0)? {
+        folder @ (0 | 1) => {
+            let windows = super::wsh_shell::environment(host, "SYSTEMROOT")
+                .filter(|_| host.policy.windows_faithful)
+                .ok_or_else(|| {
+                    host.unsupported(CapabilityId::FileSystemIo, "fso_get_special_folder")
+                })?;
+            if folder == 0 {
+                windows
+            } else {
+                format!("{windows}\\System32")
             }
-            .retain(host)
         }
-        _ => Err(fault(host, 5)),
+        2 => host
+            .windows_temp_dir()
+            .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned()),
+        _ => return Err(fault(host, 5)),
+    };
+    BuiltinObject::Entry {
+        folder: true,
+        path: path.encode_utf16().collect::<Vec<_>>().into(),
     }
+    .retain(host)
 }
 
 /// The separator paths are shown with: `\` in the Windows persona, `/` natively.
@@ -724,7 +796,7 @@ fn separator(host: &StandardHostServices) -> u16 {
     }
 }
 
-fn positional(value: Variant) -> DynamicCallArg {
+pub(super) fn positional(value: Variant) -> DynamicCallArg {
     DynamicCallArg {
         value: Some(value.into()),
         name: None,
@@ -763,7 +835,7 @@ pub(super) fn entry_method(
         }
         "copy" => {
             let [destination, overwrite] =
-                ordered_arguments(host, args, ["destination", "overwrite"])?;
+                ordered_arguments(host, args, ["destination", "overwritefiles"])?;
             let destination = destination.ok_or_else(|| fault(host, 449))?;
             let mut delegated = vec![positional(current), positional(destination.clone())];
             delegated.extend(overwrite.cloned().map(positional));
@@ -781,6 +853,20 @@ pub(super) fn entry_method(
                 positional(format.cloned().unwrap_or_else(|| Variant::from_i32(0))),
             ];
             super::TextStream::open(host, &delegated).map(Some)
+        }
+        // Into the folder itself, for a bare name (Excel, fso4).
+        "createtextfile" if folder => {
+            let [name, overwrite, unicode] =
+                ordered_arguments(host, args, ["filename", "overwrite", "unicode"])?;
+            let file = child_path(host, &path.borrow(), &text(host, name)?);
+            let mut delegated = vec![positional(Variant::from_utf16_units(&file))];
+            delegated.push(positional(
+                overwrite
+                    .cloned()
+                    .unwrap_or_else(|| Variant::from_bool(true)),
+            ));
+            delegated.extend(unicode.cloned().map(positional));
+            super::TextStream::create(host, &delegated).map(Some)
         }
         "move" => {
             let [destination] = ordered_arguments(host, args, ["destination"])?;
@@ -847,22 +933,29 @@ pub(super) fn rename_entry(
     shown.extend(&name);
     let from = com_file_path(host, Some(&Variant::from_utf16_units(&current)), op, true)?;
     let to = com_file_path(host, Some(&Variant::from_utf16_units(&shown)), op, true)?;
-    let same = matches!(
-        (fs::canonicalize(&from), fs::canonicalize(&to)),
-        (Ok(from), Ok(to)) if from == to
-    );
-    if to.exists() && !same {
-        return Err(com_file_error(
-            host,
-            op,
-            &to,
-            io::ErrorKind::AlreadyExists.into(),
-        ));
+    // Its own name in another case is taken too (Excel: 58 for "A.TXT" on a.txt, fso3).
+    if to.exists() {
+        return Err(fault(host, 58));
     }
     let mut renamed = to.clone();
     renamed.set_file_name(String::from_utf16_lossy(&name));
     fs::rename(&from, &renamed).map_err(|error| com_file_error(host, op, &renamed, error))?;
     *path.borrow_mut() = shown_path(host, &renamed, shown);
+    Ok(Variant::empty())
+}
+
+/// `File.Attributes = ...` and `Folder.Attributes = ...`: SetAttr with the attributes that can be
+/// set; the rest (a folder's Directory bit) keep.
+pub(super) fn set_entry_attributes(
+    host: &StandardHostServices,
+    path: &[u16],
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    const SETTABLE: i32 = 1 | 2 | 4 | 32;
+    let [value] = ordered_arguments(host, args, ["pfa"])?;
+    let value = value.ok_or_else(|| fault(host, 449))?;
+    let bits = super::text_stream::long_arg(host, Some(value), 0)? & SETTABLE;
+    host.set_attr_variant(Variant::from_utf16_units(path), Variant::from_i32(bits))?;
     Ok(Variant::empty())
 }
 
@@ -873,12 +966,7 @@ pub(super) fn add_folder(
     args: &[DynamicCallArg],
 ) -> HalResult<Variant> {
     let [name] = ordered_arguments(host, args, ["name"])?;
-    let name = text(host, name)?;
-    let mut folder = path.to_vec();
-    if !folder.last().copied().is_some_and(is_separator) {
-        folder.push(separator(host));
-    }
-    folder.extend(name);
+    let folder = child_path(host, path, &text(host, name)?);
     entry(
         host,
         "createfolder",
@@ -901,6 +989,10 @@ pub(super) fn entry_property(
     Ok(Some(match member {
         "path" => path_value(),
         "name" => Variant::from_utf16_units(windows_file_name(path)),
+        // The volume keeps no 8.3 names, as GetShortPathName answers.
+        "shortpath" => path_value(),
+        "shortname" => Variant::from_utf16_units(windows_file_name(path)),
+        "drive" => return super::drive::of_path(host, path).map(Some),
         "files" | "subfolders" if folder => {
             return BuiltinObject::Entries {
                 folders: member == "subfolders",
@@ -939,11 +1031,13 @@ pub(super) fn entry_property(
                 fs::metadata(&mapped).map(|meta| meta.len())
             }
             .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
-            Variant::from_i32(i32::try_from(length).map_err(|_| fault(host, 6))?)
+            i32::try_from(length)
+                .map_or_else(|_| Variant::from_f64(length as f64), Variant::from_i32)
         }
         "isrootfolder" if folder => Variant::from_bool(parent_folder_name(path).is_empty()),
-        // Local times, as DateLastModified (FileDateTime) reads them. A file system that keeps
-        // no birth time gives the modification time for DateCreated.
+        // Local times in whole seconds, as DateLastModified (FileDateTime) reads them (Excel,
+        // fso4). A file system that keeps no birth time gives the modification time for
+        // DateCreated.
         "datecreated" | "datelastaccessed" => {
             const OPERATION: &str = "fso_file_times";
             let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
@@ -955,7 +1049,7 @@ pub(super) fn entry_property(
                 meta.accessed()
             }
             .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
-            Variant::from_date_f64(system_time_to_local_vba_serial(time))
+            Variant::from_date_f64(file_time_to_local_vba_serial(time))
         }
         _ => return Ok(None),
     }))

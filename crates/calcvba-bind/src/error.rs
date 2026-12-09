@@ -111,6 +111,12 @@ pub enum BindError {
     /// `WithEvents name As Type` selected). `name` is the type as written.
     #[error("User-defined type not defined")]
     UserDefinedTypeNotDefined { name: String },
+    /// `recv.name` where the receiver's type, or the qualifying module or
+    /// library, has no member `name` the caller can see (Excel 16.0.20625.20174,
+    /// VBE Debug > Compile: `Me.total` on a form's Private variable, `.total`
+    /// selected; a class's Private member through a receiver in another module).
+    #[error("Method or data member not found")]
+    MethodOrDataMemberNotFound { name: String },
     /// A project `Type` value converted to or from a Variant, or passed where a Variant or a
     /// late-bound argument is expected. VBA keeps no `IRecordInfo` for a project's own Types, so
     /// it refuses every such conversion at compile time.
@@ -357,6 +363,14 @@ impl BindError {
                 "Invalid use of Me keyword",
             )
             .with_help("`Me` names the instance of a class, form or document module."),
+            BindError::MethodOrDataMemberNotFound { name } => Diagnostic::error(
+                "BIND-E-METHOD-OR-DATA-MEMBER-NOT-FOUND",
+                DiagnosticPhase::Bind,
+                "Method or data member not found",
+            )
+            .with_help(format!(
+                "`{name}` is not a member the receiver's type (or the qualifying module) exposes here; a Private member is reached by its bare name inside its own module."
+            )),
             BindError::UserDefinedTypeNotDefined { name } => Diagnostic::error(
                 "BIND-E-USER-DEFINED-TYPE-NOT-DEFINED",
                 DiagnosticPhase::Bind,

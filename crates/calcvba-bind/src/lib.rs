@@ -1410,6 +1410,13 @@ impl ErrorSites {
     }
 
     fn note_node(&self, node: SyntaxNode<'_>, error: &BindError) {
+        // The VBE selects a missing member from its `.`: `.total` of `Me.total`.
+        if let BindError::MethodOrDataMemberNotFound { name } = error
+            && let Some((start, end)) = member_selection(node, name)
+        {
+            self.note_span(start, end, error);
+            return;
+        }
         let mut start = None;
         let mut end = 0;
         let mut visit = |token: calcvba_syntax::SyntaxToken<'_>| {
@@ -1447,6 +1454,26 @@ impl ErrorSites {
         let (site, message) = self.recorded.borrow_mut().take()?;
         (message == error.to_string()).then_some(site)
     }
+}
+
+/// The `.name` (or `!name`) of the first member access named `name` in `node`,
+/// in source order: `node` itself, or a member access under it (the statement
+/// `w.Secret` holds `w.Secret`; `a.b.c` holds `a.b`).
+fn member_selection(node: SyntaxNode<'_>, name: &str) -> Option<(u32, u32)> {
+    if node.kind() == SyntaxKind::MemberExpr
+        && let Some(member) = node.member_name_token()
+        && unbracket_identifier(member.text).eq_ignore_ascii_case(name)
+    {
+        let start = node
+            .child_tokens()
+            .into_iter()
+            .find(|t| matches!(t.kind, SyntaxKind::Dot | SyntaxKind::Bang))
+            .map_or(member.offset, |dot| dot.offset);
+        return Some((start, member.offset + member.text.len() as u32));
+    }
+    node.child_nodes()
+        .into_iter()
+        .find_map(|child| member_selection(child, name))
 }
 
 fn visit_tokens<'t>(node: SyntaxNode<'t>, f: &mut impl FnMut(calcvba_syntax::SyntaxToken<'t>)) {
@@ -2440,6 +2467,14 @@ impl<'a> ProcLower<'a> {
         if context == "call statement" {
             return BindError::SubOrFunctionNotDefined {
                 name: name.to_string(),
+            };
+        }
+        if matches!(
+            context,
+            "member" | "member call" | "member assignment target" | "member array" | "ReDim member"
+        ) {
+            return BindError::MethodOrDataMemberNotFound {
+                name: unbracket_identifier(name).to_string(),
             };
         }
         BindError::Unresolved {

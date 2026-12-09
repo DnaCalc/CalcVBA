@@ -195,6 +195,33 @@ impl Module {
         Self::load_project_unchecked(manifest, &*resolver.clone(), mode, Some(resolver))
     }
 
+    /// [`Self::load_project_graph_with_portability`] compiled for the debugger: `manifests`
+    /// holds the referenced projects first and the project last. The project is compiled as
+    /// [`Self::load_project_for_debugging`] compiles one; the projects it references are linked
+    /// as compiled for a run and run without stopping (their linked units have no source map).
+    pub fn load_project_graph_for_debugging(
+        manifests: &[sym::SymbolProjectManifest],
+        resolver: Arc<dyn TypeLibResolver>,
+        mode: portability::Mode,
+    ) -> Result<Self, Error> {
+        mode.check(manifests, portability::Host::current())
+            .map_err(|diagnostic| Error::Compile(diagnostic.render_human()))?;
+        let (project, references) = manifests
+            .split_last()
+            .ok_or_else(|| Error::Compile("empty project closure".into()))?;
+        let reference_programs = references
+            .iter()
+            .map(|manifest| {
+                Self::load_project_unchecked(manifest, &*resolver, mode, None)
+                    .map(|module| module.program)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut module =
+            Self::load_project_unchecked(project, &*resolver.clone(), mode, Some(resolver))?;
+        module.reference_programs = reference_programs;
+        Ok(module)
+    }
+
     /// Whether this module was compiled for the debugger.
     pub fn debuggable(&self) -> bool {
         self.source_map.is_some() && self.debug_source.is_some()

@@ -849,7 +849,17 @@ impl ResolutionEnvironment {
         let Some(member_module) = self.enclosing_module_scope(symbol.scope) else {
             return false;
         };
-        caller_module == member_module
+        // A form's code reaches its Private members by their bare names only: through
+        // `Me.` (a reference typed as the form) it sees the form's public interface
+        // (Excel 16.0.20625.20174, VBE Debug > Compile: `Me.total` on `Private total`
+        // is "Method or data member not found"; on `Public total` it compiles).
+        caller_module == member_module && !self.is_form_module_scope(member_module)
+    }
+
+    fn is_form_module_scope(&self, scope: ScopeId) -> bool {
+        self.module_csts
+            .iter()
+            .any(|m| m.module_scope == scope && m.module_kind == ModuleKind::Form)
     }
 
     fn binding_visible_without_source_context(&self, binding: &Binding) -> bool {

@@ -71,11 +71,74 @@ const PROBE_PANEL: &str = "Option Explicit\r\n\
                            ReadTotal = Me.total\r\n\
                            End Function\r\n";
 
+/// A form's `Me.` reaches only the form's public interface: a Private
+/// module-level variable is not a member.
+#[test]
+fn userform_me_does_not_reach_a_private_variable() {
+    let (ws, project) = one_module("ProbePanel", ModuleKind::Form, PROBE_PANEL);
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "Method or data member not found".into(),
+            4,
+            19,
+            25,
+            ".total".into()
+        )
+    );
+}
+
 #[test]
 fn userform_me_reaches_a_public_variable() {
     let source = PROBE_PANEL.replace("Private total", "Public total");
     let (ws, project) = one_module("ProbePanel", ModuleKind::Form, &source);
     compiles(&ws, project);
+}
+
+/// Excel's VBE (2026-07-02 rows SCOPING-CLASS-PRIVATE-EXTERNAL and
+/// SCOPING-CROSS-QUAL-PRIVATE, VBE Debug > Compile) refuses a class's Private
+/// member through a receiver in another module, and a standard module's
+/// Private member qualified by the module's name, with "Method or data member
+/// not found". (Those rows recorded the message, not the selection.)
+#[test]
+fn a_private_member_from_another_module_is_not_a_member() {
+    for (other, kind, source) in [
+        (
+            "Widget",
+            ModuleKind::Class,
+            "Private Function Secret() As Long\r\n    Secret = 29\r\nEnd Function\r\n",
+        ),
+        (
+            "Helpers",
+            ModuleKind::Procedural,
+            "Private Function Secret() As Long\r\n    Secret = 29\r\nEnd Function\r\n",
+        ),
+    ] {
+        let receiver = if kind == ModuleKind::Class {
+            "    Dim w As Widget\r\n    Set w = New Widget\r\n    RunProbe = w.Secret()\r\n"
+        } else {
+            "    RunProbe = Helpers.Secret()\r\n"
+        };
+        let main = format!("Public Function RunProbe() As Variant\r\n{receiver}End Function\r\n");
+        let mut ws = Workspace::new();
+        let project = ws
+            .add_project(project(
+                "VBAProject",
+                vec![
+                    module("Main", ModuleKind::Procedural, &main),
+                    module(other, kind, source),
+                ],
+                &[],
+            ))
+            .unwrap();
+        let found = ws.compile_diagnostics(project);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(
+            found[0].diagnostic.message,
+            "Method or data member not found"
+        );
+        assert_eq!(found[0].module, ws.module_by_name(project, "Main"));
+    }
 }
 
 #[test]

@@ -362,13 +362,9 @@ fn argument_names_past_255_characters_are_cut_after_a_whole_name() {
     assert_eq!(text.len(), 246);
 }
 
-/// A project that references another VBA project (bd-jctdw) on VM3 and the JIT: its own public
-/// functions are the worksheet functions, and they call into the referenced project.
-#[test]
-fn a_project_that_references_another_runs_its_worksheet_functions() {
-    let dir = std::env::temp_dir().join(format!("calcvba-excel-refs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+/// Writes `App.basproj` (project VBAProject, module AppCode: `Quarter`) referencing
+/// `Lib.basproj` (project MathLib, module LibCode: `Half`) into `dir`.
+pub fn write_app_and_lib(dir: &std::path::Path) {
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
     write(
         "Lib.bas",
@@ -386,6 +382,17 @@ fn a_project_that_references_another_runs_its_worksheet_functions() {
         "App.basproj",
         "<Project><PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup><ProjectReference Include=\"Lib.basproj\"/><Module Include=\"App.bas\"/></ItemGroup></Project>",
     );
+}
+
+/// A project that references another VBA project (bd-jctdw) on VM3, the JIT and under the
+/// debugger: its own public functions are the worksheet functions, and they call into the
+/// referenced project.
+#[test]
+fn a_project_that_references_another_runs_its_worksheet_functions() {
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-refs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    write_app_and_lib(&dir);
     let load = |run| {
         UdfHost::load_file(
             &dir.join("App.basproj"),
@@ -394,14 +401,9 @@ fn a_project_that_references_another_runs_its_worksheet_functions() {
             run,
         )
     };
-    let vm3 = load(Run::Vm3);
-    let jit = load(Run::Jit);
-    let debugging = load(Run::Debugging);
+    let loaded = [load(Run::Vm3), load(Run::Jit), load(Run::Debugging)];
     let _ = std::fs::remove_dir_all(&dir);
-    // Not yet under the debugger: calcvba-host's debug compilation takes one project.
-    let refused = debugging.expect_err("refused under the debugger");
-    assert!(refused.contains("bd-jctdw"), "{refused}");
-    for loaded in [vm3, jit] {
+    for loaded in loaded {
         let (host, _) = loaded.unwrap();
         let names: Vec<&str> = host.functions().iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Quarter"]);

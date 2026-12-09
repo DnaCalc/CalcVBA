@@ -678,6 +678,18 @@ pub(super) fn entry_method(
             let operation = if folder { "copyfolder" } else { "copyfile" };
             file_operation(host, operation, &delegated)
         }
+        // "The same functionality as the OpenTextFile method" (VBA reference): reading by
+        // default, never creating, ASCII when the format is omitted.
+        "openastextstream" if !folder => {
+            let [mode, format] = ordered_arguments(host, args, ["iomode", "format"])?;
+            let delegated = [
+                positional(current),
+                positional(mode.cloned().unwrap_or_else(|| Variant::from_i32(1))),
+                positional(Variant::from_bool(false)),
+                positional(format.cloned().unwrap_or_else(|| Variant::from_i32(0))),
+            ];
+            super::TextStream::open(host, &delegated).map(Some)
+        }
         "move" => {
             let [destination] = ordered_arguments(host, args, ["destination"])?;
             let destination = destination.ok_or_else(|| fault(host, 449))?;

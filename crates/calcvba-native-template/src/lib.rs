@@ -128,6 +128,11 @@ pub static CVB_TEMPLATE_ABI: u64 = abi_hash(include_bytes!(
     "../../../assets/native/helpers-linux-x64-v1.txt"
 ));
 
+/// What this template does beyond its helper contract (`TEMPLATE_FEATURE_*` bits), recorded
+/// in the finished template's helper manifest.
+#[unsafe(export_name = "cvb_template_features")]
+pub static CVB_TEMPLATE_FEATURES: u32 = calcvba_rt_abi::native_export::TEMPLATE_FEATURE_END;
+
 #[cfg(windows)]
 mod owner {
     use super::thread::LAST_ERROR;

@@ -49,6 +49,10 @@ pub const END_STATUS: i32 = 0x1_0000;
 /// destroys from then on until the reset get no `Class_Terminate`. A template without it
 /// answers error 5, which `End` ignores.
 pub const ERROR_CONTROL_END: u32 = 8;
+/// A template's `cvb_template_features` bit: its `cvb_error_control` takes
+/// [`ERROR_CONTROL_END`]. The finished template's helper manifest records the bits; a build
+/// whose `End` can reach a `Class_Terminate` needs this one.
+pub const TEMPLATE_FEATURE_END: u32 = 1;
 /// The error a native export's caller gets for a call that ran `End`: 40040, the 0x800A9C68
 /// Excel's `Application.Run` raises for a procedure that ran End.
 pub const ENDED_ERROR: i32 = 40040;

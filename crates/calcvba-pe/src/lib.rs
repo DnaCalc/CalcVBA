@@ -69,6 +69,10 @@ pub fn finish_template(bytes: &[u8], specs: &[HelperSpec<'_>]) -> Result<Vec<u8>
     if image::get64(image.at_rva(*abi, 8)?, 0)? != HELPER_ABI {
         return Err(refuse("linked template runtime ABI hash mismatch"));
     }
+    let features = match exports.get("cvb_template_features") {
+        Some(rva) => image::get32(image.at_rva(*rva, 4)?, 0)?,
+        None => 0,
+    };
     let mut helpers = Vec::new();
     let mut seen = BTreeSet::new();
     for spec in specs {
@@ -91,6 +95,7 @@ pub fn finish_template(bytes: &[u8], specs: &[HelperSpec<'_>]) -> Result<Vec<u8>
     let manifest = Manifest {
         abi: HELPER_ABI,
         helpers,
+        features,
     }
     .encode()?;
     let mut writer = Writer::new(image)?;

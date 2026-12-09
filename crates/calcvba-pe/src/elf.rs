@@ -175,6 +175,17 @@ pub fn finish_template(bytes: &[u8]) -> Result<Vec<u8>> {
     if u64::from_le_bytes(abi_bytes.try_into().map_err(error)?) != HELPER_ABI {
         return Err(error("linked template runtime ABI hash mismatch"));
     }
+    let features = match names.get("cvb_template_features") {
+        Some((addr, index)) => {
+            let section = file.section_by_index(*index).map_err(error)?;
+            let bytes = section
+                .data_range(*addr, 4)
+                .map_err(error)?
+                .ok_or_else(|| error("template features outside section"))?;
+            u32::from_le_bytes(bytes.try_into().map_err(error)?)
+        }
+        None => 0,
+    };
     let mut helpers = Vec::new();
     for spec in helper_specs(CONTRACT) {
         let (addr, _) = names
@@ -191,6 +202,7 @@ pub fn finish_template(bytes: &[u8]) -> Result<Vec<u8>> {
     let manifest = Manifest {
         abi: HELPER_ABI,
         helpers,
+        features,
     };
     let mut writer = Writer::new(&file)?;
     if is_library(&file) {

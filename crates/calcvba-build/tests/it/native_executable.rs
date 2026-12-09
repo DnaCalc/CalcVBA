@@ -165,8 +165,11 @@ End Sub
 /// without the code after the call that reached it or the Class_Terminate of the objects it
 /// destroys (the End statement page); the program exits normally. The twin of
 /// `native_linux::linux_native_executable_ends_at_end`.
+///
+/// cvr1 12:19 finding 2 (dc-5450l): a default Windows template built before End's
+/// Class_Terminate action (the ones of ea54b723c) refuses the build instead, at the End line;
+/// a template with the action builds a program that prints no "terminate".
 #[test]
-#[ignore = "needs the Windows native templates rebuilt with End's Class_Terminate action (rtb1 RUN-ON-WINDOWS W1)"]
 fn native_executable_ends_at_end_without_class_terminate() {
     let directory = Directory::new();
     std::fs::write(
@@ -203,12 +206,21 @@ End Sub\r\n",
     .unwrap();
     let project = directory.0.join("Program.basproj");
     std::fs::write(&project, "<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>Program</ProjectName></PropertyGroup><ItemGroup><Module Include=\"Code.bas\"/><ClassModule Include=\"Tracer.cls\"/></ItemGroup></Project>").unwrap();
-    let output = build_native_executable(&NativeExecutableBuildOptions {
+    let output = match build_native_executable(&NativeExecutableBuildOptions {
         project_path: project,
         out_dir: directory.0.join("out"),
         template_path: None,
-    })
-    .unwrap();
+    }) {
+        Ok(output) => output,
+        Err(error) => {
+            let error = error.to_string();
+            assert!(
+                error.contains("Code:14:1:") && error.contains("predates it"),
+                "{error}"
+            );
+            return;
+        }
+    };
     let result = Command::new(output.exe_path).output().unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(

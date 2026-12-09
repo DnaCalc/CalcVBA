@@ -16,6 +16,9 @@ pub(crate) const fn abi_hash(bytes: &[u8]) -> u64 {
     hash
 }
 const MAGIC: &[u8; 8] = b"CVBHLP01";
+/// The optional record after the helpers: the template's `cvb_template_features` bits. A
+/// template finished before the record has none (no features).
+const FEATURES_MAGIC: &[u8; 8] = b"CVBFEAT1";
 pub struct HelperSpec<'a> {
     pub name: &'a str,
     pub version: u16,
@@ -49,6 +52,9 @@ pub struct Helper {
 pub struct Manifest {
     pub abi: u64,
     pub helpers: Vec<Helper>,
+    /// What the template does beyond its helper contract (`cvb_template_features`), 0 for a
+    /// template that does not say.
+    pub features: u32,
 }
 impl Manifest {
     pub fn resolve(&self, name: &str, version: u16) -> Result<u32> {
@@ -72,6 +78,10 @@ impl Manifest {
             bytes.extend_from_slice(&h.version.to_le_bytes());
             bytes.extend_from_slice(&h.rva.to_le_bytes());
             bytes.extend_from_slice(h.name.as_bytes());
+        }
+        if self.features != 0 {
+            bytes.extend_from_slice(FEATURES_MAGIC);
+            bytes.extend_from_slice(&self.features.to_le_bytes());
         }
         Ok(bytes)
     }
@@ -101,9 +111,55 @@ impl Manifest {
             helpers.push(Helper { name, version, rva });
             at += 8 + len;
         }
+        let mut features = 0;
+        if bytes
+            .get(at..)
+            .is_some_and(|b| b.starts_with(FEATURES_MAGIC))
+        {
+            features = get32(bytes, at + FEATURES_MAGIC.len())?;
+            at += FEATURES_MAGIC.len() + 4;
+        }
         if bytes.get(at..).is_some_and(|b| b.iter().any(|v| *v != 0)) {
             return Err(refuse("unexpected manifest trailing bytes"));
         }
-        Ok(Self { abi, helpers })
+        Ok(Self {
+            abi,
+            helpers,
+            features,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A template's features ride after its helpers; a manifest finished before that record
+    /// (the Windows templates of ea54b723c) decodes with none, its section padding included.
+    #[test]
+    fn features_round_trip_and_an_older_manifest_has_none() {
+        let manifest = Manifest {
+            abi: 7,
+            helpers: vec![Helper {
+                name: "cvb_error_control".into(),
+                version: 1,
+                rva: 0x1000,
+            }],
+            features: 1,
+        };
+        let mut bytes = manifest.encode().unwrap();
+        assert_eq!(Manifest::decode(&bytes).unwrap(), manifest);
+        bytes.resize(bytes.len() + 64, 0);
+        assert_eq!(Manifest::decode(&bytes).unwrap(), manifest);
+        let older = Manifest {
+            features: 0,
+            ..manifest
+        };
+        let mut bytes = older.encode().unwrap();
+        assert!(!bytes.windows(8).any(|window| window == FEATURES_MAGIC));
+        bytes.resize(bytes.len() + 64, 0);
+        assert_eq!(Manifest::decode(&bytes).unwrap(), older);
+        bytes.extend_from_slice(b"junk");
+        assert!(Manifest::decode(&bytes).is_err());
     }
 }

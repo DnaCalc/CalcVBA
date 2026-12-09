@@ -455,16 +455,8 @@ End Sub\n",
 /// (the End statement page: End stops code "without invoking the Unload, QueryUnload, or
 /// Terminate event, or any other Visual Basic code"), no code after the call that reached it
 /// and no Class_Terminate of the objects it destroys; the program exits normally.
-#[test]
-fn linux_native_executable_ends_at_end() {
-    let directory = Directory::new("end");
-    let options = directory.project_modules(
-        "Exe",
-        "",
-        &[
-            (
-                "Code.bas",
-                "Attribute VB_Name = \"Code\"\n\
+/// A module whose Sub Main holds a Tracer while a procedure it calls runs End.
+const END_CODE: &str = "Attribute VB_Name = \"Code\"\n\
 Private held As Tracer\n\
 Public Sub Main()\n\
     Set held = New Tracer\n\
@@ -482,18 +474,81 @@ Private Sub Stopper()\n\
     Exit Sub\n\
 Handler:\n\
     Debug.Print \"handler\"\n\
-End Sub\n",
-            ),
-            (
-                "Tracer.cls",
-                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n\
+End Sub\n";
+
+/// A class whose Class_Terminate prints.
+const TRACER: &str = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n\
 Attribute VB_Name = \"Tracer\"\n\
 Private Sub Class_Terminate()\n\
     Debug.Print \"terminate\"\n\
-End Sub\n",
-            ),
-        ],
+End Sub\n";
+
+/// dc-p55vb: End in a native executable stops the program at once: it runs no On Error handler
+/// (the End statement page: End stops code "without invoking the Unload, QueryUnload, or
+/// Terminate event, or any other Visual Basic code"), no code after the call that reached it
+/// and no Class_Terminate of the objects it destroys; the program exits normally.
+#[test]
+fn linux_native_executable_ends_at_end() {
+    let directory = Directory::new("end");
+    let options =
+        directory.project_modules("Exe", "", &[("Code.bas", END_CODE), ("Tracer.cls", TRACER)]);
+    let output = build_native_executable(&options).unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["start", "stopping"]
     );
+}
+
+/// The bundled executable template without its advertisement of End's Class_Terminate action
+/// (zeroed in its helper manifest): a template built before the action, as the Windows
+/// templates of ea54b723c are.
+fn template_without_end_action(directory: &Directory) -> PathBuf {
+    use object::{Object, ObjectSection};
+
+    let mut bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/native/calcvba-linux-x64"
+    ))
+    .unwrap();
+    let (start, size) = object::File::parse(&*bytes)
+        .unwrap()
+        .section_by_name(".cvbhlp")
+        .and_then(|section| section.file_range())
+        .expect("a finished template has a helper manifest");
+    let manifest = &mut bytes[start as usize..(start + size) as usize];
+    let marker = b"CVBFEAT1";
+    let at = manifest
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .expect("the bundled template advertises its features");
+    manifest[at..at + marker.len() + 4].fill(0);
+    let path = directory.0.join("template-without-end-action");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// cvr1 12:19 finding 2 (dc-5450l): a template that predates End's Class_Terminate action
+/// refuses it and End goes on, so the objects End destroys would run Class_Terminate. A build
+/// whose End can reach a Class_Terminate refuses such a template, the caller's own included;
+/// without a Class_Terminate to suppress the old template's End is the same and builds.
+#[test]
+fn linux_native_end_with_class_terminate_needs_a_template_with_the_end_action() {
+    let directory = Directory::new("end-old-template");
+    let mut options =
+        directory.project_modules("Exe", "", &[("Code.bas", END_CODE), ("Tracer.cls", TRACER)]);
+    options.template_path = Some(template_without_end_action(&directory));
+    let error = build_native_executable(&options).unwrap_err().to_string();
+    assert!(
+        error.contains("Code:14:1:") && error.contains("Class_Terminate"),
+        "{error}"
+    );
+    let quiet = TRACER.replace("Private Sub Class_Terminate()", "Private Sub Report()");
+    std::fs::write(directory.0.join("Tracer.cls"), quiet).unwrap();
     let output = build_native_executable(&options).unwrap();
     let result = run_written::output(&mut Command::new(output.exe_path));
     assert!(result.status.success(), "{result:?}");

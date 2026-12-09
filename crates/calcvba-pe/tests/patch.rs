@@ -396,3 +396,32 @@ fn named_exports_load_rebase_and_unwind_through_nonleaf_generated_frame() {
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+/// cvr1 12:19 finding 2 (dc-5450l): a finished template records its `cvb_template_features`.
+/// The Linux templates advertise End's Class_Terminate action (bit 1, `TEMPLATE_FEATURE_END`);
+/// a native build whose End can reach a Class_Terminate refuses a template without it.
+#[test]
+fn linux_templates_advertise_the_end_action() {
+    for bytes in [
+        include_bytes!("../../../assets/native/calcvba-linux-x64").as_slice(),
+        include_bytes!("../../../assets/native/calcvba-linux-x64.so"),
+    ] {
+        let template = calcvba_pe::elf::Template::parse(bytes).unwrap();
+        assert_eq!(template.manifest.features & 1, 1);
+    }
+}
+
+/// The Windows twin of `linux_templates_advertise_the_end_action`, for the checked-in Windows
+/// templates once they are built again on Windows (scripts/build-native-template.ps1).
+#[test]
+#[ignore = "the Windows templates predate End's Class_Terminate action until built again on Windows (rvf6 RUN-ON-WINDOWS W4)"]
+fn windows_templates_advertise_the_end_action() {
+    for bytes in [
+        include_bytes!("../../../assets/native/calcvba-native-x64.dll").as_slice(),
+        include_bytes!("../../../assets/native/calcvba-native-x64.exe"),
+        include_bytes!("../../../assets/native/calcvba-native-com-x64.exe"),
+    ] {
+        let template = Template::parse(bytes, HELPER_ABI).unwrap();
+        assert_eq!(template.manifest.features & 1, 1);
+    }
+}

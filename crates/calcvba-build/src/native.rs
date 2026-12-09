@@ -97,6 +97,35 @@ impl<'a> NativeTemplate<'a> {
     }
 }
 
+impl NativeTemplate<'_> {
+    /// What the template says it does beyond its helper contract (`TEMPLATE_FEATURE_*`).
+    fn features(&self) -> u32 {
+        match self {
+            Self::Pe(template) => template.manifest.features,
+            Self::Elf(template) => template.manifest.features,
+        }
+    }
+}
+
+/// Where the first `End` statement of `modules` is, as `module:line:1`.
+fn end_statement_location(modules: &[calcvba_project::ModuleUnit]) -> String {
+    for module in modules {
+        for (index, line) in module.source.lines().enumerate() {
+            let code = line.split('\'').next().unwrap_or_default();
+            if code
+                .split(':')
+                .any(|statement| statement.trim().eq_ignore_ascii_case("End"))
+            {
+                return format!("{}:{}:1", module.module_name, index + 1);
+            }
+        }
+    }
+    modules.first().map_or_else(
+        || "project:1:1".into(),
+        |module| format!("{}:1:1", module.module_name),
+    )
+}
+
 struct NativeBodyImports {
     library_helpers:
         std::collections::HashMap<calcvba_bundle::NativeImplId, cranelift_module::FuncId>,
@@ -544,6 +573,31 @@ fn build_native_artifact(
         .map_err(native_error)?;
     let reached: std::collections::BTreeSet<_> =
         plans.iter().map(|plan| plan.procedure.0).collect();
+    // End discards the Class_Terminate of the objects it destroys through the template's
+    // cvb_error_control action; a template that predates the action refuses it and End goes
+    // on, so those objects would run Class_Terminate.
+    let ends = reached.iter().any(|&procedure| {
+        program.funcs[procedure]
+            .blocks
+            .iter()
+            .any(|block| matches!(block.terminator, calcvba_ir::CalcTerminator::Halt))
+    });
+    let terminates = program.classes.iter().any(|class| {
+        class
+            .terminate
+            .is_some_and(|terminate| reached.contains(&terminate.0))
+    });
+    if ends
+        && terminates
+        && template.features() & calcvba_rt_abi::native_export::TEMPLATE_FEATURE_END == 0
+    {
+        return Err(native_error(format!(
+            "{}: End needs a native template that runs no Class_Terminate after End; this \
+             template predates it (build the templates again with \
+             scripts/build-native-template.ps1)",
+            end_statement_location(&loaded.manifest.modules)
+        )));
+    }
     let mut foreign_slots: Vec<_> = foreign_states
         .into_iter()
         .filter_map(|((procedure, _, _), slot)| reached.contains(&procedure).then_some(slot))

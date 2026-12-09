@@ -43,18 +43,19 @@ fn main() {
         source.push_str(&format!("fn {name}();\n"));
     }
     if windows {
-        println!(
-            "cargo:rustc-link-arg-bin=calcvba-native-exe-template=/EXPORT:cvb_template_abi,DATA"
-        );
-        println!(
-            "cargo:rustc-link-arg-bin=calcvba-native-com-exe-template=/EXPORT:cvb_template_abi,DATA"
-        );
+        for data in ["cvb_template_abi", "cvb_template_features"] {
+            println!("cargo:rustc-link-arg-bin=calcvba-native-exe-template=/EXPORT:{data},DATA");
+            println!(
+                "cargo:rustc-link-arg-bin=calcvba-native-com-exe-template=/EXPORT:{data},DATA"
+            );
+        }
     }
     source.push_str("}\nstd::hint::black_box([\n");
     for name in &names {
         source.push_str(&format!("{name} as *const (),\n"));
     }
-    source.push_str("]);\nstd::hint::black_box(std::ptr::addr_of!(CVB_TEMPLATE_ABI));\n}\n");
+    source.push_str("]);\nstd::hint::black_box(std::ptr::addr_of!(CVB_TEMPLATE_ABI));\n");
+    source.push_str("std::hint::black_box(std::ptr::addr_of!(CVB_TEMPLATE_FEATURES));\n}\n");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(output.join("native_keepalive.rs"), source)
         .expect("native helper retention source");

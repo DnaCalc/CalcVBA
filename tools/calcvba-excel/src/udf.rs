@@ -347,8 +347,8 @@ impl UdfHost {
 
     /// [`Self::load`] of a project and the VBA projects it references: `manifests` holds the
     /// referenced projects first and the project last, as `calcvba_project` reads a closure.
-    /// The project's own public functions are the worksheet functions. Under the debugger a
-    /// project with references is not hosted yet (bd-jctdw).
+    /// The project's own public functions are the worksheet functions. Under the debugger the
+    /// project stops and the projects it references run without stopping (bd-jctdw).
     pub fn load_closure(
         manifests: &[sym::SymbolProjectManifest],
         typelibs: Arc<dyn TypeLibResolver>,
@@ -358,14 +358,10 @@ impl UdfHost {
         let (manifest, references) = manifests.split_last().ok_or("no project")?;
         let mode = portability::Mode::Native;
         let module = match run {
-            Run::Debugging if !references.is_empty() => {
-                return Err(
-                    "a project that references other VBA projects is not hosted under the \
-                     debugger yet (bd-jctdw)"
-                        .into(),
-                );
+            Run::Debugging if references.is_empty() => {
+                Module::load_project_for_debugging(manifest, typelibs, mode)
             }
-            Run::Debugging => Module::load_project_for_debugging(manifest, typelibs, mode),
+            Run::Debugging => Module::load_project_graph_for_debugging(manifests, typelibs, mode),
             Run::Vm3 | Run::Jit if references.is_empty() => {
                 Module::load_project_with_portability(manifest, &*typelibs, mode)
             }

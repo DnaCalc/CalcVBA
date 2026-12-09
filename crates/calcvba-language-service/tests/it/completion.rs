@@ -97,6 +97,37 @@ fn scope_lists_locals_module_names_and_library() {
     }
 }
 
+/// Completion reads the line before the caret, whichever line breaks the
+/// module uses: in a CR-only module a comment on an earlier line hid every
+/// member (cvr1 12:19 finding 10's family).
+#[test]
+fn members_after_a_comment_line_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let text = MODULE1
+            .replace("'@", "' a note\r\n    c.")
+            .replace("\r\n", eol);
+        let mut ws = Workspace::new();
+        let project = ws
+            .add_project(project(
+                "VBAProject",
+                vec![
+                    module("Module1", ModuleKind::Procedural, &text),
+                    module("Counter", ModuleKind::Class, COUNTER),
+                ],
+                &[],
+            ))
+            .unwrap();
+        let m1 = module_id(&ws, project, "Module1");
+        let caret = text.find("c.").unwrap() + 2;
+        let labels: Vec<_> = ws
+            .completions(m1, caret as u32)
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(labels, ["Bump", "Value"], "{eol:?}");
+    }
+}
+
 #[test]
 fn scope_is_sorted_case_insensitively_and_unique() {
     let labels = labels_after("");

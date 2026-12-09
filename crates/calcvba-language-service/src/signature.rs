@@ -639,12 +639,12 @@ fn argument_at(args: &str) -> (usize, Option<String>) {
 /// The text of the logical line before `offset`: its physical lines joined
 /// where they end in a line continuation (` _`).
 fn logical_line_before(text: &str, offset: usize) -> String {
-    let mut start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    use calcvba_syntax::lines::{line_end, line_start, previous_line_start};
+    let bytes = text.as_bytes();
+    let mut start = line_start(bytes, offset);
     let mut parts = vec![&text[start..offset]];
-    while start > 0 {
-        let previous_end = start - 1;
-        let previous_start = text[..previous_end].rfind('\n').map_or(0, |i| i + 1);
-        let previous = text[previous_start..previous_end].trim_end_matches('\r');
+    while let Some(previous_start) = previous_line_start(bytes, start) {
+        let previous = &text[previous_start..line_end(bytes, previous_start)];
         match previous.trim_end().strip_suffix(" _") {
             Some(body) => {
                 parts.push(body);

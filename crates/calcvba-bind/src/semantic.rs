@@ -411,14 +411,9 @@ impl UnparsedLines {
             return true;
         }
         let (start, end) = (site.span.start as usize, site.span.end as usize);
-        let from = text
-            .get(..start)
-            .and_then(|before| before.rfind('\n'))
-            .map_or(0, |at| at + 1);
-        let to = text
-            .get(end..)
-            .and_then(|after| after.find('\n'))
-            .map_or(text.len(), |at| end + at);
+        // The physical lines the site spans; lines end at CRLF, CR or LF.
+        let from = calcvba_syntax::lines::line_start(text.as_bytes(), start);
+        let to = calcvba_syntax::lines::line_end(text.as_bytes(), end.max(start));
         offsets
             .iter()
             .any(|&offset| from <= offset as usize && offset as usize <= to)

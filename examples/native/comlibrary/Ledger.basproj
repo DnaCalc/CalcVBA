@@ -6,5 +6,6 @@
   <ItemGroup>
     <Module Include="Totals.bas"/>
     <ClassModule Include="Account.cls"><Instancing>MultiUse</Instancing></ClassModule>
+    <ClassModule Include="Entry.cls"><Instancing>PublicNotCreatable</Instancing></ClassModule>
   </ItemGroup>
 </Project>

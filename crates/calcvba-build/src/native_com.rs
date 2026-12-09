@@ -1,6 +1,8 @@
 //! Ordinary compiler-generated VBA shims give COM the existing native ABI.
-//! The server template owns only factories, Automation type information and
-//! its STA message loop. It cannot load or interpret an OxImage.
+//! The ComExe template owns only factories, Automation type information and
+//! its STA message loop; a ComLibrary's instances are the project objects themselves,
+//! whose dual vtables take the shims as their member entries. Neither can load or
+//! interpret an OxImage.
 use crate::{BuildError, ComInvokeKind, ComParamType, ComServerDescriptor};
 use calcvba_project::{
     CallingConvention, ErrorPolicy, LoadedProject, NativeExportDescriptor, StringEncoding,
@@ -15,9 +17,18 @@ const MODULE: &str = "__CalcVbaComEntries";
 pub(super) struct Prepared {
     descriptor: ComServerDescriptor,
     server: NativeComServer,
+    /// ComExe entries, whose first argument is the server's Automation wrapper of the
+    /// instance. A ComLibrary entry takes the instance itself.
     pub receiver_exports: HashSet<String>,
-    /// Each class's members as its compiled entries take them, in `server.classes` order.
-    members: Vec<Vec<NativeComMember>>,
+    /// A ComLibrary's public classes, creatable or not.
+    library: Vec<LibraryClass>,
+}
+struct LibraryClass {
+    name: String,
+    clsid: String,
+    iid: String,
+    constructor: Option<String>,
+    members: Vec<NativeComMember>,
 }
 /// The generated helpers every ComExe entry relies on. `CvbComIsMissing` reads the
 /// Automation Missing marker through an Optional Variant, so `CVErr(448)` stays a value.
@@ -102,13 +113,18 @@ pub(super) fn prepare(
         return Err(error(format!("reserved {target} module {MODULE}")));
     }
     let descriptor = crate::build_com_descriptor(root)?;
+    // A ComLibrary instance is the project object: its own Release ends it, and a class
+    // that is public but not creatable is as callable as a creatable one.
+    let in_process = target == "ComLibrary";
     let mut source = String::from(HELPER_SOURCE);
-    loaded.native_exports.push(export("CvbComRelease".into()));
+    if !in_process {
+        loaded.native_exports.push(export("CvbComRelease".into()));
+    }
     let mut server = NativeComServer {
         classes: Vec::new(),
     };
     let mut receiver_exports = HashSet::new();
-    let mut members = Vec::new();
+    let mut library = Vec::new();
     for (class_index, class) in descriptor.classes.iter().enumerate() {
         if !class.events.is_empty() || !class.implemented_interfaces.is_empty() {
             return Err(error(format!(
@@ -116,15 +132,17 @@ pub(super) fn prepare(
                 class.class_name
             )));
         }
-        if !class.creatable {
+        if !class.creatable && !in_process {
             continue;
         }
         let constructor = format!("CvbComNew{class_index}");
-        source.push_str(&format!(
-            "Public Function {constructor}() As {}\nSet {constructor} = New {}\nEnd Function\n",
-            class.class_name, class.class_name
-        ));
-        loaded.native_exports.push(export(constructor.clone()));
+        if class.creatable {
+            source.push_str(&format!(
+                "Public Function {constructor}() As {}\nSet {constructor} = New {}\nEnd Function\n",
+                class.class_name, class.class_name
+            ));
+            loaded.native_exports.push(export(constructor.clone()));
+        }
         let mut entries = Vec::new();
         let mut class_members = Vec::new();
         for (member_index, member) in class.members.iter().enumerate() {
@@ -297,7 +315,9 @@ pub(super) fn prepare(
                 source.push_str(&format!("Public Sub {name}({params})\n{body}End Sub\n"));
             }
             loaded.native_exports.push(export(name.clone()));
-            receiver_exports.insert(name.clone());
+            if !in_process {
+                receiver_exports.insert(name.clone());
+            }
             entries.push(name);
             class_members.push(NativeComMember {
                 name: member.name.clone(),
@@ -315,12 +335,19 @@ pub(super) fn prepare(
                     .iter()
                     .map(|ty| vartype(*ty))
                     .collect::<Result<_, _>>()?,
-                parameter_names: member.parameter_names.clone(),
-                optional: member.parameter_optional.clone(),
                 result: member.return_type.map(vartype).transpose()?,
             });
         }
-        members.push(class_members);
+        if in_process {
+            library.push(LibraryClass {
+                name: class.class_name.clone(),
+                clsid: class.clsid.clone(),
+                iid: class.default_interface_iid.clone(),
+                constructor: class.creatable.then_some(constructor),
+                members: class_members,
+            });
+            continue;
+        }
         let single_use = loaded
             .class_module_metadata
             .get(&class.class_name)
@@ -342,7 +369,7 @@ pub(super) fn prepare(
             single_use,
         });
     }
-    if server.classes.is_empty() {
+    if server.classes.is_empty() && !library.iter().any(|class| class.constructor.is_some()) {
         return Err(error(format!(
             "{target} requires at least one creatable class"
         )));
@@ -369,7 +396,7 @@ pub(super) fn prepare(
         descriptor,
         server,
         receiver_exports,
-        members,
+        library,
     })
 }
 
@@ -416,14 +443,13 @@ impl Prepared {
                 .ok_or_else(|| error(format!("missing compiled COM entry {name}")))
         };
         let mut classes = Vec::new();
-        for (class, members) in self.server.classes.iter().zip(&self.members) {
+        for class in &self.library {
             classes.push(NativeComLibraryClass {
                 name: class.name.clone(),
                 clsid: class.clsid.clone(),
                 iid: class.iid.clone(),
-                constructor: index(&class.constructor)?,
-                release: index(&class.release)?,
-                members: members.clone(),
+                constructor: class.constructor.as_deref().map(index).transpose()?,
+                members: class.members.clone(),
             });
         }
         Ok(NativeComLibrary { classes })

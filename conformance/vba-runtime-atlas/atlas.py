@@ -19,7 +19,9 @@
                                               readably (numbers in decimal, text quoted)
   python -I atlas.py digests <report-dir> [--against <file>]
                                               one answers digest per set and backend of a CalcVBA
-                                              run, to compare hosts; --against prints the differences
+                                              run, to compare hosts; --against prints the differences,
+                                              the sets only one side ran, and counts as equal only
+                                              sets both ran (tests: test_atlas.py)
 """
 
 import csv
@@ -1467,7 +1469,9 @@ def cmd_judge(report_dir, *opts):
 
 def cmd_digests(report_dir, *opts):
     """CalcVBA's answers per set and backend as one digest line each, so two hosts (Linux and
-    Windows) compare with one file; --against <file> prints only the lines that differ from it."""
+    Windows) compare with one file; --against <file> prints the lines that differ from it
+    ("differs"), the sets run here that it does not have ("unpaired") and those it has that
+    were not run here ("missing"). Only a set and backend in both counts as equal."""
     lines = []
     for name, (rows, _, _) in all_sets().items():
         for backend in BACKENDS:
@@ -1478,13 +1482,19 @@ def cmd_digests(report_dir, *opts):
     if "--against" not in opts:
         print("\n".join(lines))
         return
-    with open(opts[list(opts).index("--against") + 1], encoding="utf-8") as f:
+    against = opts[list(opts).index("--against") + 1]
+    with open(against, encoding="utf-8") as f:
         other = {tuple(l.split("\t")[:2]): l for l in f.read().replace("\r", "").split("\n") if l}
-    differ = [l for l in lines if other.get(tuple(l.split("\t")[:2])) not in (None, l)]
-    missing = sorted(set(other) - {tuple(l.split("\t")[:2]) for l in lines})
-    print("\n".join(["differs\t" + l for l in differ] + ["missing\t" + "\t".join(k) for k in missing]))
-    print(f"{len(lines) - len(differ)} of {len(lines)} set/backend digests equal, {len(differ)} differ,"
-          f" {len(missing)} not run here")
+    key = lambda l: tuple(l.split("\t")[:2])
+    paired = [l for l in lines if key(l) in other]
+    differ = [l for l in paired if other[key(l)] != l]
+    unpaired = [key(l) for l in lines if key(l) not in other]
+    missing = sorted(set(other) - {key(l) for l in lines})
+    print("\n".join(["differs\t" + l for l in differ] + ["unpaired\t" + "\t".join(k) for k in unpaired]
+                    + ["missing\t" + "\t".join(k) for k in missing]))
+    name = os.path.basename(against)
+    print(f"{len(paired) - len(differ)} of {len(paired)} paired set/backend digests equal, {len(differ)} differ;"
+          f" {len(unpaired)} run here are not in {name}, {len(missing)} in {name} not run here")
 
 
 if __name__ == "__main__":

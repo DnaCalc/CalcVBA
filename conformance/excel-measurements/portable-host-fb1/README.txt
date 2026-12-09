@@ -64,3 +64,31 @@ of five answers joined by ":": sharp s, Cyrillic Pe, Hiragana A, dotless i, Hebr
 Arabic Alef to bytes (1252 gives DF3F3F693F3F); the bytes 82 A0 CF F0 to Unicode; and sharp s,
 small Cyrillic pe, dotless i, i and capital I with dot through vbUpperCase, vbLowerCase and
 vbProperCase. It writes no file and no setting.
+
+decl5 -> dc-8svfs.7: what Excel has not been asked of the Declare entry points CalcVBA emulates;
+CalcVBA's answers to these are choices. LastDllError after SetLastError 5 and then: nothing, a
+string assignment (literal, variable), Left$, Len, CStr of a number, reading Err.Number, a call
+of a VBA Sub, StrPtr, a Declare call with a LongPtr, a String and a vbNullString argument, a
+Variant assignment, DoEvents (none= to doEvents=); then whether On Error statements, a VBA call,
+Err.Raise and Err.Clear change Err.LastDllError (lastDll= to afterClear=).
+SetEnvironmentVariableW with no string built since, and a name that begins "=" (env*; it sets
+and removes only the process variable FB1DECL5). StrCmpLogicalW for 14 more pairs (logical=).
+IIDFromString and CLSIDFromString of malformed text and CLSIDFromString of seven ProgIDs
+(iidNoBraces= to clsid6=). MoveFileExW onto a folder, with a trailing backslash and from an open
+file; DeleteFileW with a forward slash and with a null name; GetFileAttributesW of "C:"
+(moveOntoFolder= to attrDriveOnly=). GetShortPathNameW for a base of two letters and of one, a
+leading period, a plus sign, five names that share their first six letters, several periods,
+accented letters, a name that is its own 8.3 name in lower case, and what a buffer too small
+keeps; then Open, Dir and Dir with a wildcard by a generated short name (shortBase= to
+dirTilde=). CryptStringToBinaryW for text that is not Base64 in several ways, and
+CryptBinaryToStringW with both line-break flags and with no bytes (bang= to noBytesCount=). The
+profile-string functions for a default cut short, a size of 0, keys with blanks, a file with no
+section, text after a section's bracket, tabs, an unclosed section, and writes that replace a
+spaced key, follow a comment, meet a last line without a line break, and name an empty section
+(defaultCut= to wideFoundNoString=). FindFirstFileW/FindNextFileW when files are made during the
+search, with a trailing separator on a folder that is not there, and below a file
+(createdDuring= to findInFile=); GetTempPathA with a size and a null buffer is NOT called (it
+ends Excel: temp1). It writes only below a scratch folder it makes under Environ("TEMP") and
+removes again. CalcVBA's VM3 and JIT lines differ in one field, len= (5 and 0): CalcVBA reads
+"VBA built a string" off its own string allocations, and the JIT copies the string Len is given.
+Excel's answer to none= to doEvents= is what both will be built to.

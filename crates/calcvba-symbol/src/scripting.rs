@@ -363,9 +363,7 @@ pub fn with_builtin_scripting(
     manifest: &SymbolProjectManifest,
     source: crate::DictionarySource,
 ) -> Cow<'_, SymbolProjectManifest> {
-    if manifest.conditional_compilation_target.host
-        == crate::cond_comp::ConditionalCompilationHost::Mac
-    {
+    if crate::portability::is_mac_dialect(manifest) {
         return Cow::Borrowed(manifest);
     }
     let has_scripting_ref = manifest.references.iter().any(|reference| match reference {

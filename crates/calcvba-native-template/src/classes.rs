@@ -62,8 +62,13 @@ pub unsafe extern "C" fn cvb_object_type(
                 } else {
                     super::services::foreign_type_matches(context, object, name, iid)?
                 }
+            } else if value.vtype() != calcvba_runtime::VarType::Object {
+                false
+            } else if assignment != 0 {
+                true
             } else {
-                assignment != 0 && value.vtype() == calcvba_runtime::VarType::Object
+                // `TypeOf` on Nothing.
+                return Err(91);
             };
             if assignment != 0 && !matches {
                 return Err(13);

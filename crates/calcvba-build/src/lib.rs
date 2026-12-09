@@ -250,8 +250,7 @@ fn build_artifacts(
     // The image runs without its project files: it keeps the settings that change how it runs.
     for (program, manifest) in ox_programs.iter_mut().zip(closure) {
         program.codepage = manifest.codepage;
-        program.mac_dialect = manifest.conditional_compilation_target.host
-            == calcvba_symbol::cond_comp::ConditionalCompilationHost::Mac;
+        program.mac_dialect = calcvba_symbol::portability::is_mac_dialect(manifest);
     }
     Ok(calcvba_ir::CalcImage::new(ox_programs))
 }

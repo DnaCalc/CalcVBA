@@ -21,6 +21,8 @@ pub(super) struct FoundEntry {
     written: u64,
     size: u64,
     name: String,
+    /// The 8.3 name Windows keeps beside a name that is not one.
+    alternate: Option<String>,
 }
 
 /// The open searches, by handle.
@@ -45,45 +47,59 @@ impl StandardHostServices {
         self.unsupported(CapabilityId::FileSystemIo, "declare_find_file")
     }
 
-    /// The entries FindFirstFile(`text`) returns, or `Ok(None)` when nothing matches in an
-    /// existing folder (ERROR_FILE_NOT_FOUND). A drive root (no `.` or `..` there), a trailing
-    /// separator, a missing folder and a name with a wildcard before its last component are
-    /// refused: the reference does not give their answer.
-    fn find_entries(&self, text: Option<&str>) -> Result<Option<Vec<FoundEntry>>, HalError> {
+    /// The entries FindFirstFile(`text`) returns, or the error code Excel 16.0.20625 read
+    /// (vbe2, find1v.bas): 2 when nothing matches in an existing folder or the name ends in a
+    /// separator, 3 for an empty name or a missing folder. A drive's root has no `.` or `..`.
+    /// A name with a wildcard before its last component, a forward slash, a relative or UNC name
+    /// and a file used as a folder are refused: Excel was not asked.
+    fn find_entries(&self, text: Option<&str>) -> Result<Result<Vec<FoundEntry>, i32>, HalError> {
+        use super::windows_paths::{ShortName, short_name};
         let capability = CapabilityId::FileSystemIo;
         if !self.supports(capability) || !self.uses_windows_paths() {
             return Err(self.unsupported(capability, "declare_find_file"));
         }
         let text = text.ok_or_else(|| self.find_refused())?;
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
         let bytes = text.as_bytes();
         let last = text.rfind('\\').unwrap_or(0);
         let full = bytes.len() > 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && bytes[2] == b'\\'
-            && last > 2
-            && last + 1 < text.len()
             && !text[..last].contains(['*', '?'])
             && !text.contains('/');
         if !full {
             return Err(self.find_refused());
         }
-        let target = self
-            .map_path(text, capability, "dir", false)
-            .map_err(|_| self.find_refused())?;
-        let folder: PathBuf = target
-            .parent()
-            .map(PathBuf::from)
-            .ok_or_else(|| self.find_refused())?;
+        let map = |text: &str| {
+            self.map_path(text, capability, "dir", false)
+                .map_err(|_| self.find_refused())
+        };
+        if last + 1 == text.len() {
+            return if self.files.is_dir(&map(text)?) {
+                Ok(Err(2))
+            } else {
+                Err(self.find_refused())
+            };
+        }
+        let target = map(text)?;
+        let folder = map(&text[..last + 1])?;
         if !self.files.is_dir(&folder) {
-            return Err(self.find_refused());
+            return if self.files.entry_exists(&folder) {
+                Err(self.find_refused())
+            } else {
+                Ok(Err(3))
+            };
         }
         const ALL: i32 = 2 | 4 | 16;
         let names =
             dir_listing(&self.files, text, &target, ALL, true).map_err(|_| self.find_refused())?;
         if names.is_empty() {
-            return Ok(None);
+            return Ok(Err(2));
         }
+        let all = self.files.names(&folder).map_err(|_| self.find_refused())?;
         let mut entries = Vec::with_capacity(names.len());
         for name in names {
             let path = match name.as_str() {
@@ -99,6 +115,10 @@ impl StandardHostServices {
                 .file_attributes(&path)
                 .map_err(|_| self.find_refused())? as u32;
             let written = meta.modified().map_err(|_| self.find_refused())?;
+            let alternate = match short_name(&name, &all) {
+                ShortName::Generated(short) if !matches!(name.as_str(), "." | "..") => Some(short),
+                _ => None,
+            };
             entries.push(FoundEntry {
                 // FILE_ATTRIBUTE_NORMAL (0x80) stands alone for an entry with no other bit.
                 attributes: if bits == 0 { 0x80 } else { bits },
@@ -107,24 +127,32 @@ impl StandardHostServices {
                 written: file_time(written),
                 size: if meta.is_dir() { 0 } else { meta.len() },
                 name,
+                alternate,
             });
         }
-        Ok(Some(entries))
+        Ok(Ok(entries))
     }
 
     /// FindFirstFile: a new search handle with the first entry written, INVALID_HANDLE_VALUE
-    /// with ERROR_FILE_NOT_FOUND when nothing matches.
+    /// with the error code when nothing is found. `basic` (FindExInfoBasic) leaves the 8.3
+    /// names out.
     pub(super) fn declare_find_first(
         &self,
         text: Option<String>,
         output: *mut u8,
         wide: bool,
+        basic: bool,
     ) -> isize {
         let result = self.find_entries(text.as_deref()).and_then(|entries| {
-            let Some(entries) = entries else {
-                return Ok(None);
+            let mut entries: std::collections::VecDeque<FoundEntry> = match entries {
+                Ok(entries) => entries.into(),
+                Err(code) => return Ok(Err(code)),
             };
-            let mut entries: std::collections::VecDeque<FoundEntry> = entries.into();
+            if basic {
+                for entry in &mut entries {
+                    entry.alternate = None;
+                }
+            }
             let first = entries.pop_front().ok_or_else(|| self.find_refused())?;
             // SAFETY: the Declare plan checked the record holds a WIN32_FIND_DATA.
             unsafe { self.write_find_data(&first, output, wide) }?;
@@ -137,12 +165,12 @@ impl StandardHostServices {
             searches.next += 4;
             let handle = 0x1000 + searches.next;
             searches.open.insert(handle, entries);
-            Ok(Some(handle))
+            Ok(Ok(handle))
         });
         match result {
-            Ok(Some(handle)) => handle as isize,
-            Ok(None) => {
-                self.last_dll_error.set(2);
+            Ok(Ok(handle)) => handle as isize,
+            Ok(Err(code)) => {
+                self.last_dll_error.set(code);
                 -1
             }
             Err(error) => {
@@ -201,7 +229,7 @@ impl StandardHostServices {
     }
 
     /// Write one entry as WIN32_FIND_DATAA (the name in the active code page) or
-    /// WIN32_FIND_DATAW. cAlternateFileName stays empty: the mapped drive keeps no 8.3 names.
+    /// WIN32_FIND_DATAW, with its 8.3 name in cAlternateFileName when it has one.
     /// A name the code page cannot hold, or longer than MAX_PATH - 1, is refused.
     ///
     /// # Safety
@@ -254,6 +282,13 @@ impl StandardHostServices {
         put(28, (entry.size >> 32) as u32);
         put(32, entry.size as u32);
         record[44..44 + name.len()].copy_from_slice(&name);
+        if let Some(alternate) = &entry.alternate {
+            // An 8.3 name is ASCII, at most twelve characters.
+            let (at, width) = if wide { (44 + 520, 2) } else { (44 + 260, 1) };
+            for (index, byte) in alternate.bytes().take(13).enumerate() {
+                record[at + index * width] = byte;
+            }
+        }
         // SAFETY: the caller's record holds `extent` bytes.
         unsafe { std::ptr::copy_nonoverlapping(record.as_ptr(), output, extent) };
         Ok(())

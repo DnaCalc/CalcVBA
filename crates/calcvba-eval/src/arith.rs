@@ -1460,16 +1460,10 @@ pub fn coerce_string(v: &Variant) -> R {
     }
     // A Byte array Let-converts to the String whose UTF-16LE storage is those bytes
     // (Excel: `bb = "AB": s = bb` gives "AB").
-    if let Some(array) = v.as_safearray()
-        && array.element_vartype() == calcvba_runtime::safe_array::VT_UI1_VALUE
-    {
-        let bytes = array
-            .variant_elements()
-            .ok_or_else(ArithError::type_mismatch)?
-            .iter()
-            .map(|b| b.as_u8().ok_or_else(ArithError::type_mismatch))
-            .collect::<Result<Vec<u8>, _>>()?;
-        return Ok(Variant::from_bstr_bytes(&bytes));
+    if let Some(text) = calcvba_runtime::coerce::byte_array_string(v) {
+        return text
+            .map(Variant::from_string)
+            .map_err(|_| ArithError::type_mismatch());
     }
     coerce_to(v, VarType::String).map_err(ArithError::from)
 }

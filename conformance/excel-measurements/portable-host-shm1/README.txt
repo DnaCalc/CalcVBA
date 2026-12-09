@@ -22,3 +22,10 @@ Column at their edges: CR or LF alone as a line end, the end of the file, zero a
 counts, Skip into a CR LF, reading members on a writing stream and the reverse, members after
 Close. It creates and deletes %TEMP%\shm1ts. CalcVBA's portable_com
 faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns asserts the documented cases.
+fso3 -> dc-8svfs.8: File/Folder Name writes onto another file and case-only, Move onto an existing
+file or folder, Copy onto itself and without overwrite, Folders.Add of an existing name, Delete of
+a read-only file with and without force, Size's type for a file and a folder, GetSpecialFolder's
+type, path and text (default member) for 0, 1, 2 and 3, and File/Folder text. It creates and
+deletes %TEMP%\shm1fso3. CalcVBA's portable_com
+faithful_mode_file_and_folder_objects_copy_move_rename_and_delete and
+faithful_mode_get_special_folder_answers_the_temporary_folder assert the plain cases.

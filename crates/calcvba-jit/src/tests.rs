@@ -15485,3 +15485,46 @@ fn symbol_sanitizer_keeps_stable_names() {
     let _ = ProjectMemberKind::Method;
     let _ = GlobalId(0);
 }
+
+/// Windows commits a thread's stack one guard page at a time, so a frame larger than a page has to
+/// touch each page in order before using it; a store past the guard page faults (0xC0000005).
+/// AtlasProbe's `ApplyTyped` compiles to a 139,600-byte JIT frame and crashed every typed-shape
+/// atlas row on Windows (dc-759hh.4), so every frame the JIT emits probes the stack.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn jit_frames_larger_than_a_page_probe_each_page() {
+    for opt_level in ["speed", "none"] {
+        let isa = native_isa(opt_level).expect("isa");
+        let mut context = cranelift_codegen::Context::new();
+        context.func.signature = ir::Signature::new(isa.default_call_conv());
+        context
+            .func
+            .signature
+            .returns
+            .push(AbiParam::new(types::I64));
+        let mut builder_context = FunctionBuilderContext::new();
+        {
+            let mut b = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            let slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                139_600,
+                3,
+            ));
+            let entry = b.create_block();
+            b.switch_to_block(entry);
+            let address = b.ins().stack_addr(types::I64, slot, 0);
+            b.ins().return_(&[address]);
+            b.seal_all_blocks();
+            b.finalize();
+        }
+        context.set_disasm(true);
+        let code = context
+            .compile(&*isa, &mut Default::default())
+            .expect("compile");
+        let listing = code.vcode.as_deref().unwrap_or_default();
+        assert!(
+            listing.contains("stack_probe_loop") && listing.contains("guard_size=4096"),
+            "{opt_level}: a 139,600-byte frame without a page-by-page stack probe:\n{listing}"
+        );
+    }
+}

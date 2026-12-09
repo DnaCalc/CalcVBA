@@ -144,6 +144,11 @@ pub(crate) fn native_isa(
         ("enable_verifier", "true"),
         ("is_pic", "false"),
         ("use_colocated_libcalls", "false"),
+        // Windows commits a thread's stack one guard page at a time: a frame larger than a page
+        // must touch each page in order or its first store lands past the guard page and faults.
+        // Inline probes need no `__chkstk`-style helper symbol (dc-759hh.4).
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
     ];
     let mut flag_builder = settings::builder();
     for (name, value) in flags {

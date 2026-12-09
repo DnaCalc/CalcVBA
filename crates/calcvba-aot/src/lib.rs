@@ -81,6 +81,10 @@ impl PeModule {
             ),
             ("use_colocated_libcalls", "true"),
             ("enable_verifier", "true"),
+            // Windows commits a thread's stack one guard page at a time: a frame larger than a
+            // page must touch each page in order. Inline probes need no `__chkstk` import.
+            ("enable_probestack", "true"),
+            ("probestack_strategy", "inline"),
         ] {
             flags.set(name, value).map_err(|e| Error(e.to_string()))?;
         }
@@ -501,5 +505,46 @@ impl Module for PeModule {
             },
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, StackSlotData, StackSlotKind, types};
+
+    /// Windows commits a thread's stack one guard page at a time, so a frame larger than a page
+    /// has to touch each page in order before using it; a store past the guard page faults
+    /// (0xC0000005). The JIT's frame for AtlasProbe's `ApplyTyped` is 139,600 bytes
+    /// (dc-759hh.4); native images carry the same frames.
+    #[test]
+    fn native_frames_larger_than_a_page_probe_each_page() {
+        let Ok(module) = PeModule::new().or_else(|_| PeModule::new_elf()) else {
+            return;
+        };
+        let mut context = Context::new();
+        let func = &mut context.func;
+        func.signature = ir::Signature::new(module.isa.default_call_conv());
+        func.signature.returns.push(AbiParam::new(types::I64));
+        let slot = func.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            139_600,
+            3,
+        ));
+        let entry = func.dfg.make_block();
+        func.layout.append_block(entry);
+        let mut cursor = FuncCursor::new(func).at_bottom(entry);
+        let address = cursor.ins().stack_addr(types::I64, slot, 0);
+        cursor.ins().return_(&[address]);
+        context.set_disasm(true);
+        let code = context
+            .compile(&*module.isa, &mut ControlPlane::default())
+            .expect("compile");
+        let listing = code.vcode.as_deref().unwrap_or_default();
+        assert!(
+            listing.contains("stack_probe_loop") && listing.contains("guard_size=4096"),
+            "a 139,600-byte frame without a page-by-page stack probe:\n{listing}"
+        );
     }
 }

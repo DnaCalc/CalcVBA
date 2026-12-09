@@ -17,6 +17,7 @@ use calcvba_ir::source_map::{
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_symbol::manifest::SymbolProjectManifest;
 use calcvba_symbol::provider::TypeLibResolver;
+use calcvba_syntax::SyntaxKind;
 
 use crate::{BindError, LocatedBindError, bind_program_with_source_map_keeping_imports};
 
@@ -78,12 +79,15 @@ fn unsupported(message: impl Into<String>) -> FrameCompileError {
 /// The statements debugger input stands for inside the procedure.
 struct Statements {
     text: String,
-    /// `text[at..at + len]` is `input[from..from + len]`, the input's own text; the trimmed input
-    /// starts at `input[start]`.
+    /// The input's statements start at `text[at]`.
     at: usize,
+    /// The trimmed input starts at `input[start]` and ends at `input[end]`.
     start: usize,
-    from: usize,
-    len: usize,
+    end: usize,
+    /// The parts of `text[at..]` taken from the input: `(offset there, input offset, length,
+    /// copied)`. A part that is not copied stands for the input text at its input offset
+    /// (`Debug.Print ` for a `?`).
+    parts: Vec<(usize, usize, usize, bool)>,
 }
 
 impl Statements {
@@ -92,11 +96,92 @@ impl Statements {
     /// the input's: one in the text the input stands for (`Debug.Print`, the watch's
     /// assignment) is placed at the input's start, one after it at its end.
     fn input_offset(&self, offset: usize) -> usize {
-        match offset.checked_sub(self.at) {
-            Some(within) => self.from + within.min(self.len),
-            None => self.start,
+        let Some(within) = offset.checked_sub(self.at) else {
+            return self.start;
+        };
+        for &(from, input, len, copied) in &self.parts {
+            if within < from + len {
+                return if copied {
+                    input + within.saturating_sub(from)
+                } else {
+                    input
+                };
+            }
         }
+        self.end
     }
+}
+
+/// An Immediate-window line the VBE refuses ("Invalid in Immediate pane", RUN-ON-WINDOWS
+/// Q7b): a statement that declares a variable, or `Debug.Assert`. The offset of the statement.
+fn invalid_in_immediate_pane(tokens: &[(SyntaxKind, &str, usize)]) -> Option<usize> {
+    let significant: Vec<&(SyntaxKind, &str, usize)> = tokens
+        .iter()
+        .filter(|(kind, _, _)| !kind.is_trivia())
+        .collect();
+    let mut statement_start = true;
+    for (index, &&(kind, text, offset)) in significant.iter().enumerate() {
+        if statement_start {
+            let assert = text.eq_ignore_ascii_case("debug")
+                && significant
+                    .get(index + 1)
+                    .is_some_and(|t| t.0 == SyntaxKind::Dot)
+                && significant
+                    .get(index + 2)
+                    .is_some_and(|t| t.1.eq_ignore_ascii_case("assert"));
+            if kind == SyntaxKind::KwDim || assert {
+                return Some(offset);
+            }
+        }
+        statement_start = matches!(
+            kind,
+            SyntaxKind::Colon | SyntaxKind::KwThen | SyntaxKind::KwElse
+        );
+    }
+    None
+}
+
+/// The parts of an Immediate line: a `?`, or `Print` not followed by `#`, where a statement
+/// starts becomes `Debug.Print`; the rest is copied.
+fn immediate_parts(
+    tokens: &[(SyntaxKind, &str, usize)],
+    text: &str,
+) -> (String, Vec<(usize, usize, usize, bool)>) {
+    let significant: Vec<&(SyntaxKind, &str, usize)> = tokens
+        .iter()
+        .filter(|(kind, _, _)| !kind.is_trivia())
+        .collect();
+    let mut out = String::new();
+    let mut parts = Vec::new();
+    let mut copied_from = 0;
+    let mut statement_start = true;
+    for (index, &&(kind, token, offset)) in significant.iter().enumerate() {
+        let print = statement_start
+            && (token == "?"
+                || (kind == SyntaxKind::KwPrint
+                    && significant
+                        .get(index + 1)
+                        .is_none_or(|next| next.0 != SyntaxKind::Hash)));
+        if print {
+            if offset > copied_from {
+                parts.push((out.len(), copied_from, offset - copied_from, true));
+                out.push_str(&text[copied_from..offset]);
+            }
+            let replacement = "Debug.Print ";
+            parts.push((out.len(), offset, replacement.len(), false));
+            out.push_str(replacement);
+            copied_from = offset + token.len();
+        }
+        statement_start = matches!(
+            kind,
+            SyntaxKind::Colon | SyntaxKind::KwThen | SyntaxKind::KwElse
+        );
+    }
+    if text.len() > copied_from {
+        parts.push((out.len(), copied_from, text.len() - copied_from, true));
+        out.push_str(&text[copied_from..]);
+    }
+    (out, parts)
 }
 
 fn input_statements(input: FrameInput<'_>) -> Result<Statements, FrameCompileError> {
@@ -111,36 +196,71 @@ fn input_statements(input: FrameInput<'_>) -> Result<Statements, FrameCompileErr
         return Err(unsupported("no input"));
     }
     let lead = raw.len() - raw.trim_start().len();
-    let (prefix, from, suffix) = match input {
-        FrameInput::Immediate(_) => {
-            if text.starts_with('?') {
-                ("Debug.Print ".to_string(), 1, "")
-            } else if text.len() >= 5
-                && text[..5].eq_ignore_ascii_case("print")
-                && text[5..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_alphanumeric() && c != '_')
-            {
-                ("Debug.Print".to_string(), 5, "")
-            } else {
-                (String::new(), 0, "")
-            }
-        }
-        FrameInput::Watch(_) => (
-            format!("Dim {WATCH_VALUE} As Variant: {WATCH_VALUE} = VBA.Array("),
-            0,
-            ")",
-        ),
+    let shift = |parts: Vec<(usize, usize, usize, bool)>| {
+        parts
+            .into_iter()
+            .map(|(from, input, len, copied)| (from, input + lead, len, copied))
+            .collect()
     };
-    let own = &text[from..];
-    Ok(Statements {
-        text: format!("{prefix}{own}{suffix}"),
-        at: prefix.len(),
-        start: lead,
-        from: lead + from,
-        len: own.len(),
-    })
+    match input {
+        FrameInput::Immediate(_) => {
+            let mut offset = 0;
+            let tokens: Vec<(SyntaxKind, &str, usize)> = calcvba_syntax::lexer::tokenize(text)
+                .into_iter()
+                .map(|(kind, token)| {
+                    offset += token.len();
+                    (kind, token, offset - token.len())
+                })
+                .collect();
+            if let Some(at) = invalid_in_immediate_pane(&tokens) {
+                return Err(FrameCompileError::Compile(InputCompileError {
+                    message: BindError::InvalidInImmediatePane.to_string(),
+                    offset: Some(lead + at),
+                    error: Box::new(BindError::InvalidInImmediatePane.into()),
+                }));
+            }
+            let (own, parts) = immediate_parts(&tokens, text);
+            Ok(Statements {
+                text: own,
+                at: 0,
+                start: lead,
+                end: lead + text.len(),
+                parts: shift(parts),
+            })
+        }
+        FrameInput::Watch(_) => {
+            let prefix = format!("Dim {WATCH_VALUE} As Variant: {WATCH_VALUE} = VBA.Array(");
+            Ok(Statements {
+                text: format!("{prefix}{text})"),
+                at: prefix.len(),
+                start: lead,
+                end: lead + text.len(),
+                parts: shift(vec![(0, 0, text.len(), true)]),
+            })
+        }
+    }
+}
+
+/// `source` with its `Option Explicit` line blanked (same length, so offsets keep): the VBE
+/// does not apply it to Immediate-window input (RUN-ON-WINDOWS Q7a), whose undeclared names
+/// are implicit Empty variables.
+fn without_option_explicit(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let words: Vec<&str> = body.split_whitespace().collect();
+        let explicit = words.len() >= 2
+            && words[0].eq_ignore_ascii_case("option")
+            && words[1].eq_ignore_ascii_case("explicit")
+            && words.get(2).is_none_or(|word| word.starts_with('\''));
+        if explicit {
+            out.extend(std::iter::repeat_n(' ', body.len()));
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// `located`, from binding the copy whose input statements start at byte `start` of the
@@ -232,6 +352,10 @@ pub fn compile_in_frame(
     };
     let at = source.proc.header.end as usize;
     let mut copy = manifest.clone();
+    let text = match input {
+        FrameInput::Immediate(_) => without_option_explicit(text),
+        FrameInput::Watch(_) => text.clone(),
+    };
     copy.modules[unit].source = format!(
         "{}\r\n{}\r\n{exit}{}",
         &text[..at],

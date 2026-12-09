@@ -332,6 +332,8 @@ pub(crate) struct Debugger<'h> {
     next_pause: u64,
     /// A host ended a run with [`DebugResume::Terminate`] since the last take.
     terminated: bool,
+    /// An `End` ended the run at the outermost dispatch loop since the last take.
+    ended: bool,
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
@@ -587,6 +589,7 @@ impl<'h> Vm3<'h> {
             reason: None,
             next_pause: 0,
             terminated: false,
+            ended: false,
             drain_ended: false,
             back_edge_armed: false,
             trapping: ErrorTrapping::Off,
@@ -911,6 +914,13 @@ impl<'h> Vm3<'h> {
         self.maybe_drain();
     }
 
+    /// Note that an `End` ended the run at the outermost dispatch loop.
+    pub(crate) fn debug_note_end(&mut self) {
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.ended = true;
+        }
+    }
+
     /// Note that a `Class_Terminate` a drain ran ended the run (it returned
     /// [`Vm3Error::Halted`]).
     pub(crate) fn debug_note_drain_end(&mut self) {
@@ -1200,7 +1210,12 @@ impl<'h> Vm3<'h> {
     /// against that frame, on this thread, as a separate activation: its variables are the
     /// frame's, its Err mode starts clear and the frame's comes back afterwards, and no stop
     /// happens while it runs. A watch gives its value. The stop and its frames stay as they
-    /// were; what the input assigned stays assigned.
+    /// were; what the input assigned stays assigned, and an error it raised stays in `Err`.
+    ///
+    /// Input that runs `End` ends the run, as the VBE's Immediate window does (RUN-ON-WINDOWS
+    /// Q7b): [`Vm3Error::Halted`]. A stopped [`Vm3::debug_call`] invocation is over then and
+    /// [`Vm3::debug_take_terminated`] says so; an in-place [`DebugHost`] answers its stop with
+    /// [`DebugResume::Terminate`].
     pub fn debug_execute(
         &mut self,
         frame: &DebugFrame,
@@ -1232,6 +1247,16 @@ impl<'h> Vm3<'h> {
             value,
         );
         drop(program);
+        if matches!(outcome, Err(Vm3Error::Halted))
+            && let Some(debugger) = self.debugger.as_mut()
+            && !debugger.in_host
+            && debugger.invocation.is_some()
+        {
+            self.debug_abandon();
+            if let Some(debugger) = self.debugger.as_mut() {
+                debugger.terminated = true;
+            }
+        }
         outcome
     }
 
@@ -1333,7 +1358,18 @@ impl<'h> Vm3<'h> {
         input.saved_error_mode = saved.error_mode;
         input.saved_active_error = saved.active_error;
         self.frames.push(input);
-        let outcome = self.run_loop(base);
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.ended = false;
+        }
+        let mut outcome = self.run_loop(base);
+        // An `End` the input ran unwinds to here, or ends here when this is the outermost loop.
+        if self
+            .debugger
+            .as_mut()
+            .is_some_and(|debugger| std::mem::take(&mut debugger.ended))
+        {
+            outcome = Err(Vm3Error::Halted);
+        }
         let value = match (&outcome, value) {
             (Ok(()), Some(local)) => Some(
                 self.frames
@@ -1534,10 +1570,51 @@ impl<'h> Vm3<'h> {
         program: CalcProgram,
         map: &SourceMap,
     ) -> Result<Vec<FuncId>, EditError> {
+        let mut changed = self.debug_replace_programs(vec![(unit, program, map)])?;
+        Ok(changed.pop().unwrap_or_default())
+    }
+
+    /// [`Vm3::debug_replace_program`] for several units at once: every edit is checked before
+    /// any is applied, so the run goes on with all of them or, on an error, with none (cvr1
+    /// finding 6). Returns each unit's changed functions, in the order given.
+    pub fn debug_replace_programs(
+        &mut self,
+        edits: Vec<(usize, CalcProgram, &SourceMap)>,
+    ) -> Result<Vec<Vec<FuncId>>, EditError> {
         if self.debugger.is_none() {
             return Err(EditError::Malformed("debugging is not enabled".into()));
         }
-        if !map.describes(&program) {
+        let mut plans = Vec::with_capacity(edits.len());
+        for (index, (unit, program, map)) in edits.iter().enumerate() {
+            if edits[..index].iter().any(|(other, _, _)| other == unit) {
+                return Err(EditError::Malformed(format!("unit {unit} is edited twice")));
+            }
+            plans.push(self.edit_plan(*unit, program, map)?);
+        }
+        let mut all = Vec::with_capacity(edits.len());
+        for ((unit, program, map), changed) in edits.into_iter().zip(plans) {
+            let sites = unit_sites(&program, Some(map));
+            self.swap_program(unit, Arc::new(program), &changed);
+            let debugger = self.debugger.as_mut().expect("checked above");
+            debugger.funcs[unit] = sites;
+            debugger
+                .breakpoints
+                .retain(|at| at.unit != unit || !changed.contains(&at.func));
+            // A watch's code holds a copy of the old program: add it again from the new one.
+            debugger.watches.retain(|watch| watch.unit != unit);
+            all.push(changed);
+        }
+        Ok(all)
+    }
+
+    /// Whether the run can go on with `program` for unit `unit`: the functions it changes.
+    fn edit_plan(
+        &self,
+        unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+    ) -> Result<Vec<FuncId>, EditError> {
+        if !map.describes(program) {
             return Err(EditError::Malformed(
                 "the source map belongs to another compilation".into(),
             ));
@@ -1553,7 +1630,7 @@ impl<'h> Vm3<'h> {
                 "procedures were added or removed".into(),
             ));
         }
-        if let Some(what) = changed_table(old, &program) {
+        if let Some(what) = changed_table(old, program) {
             return Err(EditError::NeedsReset(format!("the edit changes {what}")));
         }
         if let Some(import) = program.imports[old.imports.len()..].iter().find(|import| {
@@ -1579,15 +1656,6 @@ impl<'h> Vm3<'h> {
                 old.funcs[frame.func.0].name
             )));
         }
-        let sites = unit_sites(&program, Some(map));
-        self.swap_program(unit, Arc::new(program), &changed);
-        let debugger = self.debugger.as_mut().expect("checked above");
-        debugger.funcs[unit] = sites;
-        debugger
-            .breakpoints
-            .retain(|at| at.unit != unit || !changed.contains(&at.func));
-        // A watch's code holds a copy of the old program: add it again from the new one.
-        debugger.watches.retain(|watch| watch.unit != unit);
         Ok(changed)
     }
 

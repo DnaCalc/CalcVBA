@@ -93,6 +93,9 @@ pub enum BindError {
     /// An object where VBA needs a value (`Debug.Assert Nothing`).
     #[error("Invalid use of object")]
     InvalidUseOfObject,
+    /// A declaration or `Debug.Assert` typed in the Immediate window.
+    #[error("Invalid in Immediate pane")]
+    InvalidInImmediatePane,
     /// A typed non-string expression was used where VBA requires storage.
     #[error("Variable required - can't assign to this expression")]
     VariableRequired,
@@ -237,6 +240,12 @@ impl BindError {
                 "Invalid use of object",
             )
             .with_help("Use a value here, not an object reference."),
+            BindError::InvalidInImmediatePane => Diagnostic::error(
+                "BIND-E-INVALID-IN-IMMEDIATE-PANE",
+                DiagnosticPhase::Bind,
+                "Invalid in Immediate pane",
+            )
+            .with_help("Declare variables and assert conditions in a procedure."),
             BindError::UdtVariantCoercion => Diagnostic::error(
                 "BIND-E-UDT-VARIANT-COERCION",
                 DiagnosticPhase::Bind,

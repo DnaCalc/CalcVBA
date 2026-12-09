@@ -342,6 +342,8 @@ pub struct Session<'p> {
     terminate_requested: bool,
     /// The adapter asked for the VBE's Reset since the host last looked ([`Self::take_reset`]).
     reset: bool,
+    /// An Immediate line ran `End` at this stop.
+    ended: bool,
     /// Requests are being answered from inside a run (the VM's attention or a stop).
     running: bool,
     /// The VM's break watches the adapter set.
@@ -419,6 +421,7 @@ impl<'p> Session<'p> {
             pause_requested: false,
             terminate_requested: false,
             reset: false,
+            ended: false,
             running: false,
             watches: Vec::new(),
             stopped: None,
@@ -807,7 +810,17 @@ impl<'p> Session<'p> {
                 expression,
                 frame,
                 context,
-            } if paused => (self.evaluate(vm, &expression, frame, context), Flow::Stay),
+            } if paused => {
+                let result = self.evaluate(vm, &expression, frame, context);
+                if std::mem::take(&mut self.ended) {
+                    // `End` in the Immediate window ends the run at once and resets the
+                    // project, as the VBE's Reset does (RUN-ON-WINDOWS Q7b).
+                    self.reset = true;
+                    (result, Flow::Resume(Resume::Terminate))
+                } else {
+                    (result, Flow::Stay)
+                }
+            }
             Command::SetVariable {
                 reference,
                 variable,
@@ -1420,30 +1433,49 @@ impl<'p> Session<'p> {
                 None => by_unit.push((unit, vec![(index, &edit.text)])),
             }
         }
-        let mut changed = Vec::new();
-        for (unit, list) in by_unit {
+        // Compile every unit before the run takes any of them, so a failure anywhere leaves
+        // all the code as it was (cvr1 finding 6).
+        let mut compiled = Vec::with_capacity(by_unit.len());
+        for (unit, list) in &by_unit {
             let named: Vec<(&str, &str)> = list
                 .iter()
                 .map(|&(index, text)| (self.sources[index].name.as_str(), text))
                 .collect();
-            let linked = self.programs[unit].clone();
+            let linked = self.programs[*unit].clone();
             let compiler = self.compiler.as_mut().ok_or((
                 ErrorCode::Unsupported,
                 "this host compiles no edits".to_string(),
             ))?;
             let (program, map) = compiler
-                .compile_edit(unit, &named, &linked)
+                .compile_edit(*unit, &named, &linked)
                 .map_err(|message| (ErrorCode::Compile, message))?;
-            let funcs = vm
-                .debug_replace_program(unit, program.clone(), &map)
-                .map_err(|error| {
-                    let code = match error {
-                        EditError::NeedsReset(_) => ErrorCode::NeedsReset,
-                        EditError::Malformed(_) => ErrorCode::BadRequest,
-                    };
-                    (code, error.to_string())
-                })?;
-            compiler.edited(unit, &named);
+            compiled.push((program, map));
+        }
+        let funcs = vm
+            .debug_replace_programs(
+                by_unit
+                    .iter()
+                    .zip(&compiled)
+                    .map(|((unit, _), (program, map))| (*unit, program.clone(), map))
+                    .collect(),
+            )
+            .map_err(|error| {
+                let code = match error {
+                    EditError::NeedsReset(_) => ErrorCode::NeedsReset,
+                    EditError::Malformed(_) => ErrorCode::BadRequest,
+                };
+                (code, error.to_string())
+            })?;
+        let mut changed = Vec::new();
+        for (((unit, list), (program, map)), funcs) in by_unit.into_iter().zip(compiled).zip(funcs)
+        {
+            let named: Vec<(&str, &str)> = list
+                .iter()
+                .map(|&(index, text)| (self.sources[index].name.as_str(), text))
+                .collect();
+            if let Some(compiler) = self.compiler.as_mut() {
+                compiler.edited(unit, &named);
+            }
             self.programs[unit] = Shared::Edited(Rc::new(program));
             if let Some(slot) = self.maps.get_mut(unit) {
                 *slot = Some(Shared::Edited(Rc::new(map)));
@@ -1517,20 +1549,26 @@ impl<'p> Session<'p> {
     }
 
     /// Run compiled input in `frame`: a watch's value, or `None` for a statement.
+    /// Run compiled input in `frame`. Input that ran `End` gives no value and ends the run
+    /// when the request is answered.
     fn execute(
+        &mut self,
         vm: &mut Vm3<'_>,
         frame: &DebugFrame,
         code: FrameCode,
     ) -> Result<Option<Variant>, (ErrorCode, String)> {
-        vm.debug_execute(frame, code).map_err(|error| {
-            let message = match error {
-                Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => {
-                    format!("Run-time error '{}': {}", fault.code, fault.message)
-                }
-                other => other.to_string(),
-            };
-            (ErrorCode::Evaluation, message)
-        })
+        match vm.debug_execute(frame, code) {
+            Ok(value) => Ok(value),
+            Err(Vm3Error::Halted) => {
+                self.ended = true;
+                Ok(None)
+            }
+            Err(Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault)) => Err((
+                ErrorCode::Evaluation,
+                format!("Run-time error '{}': {}", fault.code, fault.message),
+            )),
+            Err(other) => Err((ErrorCode::Evaluation, other.to_string())),
+        }
     }
 
     /// Evaluate `text` in `frame`. A variable name in scope reads its storage; other text goes
@@ -1568,7 +1606,7 @@ impl<'p> Session<'p> {
             self.compile_input(&frame, FrameInput::Watch(text))
         }
         .map_err(compile_error)?;
-        let value = match Self::execute(vm, &frame, code)? {
+        let value = match self.execute(vm, &frame, code)? {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));
@@ -1853,7 +1891,7 @@ impl<'p> Session<'p> {
         let code = self
             .compile_input(&frame, FrameInput::Immediate(&statement))
             .map_err(compile_error)?;
-        Self::execute(vm, &frame, code)?;
+        self.execute(vm, &frame, code)?;
         let mut shown = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
         shown.name = name.to_string();
         Ok(Reply::Evaluate { value: shown })

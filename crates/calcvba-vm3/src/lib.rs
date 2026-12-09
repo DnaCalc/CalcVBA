@@ -1406,6 +1406,7 @@ impl<'h> Vm3<'h> {
     /// VBA `End`: stop the *entire* program at any call depth, with no return to the caller and
     /// no finalization. Unwind to the base frame (which stays on the stack to back the snapshot).
     fn halt_to(&mut self, base: usize) {
+        self.debug_note_end();
         self.truncate_frames_with_withevents_cleanup(base + 1);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         // Re-derive `cur` to the surviving (base/entry) frame's program: `End` may fire inside a

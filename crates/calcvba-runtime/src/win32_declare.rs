@@ -38,6 +38,7 @@ pub enum Win32Declare {
     SysStringLen,
     SysReAllocString,
     GuidFromString,
+    SetLastError,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -220,6 +221,7 @@ impl Win32Declare {
                 }
             }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
+            ("SetLastError", [("Long", false)], None) => Some(Self::SetLastError),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
             ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),
             ("GetTickCount", [], Some("Long")) => Some(Self::GetTickCount),

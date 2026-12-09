@@ -27,6 +27,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GuidFromString
             | Win32Declare::DeleteFileAnsi
             | Win32Declare::DeleteFileWide
+            | Win32Declare::SetLastError
     )
 }
 
@@ -72,6 +73,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::GuidFromString => guid_from_string as *const (),
         Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
         Win32Declare::DeleteFileWide => delete_file_wide as *const (),
+        Win32Declare::SetLastError => set_last_error as *const (),
     };
     address.expose_provenance()
 }
@@ -98,6 +100,14 @@ extern "C" fn sleep(milliseconds: u32) {
         },
         ms => std::thread::sleep(Duration::from_millis(u64::from(ms))),
     }
+}
+
+/// SetLastError: the calling thread's last-error code, which VBA reads into LastDllError after
+/// the call (the Win32 and VBA references).
+unsafe extern "C" fn set_last_error(host: *const StandardHostServices, code: u32) {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.last_dll_error.set(code as i32);
 }
 
 extern "C" fn process_id() -> u32 {

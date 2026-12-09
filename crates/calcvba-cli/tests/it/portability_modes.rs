@@ -1098,3 +1098,32 @@ fn faithful_declare_guid_strings_parse_to_guid_records() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_set_last_error_sets_last_dll_error() {
+    // Win32 reference: SetLastError "sets the last-error code for the calling thread"; the VBA
+    // reference: LastDllError is filled after each DLL call from that code (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-set-last-error.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(stderr.trim(), "5|0|1234|-536870911", "{backend}");
+    }
+}

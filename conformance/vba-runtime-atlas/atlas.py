@@ -215,6 +215,30 @@ def pow_shape():
     return [(f"pow-shape.{i + 1}", "^", r8(a) + " " + r8(b)) for i, (a, b) in enumerate(pairs)]
 
 
+def pow_tie_shape():
+    """`^` where the exact power lies within 0.012 units in the last place of the tie between two
+    Doubles, so the answer shows the error of the C runtime's pow (dc-q6brh.112): integer powers
+    of decimals, compound growth, fractional exponents and wide magnitudes. pow-shape has only a
+    few such pairs: they tell Excel's pow from AMD's win-libm and AOCL-LibM, but not from two
+    builds of Arm's."""
+    from decimal import Decimal, localcontext
+    pairs = [(k * 0.01, float(y)) for k in range(1, 1500) for y in (2, 3, 4, 5, 7, 10, 13)]
+    pairs += [(1.0 + k * 0.0025 / 12.0, float(n)) for k in range(1, 81) for n in range(2, 361)]
+    pairs += [(k * 0.37, y) for k in range(1, 1500) for y in (1.0 / 3.0, 0.25, 1.5, -0.5, 0.1, -1.0)]
+    pairs += [(10.0 ** (k / 37.0), y) for k in range(-3000, 3001) for y in (1.1, -0.7, 3.3)]
+    rows = []
+    with localcontext() as context:
+        context.prec = 50
+        for a, b in pairs:
+            exact = Decimal(a) ** Decimal(b)
+            if not Decimal("1e-307") < exact < Decimal("1e308"):
+                continue
+            position = exact / Decimal(math.ulp(float(exact)))
+            if abs(position % 1 - Decimal("0.5")) < Decimal("0.012"):
+                rows.append(("^", r8(a) + " " + r8(b)))
+    return [(f"pow-tie-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(dict.fromkeys(rows))]
+
+
 def cy(units):
     """A Currency cell of `units` ten-thousandths."""
     return "cy:%016x" % (units & 0xFFFFFFFFFFFFFFFF)
@@ -706,6 +730,65 @@ def conv_text_edges():
     return [(f"conv-text-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+def numtext_shape():
+    """Questions conv-text-edges left open (dc-759hh.4). Number text at the ties of tiny Doubles:
+    Excel reads CDbl("4.4501477170144033E-308"), "7.4109846876186982E-324" and
+    "2.4703282292062328E-324" below the nearest Double, but the ties at 2^-1022 and 1e-310 as
+    the nearest. Number text 2^-54 to 2^-104 either side of a tie, over the exponent range (Excel's
+    Val reads a tie 2^-85 low at 2^1023 and 2^-81 high at 1e-300), and Val at 26 to 45 digits (some
+    digits past the thirtieth decide nothing). Dotted date text:
+    CDate of "1." + "0" * 30 + "1" is the time 1:01, with forty zeros the number 1. And a time before
+    the date ("1:30 a 2020/01/02" is 2 January 2020 1:30)."""
+    from decimal import Decimal, getcontext
+    getcontext().prec = 1400
+
+    def sig(d, n, up):
+        q = Decimal(1).scaleb(d.adjusted() - n + 1)
+        return format(d.quantize(q, rounding="ROUND_UP" if up else "ROUND_DOWN"), "E").replace("E+", "E")
+
+    def tie(mantissa, exponent):
+        """The tie above `mantissa * 2^exponent`."""
+        return (Decimal(mantissa) + Decimal("0.5")) * Decimal(2) ** exponent
+
+    calls = []
+    ties = [tie(n, -1074) for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 31, 32, 255, 256, 2 ** 20, 2 ** 31, 2 ** 32,
+                                    2 ** 40, 2 ** 44, 2 ** 51, 2 ** 52 - 1)]
+    for exponent in (-1074, -1073, -1072, -1071, -1070, -1060, -1040, -1000, -900):
+        ties += [tie(m, exponent) for m in (2 ** 52, 2 ** 52 + 1, 2 ** 53 - 1)]
+    tiny = []
+    for x in ties:
+        for n in (17, 18, 20, 25):
+            tiny += [sig(x, n, False), sig(x, n, True)]
+        for k in (50, 52, 53, 54, 55, 56, 57, 58, 60):
+            step = Decimal(2) ** -k
+            tiny += [sig(x * (1 - step), 20, False), sig(x * (1 + step), 20, False)]
+    for fn in ("CDbl", "Val"):
+        calls += [(fn, bstr(t)) for t in dict.fromkeys(tiny)]
+    near, digits = [], []
+    for mantissa in (2 ** 52, 6004799503160661, 6369051672525773):
+        for exponent in (-1040, -800, -400, -200, -120, -80, -60, -52, -40, -20, 0, 20, 60, 120, 400, 800, 970):
+            x = tie(mantissa, exponent)
+            for k in range(54, 106, 2):
+                step = Decimal(2) ** -k
+                near += [(k, x * (1 - step)), (k, x * (1 + step))]
+            if exponent in (-52, 20):
+                for n in range(26, 46):
+                    digits += [sig(x, n, False), sig(x, n, True)]
+    calls += [("CDbl", bstr(sig(x, 20, False))) for k, x in near if k <= 66]
+    calls += [("Val", bstr(sig(x, 34, False))) for k, x in near if k >= 62]
+    calls += [("Val", bstr(t)) for t in digits]
+    dotted = []
+    for k in range(26, 46):
+        dotted += ["1." + "0" * k + "1", "0" * k + "1.5", "1:" + "0" * k + "1"]
+    first = ["1:30 2020/01/02", "13:30 2020/01/02", "1:30 pm 2020/01/02", "1:30p 2020/01/02", "1 p 2020/01/02",
+             "1.30 2020/01/02", "1.30 p 2020/01/02", "1:30:15 2 Jan 2020", "1:30 Jan 5", "1:30 5 Jan",
+             "1:30  2020/01/02", "1:30 a  2020/01/02", "1:30 a, 2020/01/02", "1:30, 2020/01/02", "1:30 2020/01/02 2:30",
+             "1:30 2020", "1:30 5", "1:30 Jan", "Jan 1:30 5", "5 1:30 Jan 2020", "2020/01/02  1:30", "1:30 1899/12/29"]
+    for fn in ("CDate", "IsDate", "TimeValue", "DateValue"):
+        calls += [(fn, bstr(t)) for t in dotted + first]
+    return [(f"numtext-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(dict.fromkeys(calls))]
+
+
 def week_shape():
     """Week numbers around each year end (dc-759hh.4): Format "ww" and DatePart "ww" for 24
     December to 8 January of 2009/10 to 2029/30, every first day of the week and first week of
@@ -1184,6 +1267,7 @@ def cmd_rows():
                "maths edges: special words, k*pi/2, 2^k, the trig error-5 words, Exp and Log ranges, ties, ^ and operators")
     write_rows("probe-cells", probe_cells(), "the probe's own check: CVar returns every cell unchanged")
     write_rows("pow-shape", pow_shape(), "^ over 2,000 Double pairs, to identify the C runtime pow (score-crt)")
+    write_rows("pow-tie-shape", pow_tie_shape(), "^ beside the ties between Doubles, to identify the C runtime pow")
     write_rows("round-shape", round_shape(), "Round: decimal and .5 ties, near ties, digit counts 0..22, Currency")
     write_rows("conv-shape", conv_shape(), "CInt CLng CByte CLngLng CCur CSng ties; LongLong edges; Hex and Oct")
     write_rows("cy-shape", cy_shape(), "Currency * / + rounding; Int Fix Abs Round of Currency; \\ and Mod operand rounding; Integer and Long overflow")
@@ -1214,6 +1298,8 @@ def cmd_rows():
                "conversion questions: &H/&O text of every width into every target, decimal text beside Double ties"
                " at 16-40 digits, one-letter time designators, NaN and range edges from a Variant into a Date")
     write_rows("week-shape", week_shape(), "Format and DatePart ww around 21 year ends, every week option")
+    write_rows("numtext-shape", numtext_shape(),
+               "number text at and beside the ties of Doubles, Val at 26-45 digits, dotted date text, a time before a date")
     write_rows("logic-edges", logic_edges(),
                "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
                " IsObject IsMissing of every cell")

@@ -4903,7 +4903,7 @@ impl<'h> Vm3<'h> {
                     .map_err(Vm3Error::Fault)?;
             }
             // `Err.Clear` → reset the `Err` object.
-            CalcInst::ClearErr => self.exec.err_engine.clear_err(),
+            CalcInst::ClearErr => self.exec.err_engine.clear_all(),
             CalcInst::ClearErrOnExit => self.exec.err_engine.clear_err_on_exit(),
 
             // ── Pointer helpers ──────────────────────────────────────────────────────

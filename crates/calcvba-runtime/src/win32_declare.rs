@@ -37,6 +37,7 @@ pub enum Win32Declare {
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
+    SetEnvironmentVariableWide,
     GetTempPathAnsi,
     WNetGetConnectionWide,
     SysAllocString,
@@ -45,6 +46,7 @@ pub enum Win32Declare {
     SysReAllocString,
     GuidFromString,
     SetLastError,
+    GetLastError,
     CryptBinaryToStringWide,
     CryptStringToBinaryWide,
     GetPrivateProfileStringAnsi,
@@ -409,6 +411,7 @@ impl Win32Declare {
             }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
             ("SetLastError", [("Long", false)], None) => Some(Self::SetLastError),
+            ("GetLastError", [], Some("Long")) => Some(Self::GetLastError),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
             ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),
             ("GetTickCount", [], Some("Long")) => Some(Self::GetTickCount),
@@ -464,6 +467,9 @@ impl Win32Declare {
                 [("LongPtr", false), ("LongPtr", false), ("Long", false)],
                 Some("Long"),
             ) => Some(Self::GetEnvironmentVariableWide),
+            ("SetEnvironmentVariableW", [("LongPtr", false), ("LongPtr", false)], Some("Long")) => {
+                Some(Self::SetEnvironmentVariableWide)
+            }
             ("GetTempPathA", [("Long", false), buffer], Some("Long")) if ansi_buffer(*buffer) => {
                 Some(Self::GetTempPathAnsi)
             }

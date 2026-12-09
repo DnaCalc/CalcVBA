@@ -23,11 +23,13 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::SetCurrentDirectoryAnsi
             | Win32Declare::SetCurrentDirectoryWide
             | Win32Declare::GetEnvironmentVariableWide
+            | Win32Declare::SetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
             | Win32Declare::GuidFromString
             | Win32Declare::DeleteFileAnsi
             | Win32Declare::DeleteFileWide
             | Win32Declare::SetLastError
+            | Win32Declare::GetLastError
             | Win32Declare::CryptBinaryToStringWide
             | Win32Declare::CryptStringToBinaryWide
             | Win32Declare::GetPrivateProfileStringAnsi
@@ -91,6 +93,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::StringCopyAnsi => string_copy_ansi as *const (),
         Win32Declare::StringCopyWide => string_copy_wide as *const (),
         Win32Declare::GetEnvironmentVariableWide => get_environment_variable_wide as *const (),
+        Win32Declare::SetEnvironmentVariableWide => set_environment_variable_wide as *const (),
         Win32Declare::SysAllocString => sys_alloc_string as *const (),
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
@@ -99,6 +102,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
         Win32Declare::DeleteFileWide => delete_file_wide as *const (),
         Win32Declare::SetLastError => set_last_error as *const (),
+        Win32Declare::GetLastError => get_last_error as *const (),
         Win32Declare::CryptBinaryToStringWide => crypt_binary_to_string_wide as *const (),
         Win32Declare::CryptStringToBinaryWide => crypt_string_to_binary_wide as *const (),
         Win32Declare::GetPrivateProfileStringAnsi => get_private_profile_string_ansi as *const (),
@@ -156,6 +160,15 @@ unsafe extern "C" fn set_last_error(host: *const StandardHostServices, code: u32
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     host.last_dll_error.set(code as i32);
+}
+
+/// GetLastError: the calling thread's last-error code. Excel 16.0.20625 (vbe2, tz1.bas): 0 when
+/// VBA built a string since the call that set it (`SetLastError 5`, a concatenation,
+/// `GetLastError()` reads 0), which the caller of every built-in entry applies.
+unsafe extern "C" fn get_last_error(host: *const StandardHostServices) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.last_dll_error.get() as u32
 }
 
 const CRYPT_STRING_BASE64: u32 = 1;
@@ -553,11 +566,19 @@ unsafe extern "C" fn get_environment_variable_wide(
     // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 name.
     let name = String::from_utf16_lossy(&unsafe { wide_units(name) });
     let wanted = fold_env_name(&name);
-    let value = host
-        .windows_environment()
-        .into_iter()
-        .find(|(key, _)| key.to_str().is_some_and(|key| fold_env_name(key) == wanted))
-        .map(|(_, value)| value.to_string_lossy().encode_utf16().collect::<Vec<u16>>());
+    let declared = host
+        .dynlink_state
+        .try_borrow()
+        .ok()
+        .and_then(|state| state.declared_environment.get(&wanted).cloned());
+    let value = match declared {
+        Some(declared) => declared,
+        None => host
+            .windows_environment()
+            .into_iter()
+            .find(|(key, _)| key.to_str().is_some_and(|key| fold_env_name(key) == wanted))
+            .map(|(_, value)| value.to_string_lossy().encode_utf16().collect::<Vec<u16>>()),
+    };
     let Some(value) = value else {
         host.last_dll_error.set(ERROR_ENVVAR_NOT_FOUND);
         return 0;
@@ -578,6 +599,40 @@ unsafe extern "C" fn get_environment_variable_wide(
         buffer.add(value.len()).write_unaligned(0);
     }
     length
+}
+
+/// SetEnvironmentVariableW as Excel 16.0.20625 answers env1.bas (vbe2): a value sets or replaces
+/// the variable whatever the name's case, a null value removes it (a missing one too), both
+/// return 1 and leave the last error alone; an empty name or one holding "=" returns 0 with 87.
+/// GetEnvironmentVariableW reads the result; VBA's `Environ` and its count do not change.
+unsafe extern "C" fn set_environment_variable_wide(
+    host: *const StandardHostServices,
+    name: *const u16,
+    value: *const u16,
+) -> u32 {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let name = if name.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 name.
+        String::from_utf16_lossy(&unsafe { wide_units(name) })
+    };
+    if name.is_empty() || name.contains('=') {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    // SAFETY: a non-null value is a readable, NUL-terminated UTF-16 string.
+    let value = (!value.is_null()).then(|| unsafe { wide_units(value) });
+    let Ok(mut state) = host.dynlink_state.try_borrow_mut() else {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
+    };
+    state
+        .declared_environment
+        .insert(fold_env_name(&name), value);
+    1
 }
 
 /// The text of a ByVal String argument: VBA passes a NUL-terminated copy in the active code

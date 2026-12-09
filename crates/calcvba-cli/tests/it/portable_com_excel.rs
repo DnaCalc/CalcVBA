@@ -247,3 +247,13 @@ fn byte_array_text_matches_excel() {
 fn ado_stream_edges_match_excel() {
     assert_lines_match_excel("c4", &[]);
 }
+
+#[test]
+fn xml_parse_error_kinds_match_excel() {
+    assert_lines_match_excel("c6a", &[]);
+}
+
+#[test]
+fn xml_documents_match_excel() {
+    assert_lines_match_excel("c6b", &[]);
+}

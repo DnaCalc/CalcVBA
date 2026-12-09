@@ -48,20 +48,60 @@ pub(super) fn read_file(
 }
 
 /// Writes a saved document to the file `path` names.
-pub(super) fn write_file(host: &StandardHostServices, path: &str, bytes: &[u8]) -> HalResult<()> {
+pub(super) fn write_file(
+    host: &StandardHostServices,
+    six: bool,
+    path: &str,
+    bytes: &[u8],
+) -> HalResult<()> {
     let name = Variant::from_string(path);
     let path = com_file_path(host, Some(&name), "xml_save", true)?;
     host.files
         .write(&path, bytes, host.file_time())
-        .map_err(|error| super::super::com_file_error(host, "xml_save", &path, error))
+        .map_err(|failed| match failed.kind() {
+            std::io::ErrorKind::NotFound => error(
+                host,
+                six,
+                0x8007_0003_u32 as i32,
+                "The system cannot find the path specified.\r\n",
+            ),
+            _ => super::super::com_file_error(host, "xml_save", &path, failed),
+        })
+}
+
+/// The URL of the file `path` names, as `url` gives it (Excel, portable-host-cpa1 c6b).
+pub(super) fn file_url(host: &StandardHostServices, path: &str) -> String {
+    if path.contains("://") {
+        return path.to_owned();
+    }
+    let name = Variant::from_string(path);
+    let Ok(full) = com_file_path(host, Some(&name), OPERATION, false) else {
+        return path.to_owned();
+    };
+    if !host.uses_windows_paths() {
+        return format!("file://{}", full.display());
+    }
+    let full = host.windows_path_for_host(&full);
+    let full = full.as_deref().unwrap_or(path).replace('\\', "/");
+    match full.strip_prefix("//") {
+        Some(share) => format!("file://{share}"),
+        None => format!("file:///{full}"),
+    }
 }
 
 /// An error with MSXML's own number and text.
-pub(super) fn error(host: &StandardHostServices, number: i32, text: &str) -> crate::HalError {
+pub(super) fn error(
+    host: &StandardHostServices,
+    six: bool,
+    number: i32,
+    text: &str,
+) -> crate::HalError {
+    let library = if six { "msxml6.dll" } else { "msxml3.dll" };
     host.com_call_fault(
         "dispatch_invoke",
         ComFault {
             description: Some(text.into()),
+            source: Some(library.into()),
             ..ComFault::number(number)
         },
     )

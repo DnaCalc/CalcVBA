@@ -13,6 +13,7 @@ use super::{
 };
 use crate::adapters::standard::StandardHostServices;
 use crate::adapters::standard::filesystem::{VB_READONLY, expand_host_wildcard_paths};
+use crate::adapters::standard::time::system_time_to_local_vba_serial;
 use crate::traits::FileSystemHal;
 use crate::{CapabilityId, HalResult};
 
@@ -487,6 +488,23 @@ fn transfer_folder(
     copy_tree(host, op, from, to, overwrite)
 }
 
+/// The bytes of every file below `folder`; linked folders are not followed.
+fn tree_size(folder: &Path) -> io::Result<u64> {
+    let mut total = 0;
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            total += tree_size(&item.path())?;
+        } else if let Ok(meta) = fs::metadata(item.path())
+            && meta.is_file()
+        {
+            total += meta.len();
+        }
+    }
+    Ok(total)
+}
+
 /// CopyFolder's copy of `from` as `to`: creates `to` when missing and copies every file and
 /// subfolder into it, stopping at the first error with what was copied left in place.
 fn copy_tree(
@@ -806,17 +824,34 @@ pub(super) fn entry_property(
             .retain(host)
             .map(Some);
         }
-        "size" if !folder => {
-            let mapped = com_file_path(
-                host,
-                Some(&Variant::from_utf16_units(path)),
-                "fso_file_size",
-                false,
-            )?;
-            let length = fs::metadata(&mapped)
-                .map_err(|error| com_file_error(host, "fso_file_size", &mapped, error))?
-                .len();
+        // A folder's size is "the size, in bytes, of all files and subfolders contained in
+        // the folder" (VBA reference).
+        "size" => {
+            const OPERATION: &str = "fso_size";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let length = if folder {
+                tree_size(&mapped)
+            } else {
+                fs::metadata(&mapped).map(|meta| meta.len())
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
             Variant::from_i32(i32::try_from(length).map_err(|_| fault(host, 6))?)
+        }
+        "isrootfolder" if folder => Variant::from_bool(parent_folder_name(path).is_empty()),
+        // Local times, as DateLastModified (FileDateTime) reads them. A file system that keeps
+        // no birth time gives the modification time for DateCreated.
+        "datecreated" | "datelastaccessed" => {
+            const OPERATION: &str = "fso_file_times";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let meta = fs::metadata(&mapped)
+                .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            let time = if member == "datecreated" {
+                meta.created().or_else(|_| meta.modified())
+            } else {
+                meta.accessed()
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            Variant::from_date_f64(system_time_to_local_vba_serial(time))
         }
         _ => return Ok(None),
     }))

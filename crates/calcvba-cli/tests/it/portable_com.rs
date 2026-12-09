@@ -273,6 +273,17 @@ fn faithful_mode_get_absolute_path_name_follows_the_reference_table() {
 }
 
 #[test]
+fn faithful_mode_folder_size_root_and_file_times() {
+    // Folder.Size ("the size, in bytes, of all files and subfolders contained in the folder"),
+    // IsRootFolder, DateCreated and DateLastAccessed (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-entry-details",
+        include_str!("../fixtures/portable-fso-entry-details.bas"),
+        "8:Long|False:True:True|Date:Date:Date:True:True",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

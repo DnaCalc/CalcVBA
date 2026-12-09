@@ -1,0 +1,10 @@
+<Project Sdk="CalcVBA.Sdk/0.1.0">
+  <PropertyGroup>
+    <OutputType>ComLibrary</OutputType>
+    <ProjectName>CalcVbaLedger</ProjectName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Module Include="Totals.bas"/>
+    <ClassModule Include="Account.cls"><Instancing>MultiUse</Instancing></ClassModule>
+  </ItemGroup>
+</Project>

@@ -5,6 +5,16 @@ use crate::com_descriptor::{
 };
 
 pub fn generate_idl(descriptor: &ComServerDescriptor) -> String {
+    generate_library_idl(descriptor, false)
+}
+
+/// The IDL of a compiled COM server (ComExe, ComLibrary): every class's default interface
+/// is dual, because a compiled entry stands behind each of its vtable slots.
+pub fn generate_native_idl(descriptor: &ComServerDescriptor) -> String {
+    generate_library_idl(descriptor, true)
+}
+
+fn generate_library_idl(descriptor: &ComServerDescriptor, native_dual: bool) -> String {
     let library_name = sanitize_ident(&format!("{}Lib", descriptor.project_name));
     let mut idl = String::new();
     idl.push_str(&format!(
@@ -34,20 +44,21 @@ library {library_name}
     }
 
     for class in &descriptor.classes {
-        idl.push_str(&generate_class_idl(class));
+        idl.push_str(&generate_class_idl(class, native_dual));
     }
 
     idl.push_str("};\n");
     idl
 }
 
-fn generate_class_idl(class: &ComClassDescriptor) -> String {
+fn generate_class_idl(class: &ComClassDescriptor, native_dual: bool) -> String {
     let mut idl = String::new();
     let interface_name = sanitize_ident(&class.default_interface_name);
     let class_name = sanitize_ident(&class.class_name);
     let help = escape_helpstring(class.description.as_deref().unwrap_or(&class.class_name));
+    let dual = native_dual || class_supports_bounded_dual_interface(class);
 
-    if class_supports_bounded_dual_interface(class) {
+    if dual {
         idl.push_str(&format!(
             r#"    [
         object,
@@ -64,7 +75,11 @@ fn generate_class_idl(class: &ComClassDescriptor) -> String {
             iid = class.default_interface_iid,
         ));
         for member in &class.members {
-            idl.push_str(&generate_dual_member_idl(member));
+            idl.push_str(&if native_dual {
+                generate_native_dual_member_idl(member)
+            } else {
+                generate_dual_member_idl(member)
+            });
         }
         idl.push_str("    };\n\n");
     } else {
@@ -125,7 +140,7 @@ fn generate_class_idl(class: &ComClassDescriptor) -> String {
 "#,
         clsid = class.clsid,
     ));
-    if class_supports_bounded_dual_interface(class) {
+    if dual {
         idl.push_str(&format!("        [default] interface {interface_name};\n"));
     } else {
         idl.push_str(&format!(
@@ -405,6 +420,45 @@ fn generate_dual_member_idl(member: &ComMemberDescriptor) -> String {
     ) {
         let return_type = member.return_type.map(idl_type).unwrap_or("void");
         params.push(format!("[out, retval] {return_type}* result"));
+    }
+    format!("        {attr} HRESULT {name}({});\n", params.join(", "))
+}
+
+/// A member of a compiled class's dual interface: ByRef parameters are `[in, out]`
+/// pointers, an Optional one is `optional`, and only a member with a result has a retval.
+fn generate_native_dual_member_idl(member: &ComMemberDescriptor) -> String {
+    let name = sanitize_ident(&member.name);
+    let attr = member_attributes(member);
+    let mut params: Vec<String> = member
+        .parameter_types
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            let name = member
+                .parameter_names
+                .get(index)
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| sanitize_ident(name))
+                .unwrap_or_else(|| format!("arg{index}"));
+            let optional = if member
+                .parameter_optional
+                .get(index)
+                .copied()
+                .unwrap_or(false)
+            {
+                ", optional"
+            } else {
+                ""
+            };
+            if param.is_by_ref() {
+                format!("[in, out{optional}] {}* {name}", idl_type(*param))
+            } else {
+                format!("[in{optional}] {} {name}", idl_type(*param))
+            }
+        })
+        .collect();
+    if let Some(return_type) = member.return_type {
+        params.push(format!("[out, retval] {}* result", idl_type(return_type)));
     }
     format!("        {attr} HRESULT {name}({});\n", params.join(", "))
 }

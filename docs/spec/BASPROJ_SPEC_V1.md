@@ -17,7 +17,8 @@ MSBuild engine. Source paths are relative to the project file. For example:
 ```
 
 `PropertyGroup` holds scalar properties; later values replace earlier ones.
-`OutputType` accepts HostModule, Library, NativeLibrary, Exe, ComServer or ComExe.
+`OutputType` accepts HostModule, Library, NativeLibrary, Exe, ComServer, ComExe or
+ComLibrary.
 `ProjectName` names the VBA project and `EntryPoint` can select Module.Procedure.
 `DefineConstants` supplies conditional compilation values. `RuntimeFlavor`
 and the existing host configuration properties are parsed into the manifest.
@@ -174,7 +175,8 @@ an existing destination. It never changes Office trust or security settings.
 Instancing accepts Private (1), PublicNotCreatable (2), SingleUse (3),
 GlobalSingleUse (4), MultiUse (5) and GlobalMultiUse (6). SingleUse and
 GlobalSingleUse require OutputType=ComExe on Windows: an out-of-process COM
-server. ComServer denotes an in-process COM server. A standalone EXE uses
+server. ComServer denotes a runtime-backed in-process COM server and ComLibrary a
+compiled one (a DLL on Windows, a shared object on GNU/Linux). A standalone EXE uses
 OutputType=Exe with a Public Sub Main in a standard `.bas` module. New
 ComServer has a runtime-backed DLL implementation; EXE and ComExe output remain
 unfinished. Parsing an output type does not claim its implementation is complete.

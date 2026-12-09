@@ -1,0 +1,989 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+//! A compiled in-process COM server (`OutputType=ComLibrary`) on Linux, used the way an
+//! in-process COM client uses one: `DllGetClassObject`, `IClassFactory::CreateInstance`, the
+//! dual interface's vtable and `IDispatch`. There is no system COM here: the shared object
+//! is the whole server.
+use calcvba_build::{
+    ComInvokeKind, ComServerDescriptor, NativeLibraryBuildOptions, build_native_com_library,
+};
+use calcvba_com::windows_ffi_bridge::{OwnedLibrary, get_proc_address};
+use calcvba_engine::{Engine, HostConfig};
+use calcvba_runtime::{Variant, bstr::BStr};
+use std::{ffi::c_void, path::PathBuf, ptr};
+
+const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+const E_WRONG_THREAD: i32 = 0x8001_010Eu32 as i32;
+const CLASS_E_NOAGGREGATION: i32 = 0x8004_0110u32 as i32;
+const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x8004_0111u32 as i32;
+const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003u32 as i32;
+const DISP_E_TYPEMISMATCH: i32 = 0x8002_0005u32 as i32;
+const DISP_E_UNKNOWNNAME: i32 = 0x8002_0006u32 as i32;
+const DISP_E_EXCEPTION: i32 = 0x8002_0009u32 as i32;
+const DISP_E_OVERFLOW: i32 = 0x8002_000Au32 as i32;
+const DISP_E_BADPARAMCOUNT: i32 = 0x8002_000Eu32 as i32;
+const DISP_E_PARAMNOTOPTIONAL: i32 = 0x8002_000Fu32 as i32;
+const METHOD: u16 = 1;
+const GET: u16 = 2;
+const PUT: u16 = 4;
+const VT_I4: u16 = 3;
+const VT_VARIANT: u16 = 12;
+const VT_BYREF: u16 = 0x4000;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+fn guid(text: &str) -> Guid {
+    let digits: String = text.chars().filter(char::is_ascii_hexdigit).collect();
+    let value = u128::from_str_radix(&digits, 16).unwrap();
+    Guid {
+        data1: (value >> 96) as u32,
+        data2: (value >> 80) as u16,
+        data3: (value >> 64) as u16,
+        data4: (value as u64).to_be_bytes(),
+    }
+}
+
+const IID_IUNKNOWN: &str = "00000000-0000-0000-C000-000000000046";
+const IID_ICLASSFACTORY: &str = "00000001-0000-0000-C000-000000000046";
+const IID_IDISPATCH: &str = "00020400-0000-0000-C000-000000000046";
+
+/// One `VARIANTARG`.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+struct Arg([u8; 24]);
+
+impl Arg {
+    /// A by-value argument; [`Arg::take`] gets it back.
+    fn value(value: Variant) -> Self {
+        assert_eq!(size_of::<Variant>(), 24);
+        // SAFETY: a Variant is the 24-byte Automation VARIANT.
+        unsafe { std::mem::transmute::<Variant, Self>(value) }
+    }
+    /// `VT_BYREF | vt` over the caller's storage.
+    fn by_ref<T>(vt: u16, target: &mut T) -> Self {
+        let mut bytes = [0u8; 24];
+        bytes[..2].copy_from_slice(&(VT_BYREF | vt).to_le_bytes());
+        bytes[8..16].copy_from_slice(&(ptr::from_mut(target) as usize).to_le_bytes());
+        Self(bytes)
+    }
+    fn take(self) -> Option<Variant> {
+        let vt = u16::from_le_bytes([self.0[0], self.0[1]]);
+        // SAFETY: a by-value argument made by `Arg::value`, taken once.
+        (vt & VT_BYREF == 0).then(|| unsafe { std::mem::transmute::<Self, Variant>(self) })
+    }
+}
+
+#[repr(C)]
+struct DispParams {
+    arguments: *mut Arg,
+    named: *const i32,
+    count: u32,
+    named_count: u32,
+}
+
+#[repr(C)]
+struct ExcepInfo {
+    code: u16,
+    reserved: u16,
+    source: *mut u16,
+    description: *mut u16,
+    help_file: *mut u16,
+    help_context: u32,
+    reserved_pointer: *mut c_void,
+    deferred_fill_in: *mut c_void,
+    scode: i32,
+}
+
+#[derive(Debug, PartialEq)]
+struct Failure {
+    status: i32,
+    scode: i32,
+    source: String,
+    description: String,
+    argument: u32,
+}
+
+/// The vtable entry `index` of a COM interface pointer.
+unsafe fn slot(object: *mut c_void, index: usize) -> usize {
+    // SAFETY: a live COM interface pointer starts with its vtable pointer.
+    unsafe { (*object.cast::<*const usize>()).add(index).read() }
+}
+
+unsafe fn release(object: *mut c_void) -> u32 {
+    // SAFETY: slot 2 of every COM interface is Release.
+    unsafe {
+        std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> u32>(slot(object, 2))(object)
+    }
+}
+
+struct Server {
+    library: OwnedLibrary,
+    descriptor: ComServerDescriptor,
+}
+
+impl Server {
+    fn export(&self, name: &str) -> usize {
+        get_proc_address(self.library.handle(), name).unwrap()
+    }
+    fn class_object(&self, clsid: &Guid, iid: &Guid) -> Result<*mut c_void, i32> {
+        let mut out = ptr::null_mut();
+        // SAFETY: the library's DllGetClassObject has the COM signature.
+        let status = unsafe {
+            std::mem::transmute::<
+                usize,
+                extern "C" fn(*const Guid, *const Guid, *mut *mut c_void) -> i32,
+            >(self.export("DllGetClassObject"))(clsid, iid, &mut out)
+        };
+        if status == 0 { Ok(out) } else { Err(status) }
+    }
+    fn can_unload(&self) -> i32 {
+        // SAFETY: the library's DllCanUnloadNow takes nothing.
+        unsafe {
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(self.export("DllCanUnloadNow"))()
+        }
+    }
+    fn clsid(&self, class: &str) -> Guid {
+        guid(
+            &self
+                .descriptor
+                .classes
+                .iter()
+                .find(|c| c.class_name == class)
+                .unwrap()
+                .clsid,
+        )
+    }
+    /// The dual-interface slot of a member of `class`.
+    fn member(&self, class: &str, name: &str, kind: ComInvokeKind) -> usize {
+        let class = self
+            .descriptor
+            .classes
+            .iter()
+            .find(|c| c.class_name == class)
+            .unwrap();
+        class
+            .members
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name) && m.invoke_kind == kind)
+            .unwrap()
+            .vtable_slot
+            .unwrap() as usize
+    }
+    fn create(&self, class: &str, iid: &Guid) -> Result<*mut c_void, i32> {
+        self.create_in(class, iid, ptr::null_mut())
+    }
+    /// `CreateInstance` with an aggregating `outer`.
+    fn create_in(&self, class: &str, iid: &Guid, outer: *mut c_void) -> Result<*mut c_void, i32> {
+        let factory = self.class_object(&self.clsid(class), &guid(IID_ICLASSFACTORY))?;
+        let mut out = ptr::null_mut();
+        // SAFETY: slot 3 of IClassFactory is CreateInstance.
+        let status = unsafe {
+            let create = std::mem::transmute::<
+                usize,
+                extern "C" fn(*mut c_void, *mut c_void, *const Guid, *mut *mut c_void) -> i32,
+            >(slot(factory, 3));
+            let status = create(factory, outer, iid, &mut out);
+            assert_eq!(release(factory), 0);
+            status
+        };
+        if status == 0 { Ok(out) } else { Err(status) }
+    }
+    fn free_bstr(&self, text: *mut u16) -> String {
+        if text.is_null() {
+            return String::new();
+        }
+        // SAFETY: a BSTR the library allocated: its byte length precedes the text.
+        unsafe {
+            let len = text.cast::<u32>().sub(1).read() as usize / 2;
+            let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            std::mem::transmute::<usize, extern "C" fn(*mut u16)>(self.export("CalcVbaFreeBstr"))(
+                text,
+            );
+            value
+        }
+    }
+    fn dispid(&self, object: *mut c_void, names: &[&str]) -> (i32, Vec<i32>) {
+        let wide: Vec<Vec<u16>> = names
+            .iter()
+            .map(|name| name.encode_utf16().chain(Some(0)).collect())
+            .collect();
+        let pointers: Vec<*const u16> = wide.iter().map(|name| name.as_ptr()).collect();
+        let mut ids = vec![0; names.len()];
+        // SAFETY: slot 5 of IDispatch is GetIDsOfNames.
+        let status = unsafe {
+            std::mem::transmute::<
+                usize,
+                extern "C" fn(
+                    *mut c_void,
+                    *const Guid,
+                    *const *const u16,
+                    u32,
+                    u32,
+                    *mut i32,
+                ) -> i32,
+            >(slot(object, 5))(
+                object,
+                &guid("00000000-0000-0000-0000-000000000000"),
+                pointers.as_ptr(),
+                names.len() as u32,
+                0,
+                ids.as_mut_ptr(),
+            )
+        };
+        (status, ids)
+    }
+    /// `IDispatch::Invoke` of `name`. `arguments` are in call order; `named` gives the DISPID
+    /// of each of the last `named.len()` of them.
+    fn invoke(
+        &self,
+        object: *mut c_void,
+        name: &str,
+        flags: u16,
+        arguments: Vec<Arg>,
+        named: &[i32],
+    ) -> Result<Variant, Failure> {
+        let (status, ids) = self.dispid(object, &[name]);
+        assert_eq!(status, 0, "{name}");
+        self.invoke_id(object, ids[0], flags, arguments, named)
+    }
+    fn invoke_id(
+        &self,
+        object: *mut c_void,
+        dispid: i32,
+        flags: u16,
+        arguments: Vec<Arg>,
+        named: &[i32],
+    ) -> Result<Variant, Failure> {
+        // DISPPARAMS holds the arguments last first, the named ones at the front.
+        let mut reversed: Vec<Arg> = arguments.into_iter().rev().collect();
+        let named: Vec<i32> = named.iter().rev().copied().collect();
+        let mut params = DispParams {
+            arguments: reversed.as_mut_ptr(),
+            named: named.as_ptr(),
+            count: reversed.len() as u32,
+            named_count: named.len() as u32,
+        };
+        let mut result = Variant::empty();
+        let mut exception = ExcepInfo {
+            code: 0,
+            reserved: 0,
+            source: ptr::null_mut(),
+            description: ptr::null_mut(),
+            help_file: ptr::null_mut(),
+            help_context: 0,
+            reserved_pointer: ptr::null_mut(),
+            deferred_fill_in: ptr::null_mut(),
+            scode: 0,
+        };
+        let mut argument = u32::MAX;
+        // SAFETY: slot 6 of IDispatch is Invoke.
+        let status = unsafe {
+            std::mem::transmute::<
+                usize,
+                extern "C" fn(
+                    *mut c_void,
+                    i32,
+                    *const Guid,
+                    u32,
+                    u16,
+                    *mut DispParams,
+                    *mut Variant,
+                    *mut ExcepInfo,
+                    *mut u32,
+                ) -> i32,
+            >(slot(object, 6))(
+                object,
+                dispid,
+                &guid("00000000-0000-0000-0000-000000000000"),
+                0,
+                flags,
+                &mut params,
+                &mut result,
+                &mut exception,
+                &mut argument,
+            )
+        };
+        for argument in reversed {
+            drop(argument.take());
+        }
+        if status == 0 {
+            Ok(result)
+        } else {
+            drop(self.free_bstr(exception.help_file));
+            Err(Failure {
+                status,
+                scode: exception.scode,
+                source: self.free_bstr(exception.source),
+                description: self.free_bstr(exception.description),
+                argument,
+            })
+        }
+    }
+}
+
+fn text(value: &Variant) -> String {
+    value.as_bstr().expect("a String result").to_string()
+}
+
+fn long(value: i32) -> Arg {
+    Arg::value(Variant::from_i32(value))
+}
+
+fn string(value: &str) -> Arg {
+    Arg::value(Variant::from_string(value))
+}
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(case: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("calcvba-comlib-{}-{case}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/native/comlibrary")
+}
+
+fn build(directory: &Directory) -> Server {
+    let output = build_native_com_library(&NativeLibraryBuildOptions {
+        project_path: fixture().join("Ledger.basproj"),
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    assert_eq!(output.dll_path.extension().unwrap(), "so");
+    let descriptor: ComServerDescriptor = serde_json::from_slice(
+        &std::fs::read(output.dll_path.with_extension("comserver.json")).unwrap(),
+    )
+    .unwrap();
+    let idl = std::fs::read_to_string(output.dll_path.with_extension("idl")).unwrap();
+    assert!(idl.contains("interface IAccount : IDispatch"), "{idl}");
+    let map = std::fs::read_to_string(&output.map_path).unwrap();
+    assert!(map.contains("DllGetClassObject\t"), "{map}");
+    Server {
+        library: OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap(),
+        descriptor,
+    }
+}
+
+#[test]
+fn com_library_exports_only_the_in_process_server_entries() {
+    use object::Object;
+
+    let directory = Directory::new("exports");
+    let output = build_native_com_library(&NativeLibraryBuildOptions {
+        project_path: fixture().join("Ledger.basproj"),
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    let bytes = std::fs::read(&output.dll_path).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let mut names: Vec<_> = file
+        .exports()
+        .unwrap()
+        .into_iter()
+        .map(|export| std::str::from_utf8(export.name()).unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "CalcVbaFreeBstr",
+            "CalcVbaGetLastError",
+            "CalcVbaGetLastErrorHelp",
+            "CalcVbaShutdown",
+            "DllCanUnloadNow",
+            "DllGetClassObject",
+        ]
+    );
+}
+
+#[test]
+fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
+    let directory = Directory::new("server");
+    let server = build(&directory);
+    assert_eq!(server.can_unload(), 0, "nothing is alive before activation");
+    assert_eq!(
+        server.class_object(
+            &guid("11111111-2222-3333-4444-555555555555"),
+            &guid(IID_ICLASSFACTORY)
+        ),
+        Err(CLASS_E_CLASSNOTAVAILABLE)
+    );
+    assert_eq!(
+        server.class_object(&server.clsid("Account"), &guid(IID_IDISPATCH)),
+        Err(E_NOINTERFACE),
+        "a class object is IUnknown and IClassFactory"
+    );
+    let first = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let second = server.create("Account", &guid(IID_IUNKNOWN)).unwrap();
+    assert_eq!(server.can_unload(), 1, "two instances are alive");
+    let interface = guid(
+        &server
+            .descriptor
+            .classes
+            .iter()
+            .find(|c| c.class_name == "Account")
+            .unwrap()
+            .default_interface_iid,
+    );
+    // SAFETY: the calls below use each member's dual-interface signature on live objects.
+    unsafe {
+        // QueryInterface: IUnknown, IDispatch and the class's own interface are one object.
+        let query = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+        >(slot(first, 0));
+        for iid in [guid(IID_IUNKNOWN), guid(IID_IDISPATCH), interface] {
+            let mut out = ptr::null_mut();
+            assert_eq!(query(first, &iid, &mut out), 0);
+            assert_eq!(out, first);
+            assert_eq!(release(first), 1);
+        }
+        let mut out = ptr::null_mut();
+        assert_eq!(
+            query(first, &guid(IID_ICLASSFACTORY), &mut out),
+            E_NOINTERFACE
+        );
+        assert!(out.is_null());
+
+        // Early bound: the vtable entries are the compiled members.
+        let method = |name: &str| server.member("Account", name, ComInvokeKind::Method);
+        let add = std::mem::transmute::<usize, extern "C" fn(*mut c_void, i32, i32, *mut i32) -> i32>(
+            slot(first, method("Add")),
+        );
+        let mut sum = 0;
+        assert_eq!(add(first, 2, 3, &mut sum), 0);
+        assert_eq!(sum, 15);
+        let get = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut i32) -> i32>(slot(
+            second,
+            server.member("Account", "Value", ComInvokeKind::PropertyGet),
+        ));
+        let mut value = 0;
+        assert_eq!(get(second, &mut value), 0);
+        assert_eq!(value, 10, "each instance has its own state");
+        let put = std::mem::transmute::<usize, extern "C" fn(*mut c_void, i32) -> i32>(slot(
+            first,
+            server.member("Account", "Value", ComInvokeKind::PropertyPut),
+        ));
+        assert_eq!(put(first, 41), 0);
+        let exchange = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, *mut i32, *mut i32) -> i32,
+        >(slot(first, method("Exchange")));
+        let (mut passed, mut old) = (7, 0);
+        assert_eq!(exchange(first, &mut passed, &mut old), 0);
+        assert_eq!((old, passed), (7, 41));
+        let echo = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, *mut u16, *mut *mut u16) -> i32,
+        >(slot(first, method("Echo")));
+        let input = BStr::from("hello").into_raw_bstr();
+        let mut output = ptr::null_mut();
+        assert_eq!(echo(first, input, &mut output), 0);
+        drop(BStr::from_raw_bstr(input));
+        assert_eq!(server.free_bstr(output), "hello:42");
+        let rename = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut *mut u16) -> i32>(
+            slot(first, method("Rename")),
+        );
+        let mut name = BStr::from("main").into_raw_bstr();
+        assert_eq!(rename(first, &mut name), 0);
+        assert_eq!(server.free_bstr(name), "MAIN!");
+        let flag = std::mem::transmute::<usize, extern "C" fn(*mut c_void, i16, *mut i16) -> i32>(
+            slot(first, method("Flag")),
+        );
+        let mut state = 1;
+        assert_eq!(flag(first, -1, &mut state), 0);
+        assert_eq!(state, 0);
+        let ratio = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, f64, f64, *mut f64) -> i32,
+        >(slot(first, method("Ratio")));
+        let mut quotient = 0.0;
+        assert_eq!(ratio(first, 1.0, 4.0, &mut quotient), 0);
+        assert_eq!(quotient, 0.25);
+        // A VBA error is the member's HRESULT, and CalcVbaGetLastError describes it.
+        assert_eq!(ratio(first, 1.0, 0.0, &mut quotient), 0x800A_000Bu32 as i32);
+        let fail = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut i32) -> i32>(slot(
+            first,
+            method("Fail"),
+        ));
+        assert_eq!(fail(first, &mut value), 0x800A_0201u32 as i32);
+        let last = std::mem::transmute::<usize, extern "C" fn(*mut *mut u16, *mut *mut u16) -> i32>(
+            server.export("CalcVbaGetLastError"),
+        );
+        let (mut source, mut description) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(last(&mut source, &mut description), 513);
+        assert_eq!(server.free_bstr(source), "Ledger");
+        assert_eq!(server.free_bstr(description), "compiled failure");
+        // A by-value Variant is passed in memory, as the System V ABI passes a 24-byte struct.
+        let describe = std::mem::transmute::<
+            usize,
+            extern "C" fn(*mut c_void, Arg, *mut Variant) -> i32,
+        >(slot(first, method("Describe")));
+        let mut described = Variant::empty();
+        let note = Arg::value(Variant::from_f64(2.5));
+        assert_eq!(describe(first, note, &mut described), 0);
+        drop(note.take());
+        assert_eq!(text(&described), "Double:2.5");
+    }
+
+    // Late bound: names, coercion, references, optional and named arguments.
+    let (status, ids) = server.dispid(first, &["ADD", "right", "LEFT"]);
+    assert_eq!((status, &ids[1..]), (0, &[1, 0][..]));
+    assert_eq!(
+        server.dispid(first, &["Missing"]),
+        (DISP_E_UNKNOWNNAME, vec![-1])
+    );
+    assert_eq!(
+        server.dispid(first, &["Add", "other"]).0,
+        DISP_E_UNKNOWNNAME
+    );
+    let call =
+        |name: &str, arguments: Vec<Arg>| server.invoke(first, name, METHOD | GET, arguments, &[]);
+    // 42 + CLng("4") + CLng(2.5): VBA's conversions, 2.5 rounding to even.
+    let sum = call("Add", vec![string("4"), Arg::value(Variant::from_f64(2.5))]).unwrap();
+    assert_eq!((sum.core().raw_vt(), sum.as_i32()), (VT_I4, Some(48)));
+    assert_eq!(
+        server
+            .invoke(first, "Add", METHOD, vec![long(1), long(1)], &[0, 1])
+            .unwrap()
+            .as_i32(),
+        Some(50),
+        "both arguments by name"
+    );
+    assert_eq!(call("Value", vec![]).unwrap().as_i32(), Some(50));
+    assert_eq!(
+        server.invoke(
+            first,
+            "Value",
+            PUT,
+            vec![Arg::value(Variant::from_f64(40.5))],
+            &[-3]
+        ),
+        Ok(Variant::empty())
+    );
+    assert_eq!(call("Value", vec![]).unwrap().as_i32(), Some(40));
+    assert_eq!(
+        text(&call("Echo", vec![string("late")]).unwrap()),
+        "late:40"
+    );
+    // ByRef Long: the caller's own Long, a Variant holding a Long, and a Variant holding a
+    // Double, which takes the parameter's type.
+    let mut cell = 7i32;
+    let old = call("Exchange", vec![Arg::by_ref(VT_I4, &mut cell)]).unwrap();
+    assert_eq!((old.as_i32(), cell), (Some(7), 40));
+    let mut held = Variant::from_i32(8);
+    let old = call("Exchange", vec![Arg::by_ref(VT_VARIANT, &mut held)]).unwrap();
+    assert_eq!((old.as_i32(), held.as_i32()), (Some(8), Some(41)));
+    let mut held = Variant::from_f64(9.0);
+    let old = call("Exchange", vec![Arg::by_ref(VT_VARIANT, &mut held)]).unwrap();
+    assert_eq!(old.as_i32(), Some(9));
+    assert_eq!((held.core().raw_vt(), held.as_i32()), (VT_I4, Some(42)));
+    // A by-value argument for a ByRef parameter is a temporary.
+    assert_eq!(call("Exchange", vec![long(3)]).unwrap().as_i32(), Some(3));
+    let mut name = Variant::from_string("late");
+    assert_eq!(
+        call("Rename", vec![Arg::by_ref(VT_VARIANT, &mut name)]),
+        Ok(Variant::empty())
+    );
+    assert_eq!(text(&name), "LATE!");
+    assert_eq!(text(&call("Describe", vec![]).unwrap()), "none");
+    assert_eq!(text(&call("Describe", vec![long(5)]).unwrap()), "Long:5");
+    assert_eq!(
+        call("Flag", vec![long(0)]).unwrap().as_bool(),
+        Some(true),
+        "Not CBool(0)"
+    );
+
+    // Failures: the VBA error in EXCEPINFO, and Invoke's own argument errors.
+    let failure = call("Fail", vec![]).unwrap_err();
+    assert_eq!(
+        failure,
+        Failure {
+            status: DISP_E_EXCEPTION,
+            scode: 0x800A_0201u32 as i32,
+            source: "Ledger".into(),
+            description: "compiled failure".into(),
+            argument: u32::MAX,
+        }
+    );
+    let failure = call("Ratio", vec![long(1), long(0)]).unwrap_err();
+    assert_eq!(
+        (failure.status, failure.scode, failure.description.as_str()),
+        (DISP_E_EXCEPTION, 0x800A_000Bu32 as i32, "Division by zero")
+    );
+    assert_eq!(failure.source, "CalcVbaLedger");
+    let failure = call("Add", vec![string("x"), long(1)]).unwrap_err();
+    assert_eq!(
+        (failure.status, failure.argument),
+        (DISP_E_TYPEMISMATCH, 1),
+        "the first argument is the last VARIANTARG"
+    );
+    let failure = call("Add", vec![long(1), Arg::value(Variant::from_f64(1e10))]).unwrap_err();
+    assert_eq!((failure.status, failure.argument), (DISP_E_OVERFLOW, 0));
+    assert_eq!(
+        call("Add", vec![long(1)]).unwrap_err().status,
+        DISP_E_BADPARAMCOUNT
+    );
+    assert_eq!(
+        call("Add", vec![long(1), long(2), long(3)])
+            .unwrap_err()
+            .status,
+        DISP_E_BADPARAMCOUNT
+    );
+    assert_eq!(
+        call(
+            "Add",
+            vec![
+                long(1),
+                Arg::value(Variant::from_scode(0x8002_0004u32 as i32))
+            ]
+        )
+        .unwrap_err()
+        .status,
+        DISP_E_PARAMNOTOPTIONAL
+    );
+    assert_eq!(
+        server
+            .invoke_id(first, 0x7777, METHOD, vec![], &[])
+            .unwrap_err()
+            .status,
+        DISP_E_MEMBERNOTFOUND
+    );
+    assert_eq!(
+        server
+            .invoke(first, "Add", PUT, vec![long(1)], &[-3])
+            .unwrap_err()
+            .status,
+        DISP_E_MEMBERNOTFOUND,
+        "a method is not a property put"
+    );
+    assert_eq!(
+        server.create("Account", &guid(IID_ICLASSFACTORY)),
+        Err(E_NOINTERFACE)
+    );
+    assert_eq!(
+        server.create_in("Account", &guid(IID_IUNKNOWN), first),
+        Err(CLASS_E_NOAGGREGATION)
+    );
+
+    // Lifetime: the last Release runs Class_Terminate; the server may unload when none is left.
+    let open = |object: *mut c_void| {
+        server
+            .invoke(object, "OpenCount", METHOD, vec![], &[])
+            .unwrap()
+    };
+    assert_eq!(open(first).as_i32(), Some(2));
+    // SAFETY: each pointer holds the one reference its creation returned.
+    unsafe {
+        assert_eq!(release(second), 0);
+    }
+    assert_eq!(open(first).as_i32(), Some(1));
+    // A foreign thread runs no VBA: its calls are refused, and its final Release leaves the
+    // Class_Terminate to the owning thread's next call.
+    let third = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    assert_eq!(open(first).as_i32(), Some(2));
+    let (address, dispatch) = (third as usize, slot_address(third, 6));
+    let refused = std::thread::spawn(move || {
+        let object = address as *mut c_void;
+        // SAFETY: Invoke and Release of a live object, from a thread that does not own it.
+        unsafe {
+            let invoke = std::mem::transmute::<
+                usize,
+                extern "C" fn(
+                    *mut c_void,
+                    i32,
+                    *const Guid,
+                    u32,
+                    u16,
+                    *mut DispParams,
+                    *mut Variant,
+                    *mut ExcepInfo,
+                    *mut u32,
+                ) -> i32,
+            >(dispatch);
+            let status = invoke(
+                object,
+                0,
+                ptr::null(),
+                0,
+                METHOD,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            (status, release(object))
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(refused, (E_WRONG_THREAD, 0));
+    assert_eq!(
+        open(first).as_i32(),
+        Some(1),
+        "the queued Class_Terminate ran before this call's body"
+    );
+    assert_eq!(server.can_unload(), 1);
+    // SAFETY: the last reference of the last instance.
+    unsafe {
+        assert_eq!(release(first), 0);
+    }
+    assert_eq!(server.can_unload(), 0);
+    // SAFETY: the owning thread shuts the image down before it unloads.
+    unsafe {
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
+fn slot_address(object: *mut c_void, index: usize) -> usize {
+    // SAFETY: a live COM interface pointer.
+    unsafe { slot(object, index) }
+}
+
+/// The class bodies behind the COM server are the bodies VM3 and the JIT run: one script,
+/// in VBA on both engines and through COM against the compiled server, gives one answer.
+#[test]
+fn com_library_members_agree_with_vm3_and_jit() {
+    let directory = Directory::new("agree");
+    for file in ["Account.cls", "Totals.bas"] {
+        std::fs::copy(fixture().join(file), directory.0.join(file)).unwrap();
+    }
+    std::fs::write(
+        directory.0.join("Probe.bas"),
+        r#"Attribute VB_Name = "Probe"
+Option Explicit
+Public observed As String
+Public Sub Main()
+    Dim first As Account, second As Account
+    Dim value As Long, result As String, name As String
+    Set first = New Account
+    Set second = New Account
+    result = CStr(first.Add(2, 3)) & ":" & CStr(second.Value)
+    first.Value = 41
+    value = 7
+    result = result & ":" & CStr(first.Exchange(value)) & ":" & CStr(value) & ":" & first.Echo("hello")
+    name = "main"
+    first.Rename name
+    result = result & ":" & name & ":" & CStr(first.Flag(True)) & ":" & CStr(first.Ratio(1, 4))
+    result = result & ":" & first.Describe() & ":" & first.Describe(2.5)
+    result = result & ":" & CStr(first.OpenCount())
+    Set second = Nothing
+    result = result & ":" & CStr(first.OpenCount())
+    On Error Resume Next
+    value = first.Fail()
+    result = result & ":" & CStr(Err.Number) & ":" & Err.Description
+    Err.Clear
+    value = first.Ratio(1, 0)
+    result = result & ":" & CStr(Err.Number)
+    On Error GoTo 0
+    Dim late As Object
+    Set late = first
+    result = result & ":" & late.Echo("late") & ":" & CStr(late.Add("4", 2.5))
+    observed = result
+End Sub
+"#,
+    )
+    .unwrap();
+    let project = directory.0.join("Probe.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>LedgerProbe</ProjectName></PropertyGroup><ItemGroup><Module Include="Probe.bas"/><Module Include="Totals.bas"/><ClassModule Include="Account.cls"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    let closure = calcvba_project::load_project_closure(&project).unwrap();
+    let mut engines = Vec::new();
+    for config in [HostConfig::vm3(), HostConfig::jit()] {
+        let values = Engine::new(config)
+            .execute_manifest_with_variant_snapshot(closure.last().unwrap())
+            .unwrap();
+        engines.push(
+            values
+                .iter()
+                .filter_map(|value| value.as_bstr())
+                .map(|value| value.to_string())
+                .find(|value| value.contains(':'))
+                .expect("the probe's result"),
+        );
+    }
+
+    let server = build(&directory);
+    let first = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let second = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let call = |object: *mut c_void, name: &str, flags: u16, arguments: Vec<Arg>| {
+        let named: &[i32] = if flags == PUT { &[-3] } else { &[] };
+        server.invoke(object, name, flags, arguments, named)
+    };
+    let get = METHOD | GET;
+    let mut result = format!(
+        "{}:{}",
+        call(first, "Add", get, vec![long(2), long(3)])
+            .unwrap()
+            .as_i32()
+            .unwrap(),
+        call(second, "Value", get, vec![])
+            .unwrap()
+            .as_i32()
+            .unwrap()
+    );
+    call(first, "Value", PUT, vec![long(41)]).unwrap();
+    let mut value = 7i32;
+    let old = call(first, "Exchange", get, vec![Arg::by_ref(VT_I4, &mut value)]).unwrap();
+    result += &format!(
+        ":{}:{value}:{}",
+        old.as_i32().unwrap(),
+        text(&call(first, "Echo", get, vec![string("hello")]).unwrap())
+    );
+    let mut name = Variant::from_string("main");
+    call(
+        first,
+        "Rename",
+        METHOD,
+        vec![Arg::by_ref(VT_VARIANT, &mut name)],
+    )
+    .unwrap();
+    let flag = call(
+        first,
+        "Flag",
+        get,
+        vec![Arg::value(Variant::from_bool(true))],
+    )
+    .unwrap()
+    .as_bool()
+    .unwrap();
+    result += &format!(
+        ":{}:{}:{}",
+        text(&name),
+        if flag { "True" } else { "False" },
+        call(first, "Ratio", get, vec![long(1), long(4)])
+            .unwrap()
+            .as_f64()
+            .unwrap()
+    );
+    result += &format!(
+        ":{}:{}",
+        text(&call(first, "Describe", get, vec![]).unwrap()),
+        text(
+            &call(
+                first,
+                "Describe",
+                get,
+                vec![Arg::value(Variant::from_f64(2.5))]
+            )
+            .unwrap()
+        )
+    );
+    let open = |object| {
+        call(object, "OpenCount", get, vec![])
+            .unwrap()
+            .as_i32()
+            .unwrap()
+    };
+    result += &format!(":{}", open(first));
+    // SAFETY: the one reference of the second instance.
+    unsafe {
+        assert_eq!(release(second), 0);
+    }
+    result += &format!(":{}", open(first));
+    let failure = call(first, "Fail", get, vec![]).unwrap_err();
+    result += &format!(":{}:{}", failure.scode & 0xFFFF, failure.description);
+    let failure = call(first, "Ratio", get, vec![long(1), long(0)]).unwrap_err();
+    result += &format!(":{}", failure.scode & 0xFFFF);
+    result += &format!(
+        ":{}:{}",
+        text(&call(first, "Echo", get, vec![string("late")]).unwrap()),
+        call(
+            first,
+            "Add",
+            get,
+            vec![string("4"), Arg::value(Variant::from_f64(2.5))]
+        )
+        .unwrap()
+        .as_i32()
+        .unwrap()
+    );
+    // SAFETY: the last reference, then the image's shutdown on its owning thread.
+    unsafe {
+        assert_eq!(release(first), 0);
+        assert_eq!(
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"))(
+            ),
+            0
+        );
+    }
+    assert_eq!(
+        result,
+        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48"
+    );
+    assert_eq!(engines, [result.clone(), result]);
+}
+
+#[test]
+fn com_library_refuses_what_it_cannot_serve() {
+    let directory = Directory::new("refused");
+    let write = |project: &str, class: &str| {
+        std::fs::write(directory.0.join("Thing.cls"), class).unwrap();
+        let path = directory.0.join("Refused.basproj");
+        std::fs::write(&path, project).unwrap();
+        build_native_com_library(&NativeLibraryBuildOptions {
+            project_path: path,
+            out_dir: directory.0.join("out"),
+            template_path: None,
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    let class = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Thing\"\nAttribute VB_Creatable = True\nAttribute VB_Exposed = True\nOption Explicit\n";
+    let project = |output: &str| {
+        format!(
+            "<Project><PropertyGroup><OutputType>{output}</OutputType><ProjectName>Refused</ProjectName></PropertyGroup><ItemGroup><ClassModule Include=\"Thing.cls\"><Instancing>MultiUse</Instancing></ClassModule></ItemGroup></Project>"
+        )
+    };
+    let refused = write(
+        &project("ComLibrary"),
+        &format!(
+            "{class}Public Function Pick(ByVal a As Long, Optional ByVal b As Long) As Long\nEnd Function\n"
+        ),
+    );
+    assert!(
+        refused.contains("ComLibrary Thing.Pick: Optional parameter 1 is not a Variant"),
+        "{refused}"
+    );
+    let refused = write(
+        &project("ComLibrary"),
+        &format!("{class}Public Event Changed()\nPublic Sub Touch()\nEnd Sub\n"),
+    );
+    assert!(
+        refused.contains("ComLibrary class Thing: exported events"),
+        "{refused}"
+    );
+    let refused = write(
+        &project("NativeLibrary"),
+        &format!("{class}Public Sub Touch()\nEnd Sub\n"),
+    );
+    assert!(
+        refused.contains("ComLibrary requires OutputType=ComLibrary"),
+        "{refused}"
+    );
+    assert!(!directory.0.join("out").exists());
+}

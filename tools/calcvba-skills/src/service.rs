@@ -7,7 +7,8 @@
 //! A started service listens on a Unix domain socket in a folder only this
 //! user can open (`$XDG_RUNTIME_DIR/calcvba`, else `<temp>/calcvba-<uid>`),
 //! or a named pipe on Windows, named after the service executable's path,
-//! size and time, so a rebuilt service gets its own endpoint. It exits after
+//! size and time, so a rebuilt service gets its own endpoint (a pipe whose
+//! server runs as another user is refused). It exits after
 //! `CALCVBA_SERVICE_IDLE_SECONDS` (default 900) without a request or a
 //! connection.
 //!
@@ -364,10 +365,15 @@ fn initialize(mut connection: Connection) -> Result<Connection, String> {
 
 /// A connection to the running service, starting it when none answers.
 fn open(config: &ServiceConfig) -> Result<Connection, String> {
-    if let Ok(connection) = connect(&config.endpoint) {
-        return initialize(connection);
+    match connect(&config.endpoint) {
+        Ok(connection) => initialize(connection),
+        // A pipe another user serves, or will not let this user open: no
+        // service of this user's can start under that name either.
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(e.to_string())
+        }
+        Err(_) => initialize(start(config)?),
     }
-    initialize(start(config)?)
 }
 
 /// Start the service at the endpoint and connect to it.
@@ -518,6 +524,10 @@ mod platform {
     /// new one as it accepts.
     const ERROR_PIPE_BUSY: i32 = 231;
 
+    /// Connect to the pipe `endpoint`, served by a process of this user.
+    /// A pipe name is open to every login on the machine (the Unix socket
+    /// is in a folder only this user can open), so a pipe another user
+    /// made first under this name is refused, not sent source.
     pub(super) fn connect(endpoint: &str) -> io::Result<Pair> {
         let mut tries = 0;
         loop {
@@ -527,6 +537,12 @@ mod platform {
                 .open(endpoint)
             {
                 Ok(pipe) => {
+                    if !server::is_this_user(&pipe)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!("{endpoint} is served by a process of another user"),
+                        ));
+                    }
                     let reader = pipe.try_clone()?;
                     return Ok((Box::new(reader), Box::new(pipe)));
                 }
@@ -557,6 +573,100 @@ mod platform {
 
     /// A pipe goes when its service ends.
     pub(super) fn remove_stale(_endpoint: &str) {}
+
+    /// Who serves a pipe.
+    mod server {
+        use std::io;
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr;
+
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::Security::{
+            EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        };
+        use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        /// An owned kernel handle, closed on drop.
+        struct Handle(HANDLE);
+
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is an open handle this value owns.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+
+        /// A process token's TOKEN_USER, in u64s so it is aligned.
+        struct TokenUserInfo(Vec<u64>);
+
+        impl TokenUserInfo {
+            fn of(process: HANDLE) -> io::Result<Self> {
+                let mut token: HANDLE = ptr::null_mut();
+                // SAFETY: `process` is a process handle with query access and
+                // `token` is a valid place for the token's handle.
+                if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let token = Handle(token);
+                let mut len = 0u32;
+                // SAFETY: a null buffer of length 0 asks only for the length.
+                unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut len) };
+                let mut buffer = vec![0u64; (len as usize).div_ceil(8).max(1)];
+                // SAFETY: `buffer` holds at least `len` bytes.
+                let ok = unsafe {
+                    GetTokenInformation(
+                        token.0,
+                        TokenUser,
+                        buffer.as_mut_ptr().cast(),
+                        len,
+                        &mut len,
+                    )
+                };
+                if ok == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Self(buffer))
+            }
+
+            fn same_user(&self, other: &Self) -> bool {
+                // SAFETY: each buffer starts with the TOKEN_USER that
+                // GetTokenInformation wrote (aligned), whose SID lies inside
+                // the same live buffer.
+                unsafe {
+                    let ours = (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+                    let theirs = (*other.0.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+                    EqualSid(ours, theirs) != 0
+                }
+            }
+        }
+
+        /// Whether the process serving `pipe` runs as this process's user.
+        /// A server this process may not query belongs to someone else.
+        pub(super) fn is_this_user(pipe: &std::fs::File) -> io::Result<bool> {
+            let mut pid = 0u32;
+            // SAFETY: `pipe` is an open client end of a named pipe and `pid`
+            // is a valid place for the server's process id.
+            if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: opening a process by id has no preconditions; a null
+            // handle is a failure.
+            let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if process.is_null() {
+                return Ok(false);
+            }
+            let process = Handle(process);
+            let Ok(theirs) = TokenUserInfo::of(process.0) else {
+                return Ok(false);
+            };
+            // SAFETY: the pseudo-handle of this process needs no closing.
+            let ours = TokenUserInfo::of(unsafe { GetCurrentProcess() })?;
+            Ok(ours.same_user(&theirs))
+        }
+    }
 
     /// No console window, and out of the caller's Ctrl+C group.
     pub(super) fn detach(command: &mut Command) {

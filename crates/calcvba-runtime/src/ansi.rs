@@ -85,10 +85,19 @@ pub fn encode_codepage(
             output.extend_from_slice(&bytes);
         } else {
             used_replacement = true;
-            output.extend_from_slice(replacement);
+            for _ in 0..ch.len_utf16() {
+                output.extend_from_slice(replacement);
+            }
         }
     }
     Some((output, used_replacement))
+}
+
+/// What Windows writes for a character no code page holds: one "?" for each of its UTF-16
+/// units, so two for a character outside the Basic Multilingual Plane (Excel 16.0.20625,
+/// StrConv of U+1F600: cp1.bas).
+fn default_bytes(ch: char) -> impl Iterator<Item = u8> {
+    std::iter::repeat_n(b'?', ch.len_utf16())
 }
 
 /// A single-byte Windows code page: Microsoft's MBTABLE and WCTABLE.
@@ -261,7 +270,7 @@ impl WindowsPage {
         for ch in chars {
             match ch.and_then(|ch| self.encode_char(ch, &mut buffer)) {
                 Some(length) => out.extend_from_slice(&buffer[..length]),
-                None => out.push(b'?'),
+                None => out.extend(default_bytes(ch.unwrap_or('?'))),
             }
         }
     }
@@ -276,10 +285,17 @@ impl WindowsPage {
             WindowsPage::Double(page) => page,
         };
         let mut units = Vec::with_capacity(bytes.len());
-        let mut rest = bytes.iter().copied();
+        let mut rest = bytes.iter().copied().peekable();
         while let Some(byte) = rest.next() {
             if !page.is_lead(byte) {
                 units.push(page.single[usize::from(byte)]);
+            } else if rest.peek() == Some(&0) {
+                // Windows does not take a NUL for a trail byte: the lead byte reads as the
+                // default character and the NUL on its own (MultiByteToWideChar, Windows 11).
+                if strict {
+                    return None;
+                }
+                units.push(page.default_unit);
             } else if let Some(trail) = rest.next() {
                 if strict && !page.pair_is_character(byte, trail) {
                     return None;
@@ -619,7 +635,7 @@ mod configured {
         let text = c.encode_utf8(&mut utf8);
         let (encoded, _, had_errors) = encoding.encode(text);
         if had_errors {
-            out.push(b'?');
+            out.extend(super::default_bytes(c));
         } else {
             out.extend_from_slice(&encoded);
         }
@@ -784,13 +800,18 @@ mod cp1252 {
         (0xFF5D, 0x7D), (0xFF5E, 0x7E),
     ];
 
+    /// One byte for each UTF-16 unit: a character outside the Basic Multilingual Plane is two
+    /// question marks (Excel 16.0.20625, cp1.bas).
     pub fn encode(text: &str) -> Vec<u8> {
-        text.chars().map(encode_char).collect()
+        text.chars()
+            .flat_map(|c| std::iter::repeat_n(encode_char(c), c.len_utf16()))
+            .collect()
     }
 
     pub fn encode_units(units: &[u16]) -> Vec<u8> {
         char::decode_utf16(units.iter().copied())
-            .map(|c| encode_char(c.unwrap_or('?')))
+            .map(|c| c.unwrap_or('?'))
+            .flat_map(|c| std::iter::repeat_n(encode_char(c), c.len_utf16()))
             .collect()
     }
 
@@ -1140,15 +1161,61 @@ mod tests {
         );
     }
 
+    /// What Windows 11 (10.0.26300) answered where the published tables stop
+    /// (windows11_rows.txt; lane vbe2, 2026-12-09), and Excel 16.0.20625's StrConv of a
+    /// character outside the Basic Multilingual Plane (cp1.bas).
+    #[test]
+    fn configured_pages_follow_windows_11_where_the_published_tables_stop() {
+        with_codepage(Some(1250), || {
+            // U+2007 figure space -> A0, U+2012 figure dash -> 2D, U+201B -> 27.
+            assert_eq!(ansi_encode("\u{2007}\u{2012}\u{201B}"), b"\xA0-'");
+        });
+        with_codepage(Some(874), || {
+            assert_eq!(
+                ansi_encode("\u{2000}\u{2010}\u{201A}\u{2044}\u{2236}"),
+                b" -,/:"
+            );
+        });
+        with_codepage(Some(1253), || {
+            // U+20A4 lira sign -> A3.
+            assert_eq!(ansi_encode("\u{20A4}"), b"\xA3");
+        });
+        for page in [1251, 1252, 932] {
+            with_codepage(Some(page), || {
+                // One question mark for each UTF-16 unit of U+1F600; one for a lone surrogate.
+                assert_eq!(ansi_encode("\u{1F600}"), b"??", "{page}");
+                assert_eq!(ansi_encode_units(&[0xD83D, 0xDE00]), b"??", "{page}");
+                assert_eq!(ansi_encode_units(&[0xD83D]), b"?", "{page}");
+            });
+        }
+        with_codepage(Some(932), || {
+            // The combining voiced marks are written as the spacing ones.
+            assert_eq!(ansi_encode("\u{3099}\u{309A}"), b"\x81\x4A\x81\x4B");
+            // A lead byte does not take a NUL: the default character, then U+0000.
+            assert_eq!(
+                ansi_decode_units(&[0x81, 0x00, 0x41]),
+                [0x30FB, 0x0000, 0x41]
+            );
+        });
+        with_codepage(Some(936), || {
+            assert_eq!(ansi_decode_units(&[0x81, 0x00]), [0x003F, 0x0000]);
+        });
+        assert_eq!(
+            encode_codepage("\u{1F600}", 1251, true, b"?"),
+            Some((b"??".to_vec(), true))
+        );
+    }
+
     fn fnv(digest: &mut u64, bytes: &[u8]) {
         for &byte in bytes {
             *digest = (*digest ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
         }
     }
 
-    /// Every table against Microsoft's published one, by digest (gen_windows_tables.py computes
-    /// the same digests from the bestfit files alone): each single byte, each lead byte with
-    /// each trail byte from 0x40, and each BMP unit's bytes.
+    /// Every table against Microsoft's published one with Windows 11's own rows laid over it,
+    /// by digest (gen_windows_tables.py computes the same digests from the bestfit files and
+    /// windows11_rows.txt alone): each single byte, each lead byte with each trail byte from
+    /// 0x40, and each BMP unit's bytes.
     #[test]
     fn configured_pages_equal_microsofts_published_tables() {
         assert_eq!(windows_tables::DIGESTS.len(), 13);

@@ -2055,6 +2055,10 @@ Public Sub Main()
     result = result & ":" & CStr(Err.Number)
     On Error GoTo 0
     result = result & ":" & first.Unset()
+    Dim third As Account, fourth As Account
+    Set third = New Account
+    Set fourth = New Account
+    result = result & ":" & third.Relay(fourth, 5)
     observed = result
 End Sub
 "#,
@@ -2230,6 +2234,16 @@ End Sub
     result += &format!(":{}", failure.scode & 0xFFFF);
     // Nothing in each operator and conversion: arithmetic says 13, everything else 91.
     result += &format!(":{}", text(&call(first, "Unset", get, vec![]).unwrap()));
+    // One Account works with another one late bound.
+    let third = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let fourth = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let relayed = call(third, "Relay", get, vec![Arg::object(fourth), long(5)]).unwrap();
+    result += &format!(":{}", text(&relayed));
+    // SAFETY: the one reference of each.
+    unsafe {
+        assert_eq!(release(third), 0);
+        assert_eq!(release(fourth), 0);
+    }
     drop((posted, owner, me, picked));
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
     unsafe {
@@ -2242,9 +2256,58 @@ End Sub
     }
     assert_eq!(
         result,
-        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438:13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91"
+        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438:13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91:relay:10:16:5:True:1,two,3.5,3:2"
     );
     assert_eq!(engines, [result.clone(), result]);
+}
+
+/// Two compiled libraries in one process: a member of one works with an object of the other
+/// as with any client's object, late bound on that object's own `IDispatch`. A string, an
+/// object and an array one image made are used, and freed, by the other.
+#[test]
+fn com_library_works_with_another_compiled_librarys_objects() {
+    let one = Directory::new("pair-one");
+    let two = Directory::new("pair-two");
+    let first = build(&one);
+    let second = build(&two);
+    // Two images, each with its own runtime: an object of one is a foreign object to the other.
+    assert_ne!(
+        first.export("DllGetClassObject"),
+        second.export("DllGetClassObject")
+    );
+    let account = first.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let peer = second.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let relayed = first
+        .invoke(
+            account,
+            "Relay",
+            METHOD | GET,
+            vec![Arg::object(peer), long(5)],
+            &[],
+        )
+        .unwrap();
+    // What VM3, the JIT and one image alone answer (the agreement test).
+    assert_eq!(text(&relayed), "relay:10:16:5:True:1,two,3.5,3:2");
+    // The peer's state changed in its own image, and the first image's did not.
+    let value = |server: &Server, object| {
+        server
+            .invoke(object, "Value", METHOD | GET, vec![], &[])
+            .unwrap()
+            .as_i32()
+    };
+    assert_eq!(value(&second, peer), Some(16));
+    assert_eq!(value(&first, account), Some(10));
+    // SAFETY: the one reference of each, then each image's shutdown on its owning thread.
+    unsafe {
+        assert_eq!(release(account), 0);
+        assert_eq!(release(peer), 0);
+        for server in [&first, &second] {
+            let shutdown = std::mem::transmute::<usize, extern "C" fn() -> i32>(
+                server.export("CalcVbaShutdown"),
+            );
+            assert_eq!(shutdown(), 0);
+        }
+    }
 }
 
 #[test]

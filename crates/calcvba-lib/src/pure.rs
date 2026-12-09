@@ -1363,9 +1363,11 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
     }
 
     // A LocaleID "different than the system LocaleID" converts with that locale's ANSI code
-    // page; a locale without one, like no LocaleID, uses the active page. So does a language
-    // without a country (Excel: 1, Arabic alone, converts with 1252).
-    let _locale_page = (raw_lcid & !0x03FF != 0 && !matches!(raw_lcid, 0x0400 | 0x0800))
+    // page; a locale without one, like no LocaleID, uses the active page. A language without a
+    // country has its language's page (Excel: 25, Russian alone, gives 1251's bytes and 17,
+    // Japanese alone, 932's), except 1, Arabic alone, with which Excel changes case through
+    // 1252 (text-edges.2121-2126).
+    let _locale_page = (!matches!(raw_lcid, 0 | 1 | 0x0400 | 0x0800))
         .then(|| calcvba_runtime::regional::ansi_codepage_for_lcid(effective_lcid))
         .flatten()
         .filter(|&page| calcvba_runtime::ansi::is_supported_codepage(page))
@@ -3423,24 +3425,14 @@ fn cashflows(v: &Variant) -> LibResult<Vec<f64>> {
     }
 }
 
-const ROUNDED_INTEGER_POWER_MAX: f64 = 1_048_576.0;
-
 /// The shape of Excel's annuity formulas, fitted to every measured FV/PV/Pmt/IPmt/PPmt case
-/// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is a Double `pow`; the begin/end factor
+/// (P_FV, P_PV, P_Pmt, P_IPmt, P_PPmt): `g = (1 + i)^n` is VBA's `^`; the begin/end factor
 /// `1 + i*t` is rounded to a Double; everything else is evaluated in x87 extended precision and
 /// rounded to Double once, at the end. `IPmt`/`PPmt` call the Double-valued payment and balance
 /// functions and combine them. An exact-zero extended result takes the plain Double evaluation,
 /// because [`X80`] has no signed zero (Excel's `FV` of nper 0 is +0, `PV`'s is -0).
 fn annuity_terms(i: f64, n: f64, t: f64) -> (f64, f64) {
-    let base = 1.0 + i;
-    // A whole number of periods can use the same rounded power on every host.
-    let growth =
-        if base.is_finite() && n.fract() == 0.0 && (1.0..=ROUNDED_INTEGER_POWER_MAX).contains(&n) {
-            pow_rounded(base, n)
-        } else {
-            pow(base, n)
-        };
-    (growth, 1.0 + i * t)
+    (pow(1.0 + i, n), 1.0 + i * t)
 }
 
 fn ext_result(value: X80) -> Option<f64> {
@@ -4056,6 +4048,8 @@ fn ln_dd(x: f64) -> Dd {
     }
     y
 }
+
+const ROUNDED_INTEGER_POWER_MAX: f64 = 1_048_576.0;
 
 /// `base ^ n` rounded once to Double (RateShape `a3exact` needs the correctly rounded
 /// `1.0968289920724807 ^ 3`, which a libm `pow` misses by one ulp). Whole `n` up to 2^20 by
@@ -5075,7 +5069,7 @@ mod tests {
 
     /// Excel VBA under code page 1252 (the atlas's text-edges.2085-2126): the case conversions
     /// go through the code page of a LocaleID that names a country, East Asian ones too, and
-    /// the active page for a language alone; upper case keeps a dotless i.
+    /// the active page for LocaleID 1; upper case keeps a dotless i.
     #[test]
     fn strconv_casing_converts_through_the_locales_code_page() {
         for (lcid, dotted, sharp) in [

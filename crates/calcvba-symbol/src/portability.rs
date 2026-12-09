@@ -462,6 +462,21 @@ const MSFORMS_LIBRARIES: [&str; 2] = [
     "92c78480-a79f-11d0-8adf-00a0c91110eb",
 ];
 
+/// Library GUIDs (`corpus-vba-census.md`) of type libraries Windows or Office install: VBIDE,
+/// RefEdit, MSXML2, ADODB (6.1, 6.0, 2.8), WinHttp, MSHTML, IWshRuntimeLibrary, SHDocVw.
+const WINDOWS_LIBRARIES: [&str; 10] = [
+    "0002e157-0000-0000-c000-000000000046",
+    "00024517-0000-0000-c000-000000000046",
+    "f5078f18-c551-11d3-89b9-0000f81fe221",
+    "b691e011-1797-432e-907a-4d8c69339129",
+    "2a75196c-d9eb-4129-b803-931327f72d5c",
+    "ef53050b-882e-4776-b643-eda472e8e3f2",
+    "662901fc-6951-4854-9eb2-d9a2570f2b2e",
+    "3050f1c5-98b5-11cf-bb82-00aa00bdce0b",
+    "f935dc20-1cf0-11d0-adb9-00c04fd58a0b",
+    "eab22ac0-30c1-11cf-a7eb-0000c05bae0b",
+];
+
 pub fn check_project(projects: &[SymbolProjectManifest], host: Host) -> Result<Report, String> {
     check_project_inner(projects, host, BrowserServices::default())
 }
@@ -611,6 +626,17 @@ fn check_project_inner(
                             TypeLibraryState::Implemented
                         };
                         (FeatureClass::Host, support, state)
+                    } else if scanner.report.host == Host::Windows
+                        && WINDOWS_LIBRARIES
+                            .iter()
+                            .any(|id| normalized_guid.eq_ignore_ascii_case(id))
+                    {
+                        // Installed with Windows or Office: the registered library, as in Excel.
+                        (
+                            FeatureClass::Windows,
+                            Support::Native,
+                            TypeLibraryState::Implemented,
+                        )
                     } else {
                         (
                             FeatureClass::Windows,

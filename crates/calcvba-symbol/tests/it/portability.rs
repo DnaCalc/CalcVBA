@@ -419,3 +419,62 @@ fn vbscript_regexp_reference_is_implemented_on_every_host() {
         assert_eq!(report.references[0].state, TypeLibraryState::Implemented);
     }
 }
+
+/// Libraries that Windows or Office install (census GUIDs) are there on Windows, where the
+/// registered library is used as Excel uses it; elsewhere they stay unknown until a
+/// descriptor or replacement exists.
+#[test]
+fn windows_and_office_libraries_are_native_on_windows_only() {
+    use calcvba_symbol::portability::TypeLibraryState;
+
+    for (name, guid) in [
+        ("VBIDE", "{0002E157-0000-0000-C000-000000000046}"),
+        ("RefEdit", "{00024517-0000-0000-C000-000000000046}"),
+        ("MSXML2", "{F5078F18-C551-11D3-89B9-0000F81FE221}"),
+        ("ADODB", "{B691E011-1797-432E-907A-4D8C69339129}"),
+        ("WinHttp", "{662901FC-6951-4854-9EB2-D9A2570F2B2E}"),
+        ("MSHTML", "{3050F1C5-98B5-11CF-BB82-00AA00BDCE0B}"),
+        (
+            "IWshRuntimeLibrary",
+            "{F935DC20-1CF0-11D0-ADB9-00C04FD58A0B}",
+        ),
+        ("SHDocVw", "{EAB22AC0-30C1-11CF-A7EB-0000C05BAE0B}"),
+    ] {
+        let project = SymbolProjectManifest {
+            project_name: "Book".into(),
+            project_kind: ProjectKind::Host,
+            modules: Vec::new(),
+            references: vec![ProjectReference::TypeLibrary {
+                name: name.into(),
+                guid: Some(guid.into()),
+                version_major: None,
+                version_minor: None,
+                lcid: None,
+                import_lib: None,
+            }],
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        for (host, support, verdict, state) in [
+            (
+                Host::Windows,
+                Support::Native,
+                Verdict::Portable,
+                TypeLibraryState::Implemented,
+            ),
+            (
+                Host::Linux,
+                Support::Reject,
+                Verdict::NeedsWindows,
+                TypeLibraryState::Unknown,
+            ),
+        ] {
+            let report = check_project(std::slice::from_ref(&project), host).unwrap();
+            assert_eq!(report.verdict, verdict, "{name} {host:?}");
+            assert_eq!(report.findings[0].verdict, support, "{name} {host:?}");
+            assert_eq!(report.references[0].state, state, "{name} {host:?}");
+        }
+    }
+}

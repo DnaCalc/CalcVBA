@@ -14,7 +14,7 @@ use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_ir::elaborate::ElaborateOptions;
 use calcvba_ir::source_map::{FrameCode, ProgramFingerprint, SourceMap};
 use calcvba_vm3::Vm3;
-use calcvba_vm3::debug::{DebugHost, DebugPauseHandle};
+use calcvba_vm3::debug::{DebugHost, DebugPauseHandle, ErrorTrapping};
 
 /// The reason a session under the debugger gives for its typed entries.
 pub(crate) const DEBUG_TYPED: &str = "a session under the debugger runs every call in VM3 frames";
@@ -247,6 +247,9 @@ impl<'a> Session<'a> {
         let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
         if self.debugger.borrow_mut().take().is_some() {
             vm.clear_breakpoints();
+            vm.clear_break_watches();
+            vm.set_error_trapping(ErrorTrapping::Off)
+                .map_err(vm_error)?;
             vm.set_debug_host(None).map_err(vm_error)?;
         }
         Ok(())

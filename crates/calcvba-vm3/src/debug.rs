@@ -1745,6 +1745,13 @@ impl<'h> Vm3<'h> {
         Ok(id)
     }
 
+    /// Remove every break watch (a front end detaching takes its watches with it).
+    pub fn clear_break_watches(&mut self) {
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.watches.clear();
+        }
+    }
+
     pub fn remove_break_watch(&mut self, id: u64) -> bool {
         let Some(debugger) = self.debugger.as_mut() else {
             return false;

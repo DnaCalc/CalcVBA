@@ -1524,6 +1524,81 @@ fn a_watch_in_a_module_context_breaks_in_any_procedure() {
     }
 }
 
+const SIDE_EFFECT: &str = "Private hits As Long\r\nFunction Bump() As Boolean\r\n    hits = hits + 1\r\nEnd Function\r\nFunction Seen() As Long\r\n    Seen = hits\r\nEnd Function\r\nSub Main()\r\n    Dim i As Long\r\n    i = 1\r\n    i = 2\r\nEnd Sub\r\n";
+
+/// cvr1 2026-12-09 finding 3: the break watches an adapter set go when it disconnects. A watch
+/// that runs VBA (here one that counts its calls in a module variable) runs no more in the
+/// host's later calls.
+#[test]
+fn break_watches_go_when_the_adapter_disconnects() {
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, SIDE_EFFECT)];
+    let projects: Projects = Box::leak(Box::new([("Proj", modules)]));
+    let units = compile_closure(projects);
+    let (manifest, program, map) = &units[0];
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(map)]).unwrap();
+    let (link, requests, replies) = Link::in_memory();
+    let mut adapter = Adapter {
+        requests,
+        replies,
+        pause: pause.clone(),
+        next: 0,
+        events: Vec::new(),
+    };
+    let sources = vec![ModuleSource {
+        unit: 0,
+        name: "Mod1".into(),
+        path: None,
+        text: SIDE_EFFECT.into(),
+    }];
+    let session = Rc::new(RefCell::new(Session::new(
+        Some(link),
+        vec![program],
+        vec![Some(map)],
+        sources,
+        pause,
+    )));
+    session
+        .borrow_mut()
+        .set_compiler(Box::new(Manifests(vec![manifest.clone()])));
+    let driver = std::thread::spawn(move || {
+        let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+            watches: vec![calcvba_debug_wire::BreakWatch {
+                procedure: "Mod1.Main".into(),
+                expression: "Bump()".into(),
+                kind: calcvba_debug_wire::WatchKind::WhenTrue,
+            }],
+        }) else {
+            panic!("watches")
+        };
+        assert!(breakpoints[0].verified, "{breakpoints:?}");
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        assert_eq!(adapter.call(Command::Disconnect), Ok(Reply::Done));
+    });
+    session.borrow_mut().configure(&mut vm);
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    // Between calls, the host answers the adapter: it disconnects.
+    while !session.borrow().detached() {
+        session.borrow_mut().attention(&mut vm);
+        std::thread::yield_now();
+    }
+    driver.join().unwrap();
+    let func = |name: &str| {
+        FuncId(
+            program
+                .funcs
+                .iter()
+                .position(|func| func.name.eq_ignore_ascii_case(name))
+                .unwrap(),
+        )
+    };
+    vm.invoke_function_values(func("Main"), Vec::new()).unwrap();
+    let hits = vm.invoke_function_values(func("Seen"), Vec::new()).unwrap();
+    assert_eq!(hits.as_i32(), Some(0), "the watch ran after the disconnect");
+}
+
 const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
 
 /// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only

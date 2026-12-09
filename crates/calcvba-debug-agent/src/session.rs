@@ -513,6 +513,9 @@ impl<'p> Session<'p> {
 
     fn drop_link(&mut self, vm: &mut Vm3<'_>) {
         vm.clear_breakpoints();
+        // A watch can run VBA: none runs once the adapter is gone (cvr1 2026-12-09 finding 3).
+        vm.clear_break_watches();
+        self.watches.clear();
         let _ = vm.set_error_trapping(ErrorTrapping::Off);
         self.breakpoints.clear();
         self.pause_requested = false;

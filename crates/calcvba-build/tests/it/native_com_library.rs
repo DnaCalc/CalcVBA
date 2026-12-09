@@ -2054,6 +2054,7 @@ Public Sub Main()
     value = first.Sum(other)
     result = result & ":" & CStr(Err.Number)
     On Error GoTo 0
+    result = result & ":" & first.Unset()
     observed = result
 End Sub
 "#,
@@ -2227,6 +2228,8 @@ End Sub
     // An Entry where the parameter is typed as Account.
     let failure = call(first, "Sum", get, vec![Arg::object(entry)]).unwrap_err();
     result += &format!(":{}", failure.scode & 0xFFFF);
+    // Nothing in each operator and conversion: arithmetic says 13, everything else 91.
+    result += &format!(":{}", text(&call(first, "Unset", get, vec![]).unwrap()));
     drop((posted, owner, me, picked));
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
     unsafe {
@@ -2239,7 +2242,7 @@ End Sub
     }
     assert_eq!(
         result,
-        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438"
+        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438:13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91"
     );
     assert_eq!(engines, [result.clone(), result]);
 }

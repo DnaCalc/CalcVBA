@@ -478,7 +478,9 @@ error 438. Where a value is wanted of such an object (an operand of an
 operator, an argument of a library function other than those that take the
 object itself, the source of a `Let`), its default member is read with
 `DISPID_VALUE` and no arguments, and again while the answer is another such
-object. `TypeName` of it is `Object`: the image reads no type information of
+object. `Nothing` in an operand's place is error 13 in arithmetic and error 91
+in every other operator and in such a library function, before Null is looked
+at, as on VM3 and the JIT. `TypeName` of it is `Object`: the image reads no type information of
 a client's object. Only an object that is not the image's own and not the host's goes
 this way: the image's own classes and Collections never leave compiled code.
 

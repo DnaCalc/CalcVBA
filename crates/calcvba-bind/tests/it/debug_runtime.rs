@@ -496,11 +496,11 @@ fn a_breakpoint_in_a_class_method_stops_inside_the_method() {
     assert_eq!(value.as_i32(), Some(2));
 }
 
-type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+pub(super) type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
 /// An in-place front end: logs each stop's statement and its frame count, then answers with
 /// the next scripted resume (`Continue` once the script runs out).
-struct ScriptedHost<'c> {
+pub(super) struct ScriptedHost<'c> {
     compiled: &'c Compiled,
     log: Log,
     script: Vec<calcvba_vm3::debug::DebugResume>,
@@ -544,7 +544,7 @@ impl<'c> calcvba_vm3::debug::DebugHost<'c> for ScriptedHost<'c> {
     }
 }
 
-fn host<'c>(
+pub(super) fn host<'c>(
     compiled: &'c Compiled,
     script: Vec<calcvba_vm3::debug::DebugResume>,
 ) -> (Box<ScriptedHost<'c>>, Log) {
@@ -723,13 +723,26 @@ fn break_on_unhandled_errors_passes_a_handled_error_to_its_handler() {
 }
 
 #[test]
-fn break_on_all_errors_stops_at_a_handled_error_then_delivers_it() {
+fn break_on_all_errors_stops_at_a_handled_error_and_runs_its_line_again() {
+    // The VBE (Q5c): F5 at the stop runs the line again, which breaks again; the handler does
+    // not run.
     let compiled = module(DIVIDE_HANDLED);
-    let (log, mark, terminated) =
-        run_trapping(&compiled, ErrorTrapping::BreakOnAllErrors, Vec::new());
-    assert_eq!(log, ["Error Divide = a \\ b !11 [2]"]);
-    assert_eq!(mark, Some(11));
-    assert!(!terminated);
+    let (log, _, terminated) = run_trapping(
+        &compiled,
+        ErrorTrapping::BreakOnAllErrors,
+        vec![
+            DebugResume::Step(DebugStep::Continue),
+            DebugResume::Terminate,
+        ],
+    );
+    assert_eq!(
+        log,
+        [
+            "Error Divide = a \\ b !11 [2]",
+            "Error Divide = a \\ b !11 [2]"
+        ]
+    );
+    assert!(terminated);
 }
 
 #[test]
@@ -860,7 +873,7 @@ fn an_object_view_lists_a_class_instance_fields_without_running_its_code() {
 }
 
 #[derive(Default)]
-struct Printed(std::sync::Mutex<Vec<String>>);
+pub(super) struct Printed(std::sync::Mutex<Vec<String>>);
 
 impl calcvba_hal::callbacks::HostCallbacks for Printed {
     fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
@@ -876,12 +889,12 @@ impl calcvba_hal::callbacks::HostCallbacks for Printed {
 }
 
 impl Printed {
-    fn take(&self) -> Vec<String> {
+    pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
 
-fn printing_host() -> (
+pub(super) fn printing_host() -> (
     std::sync::Arc<dyn calcvba_hal::HostServices>,
     std::sync::Arc<Printed>,
 ) {
@@ -894,7 +907,7 @@ fn printing_host() -> (
 }
 
 impl Compiled {
-    fn in_frame(
+    pub(super) fn in_frame(
         &self,
         frame: &DebugFrame,
         input: calcvba_bind::frame_code::FrameInput<'_>,
@@ -912,7 +925,7 @@ impl Compiled {
     }
 
     /// Run Immediate-window `line` in `frame`.
-    fn immediate(
+    pub(super) fn immediate(
         &self,
         vm: &mut Vm3<'_>,
         frame: &DebugFrame,
@@ -926,7 +939,7 @@ impl Compiled {
     }
 
     /// Evaluate watch `expression` in `frame`.
-    fn watch(&self, vm: &mut Vm3<'_>, frame: &DebugFrame, expression: &str) -> Variant {
+    pub(super) fn watch(&self, vm: &mut Vm3<'_>, frame: &DebugFrame, expression: &str) -> Variant {
         let code = self
             .in_frame(
                 frame,
@@ -1312,6 +1325,12 @@ fn a_reset_by_linking_a_fresh_vm_keeps_the_debugger() {
     assert_eq!(stop.reason, StopReason::Pause);
     let stop = stopped(next.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(stop.reason, StopReason::Error);
+    // F5 runs the line again and it breaks again (Q5c); with the option changed meanwhile the
+    // handler gets the error.
+    let again = stopped(next.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!((again.reason, again.at), (StopReason::Error, stop.at));
+    next.set_error_trapping(ErrorTrapping::BreakOnUnhandledErrors)
+        .unwrap();
     let value = finished(next.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(value.as_i32(), Some(7));
     assert!(next.remove_break_watch(watch));

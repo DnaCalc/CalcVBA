@@ -28,9 +28,10 @@ impl<'a> ProcLower<'a> {
         use calcvba_bundle::source::{SourceMark, SourceSpan, StatementKind};
         let mut out = Vec::new();
         let then_part_end = self.then_part_end.take();
+        let first_lead = self.block_lead.take();
         let statements = block.statements();
         let leads = match self.source_module {
-            Some(_) => crate::source::statement_leads(block),
+            Some(_) => crate::source::statement_leads(block, first_lead),
             None => Vec::new(),
         };
         let last = statements.len().saturating_sub(1);

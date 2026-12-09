@@ -120,9 +120,9 @@ it (host entry, event handler, callback, `Class_Initialize`); it answers
 host, a `debug_call` invocation parks: its loop returns and `debug_resume`
 continues it. A pause request first asks the host's `attention`, so the owner
 thread can apply commands without stopping. Error stops follow the VBE's
-documented Error Trapping options and are taken before the raise. On resume,
-a handled error goes to its handler and an unhandled one runs its statement
-again. Typed scalar entries are switched off while debugging, so every call
+documented Error Trapping options. At the stop `Err` holds the error and no
+handler has run; a resume runs the statement again, as the VBE does, even
+when a handler would catch it (Break on All Errors). Typed scalar entries are switched off while debugging, so every call
 runs in frames.
 
 ### Call stack and locals

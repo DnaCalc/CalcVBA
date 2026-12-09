@@ -519,15 +519,10 @@ fn error_stops(filters: Value) -> (Vec<String>, Value) {
 /// The VBE's Error Trapping options as exception filters (Tools > Options > General).
 #[test]
 fn exception_filters_are_the_vbe_error_trapping_options() {
+    // Break on All Errors stops at a handled error too, and continuing runs its line again,
+    // as the VBE does (jzs1 answers Q5c): the handler never gets it.
     let (stops, _) = error_stops(json!(["all"]));
-    assert_eq!(
-        stops,
-        [
-            "Errs.Main:6 always",
-            "Calc.Divide:2 always",
-            "Calc.Divide:2 always"
-        ]
-    );
+    assert_eq!(stops, ["Errs.Main:6 always"; 3]);
     let (stops, _) = error_stops(json!(["classModule"]));
     assert_eq!(stops, ["Calc.Divide:2 unhandled"; 3]);
     // A class's unhandled error stops at the line that called into the class.

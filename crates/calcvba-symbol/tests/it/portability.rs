@@ -279,6 +279,8 @@ fn error_lock_unlock_and_createobject_const_and_servername_are_classified() {
              Set b = CreateObject((\"Scripting.Dictionary\"))\n\
              Set c = CreateObject(\"Scripting.Dictionary\", \"remote-server\")\n\
              Call CreateObject(DICT_PROG)\n\
+             Set a = GetObject(\"New:{1C3B4210-F441-11CE-B9EA-00AA006B1A69}\")\n\
+             Set a = GetObject(\"New:{00000000-0000-0000-0000-000000000001}\")\n\
          End Sub\n",
         Host::Linux,
     )
@@ -292,6 +294,8 @@ fn error_lock_unlock_and_createobject_const_and_servername_are_classified() {
         ("CreateObject", 8, Support::Replace),
         ("CreateObject", 9, Support::Reject),
         ("CreateObject", 10, Support::Replace),
+        ("GetObject", 11, Support::Replace),
+        ("GetObject", 12, Support::Reject),
     ] {
         assert!(
             report

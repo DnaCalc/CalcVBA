@@ -1654,6 +1654,11 @@ pub fn sgn(args: &[Variant]) -> LibResult<Variant> {
 fn float_op(op: Math1Op, x: f64) -> f64 {
     match op {
         Math1Op::Abs => abs_f64(x),
+        // C runtimes disagree on a signalling NaN (Windows quiets it, Linux's may not): quiet it
+        // here so every host answers the same bits.
+        Math1Op::Int | Math1Op::Fix if x.is_nan() => {
+            f64::from_bits(x.to_bits() | 0x0008_0000_0000_0000)
+        }
         Math1Op::Int => x.floor(),
         Math1Op::Fix => x.trunc(),
     }
@@ -4678,6 +4683,24 @@ pub fn mac_script(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Int and Fix of a NaN give the same bits on every host: the signalling NaN comes back quiet,
+    /// as the Windows C runtime gives it (dc-759hh.4: Linux's `floor`/`trunc` passed
+    /// 7ff0000000000001 through, so maths-edges.151/.167 differed between Windows and Linux).
+    #[test]
+    fn int_and_fix_of_a_nan_answer_the_same_quiet_nan_on_every_host() {
+        for (input, quiet) in [
+            (0x7ff0_0000_0000_0001_u64, 0x7ff8_0000_0000_0001_u64),
+            (0xfff0_0000_0000_0001, 0xfff8_0000_0000_0001),
+            (0x7ff8_0000_0000_0000, 0x7ff8_0000_0000_0000),
+        ] {
+            let arg = [Variant::from_f64(f64::from_bits(input))];
+            for f in [int_floor, fix_trunc] {
+                let bits = f(&arg).unwrap().as_f64().map(f64::to_bits);
+                assert_eq!(bits, Some(quiet), "{input:016x}");
+            }
+        }
+    }
 
     #[test]
     fn date_parts_reject_out_of_range_serials_before_calendar_conversion() {

@@ -451,6 +451,9 @@ impl LinkTarget {
         if let Some(symbol) = binding.symbol {
             return Some(Self::Symbol(symbol));
         }
+        if let Some(path) = &binding.constant_path {
+            return Some(Self::External(path.clone()));
+        }
         let name = crate::unbracket_identifier(name);
         let path = match &binding.route {
             DispatchRoute::ExternMember {

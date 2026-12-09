@@ -16,6 +16,9 @@ pub struct Binding {
     /// The declared symbol, when the route came from a stored symbol (source or
     /// eagerly-populated provider). `None` for lazily-resolved COM members.
     pub symbol: Option<SymbolId>,
+    /// Qualified declaration path for a library constant whose dispatch route
+    /// carries only its folded value.
+    pub constant_path: Option<String>,
     /// Set when this resolution is via a default member (`obj` used as a value).
     pub is_default: bool,
     pub route: DispatchRoute,
@@ -25,8 +28,26 @@ impl Binding {
     pub fn new(symbol: Option<SymbolId>, route: DispatchRoute) -> Self {
         Self {
             symbol,
+            constant_path: None,
             is_default: false,
             route,
+        }
+    }
+
+    pub(crate) fn library_constant(
+        library: &str,
+        owner: &str,
+        name: &str,
+        value: CoreConst,
+    ) -> Self {
+        let path = if owner.is_empty() || owner.eq_ignore_ascii_case(library) {
+            format!("{library}.{name}")
+        } else {
+            format!("{library}.{owner}.{name}")
+        };
+        Self {
+            constant_path: Some(path),
+            ..Self::new(None, DispatchRoute::ConstValue(value))
         }
     }
 }

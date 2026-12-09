@@ -211,13 +211,15 @@ impl ScriptingLibraryProvider {
             .copied()
     }
 
-    fn constant(name: &str) -> Option<Binding> {
-        let (_, value) = CONSTANTS
+    fn constant(&self, name: &str) -> Option<Binding> {
+        let (constant, value) = CONSTANTS
             .iter()
             .find(|(constant, _)| constant.eq_ignore_ascii_case(name))?;
-        Some(Binding::new(
-            None,
-            DispatchRoute::ConstValue(CoreConst::I32(*value)),
+        Some(Binding::library_constant(
+            &self.qualifier,
+            "",
+            constant,
+            CoreConst::I32(*value),
         ))
     }
 
@@ -264,14 +266,12 @@ impl Provider for ScriptingLibraryProvider {
     }
 
     fn resolve(&self, name: &str) -> Option<Binding> {
-        Self::constant(name)
+        self.constant(name)
     }
 
     fn resolve_qualified(&self, parts: &[&str]) -> Option<Binding> {
         match parts {
-            [library, name] if library.eq_ignore_ascii_case(&self.qualifier) => {
-                Self::constant(name)
-            }
+            [library, name] if library.eq_ignore_ascii_case(&self.qualifier) => self.constant(name),
             _ => None,
         }
     }

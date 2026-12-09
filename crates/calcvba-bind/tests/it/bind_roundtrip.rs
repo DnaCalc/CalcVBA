@@ -4733,6 +4733,57 @@ fn semantic_model_reports_explicit_and_default_com_accessors_after_an_error() {
     );
 }
 
+#[test]
+fn semantic_model_links_imported_constants_to_their_library_and_enum() {
+    struct ConstantTypeLib;
+    impl TypeLibResolver for ConstantTypeLib {
+        fn resolve(
+            &self,
+            request: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+            let mut blob = DefaultValueTypeLibs.resolve(request)?;
+            blob.constants.push(calcvba_com::TypeLibConstantMetadata {
+                owner: "Choice".into(),
+                name: "ChosenValue".into(),
+                value: calcvba_com::ComDefaultValue::Int(-4101),
+            });
+            Some(blob)
+        }
+    }
+
+    let main = "Sub Main()\n    Dim n As Long\n    n = ChosenValue + Widget.ChosenValue + Widget.Choice.ChosenValue\nEnd Sub\n";
+    let mut manifest = manifest(main);
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "Widget".into(),
+        guid: None,
+        version_major: Some(1),
+        version_minor: Some(0),
+        lcid: None,
+        import_lib: None,
+    });
+    let model = calcvba_bind::analyze_program(
+        &manifest,
+        &ConstantTypeLib,
+        calcvba_symbol::portability::Mode::Native,
+    );
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let keys: Vec<_> = main
+        .match_indices("ChosenValue")
+        .map(|(offset, _)| {
+            model
+                .symbol_at(
+                    &manifest.project_name,
+                    &manifest.modules[0].module_name,
+                    offset as u32 + 1,
+                )
+                .expect("constant symbol")
+                .key
+                .as_str()
+        })
+        .collect();
+    assert_eq!(keys, ["widget.choice.chosenvalue"; 3]);
+}
+
 struct DefaultValuePutFirstTypeLibs;
 impl TypeLibResolver for DefaultValuePutFirstTypeLibs {
     fn resolve(

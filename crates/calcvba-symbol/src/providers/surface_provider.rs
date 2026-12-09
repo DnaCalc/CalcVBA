@@ -125,6 +125,7 @@ impl SurfaceProvider {
         }
         Binding {
             symbol: None,
+            constant_path: None,
             is_default: m.is_default,
             route: DispatchRoute::ExternMember {
                 unit: self.surface.project_name.clone(),

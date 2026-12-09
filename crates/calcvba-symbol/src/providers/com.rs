@@ -65,7 +65,12 @@ impl ComTypeLibProvider {
             V::Str(value) => C::Str(value.clone()),
             V::ErrorCode(_) => return None,
         };
-        Some(Binding::new(None, DispatchRoute::ConstValue(value)))
+        Some(Binding::library_constant(
+            &self.blob.identity.reference_name,
+            &constant.owner,
+            &constant.name,
+            value,
+        ))
     }
     /// Folded names a declaration may use for this library's enum types (`xlcalculation`,
     /// `excel.xlcalculation`). Such a type is a Long, as in VBA.
@@ -535,6 +540,7 @@ fn read_member_rank(member: &TypeLibMemberMetadata) -> Option<u8> {
 fn com_member_binding(member: &calcvba_com::TypeLibMemberMetadata, type_name: &str) -> Binding {
     Binding {
         symbol: None,
+        constant_path: None,
         is_default: member.is_default_member,
         route: DispatchRoute::ComMember {
             member_name: member.name.clone(),

@@ -2169,6 +2169,17 @@ impl<'a> ProcLower<'a> {
         if !matches!(call.ty, VarTypeRef::Object(_) | VarTypeRef::Variant) {
             return Ok(None);
         }
+        if let Some(binding) = self.resolve_default_member_kind(&call.ty, Some(kind))
+            && matches!(binding.route, DispatchRoute::ComMember { .. })
+        {
+            let receiver = target
+                .index_base()
+                .and_then(|base| base.member_name_token().or_else(|| base.ident_name_token()))
+                .map_or("", |token| token.text);
+            return self.bind_default_member_indexed_property_let_on(
+                call.value, receiver, &call.ty, binding, None, kind, rhs,
+            );
+        }
         Ok(Some(vec![CoreStmt::Eval(self.late_default_member_call(
             kind,
             call.value,

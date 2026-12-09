@@ -827,6 +827,50 @@ End Sub
 }
 
 #[test]
+fn returned_com_object_uses_its_default_property_let() {
+    let source = r#"
+Public Function WriteReturnedItem() As Long
+    Lookup("B2") = 50
+    WriteReturnedItem = CLng(Lookup("B2").Value)
+End Function
+"#;
+    let mut project = api::Project::module("Mod1", source);
+    project.references = vec![api::TypeLibraryReference::named("AlphaLib")];
+
+    let mut outcomes = Vec::new();
+    for backend in [Backend::Interpreter, Backend::Jit]
+        .into_iter()
+        .filter(|b| *b != Backend::Jit || cfg!(feature = "jit"))
+    {
+        let world = Rc::new(World::default());
+        let root = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+        });
+        let module = Provider::with_host(host)
+            .with_type_libraries(Rc::new(TwoLibResolver))
+            .compile(&project)
+            .unwrap();
+        let session = module.into_session(backend).unwrap();
+        let procedure = session
+            .bind("Mod1", "WriteReturnedItem", ProcedureKind::Function)
+            .unwrap();
+        let mut budget = api::TypedContext {
+            remaining_blocks: 100_000,
+        };
+        let result = session.call_values(&procedure, &[], &mut budget);
+        outcomes.push((backend, result, world.early_calls.get()));
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, result, calls)| matches!(result, Ok(api::Value::Long(50))) && *calls == 4),
+        "{outcomes:?}"
+    );
+}
+
+#[test]
 fn typed_procedure_with_more_than_128_slots_runs_on_interpreter_and_jit() {
     let mut body = String::from("Public Function SumMany() As Long\n    Dim total As Long\n");
     for i in 1..=35 {

@@ -532,6 +532,69 @@ mod document_events {
         assert_eq!(counter(), 1);
         assert_eq!(*stops.borrow(), [stopped_in.clone(), stopped_in]);
     }
+
+    /// cvr1 06:00 finding 4: `End` in a handler of a host-originated event (fired while no VBA
+    /// runs, as DNA Calc's document events are) ends the run as a host call's `End` does: the
+    /// project resets its module-level variables and the files `Open` opened are closed (the
+    /// End statement page). The source hears the run ended, as for the debugger's Reset.
+    #[test]
+    fn end_in_an_idle_document_event_resets_the_project_and_closes_its_files() {
+        let directory =
+            std::env::temp_dir().join(format!("calcvba-event-end-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ended.txt");
+        let mut manifest = manifest();
+        manifest.modules[0].source =
+            format!("{API}Public Function Free() As Long\n    Free = FreeFile\nEnd Function\n");
+        manifest.modules[1].source = format!(
+            "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    Counter = Counter + 1\n    If Target Is Nothing Then Exit Sub\n    Open \"{}\" For Output As #1\n    Print #1, \"kept\"\n    End\nEnd Sub\n",
+            path.display()
+        );
+        let host = calcvba_hal::adapters::builder::HostBuilder::new()
+            .profile(calcvba_hal::model::HalProfileId::Linux)
+            .policy(calcvba_hal::HostPolicy::native())
+            .build();
+        let session = Module::load_project_for_debugging(
+            &manifest,
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap()
+        .with_host(host)
+        .into_session(Backend::Interpreter)
+        .unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        session.attach_document("Doc1", &sheet).unwrap();
+        let call = |name: &str| {
+            let handle = session.bind("Api", name, ProcedureKind::Function).unwrap();
+            session
+                .call_bound(&handle, &[], 10_000)
+                .unwrap()
+                .as_i32()
+                .unwrap()
+        };
+        let fire = |target: Option<api::HostObject>| {
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            callback(&mut [api::Value::Object(target)])
+        };
+        // Without End the handler's assignment stays.
+        fire(None).unwrap();
+        assert_eq!(call("ReadCounter"), 1);
+        let item = make_object(world.clone(), NodeKind::Item("A1".into()));
+        assert!(
+            fire(Some(item.clone())).is_err(),
+            "End is not a normal return"
+        );
+        assert!(matches!(session.take_event_error(), Some(Error::Ended)));
+        assert_eq!(call("ReadCounter"), 0, "End resets module-level variables");
+        assert_eq!(call("Free"), 1, "End closes the files Open opened");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept\r\n");
+        // The reset project's document still raises its events.
+        fire(None).unwrap();
+        assert_eq!(call("ReadCounter"), 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }
 
 /// Between calls (the VBE's design mode, dc-jz14k.3) the host's compiler compiles a watch for

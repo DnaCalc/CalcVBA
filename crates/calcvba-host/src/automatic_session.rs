@@ -390,17 +390,24 @@ impl Session<'_> {
         };
         let owner_id = self.object_owner.borrow().id();
         let values_in = &mut values;
+        let mut ended = false;
         // The handler's run is a native call of its own: an event the handler's own writes raise
         // finds this context (as the typed route's delivery gives it), and runs nested.
         let result = api::with_native_call(context, || match idle {
             Some((_executing, mut vm)) => {
                 vm.set_execution_budget(u64::MAX);
-                // An earlier run the debugger ended is not this handler's.
+                // An earlier run the debugger or `End` ended is not this handler's.
                 vm.debug_take_terminated();
+                vm.take_ended();
                 let result = vm
                     .invoke_handler_values(unit, procedure, me, values_in)
                     .map_err(vm_error);
                 if vm.debug_take_terminated() {
+                    // The debugger's Reset: the debugging host resets the project.
+                    Err(Error::Ended)
+                } else if vm.take_ended() {
+                    // The handler is the outermost run (cvr1 06:00 finding 4).
+                    ended = true;
                     Err(Error::Ended)
                 } else {
                     result
@@ -427,6 +434,12 @@ impl Session<'_> {
                 *b = value.as_bool().unwrap_or(*b);
             }
         }
+        // `End` in the handler: with the VM released, what a host call's `End` does.
+        let result = if ended {
+            self.end_run().and(result)
+        } else {
+            result
+        };
         result.map_err(|error| self.unhandled_event_error(error, context))
     }
     pub(crate) fn attach_document(

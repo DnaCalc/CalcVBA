@@ -26,9 +26,11 @@
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
 //! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
-//! thread through its own message filter: calls on accessibility interfaces run, so UI
-//! Automation reads Excel as with the VBE stopped, and every other call, the object model's
-//! among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a recalculation does
+//! thread through its own message filter: calls on accessibility interfaces that read or
+//! select run, so UI Automation reads Excel as with the VBE stopped, and every other call, the
+//! object model's and the accessibility methods that act (setting a value, invoking, toggling,
+//! scrolling, ...) among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a
+//! recalculation does
 //! (xll1 X4: reject type 2; a caller without a filter of its own gets `RPC_E_CALL_REJECTED`).
 //! `CALCVBA_XLL_FILTER_LOG` naming a file appends one line per incoming call while stopped:
 //! the call type, interface, method and the answer. A call into the stopped project from the
@@ -691,9 +693,9 @@ struct InterfaceInfo {
     method: u16,
 }
 
-/// An incoming call runs when it is on an accessibility interface, and otherwise waits until
-/// the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own filter retries
-/// ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
+/// An incoming call runs when it reads or selects through an accessibility interface, and
+/// otherwise waits until the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own
+/// filter retries ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
 unsafe extern "system" fn filter_handle_in_coming_call(
     _this: *mut core::ffi::c_void,
     call_type: u32,
@@ -709,13 +711,13 @@ unsafe extern "system" fn filter_handle_in_coming_call(
             | (u128::from(info.iid.data3) << 64)
             | u128::from(u64::from_be_bytes(info.iid.data4))
     });
-    let answer = incoming_call(iid);
+    let method = info.map(|info| info.method).unwrap_or(0);
+    let answer = incoming_call(iid, method);
     if let Some(path) = std::env::var_os(FILTER_LOG_VARIABLE) {
         let line = format!(
-            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {}\t{answer:?}\n",
+            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {method}\t{answer:?}\n",
             iid.map(iid_text).unwrap_or_else(|| "(no interface)".into()),
             iid.and_then(interface_name).unwrap_or("-"),
-            info.map(|info| info.method).unwrap_or(0),
         );
         use std::io::Write as _;
         if let Ok(mut file) = std::fs::OpenOptions::new()

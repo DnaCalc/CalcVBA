@@ -82,9 +82,9 @@ impl FrameCompiler<'_> {
     }
 
     /// Compile the project of linked unit `unit` with `edits` (module name, whole text) in place
-    /// of those modules' texts while `linked`, its running program, is stopped: the imports keep
-    /// `linked`'s numbering, so `Vm3::debug_replace_program` can take the result. An error is
-    /// the compiler's message.
+    /// of those modules' texts while `linked`, its running program, is stopped: the imports and
+    /// the library interfaces keep `linked`'s numbering, so `Vm3::debug_replace_program` can
+    /// take the result. An error is the compiler's message.
     pub fn compile_edit(
         &mut self,
         unit: usize,
@@ -101,13 +101,17 @@ impl FrameCompiler<'_> {
             &linked.imports,
         )
         .map_err(|error| error.to_string())?;
-        let (mut program, map) = calcvba_ir::elaborate::elaborate_with_source_map(
-            &core,
-            &ElaborateOptions {
-                byref_references: false,
-            },
-        )
-        .map_err(|error| format!("elaborate: {error}"))?;
+        // The interface table keeps `linked`'s numbering too: a library member only the edit
+        // calls comes after the project's.
+        let (mut program, map) =
+            calcvba_ir::elaborate::elaborate_with_source_map_keeping_interfaces(
+                &core,
+                &ElaborateOptions {
+                    byref_references: false,
+                },
+                &linked.com_interfaces,
+            )
+            .map_err(|error| format!("elaborate: {error}"))?;
         let mut map = map.ok_or("a debug compilation has no source map")?;
         // As the session's own program (`Module::load_project_unchecked`): no run entry.
         program.entry = None;

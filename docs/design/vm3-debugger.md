@@ -169,7 +169,10 @@ Today ([frame code](../../crates/calcvba-bind/src/frame_code.rs)), an
 Immediate line or watch expression compiles as the first statements of a copy
 of the paused procedure, followed by its `Exit`. The project is bound again
 with only that procedure's text changed, and the copy is kept only if every
-other function and table is unchanged. `Vm3::debug_execute` appends the copy
+other function and table is unchanged, except that library functions and typed
+library interfaces and members only the input calls are numbered after the
+project's own (dc-k7ic2: a watch may name `Application.CalculationState` in a
+project that never does). `Vm3::debug_execute` appends the copy
 to the unit for the run and aliases its variables to the paused frame's by
 name. The run starts past the prologue and is a separate activation. A watch
 stores `VBA.Array(expression)`, so an object result stays an object. A break
@@ -227,7 +230,9 @@ expanding the supported edit shapes.
 
 Today `Vm3::debug_replace_programs` accepts a debug compilation of the edited
 projects when only procedure bodies changed and every other table compares
-equal. A procedure without an activation runs its new code from its next call.
+equal, but for the library functions and typed library interfaces and members
+only the edit calls, which come after the project's own (rvf4 W2 asks the VBE
+about such an edit). A procedure without an activation runs its new code from its next call.
 The stopped procedure itself may change too, as in the VBE (jzs1 Windows Q8a-d,
 j): the agent follows the stop's line through the text edit (an unchanged line
 keeps its column; an edited line stops at its first statement), the stop moves

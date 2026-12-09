@@ -996,4 +996,105 @@ mod library_members {
         assert_eq!(*line.borrow(), Some(Ok(())));
         assert_eq!(*seen.borrow(), [Ok(Some(2.0)), Ok(Some(3.0))]);
     }
+
+    /// At the first stop: ReadA1, which is not on the stack, edited to read the panel's text
+    /// through members the project does not use (Panel, Content.Text), and the run continues
+    /// with the edit.
+    struct EditAtStop<'a> {
+        target: DebugTarget<'a>,
+        outcome: Rc<RefCell<Option<Result<(), String>>>>,
+    }
+    impl<'a> DebugHost<'a> for EditAtStop<'a> {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let unit = stop.at.unit;
+            let program = self.target.programs[unit];
+            let text = API.replace(
+                "    ReadA1 = Lookup(\"A1\").Value\n",
+                "    ReadA1 = Len(Lookup(\"A1\").Panel.Content.Text) + Lookup(\"A1\").Value + 100\n",
+            );
+            let edits = [("Api", text.as_str())];
+            let outcome = self
+                .target
+                .compiler
+                .compile_edit(unit, &edits, program)
+                .and_then(|(program, map)| {
+                    vm.debug_replace_program(unit, program, &map)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            if outcome.is_ok() {
+                self.target.compiler.edited(unit, &edits);
+            }
+            *self.outcome.borrow_mut() = Some(outcome);
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// An edit at a stop that calls library members the project does not use is a body-only
+    /// edit, which the VBE takes without a reset (RUN-ON-WINDOWS Q8 b, c, h; rvf4 W2 asks for
+    /// this case): the run continues with it.
+    #[test]
+    fn an_edit_at_a_stop_can_call_a_member_the_project_does_not_use() {
+        struct Install(Rc<RefCell<Option<Result<(), String>>>>);
+        impl DebugInstaller for Install {
+            fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+                let map = target.maps.last().copied().flatten().expect("a source map");
+                let module = &map.modules[map.module_index("Api").expect("module Api") as usize];
+                let SourceResolution::Bound(bound) = map.resolve_line("Api", module.revision, 3)
+                else {
+                    panic!("line 3 has no statement");
+                };
+                let at = CodeLocation {
+                    unit: target.compiler.unit(),
+                    func: bound.at.func,
+                    block: bound.entry,
+                };
+                DebugInstall {
+                    host: Box::new(EditAtStop {
+                        target,
+                        outcome: self.0,
+                    }),
+                    idle: Box::new(move |vm: &mut Vm3<'a>| {
+                        vm.set_breakpoint(at);
+                    }),
+                    take_reset: Box::new(|| false),
+                }
+            }
+        }
+        let world = Rc::new(World::default());
+        world
+            .cells
+            .borrow_mut()
+            .insert("A1".into(), Variant::from_i32(42));
+        let root = make_object(world.clone(), NodeKind::Root);
+        let host = Arc::new(TestHost {
+            base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+            root: std::sync::Mutex::new(Some(Variant::from_object_ref(root.object_ref()))),
+        });
+        let session = Module::load_project_for_debugging(
+            &manifest(),
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap()
+        .with_host(host)
+        .into_session(Backend::Interpreter)
+        .unwrap();
+        let outcome = Rc::new(RefCell::new(None));
+        session
+            .attach_debugger(Box::new(Install(Rc::clone(&outcome))))
+            .unwrap();
+        session.debug_idle().unwrap();
+        let probe = session
+            .bind("Api", "Probe", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&probe, &[], 10_000).unwrap();
+        assert_eq!(value.as_i32(), Some(1));
+        assert_eq!(*outcome.borrow(), Some(Ok(())));
+        let read = session
+            .bind("Api", "ReadA1", ProcedureKind::Function)
+            .unwrap();
+        let value = session.call_bound(&read, &[], 10_000).unwrap();
+        assert_eq!(number(value), Some(142.0));
+    }
 }

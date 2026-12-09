@@ -882,14 +882,17 @@ fn delete_file(host: &StandardHostServices, text: Option<String>) -> i32 {
 }
 
 /// GetPrivateProfileString's answer for decoded arguments: the file's value, the default, or
-/// the section or key names (Win32 reference). A missing file leaves LastDllError 2.
+/// the section or key names (Win32 reference), with the last error the lookup leaves. Excel
+/// 16.0.20625 (vbe2, ini1v.bas): 2 when the default is the answer (a missing key, section or
+/// file), 3 when the file's folder is missing. A name without a path is a file of the Windows
+/// directory (Win32 reference).
 fn private_profile_answer(
     host: &StandardHostServices,
     section: Option<String>,
     key: Option<String>,
     default: Option<String>,
     file: Option<String>,
-) -> Result<super::win32_profile::Answer, crate::HalError> {
+) -> Result<(super::win32_profile::Answer, Option<i32>), crate::HalError> {
     use super::win32_profile::{Profile, missing_file_lookup};
     let refused = || {
         host.unsupported(
@@ -897,22 +900,35 @@ fn private_profile_answer(
             "get_private_profile_string",
         )
     };
-    let path = host.declare_profile_path(file.as_deref(), false)?;
-    let (section, key, default) = (section.as_deref(), key.as_deref(), default.as_deref());
-    match host.declare_profile_read(&path)? {
-        Some(text) => Profile::parse(&text)
-            .and_then(|profile| profile.lookup(section, key, default))
-            .ok_or_else(refused),
-        None => {
-            let answer = missing_file_lookup(section, key, default).ok_or_else(refused)?;
-            host.last_dll_error.set(2);
-            Ok(answer)
+    let file = file.ok_or_else(refused)?;
+    let read = if file.contains(['\\', '/', ':']) {
+        let path = host.declare_profile_path(Some(&file), false)?;
+        host.declare_profile_read(&path)?
+    } else {
+        let windows = format!("C:\\Windows\\{file}");
+        match host.declare_profile_path(Some(&windows), false) {
+            Ok(path) => Ok(host.declare_profile_read(&path)?.unwrap_or(None)),
+            Err(_) => Ok(None),
         }
+    };
+    let (section, key, default) = (section.as_deref(), key.as_deref(), default.as_deref());
+    match read {
+        Ok(Some((text, _))) => Profile::parse(&text)
+            .and_then(|profile| profile.lookup(section, key, default))
+            .map(|(answer, found)| (answer, (!found).then_some(2)))
+            .ok_or_else(refused),
+        Ok(None) => missing_file_lookup(section, key, default)
+            .map(|answer| (answer, Some(2)))
+            .ok_or_else(refused),
+        Err(code) => missing_file_lookup(section, key, default)
+            .map(|answer| (answer, Some(code)))
+            .ok_or_else(refused),
     }
 }
 
 /// GetPrivateProfileStringA: the answer in the active code page, truncated as the reference
-/// counts (a truncation that would split a non-ASCII character is refused).
+/// counts (a truncation that would split a non-ASCII character is refused); an answer cut
+/// short leaves ERROR_MORE_DATA (Excel 16.0.20625, ini1v.bas).
 unsafe extern "C" fn get_private_profile_string_ansi(
     host: *const StandardHostServices,
     section: *const std::ffi::c_char,
@@ -934,40 +950,33 @@ unsafe extern "C" fn get_private_profile_string_ansi(
         )
     };
     let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
-    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
-        let refused = || {
-            host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "get_private_profile_string",
-            )
-        };
-        if buffer.is_null() {
-            return Err(refused());
-        }
-        let ascii = match &answer {
-            super::win32_profile::Answer::Text(text) => text.is_ascii(),
-            super::win32_profile::Answer::Names(names) => names.iter().all(|n| n.is_ascii()),
-        };
-        let encode = |text: &str| {
-            encode_codepage(text, codepage, false, b"?").map_or_else(Vec::new, |(bytes, _)| bytes)
-        };
-        let (bytes, count) =
-            super::win32_profile::fill(&answer, size as usize, encode, 0u8).ok_or_else(refused)?;
-        let whole = match &answer {
-            super::win32_profile::Answer::Text(text) => encode(text).len() < size as usize,
-            super::win32_profile::Answer::Names(names) => {
-                names.iter().map(|n| encode(n).len() + 1).sum::<usize>() < size as usize
+    let filled =
+        private_profile_answer(host, section, key, default, file).and_then(|(answer, code)| {
+            let ascii = match &answer {
+                super::win32_profile::Answer::Text(text) => text.is_ascii(),
+                super::win32_profile::Answer::Names(names) => names.iter().all(|n| n.is_ascii()),
+            };
+            let encode = |text: &str| {
+                encode_codepage(text, codepage, false, b"?")
+                    .map_or_else(Vec::new, |(bytes, _)| bytes)
+            };
+            let (bytes, count, cut) =
+                super::win32_profile::fill(&answer, size as usize, encode, 0u8);
+            if buffer.is_null() || (cut && !ascii) {
+                return Err(host.unsupported(
+                    crate::model::CapabilityId::FileSystemIo,
+                    "get_private_profile_string",
+                ));
             }
-        };
-        if !whole && !ascii {
-            return Err(refused());
-        }
-        Ok((bytes, count))
-    });
+            Ok((bytes, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+        });
     match filled {
-        Ok((bytes, count)) => {
+        Ok((bytes, count, code)) => {
             // SAFETY: the caller's nSize says the buffer holds `size` bytes; `bytes` is no longer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
+            }
             count as u32
         }
         Err(error) => {
@@ -998,30 +1007,31 @@ unsafe extern "C" fn get_private_profile_string_wide(
             wide_argument(file),
         )
     };
-    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
-        let refused = || {
-            host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "get_private_profile_string",
-            )
-        };
-        if buffer.is_null() {
-            return Err(refused());
-        }
-        super::win32_profile::fill(
-            &answer,
-            size as usize,
-            |text| text.encode_utf16().collect(),
-            0u16,
-        )
-        .ok_or_else(refused)
-    });
+    let filled =
+        private_profile_answer(host, section, key, default, file).and_then(|(answer, code)| {
+            if buffer.is_null() {
+                return Err(host.unsupported(
+                    crate::model::CapabilityId::FileSystemIo,
+                    "get_private_profile_string",
+                ));
+            }
+            let (units, count, cut) = super::win32_profile::fill(
+                &answer,
+                size as usize,
+                |text| text.encode_utf16().collect(),
+                0u16,
+            );
+            Ok((units, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+        });
     match filled {
-        Ok((units, count)) => {
+        Ok((units, count, code)) => {
             for (index, unit) in units.into_iter().enumerate() {
                 // SAFETY: the caller's nSize says the buffer holds `size` units; `units` is no
                 // longer.
                 unsafe { buffer.add(index).write_unaligned(unit) };
+            }
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
             }
             count as u32
         }
@@ -1032,18 +1042,20 @@ unsafe extern "C" fn get_private_profile_string_wide(
     }
 }
 
-/// WritePrivateProfileString for decoded arguments (Win32 reference): NULL section, key and
-/// string flush the cache and return zero; a NULL key deletes the section, a NULL string the
-/// key; a missing file is created (ANSI) when `create` allows it.
+/// WritePrivateProfileString for decoded arguments (Win32 reference): a NULL key deletes the
+/// section, a NULL string the key; a missing file is created, in the active code page. Excel
+/// 16.0.20625 (vbe2, ini1v.bas): NULL section, key and string (the cache flush) return zero
+/// with ERROR_FILE_NOT_FOUND; a deletion in a file that does not exist creates it empty; a
+/// read-only file is zero with 5 and a missing folder zero with 3. A file that would not change
+/// is not written. A Unicode file and a name without a full path are refused.
 fn write_private_profile(
     host: &StandardHostServices,
     section: Option<String>,
     key: Option<String>,
     value: Option<String>,
     file: Option<String>,
-    create: bool,
 ) -> i32 {
-    use super::win32_profile::Profile;
+    use super::win32_profile::{Profile, create};
     let refused = || {
         host.unsupported(
             crate::model::CapabilityId::FileSystemIo,
@@ -1051,26 +1063,35 @@ fn write_private_profile(
         )
     };
     if section.is_none() && key.is_none() && value.is_none() && file.is_some() {
+        host.last_dll_error.set(2);
         return 0;
     }
     let result = (|| {
         let section = section.ok_or_else(refused)?;
+        let (key, value) = (key.as_deref(), value.as_deref());
         let path = host.declare_profile_path(file.as_deref(), true)?;
         let text = match host.declare_profile_read(&path)? {
-            Some(text) => Profile::parse(&text)
-                .and_then(|profile| profile.write(&section, key.as_deref(), value.as_deref()))
-                .ok_or_else(refused)?,
-            None => match (create, key, value) {
-                (true, Some(key), Some(value)) => {
-                    super::win32_profile::create(&section, &key, &value).ok_or_else(refused)?
+            Err(code) => return Ok(Err(code)),
+            Ok(Some((_, true))) => return Err(refused()),
+            Ok(Some((text, false))) => {
+                let new = Profile::parse(&text)
+                    .and_then(|profile| profile.write(&section, key, value))
+                    .ok_or_else(refused)?;
+                if new == text {
+                    return Ok(Ok(()));
                 }
-                _ => return Err(refused()),
-            },
+                new
+            }
+            Ok(None) => create(&section, key, value).ok_or_else(refused)?,
         };
         host.declare_profile_write(&path, &text)
     })();
     match result {
-        Ok(()) => 1,
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0
@@ -1096,11 +1117,11 @@ unsafe extern "C" fn write_private_profile_string_ansi(
             ansi_argument(file),
         )
     };
-    write_private_profile(host, section, key, value, file, true)
+    write_private_profile(host, section, key, value, file)
 }
 
-/// WritePrivateProfileStringW: as the ANSI form on an existing ANSI file. Whether a new file is
-/// written in ANSI or Unicode is not in the reference: creating one is refused.
+/// WritePrivateProfileStringW: as the ANSI form; a file it creates is in the active code page
+/// too (Excel 16.0.20625, ini1v.bas).
 unsafe extern "C" fn write_private_profile_string_wide(
     host: *const StandardHostServices,
     section: *const u16,
@@ -1119,7 +1140,7 @@ unsafe extern "C" fn write_private_profile_string_wide(
             wide_argument(file),
         )
     };
-    write_private_profile(host, section, key, value, file, false)
+    write_private_profile(host, section, key, value, file)
 }
 
 /// MoveFileExW: nonzero on success, 0 with the last error Excel read for the failure.

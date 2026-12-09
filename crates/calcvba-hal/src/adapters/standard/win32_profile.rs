@@ -1,23 +1,31 @@
-//! Initialization files for the GetPrivateProfileString and WritePrivateProfileString shims, in
-//! the form the Win32 reference gives them: `[section]` lines, each followed by `key=string`
-//! lines. Only what the reference settles is answered; a file or an edit it leaves open
-//! (comments, blanks around names or values, repeated names, where a new section goes) gives
-//! `None`, which the shim refuses.
+//! Initialization files for the GetPrivateProfileString and WritePrivateProfileString shims:
+//! `[section]` lines, each followed by `key=string` lines (Win32 reference), read and edited as
+//! Excel 16.0.20625 answered ini1v.bas (vbe2) where the reference stops. A line, a name or an
+//! edit those answers do not cover gives `None`, which the shim refuses.
 
-/// One line of a file in the reference's form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Line<'a> {
+enum Kind<'a> {
     Blank,
+    /// A comment (`;`) or text without an equals sign: no entry.
+    Other,
+    /// A section header, its name without the blanks inside the brackets.
     Section(&'a str),
+    /// A key and its string, each without the blanks around it.
     Entry(&'a str, &'a str),
 }
 
-/// A file read in the reference's form: its lines and whether each ends in CR LF.
+#[derive(Clone, Copy, Debug)]
+struct Line<'a> {
+    raw: &'a str,
+    /// The line break that ends it: CR LF, LF, or nothing at the end of the file.
+    end: &'a str,
+    kind: Kind<'a>,
+}
+
+/// A file's lines.
 #[derive(Debug)]
 pub(super) struct Profile<'a> {
     lines: Vec<Line<'a>>,
-    /// Every line ends in CR LF (an empty file counts), which is what a rewrite keeps.
-    crlf: bool,
 }
 
 /// What a lookup copies to the caller's buffer.
@@ -29,114 +37,107 @@ pub(super) enum Answer {
     Names(Vec<String>),
 }
 
-fn plain(text: &str) -> bool {
-    !text.is_empty()
-        && text.is_ascii()
-        && text.trim() == text
-        && !text.contains(['\r', '\n', '\0', '[', ']', '=', ';'])
-}
-
 fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// A section or key name as a caller may give it: no blanks around it, and not the character
+/// that would end it in the file.
+fn asked(name: &str, closing: char) -> bool {
+    !name.contains(['\0', '\r', '\n', closing]) && name.trim_matches([' ', '\t']) == name
+}
+
+fn asked_key(key: Option<&str>) -> bool {
+    key.is_none_or(|key| !key.is_empty() && asked(key, '='))
+}
+
+fn kind(raw: &str) -> Option<Kind<'_>> {
+    let edge_tab = |text: &str| text.starts_with('\t') || text.ends_with('\t');
+    let line = raw.trim_matches(' ');
+    if raw.contains(['\0', '\r']) || edge_tab(line) {
+        return None;
+    }
+    if line.is_empty() {
+        return Some(Kind::Blank);
+    }
+    if line.starts_with(';') {
+        return Some(Kind::Other);
+    }
+    if let Some(inner) = line.strip_prefix('[') {
+        let name = inner.strip_suffix(']')?.trim_matches(' ');
+        return (!name.is_empty() && !name.contains(']') && !edge_tab(name))
+            .then_some(Kind::Section(name));
+    }
+    let Some((key, value)) = line.split_once('=') else {
+        return Some(Kind::Other);
+    };
+    let (key, value) = (key.trim_matches(' '), value.trim_matches(' '));
+    (!key.is_empty() && !edge_tab(key) && !edge_tab(value)).then_some(Kind::Entry(key, value))
+}
+
 impl<'a> Profile<'a> {
-    /// The file's lines, or `None` when one is outside the reference's form.
+    /// The file's lines, or `None` when one has a shape Excel was not asked about (a tab at an
+    /// edge, a header without its closing bracket or with no name, an entry with no key).
     pub(super) fn parse(text: &'a str) -> Option<Self> {
         let mut lines = Vec::new();
-        let mut crlf = true;
         let mut rest = text;
         while !rest.is_empty() {
             let (line, next) = match rest.find('\n') {
-                Some(end) => {
-                    let line = &rest[..end];
-                    match line.strip_suffix('\r') {
-                        Some(line) => (line, &rest[end + 1..]),
-                        None => {
-                            crlf = false;
-                            (line, &rest[end + 1..])
-                        }
-                    }
-                }
-                None => {
-                    crlf = false;
-                    (rest, "")
-                }
+                Some(at) => rest.split_at(at + 1),
+                None => (rest, ""),
             };
             rest = next;
-            let parsed = if line.is_empty() {
-                Line::Blank
-            } else if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                if !plain(name) {
-                    return None;
-                }
-                Line::Section(name)
-            } else {
-                let (key, value) = line.split_once('=')?;
-                if !plain(key) || value.trim() != value || value.contains(['\r', '\0']) {
-                    return None;
-                }
-                Line::Entry(key, value)
+            let raw = match line.strip_suffix('\n') {
+                Some(line) => line.strip_suffix('\r').unwrap_or(line),
+                None => line,
             };
-            lines.push(parsed);
+            lines.push(Line {
+                raw,
+                end: &line[raw.len()..],
+                kind: kind(raw)?,
+            });
         }
-        let profile = Self { lines, crlf };
-        profile.well_formed().then_some(profile)
+        Some(Self { lines })
     }
 
-    /// Entries only inside sections, and no section or key named twice.
-    fn well_formed(&self) -> bool {
-        let mut sections: Vec<&str> = Vec::new();
-        let mut keys: Vec<&str> = Vec::new();
-        for line in &self.lines {
-            match *line {
-                Line::Blank => {}
-                Line::Section(name) => {
-                    if sections.iter().any(|seen| same(seen, name)) {
-                        return false;
-                    }
-                    sections.push(name);
-                    keys.clear();
-                }
-                Line::Entry(key, _) => {
-                    if sections.is_empty() || keys.iter().any(|seen| same(seen, key)) {
-                        return false;
-                    }
-                    keys.push(key);
-                }
-            }
-        }
-        true
-    }
-
-    /// The line range of a section's entries and blanks (after its header), with the header's
-    /// index.
-    fn section(&self, name: &str) -> Option<(usize, std::ops::Range<usize>)> {
+    /// The first section of that name: its header's index and the index after its last line. A
+    /// later section of the same name is never read.
+    fn section(&self, name: &str) -> Option<(usize, usize)> {
         let header = self
             .lines
             .iter()
-            .position(|line| matches!(line, Line::Section(s) if same(s, name)))?;
+            .position(|line| matches!(line.kind, Kind::Section(s) if same(s, name)))?;
         let end = self.lines[header + 1..]
             .iter()
-            .position(|line| matches!(line, Line::Section(_)))
+            .position(|line| matches!(line.kind, Kind::Section(_)))
             .map_or(self.lines.len(), |offset| header + 1 + offset);
-        Some((header, header + 1..end))
+        Some((header, end))
     }
 
-    fn entry(&self, range: std::ops::Range<usize>, key: &str) -> Option<usize> {
-        range
-            .clone()
-            .find(|&index| matches!(self.lines[index], Line::Entry(k, _) if same(k, key)))
+    /// The first entry of that key in a section.
+    fn entry(&self, (header, end): (usize, usize), key: &str) -> Option<usize> {
+        (header + 1..end)
+            .find(|&index| matches!(self.lines[index].kind, Kind::Entry(k, _) if same(k, key)))
     }
 
-    /// GetPrivateProfileString's answer for a section and key (`None` meaning NULL), with the
-    /// default (NULL is the empty string; trailing blanks stripped).
+    /// The section's last line that is not blank (its header when it has no other).
+    fn last_line(&self, (header, end): (usize, usize)) -> usize {
+        (header..end)
+            .rev()
+            .find(|&index| self.lines[index].kind != Kind::Blank)
+            .unwrap_or(header)
+    }
+
+    /// GetPrivateProfileString's answer for a section and key (`None` meaning NULL), and whether
+    /// the file had it: a missing section or key answers the default (NULL is the empty string;
+    /// trailing blanks stripped), also when the keys of a missing section are asked for. A
+    /// section's keys may be none. Every header is in the section names, a repeated one too.
     pub(super) fn lookup(
         &self,
         section: Option<&str>,
         key: Option<&str>,
         default: Option<&str>,
-    ) -> Option<Answer> {
+    ) -> Option<(Answer, bool)> {
         let Some(section) = section else {
             if key.is_some() {
                 return None;
@@ -144,117 +145,134 @@ impl<'a> Profile<'a> {
             let names: Vec<String> = self
                 .lines
                 .iter()
-                .filter_map(|line| match line {
-                    Line::Section(name) => Some((*name).to_owned()),
+                .filter_map(|line| match line.kind {
+                    Kind::Section(name) => Some(name.to_owned()),
                     _ => None,
                 })
                 .collect();
-            return (!names.is_empty()).then_some(Answer::Names(names));
+            return (!names.is_empty()).then_some((Answer::Names(names), true));
         };
-        if !plain(section) {
+        if !asked(section, ']') || !asked_key(key) {
             return None;
         }
+        let Some(range) = self.section(section) else {
+            return Some((Answer::Text(default_text(default)), false));
+        };
         let Some(key) = key else {
-            let (_, range) = self.section(section)?;
-            let names: Vec<String> = self.lines[range]
-                .iter()
-                .filter_map(|line| match line {
-                    Line::Entry(key, _) => Some((*key).to_owned()),
+            let names = (range.0 + 1..range.1)
+                .filter_map(|index| match self.lines[index].kind {
+                    Kind::Entry(key, _) => Some(key.to_owned()),
                     _ => None,
                 })
                 .collect();
-            return (!names.is_empty()).then_some(Answer::Names(names));
+            return Some((Answer::Names(names), true));
         };
-        if !plain(key) {
-            return None;
-        }
-        let value = self
-            .section(section)
-            .and_then(|(_, range)| self.entry(range, key))
-            .map(|index| match self.lines[index] {
-                Line::Entry(_, value) => value,
-                _ => unreachable!("entry() finds entries"),
-            });
-        Some(Answer::Text(match value {
-            Some(value) => unquoted(value).to_owned(),
-            None => default_text(default)?,
-        }))
+        Some(
+            match self.entry(range, key).map(|index| self.lines[index].kind) {
+                Some(Kind::Entry(_, value)) => (Answer::Text(unquoted(value).to_owned()), true),
+                _ => (Answer::Text(default_text(default)), false),
+            },
+        )
     }
 
     /// The file after WritePrivateProfileString(section, key, value): `None` for a NULL key or
-    /// value meaning a deletion. `None` when the reference leaves the result open.
+    /// value meaning a deletion. A new key follows the section's last line that is not blank; a
+    /// new section goes to the end of the file; a key that is there keeps its spelling; deleting
+    /// a section takes its header through its last line that is not blank; deleting what is not
+    /// there changes nothing. New lines end in CR LF.
     pub(super) fn write(
         &self,
         section: &str,
         key: Option<&str>,
         value: Option<&str>,
     ) -> Option<String> {
-        if !self.crlf || !plain(section) || key.is_some_and(|key| !plain(key)) {
+        if section.is_empty()
+            || !asked(section, ']')
+            || !asked_key(key)
+            || value.is_some_and(|value| value.contains(['\r', '\n', '\0']))
+        {
             return None;
         }
-        if value.is_some_and(|value| value.trim() != value || value.contains(['\r', '\n', '\0'])) {
-            return None;
-        }
-        let (header, range) = self.section(section)?;
-        if self.lines[header] != Line::Section(section) {
-            return None;
-        }
-        let mut lines = self.lines.clone();
-        match (key, value) {
-            (None, _) => {
-                // Delete the section: only when it holds entries alone.
-                if self.lines[range.clone()].contains(&Line::Blank) {
+        let unchanged = (0..0, String::new());
+        // The lines that go, and the text that takes their place.
+        let (range, new) = match (self.section(section), key, value) {
+            (None, Some(key), Some(value)) => {
+                if self.lines.last().is_some_and(|line| line.end.is_empty()) {
                     return None;
                 }
-                lines.drain(header..range.end);
+                let end = self.lines.len();
+                (end..end, format!("[{section}]\r\n{key}={value}\r\n"))
             }
-            (Some(key), None) => {
-                let index = self.entry(range, key)?;
-                lines.remove(index);
-            }
-            (Some(key), Some(value)) => match self.entry(range.clone(), key) {
+            (None, ..) => unchanged,
+            (Some(found), None, _) => (found.0..self.last_line(found) + 1, String::new()),
+            (Some(found), Some(key), None) => match self.entry(found, key) {
+                Some(index) => (index..index + 1, String::new()),
+                None => unchanged,
+            },
+            (Some(found), Some(key), Some(value)) => match self.entry(found, key) {
                 Some(index) => {
-                    if !matches!(self.lines[index], Line::Entry(k, _) if k == key) {
+                    let line = self.lines[index];
+                    let Kind::Entry(name, _) = line.kind else {
+                        return None;
+                    };
+                    // Blanks before the name or the equals sign were not asked.
+                    let direct = line
+                        .raw
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('='));
+                    if line.end.is_empty() || !direct {
                         return None;
                     }
-                    lines[index] = Line::Entry(key, value);
+                    (index..index + 1, format!("{name}={value}{}", line.end))
                 }
                 None => {
-                    // A new key follows the section's last entry, when nothing but the next
-                    // section or the end of the file comes after it.
-                    if self.lines[range.clone()].contains(&Line::Blank) {
+                    let last = self.last_line(found);
+                    if self.lines[last].end.is_empty() {
                         return None;
                     }
-                    lines.insert(range.end, Line::Entry(key, value));
+                    (last + 1..last + 1, format!("{key}={value}\r\n"))
                 }
             },
+        };
+        let mut text = String::new();
+        for (index, line) in self.lines.iter().enumerate() {
+            if index == range.start {
+                text.push_str(&new);
+            }
+            if !range.contains(&index) {
+                text.push_str(line.raw);
+                text.push_str(line.end);
+            }
         }
-        Some(render(&lines))
+        if range.start == self.lines.len() {
+            text.push_str(&new);
+        }
+        Some(text)
     }
 }
 
-/// A new file holding one key (WritePrivateProfileString on a file that does not exist).
-pub(super) fn create(section: &str, key: &str, value: &str) -> Option<String> {
-    (plain(section) && plain(key) && value.trim() == value && !value.contains(['\r', '\n', '\0']))
-        .then(|| render(&[Line::Section(section), Line::Entry(key, value)]))
+/// The new file WritePrivateProfileString makes when there is none: the one key, or nothing at
+/// all for a deletion (an empty file).
+pub(super) fn create(section: &str, key: Option<&str>, value: Option<&str>) -> Option<String> {
+    Profile { lines: Vec::new() }.write(section, key, value)
 }
 
-/// The answer when the file does not exist: the default for a key, nothing for the lists.
+/// The answer when the file does not exist: the default, for a key and for the lists alike.
 pub(super) fn missing_file_lookup(
     section: Option<&str>,
     key: Option<&str>,
     default: Option<&str>,
 ) -> Option<Answer> {
-    (section.is_some_and(plain) && key.is_some_and(plain))
-        .then(|| default_text(default).map(Answer::Text))
-        .flatten()
+    let known = match (section, key) {
+        (None, key) => key.is_none(),
+        (Some(section), key) => asked(section, ']') && asked_key(key),
+    };
+    known.then(|| Answer::Text(default_text(default)))
 }
 
-fn default_text(default: Option<&str>) -> Option<String> {
-    let default = default.unwrap_or("");
-    // Trailing blanks are stripped; other trailing white space is not settled.
-    let stripped = default.trim_end_matches(' ');
-    (stripped.trim_end() == stripped && !default.contains('\0')).then(|| stripped.to_owned())
+/// The default without its trailing blanks; a trailing tab stays.
+fn default_text(default: Option<&str>) -> String {
+    default.unwrap_or("").trim_end_matches(' ').to_owned()
 }
 
 /// A value enclosed in matching single or double quotation marks loses them.
@@ -271,67 +289,46 @@ fn unquoted(value: &str) -> &str {
     value
 }
 
-fn render(lines: &[Line<'_>]) -> String {
-    let mut text = String::new();
-    for line in lines {
-        match line {
-            Line::Blank => {}
-            Line::Section(name) => {
-                text.push('[');
-                text.push_str(name);
-                text.push(']');
-            }
-            Line::Entry(key, value) => {
-                text.push_str(key);
-                text.push('=');
-                text.push_str(value);
-            }
-        }
-        text.push_str("\r\n");
-    }
-    text
-}
-
-/// The characters GetPrivateProfileString copies into a buffer of `size` characters, and its
-/// return value; `None` for a size the reference does not cover.
+/// The characters GetPrivateProfileString copies into a buffer of `size` characters, its return
+/// value, and whether the answer was cut short (ERROR_MORE_DATA): a string that does not fit
+/// keeps `size - 1` characters and a NUL, a list `size - 2` and two; a size of zero writes
+/// nothing, a list in a size of one a NUL; a list of no names is one NUL.
 pub(super) fn fill<T: Copy>(
     answer: &Answer,
     size: usize,
     units: impl Fn(&str) -> Vec<T>,
     nul: T,
-) -> Option<(Vec<T>, usize)> {
+) -> (Vec<T>, usize, bool) {
+    if size == 0 {
+        return (Vec::new(), 0, true);
+    }
     match answer {
         Answer::Text(text) => {
-            let text = units(text);
-            if size == 0 {
-                return None;
-            }
-            if text.len() < size {
-                let count = text.len();
-                Some((text.into_iter().chain([nul]).collect(), count))
-            } else {
-                let mut copied: Vec<T> = text[..size - 1].to_vec();
-                copied.push(nul);
-                Some((copied, size - 1))
-            }
+            let mut text = units(text);
+            let cut = text.len() >= size;
+            text.truncate(size - 1);
+            let count = text.len();
+            text.push(nul);
+            (text, count, cut)
         }
         Answer::Names(names) => {
-            if size < 2 {
-                return None;
-            }
             let mut all = Vec::new();
             for name in names {
                 all.extend(units(name));
                 all.push(nul);
             }
-            if all.len() < size {
+            if all.is_empty() {
+                (vec![nul], 0, false)
+            } else if all.len() < size {
                 let count = all.len();
                 all.push(nul);
-                Some((all, count))
+                (all, count, false)
+            } else if size == 1 {
+                (vec![nul], 0, true)
             } else {
-                let mut copied: Vec<T> = all[..size - 2].to_vec();
-                copied.extend([nul, nul]);
-                Some((copied, size - 2))
+                all.truncate(size - 2);
+                all.extend([nul, nul]);
+                (all, size - 2, true)
             }
         }
     }
@@ -341,82 +338,135 @@ pub(super) fn fill<T: Copy>(
 mod tests {
     use super::{Answer, Profile, create, fill, missing_file_lookup};
 
-    const FILE: &str = "[One]\r\na=\"quoted\"\r\nb='x'\r\n[Two]\r\nc=1\r\n";
+    /// ini1v.bas's loose.ini.
+    const LOOSE: &str = "top=1\r\n; note\r\n[S]\r\n k = v \r\n;c=2\r\nbare\r\nq=\"a'\r\nt=v  \r\n\
+                         dup=1\r\nDUP=2\r\n[ T ]\r\nx=1\r\n[s]\r\nk=second\r\nz=3\r\n";
 
-    fn text(answer: Option<Answer>) -> String {
+    fn text(answer: Option<(Answer, bool)>) -> (String, bool) {
         match answer {
-            Some(Answer::Text(text)) => text,
+            Some((Answer::Text(text), found)) => (text, found),
             other => panic!("{other:?}"),
         }
     }
 
+    fn names(list: &[&str]) -> Answer {
+        Answer::Names(list.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    /// Excel 16.0.20625 (vbe2, ini1v.bas), the rows read from loose.ini.
     #[test]
-    fn looks_up_values_names_and_defaults() {
-        let profile = Profile::parse(FILE).unwrap();
-        assert_eq!(text(profile.lookup(Some("one"), Some("A"), None)), "quoted");
-        assert_eq!(text(profile.lookup(Some("One"), Some("b"), None)), "x");
-        assert_eq!(
-            text(profile.lookup(Some("Two"), Some("z"), Some("d  "))),
-            "d"
-        );
+    fn looks_up_as_excel_read_loose_lines() {
+        let profile = Profile::parse(LOOSE).unwrap();
+        let look = |section, key| text(profile.lookup(Some(section), Some(key), Some("dflt")));
+        assert_eq!(look("S", "k"), ("v".into(), true));
+        assert_eq!(look("S", ";c"), ("dflt".into(), false));
+        assert_eq!(look("S", "bare"), ("dflt".into(), false));
+        assert_eq!(look("S", "q"), ("\"a'".into(), true));
+        assert_eq!(look("S", "t"), ("v".into(), true));
+        assert_eq!(look("S", "dup"), ("1".into(), true));
+        assert_eq!(look("T", "x"), ("1".into(), true));
+        assert_eq!(look("S", "z"), ("dflt".into(), false));
+        assert_eq!(look("", "top"), ("dflt".into(), false));
         assert_eq!(
             profile.lookup(None, None, None),
-            Some(Answer::Names(vec!["One".into(), "Two".into()]))
+            Some((names(&["S", "T", "s"]), true))
         );
         assert_eq!(
-            profile.lookup(Some("One"), None, None),
-            Some(Answer::Names(vec!["a".into(), "b".into()]))
+            profile.lookup(Some("S"), None, None),
+            Some((names(&["k", "q", "t", "dup", "DUP"]), true))
         );
-        assert_eq!(text(missing_file_lookup(Some("s"), Some("k"), None)), "");
+        assert_eq!(
+            text(profile.lookup(Some("Z"), None, Some(" d "))),
+            (" d".into(), false)
+        );
+        assert_eq!(
+            text(profile.lookup(Some("S"), Some("x"), Some("d\t"))),
+            ("d\t".into(), false)
+        );
+        let quoted = Profile::parse("[One]\r\na=\"quoted\"\r\nb='x'\r\n[Empty]\r\n").unwrap();
+        assert_eq!(
+            text(quoted.lookup(Some("one"), Some("A"), None)),
+            ("quoted".into(), true)
+        );
+        assert_eq!(
+            quoted.lookup(Some("Empty"), None, None),
+            Some((names(&[]), true))
+        );
+        assert_eq!(
+            missing_file_lookup(None, None, Some("dflt")),
+            Some(Answer::Text("dflt".into()))
+        );
     }
 
     #[test]
-    fn refuses_files_outside_the_reference_form() {
+    fn leaves_what_excel_was_not_asked() {
         for file in [
-            "; comment\r\n[s]\r\n",
-            "[s]\r\n k=v\r\n",
-            "[s]\r\nk = v\r\n",
-            "[s]\r\nk=v \r\n",
-            "k=v\r\n[s]\r\n",
-            "[s]\r\n[S]\r\n",
-            "[s]\r\nk=1\r\nK=2\r\n",
-            "[s]\r\nnot an entry\r\n",
-            "[ s]\r\n",
+            "[s\r\n",
+            "[]\r\n",
+            "[s]\r\n=v\r\n",
+            "[s]\r\n\tk=v\r\n",
+            "[s]\r\nk=v\t\r\n",
         ] {
             assert!(Profile::parse(file).is_none(), "{file:?}");
         }
-    }
-
-    #[test]
-    fn writes_keep_the_reference_form() {
-        let profile = Profile::parse(FILE).unwrap();
-        assert_eq!(
-            profile.write("Two", Some("d"), Some("2")).unwrap(),
-            "[One]\r\na=\"quoted\"\r\nb='x'\r\n[Two]\r\nc=1\r\nd=2\r\n"
-        );
-        assert_eq!(
-            profile.write("One", Some("c"), Some("3")).unwrap(),
-            "[One]\r\na=\"quoted\"\r\nb='x'\r\nc=3\r\n[Two]\r\nc=1\r\n"
-        );
-        assert_eq!(
-            profile.write("One", Some("b"), None).unwrap(),
-            "[One]\r\na=\"quoted\"\r\n[Two]\r\nc=1\r\n"
-        );
-        assert_eq!(
-            profile.write("One", None, None).unwrap(),
-            "[Two]\r\nc=1\r\n"
-        );
-        assert!(profile.write("Three", Some("k"), Some("v")).is_none());
-        assert!(profile.write("one", Some("k"), Some("v")).is_none());
-        assert!(profile.write("One", Some("A"), Some("v")).is_none());
-        assert!(profile.write("One", Some("zz"), None).is_none());
+        let profile = Profile::parse("k=v\r\n[s]\r\n a=1\r\nb=2").unwrap();
         assert!(
-            Profile::parse("[s]\nk=v\n")
+            Profile::parse("k=v\r\n")
                 .unwrap()
-                .write("s", Some("k"), Some("w"))
+                .lookup(None, None, None)
                 .is_none()
         );
-        assert_eq!(create("s", "k", "v").unwrap(), "[s]\r\nk=v\r\n");
+        assert!(profile.lookup(None, Some("k"), None).is_none());
+        assert!(profile.lookup(Some(" s"), Some("k"), None).is_none());
+        assert!(profile.lookup(Some("s"), Some(""), None).is_none());
+        assert!(profile.write("s", Some("a"), Some("2")).is_none());
+        assert!(profile.write("s", Some("b"), Some("3")).is_none());
+        assert!(profile.write("s", Some("c"), Some("3")).is_none());
+        assert!(profile.write("t", Some("c"), Some("3")).is_none());
+        assert!(profile.write("", Some("c"), Some("3")).is_none());
+    }
+
+    /// Excel 16.0.20625 (vbe2, ini1v.bas), the writes to w.ini in the probe's order.
+    #[test]
+    fn writes_as_excel_wrote() {
+        let write = |file: &str, section, key, value| {
+            Profile::parse(file)
+                .unwrap()
+                .write(section, key, value)
+                .unwrap()
+        };
+        let file = "[A]\r\nk=1\r\n\r\n[B]\r\nk=2\r\n".to_owned();
+        let file = write(&file, "A", Some("n"), Some("x"));
+        assert_eq!(file, "[A]\r\nk=1\r\nn=x\r\n\r\n[B]\r\nk=2\r\n");
+        let file = write(&file, "C", Some("k"), Some("3"));
+        assert_eq!(
+            file,
+            "[A]\r\nk=1\r\nn=x\r\n\r\n[B]\r\nk=2\r\n[C]\r\nk=3\r\n"
+        );
+        let file = write(&file, "a", Some("K"), Some("9"));
+        assert_eq!(
+            file,
+            "[A]\r\nk=9\r\nn=x\r\n\r\n[B]\r\nk=2\r\n[C]\r\nk=3\r\n"
+        );
+        let file = write(&file, "B", Some("s"), Some(" v "));
+        let after = "[A]\r\nk=9\r\nn=x\r\n\r\n[B]\r\nk=2\r\ns= v \r\n[C]\r\nk=3\r\n";
+        assert_eq!(file, after);
+        assert_eq!(write(&file, "B", Some("zz"), None), after);
+        assert_eq!(write(&file, "Z", None, None), after);
+        assert_eq!(
+            write(&file, "A", None, None),
+            "\r\n[B]\r\nk=2\r\ns= v \r\n[C]\r\nk=3\r\n"
+        );
+        assert_eq!(write(&file, "b", Some("K"), None), {
+            "[A]\r\nk=9\r\nn=x\r\n\r\n[B]\r\ns= v \r\n[C]\r\nk=3\r\n"
+        });
+        assert_eq!(
+            write("[S]\nk=v\n", "S", Some("n"), Some("x")),
+            "[S]\nk=v\nn=x\r\n"
+        );
+        assert_eq!(create("S", Some("k"), Some("v")).unwrap(), "[S]\r\nk=v\r\n");
+        assert_eq!(create("S", Some("k"), None).unwrap(), "");
+        assert_eq!(create("S", None, None).unwrap(), "");
     }
 
     #[test]
@@ -425,17 +475,24 @@ mod tests {
         let value = Answer::Text("Bob".into());
         assert_eq!(
             fill(&value, 8, units, '\0'),
-            Some((vec!['B', 'o', 'b', '\0'], 3))
+            (vec!['B', 'o', 'b', '\0'], 3, false)
         );
         assert_eq!(
             fill(&value, 3, units, '\0'),
-            Some((vec!['B', 'o', '\0'], 2))
+            (vec!['B', 'o', '\0'], 2, true)
         );
+        assert_eq!(fill(&value, 1, units, '\0'), (vec!['\0'], 0, true));
+        assert_eq!(fill(&value, 0, units, '\0'), (vec![], 0, true));
         let names = Answer::Names(vec!["One".into(), "Two".into()]);
-        assert_eq!(fill(&names, 9, units, '\0').unwrap().1, 8);
+        assert_eq!(fill(&names, 9, units, '\0').1, 8);
         assert_eq!(
             fill(&names, 5, units, '\0'),
-            Some((vec!['O', 'n', 'e', '\0', '\0'], 3))
+            (vec!['O', 'n', 'e', '\0', '\0'], 3, true)
+        );
+        assert_eq!(fill(&names, 1, units, '\0'), (vec!['\0'], 0, true));
+        assert_eq!(
+            fill(&Answer::Names(Vec::new()), 9, units, '\0'),
+            (vec!['\0'], 0, false)
         );
     }
 }

@@ -1342,11 +1342,15 @@ impl StandardHostServices {
             .map_err(|_| refused())
     }
 
-    /// An initialization file's text in the active code page; `Ok(None)` when it does not exist
-    /// in an existing folder. A byte-order mark (a Unicode file), a folder, a missing folder or
-    /// bytes the code page does not map are refused.
+    /// An initialization file's text and whether it is a Unicode file (UTF-16 with its byte
+    /// order mark; otherwise the active code page reads it, a UTF-8 mark too, as Excel
+    /// 16.0.20625 answered ini1v.bas). `Ok(Ok(None))` when the file does not exist,
+    /// `Ok(Err(3))` when its folder does not.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_profile_read(&self, path: &Path) -> HalResult<Option<String>> {
+    pub(super) fn declare_profile_read(
+        &self,
+        path: &Path,
+    ) -> HalResult<Result<Option<(String, bool)>, i32>> {
         const OPERATION: &str = "declare_profile_read";
         let capability = CapabilityId::FileSystemIo;
         let refused = || self.unsupported(capability, OPERATION);
@@ -1354,29 +1358,41 @@ impl StandardHostServices {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(None) } else { Err(refused()) };
+            return Ok(if folder { Ok(None) } else { Err(3) });
         }
         if !self.files.is_file(path) {
             return Err(refused());
         }
         let bytes = self.files.read(path).map_err(|_| refused())?;
-        if bytes.starts_with(&[0xFF, 0xFE])
-            || bytes.starts_with(&[0xFE, 0xFF])
-            || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-        {
+        if let Some(wide) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+            if wide.len() % 2 != 0 {
+                return Err(refused());
+            }
+            let units: Vec<u16> = wide
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            return Ok(Ok(Some((String::from_utf16_lossy(&units), true))));
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
             return Err(refused());
         }
         let codepage = calcvba_runtime::ansi::active_codepage()
             .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
         calcvba_runtime::ansi::decode_codepage(&bytes, codepage, true)
-            .map(Some)
+            .map(|text| Ok(Some((text, false))))
             .ok_or_else(refused)
     }
 
-    /// Replace an initialization file's text, in the active code page. A read-only or open file
-    /// and text the code page cannot hold are refused.
+    /// Replace an initialization file's text, in the active code page; a character the page
+    /// does not have is written as a question mark, and a read-only file is `Ok(Err(5))`
+    /// (Excel 16.0.20625, ini1v.bas). A file VBA has open is refused.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_profile_write(&self, path: &Path, text: &str) -> HalResult<()> {
+    pub(super) fn declare_profile_write(
+        &self,
+        path: &Path,
+        text: &str,
+    ) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_profile_write";
         let capability = CapabilityId::FileSystemIo;
         if !self.policy.allow_filesystem_mutation {
@@ -1388,7 +1404,7 @@ impl StandardHostServices {
                 .file_attributes(path)
                 .is_ok_and(|bits| bits & VB_READONLY != 0)
         {
-            return Err(refused());
+            return Ok(Err(5));
         }
         let open = self
             .borrow_fs(capability, OPERATION)?
@@ -1405,13 +1421,11 @@ impl StandardHostServices {
         }
         let codepage = calcvba_runtime::ansi::active_codepage()
             .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
-        let (bytes, replaced) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
+        let (bytes, _) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
             .ok_or_else(refused)?;
-        if replaced {
-            return Err(refused());
-        }
         self.files
             .write(path, &bytes, self.file_time())
+            .map(Ok)
             .map_err(|_| refused())
     }
 

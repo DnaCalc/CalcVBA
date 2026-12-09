@@ -428,8 +428,9 @@ fn faithful_declare_private_profile_strings_read_and_write_ini_files() {
     // names are not case-sensitive; enclosing quotes are discarded; a NULL section or key lists
     // the names, each followed by a NUL and the last by a second; a short buffer truncates and
     // returns nSize - 1 (nSize - 2 for a list); a write creates the file and the key, replaces
-    // a value, and a NULL string or key deletes the key or the whole section. A new section in an
-    // existing file and a relative file name are refused until Excel answers (dc-8svfs.7).
+    // a value, and a NULL string or key deletes the key or the whole section. Excel 16.0.20625
+    // (vbe2, ini1v.bas): a new section goes to the end of an existing file. Writing to a
+    // relative file name (a file of the Windows directory) is refused (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-profile-{}", std::process::id()));
     let source = r##"
 Private Declare PtrSafe Function GetPrivateProfileString Lib "kernel32" Alias "GetPrivateProfileStringA" (ByVal lpApplicationName As String, ByVal lpKeyName As Any, ByVal lpDefault As String, ByVal lpReturnedString As String, ByVal nSize As Long, ByVal lpFileName As String) As Long
@@ -542,8 +543,8 @@ End Sub
                 "6:quoted|",
                 "True",
                 "True",
-                "True",
-                "[Main]/Name=Bob/",
+                "False",
+                "[Main]/Name=Bob/[New]/k=v/",
                 "True",
             ],
             "{backend}"

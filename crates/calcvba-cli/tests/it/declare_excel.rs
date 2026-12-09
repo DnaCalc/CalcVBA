@@ -76,7 +76,8 @@ fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{case} {backend}: {stderr}");
     fs::remove_dir_all(&root).unwrap();
-    stderr.trim().to_string()
+    // The answers file separates its columns with tabs, so a tab in an answer is `\t` there.
+    stderr.trim().replace('\t', "\\t")
 }
 
 /// The fields of a probe line, in order: a `name=value` after a comma, or a row between bars
@@ -289,4 +290,16 @@ fn short1_short_path_names_answer_as_excel() {
 #[test]
 fn b64_base64_conversions_answer_as_excel() {
     assert_matches_excel("b64", &[], &[]);
+}
+
+/// GetPrivateProfileString and WritePrivateProfileString (A and W): the default with
+/// LastDllError 2 for a missing key, section or file (3 for a missing folder), also for the
+/// keys of a missing section and the sections of a missing file; 234 for an answer cut short;
+/// blanks around names and values, comments, lines without an equals sign, repeated keys and
+/// sections, LF files and UTF-16 files read as Excel read them; a new key goes after the
+/// section's last line, a new section to the end; deleting what is not there changes nothing,
+/// and creates an empty file when there was none; a read-only file is 0 with 5.
+#[test]
+fn ini1v_profile_strings_answer_as_excel() {
+    assert_matches_excel("ini1v", &[], &[]);
 }

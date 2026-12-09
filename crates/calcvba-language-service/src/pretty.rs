@@ -752,7 +752,8 @@ fn list_lines(lines: &str, spell: &Speller<'_>) -> Vec<(TextRange, String)> {
     // The space after a dropped `Global`, already listed.
     let mut skip_space = false;
 
-    let advance = |column: &mut usize, text: &str| match text.rfind('\n') {
+    // A column starts again after a line break (CRLF, CR or LF).
+    let advance = |column: &mut usize, text: &str| match text.rfind(['\r', '\n']) {
         Some(i) => *column = text[i + 1..].chars().count(),
         None => *column += text.chars().count(),
     };

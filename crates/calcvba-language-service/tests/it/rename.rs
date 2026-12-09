@@ -165,3 +165,40 @@ fn invalid_names_and_library_members_are_refused() {
         .unwrap();
     assert_eq!(place.range, find(MODULE1, "total", 1));
 }
+
+/// A member's `Attribute Name.VB_...` line is one of its rename sites at
+/// CRLF, LF and CR alike: in a CR-only module only the first line was read
+/// (cvr1 12:19 finding 10's family).
+#[test]
+fn an_attribute_line_is_renamed_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let source = [
+            "Option Explicit",
+            "Public Function Area(ByVal w As Double) As Double",
+            "Attribute Area.VB_Description = \"The area\"",
+            "    Area = w * w",
+            "End Function",
+            "",
+        ]
+        .join(eol);
+        let mut ws = Workspace::new();
+        let project = ws
+            .add_project(project(
+                "VBAProject",
+                vec![module("Module1", ModuleKind::Procedural, &source)],
+                &[],
+            ))
+            .unwrap();
+        let m = module_id(&ws, project, "Module1");
+        let edits = ws
+            .rename(m, find(&source, "Area", 0).start, "Size")
+            .unwrap();
+        let mut text = source.clone();
+        let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+        sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        for e in sorted {
+            text.replace_range(e.range.start as usize..e.range.end as usize, &e.new_text);
+        }
+        assert_eq!(text, source.replace("Area", "Size"), "{eol:?}");
+    }
+}

@@ -121,3 +121,30 @@ fn the_compiler_view_blanks_the_excluded_lines_at_the_same_offsets() {
         assert!(seen.trim().is_empty(), "{seen:?}");
     }
 }
+
+/// The excluded lines are the same lines at CRLF, LF and CR: a CR-only
+/// module was one line, so no directive or inactive line was found
+/// (cvr1 12:19 finding 10's family).
+#[test]
+fn the_excluded_lines_are_found_at_any_line_break() {
+    let excluded_of = |source: &str| {
+        let (ws, project) = workspace(&[("Module1", source)]);
+        let module = module_id(&ws, project, "Module1");
+        let parse = ws.module_parse(module).unwrap();
+        parse
+            .excluded
+            .iter()
+            .map(|l| {
+                (
+                    l.kind,
+                    source[l.range.start as usize..l.range.end as usize].to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let crlf = excluded_of(SOURCE);
+    assert_eq!(crlf.len(), 12);
+    for eol in ["\n", "\r"] {
+        assert_eq!(excluded_of(&SOURCE.replace("\r\n", eol)), crlf, "{eol:?}");
+    }
+}

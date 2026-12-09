@@ -202,7 +202,7 @@ fn excluded_lines(text: &str, source: &str, header: usize) -> Vec<ExcludedLine> 
     let mut out: Vec<ExcludedLine> = Vec::new();
     let mut start = 0usize;
     let mut continues_directive = false;
-    for line in text.split_inclusive('\n') {
+    for line in calcvba_syntax::lines::split_inclusive(text) {
         let content = line.trim_end_matches(['\r', '\n']);
         let lead = content.len() - content.trim_start().len();
         let seen = source.get(start..start + content.len()).unwrap_or("");

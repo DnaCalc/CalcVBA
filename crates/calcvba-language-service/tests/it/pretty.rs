@@ -230,6 +230,24 @@ fn only_the_changed_lines_are_listed_at_any_line_break() {
     }
 }
 
+/// A run of spaces keeps the column of the token after it on its own line,
+/// at CRLF, LF and CR alike: in a CR-only module the column ran on from the
+/// lines before, which listing had made longer.
+#[test]
+fn a_kept_column_is_on_its_own_line_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let source = ["sub a()", "x=1", "dim  counter   as long", "end sub", ""].join(eol);
+        let (ws, project) = workspace(&[("M", &source)]);
+        let m = module_id(&ws, project, "M");
+        let (next, _) = ws.with_pretty_listing(m, &[TextRange::new(0, source.len() as u32)]);
+        assert_eq!(
+            next.module_text(m).unwrap(),
+            ["Sub a()", "x = 1", "Dim counter    As Long", "End Sub", ""].join(eol),
+            "{eol:?}"
+        );
+    }
+}
+
 #[test]
 fn changed_ranges_are_the_lines_a_line_diff_finds_new() {
     let r = TextRange::new;

@@ -223,7 +223,7 @@ impl Solution {
         let text = self.module_text(module).unwrap_or("");
         let mut out = Vec::new();
         let mut start = 0;
-        for line in text.split_inclusive('\n') {
+        for line in calcvba_syntax::lines::split_inclusive(text) {
             let trimmed = line.trim_start_matches([' ', '\t']);
             let lead = line.len() - trimmed.len();
             let rest = trimmed

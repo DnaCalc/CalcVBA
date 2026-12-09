@@ -14,6 +14,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::call::com_member_return_type;
 use crate::error::BindError;
+use crate::semantic::ComCallSelector;
 use crate::types;
 use crate::{Bound, ProcLower};
 
@@ -291,8 +292,7 @@ impl<'a> ProcLower<'a> {
             .ok_or_else(|| BindError::Malformed("unary without operand".into()))?;
         let operand = self.bind_expr(operand_node)?;
         let operand = if matches!(op.kind, SyntaxKind::Minus | SyntaxKind::KwNot) {
-            let operand =
-                self.bind_default_member_value_context(operand, operand_node.text().trim())?;
+            let operand = self.bind_default_member_value_context(operand, operand_node)?;
             self.object_operand_value(operand)
         } else {
             operand
@@ -424,8 +424,8 @@ impl<'a> ProcLower<'a> {
         let mut lhs = self.bind_expr(lhs_node)?;
         let mut rhs = self.bind_expr(rhs_node)?;
         if op != CoreBinOp::Is {
-            lhs = self.bind_default_member_value_context(lhs, lhs_node.text().trim())?;
-            rhs = self.bind_default_member_value_context(rhs, rhs_node.text().trim())?;
+            lhs = self.bind_default_member_value_context(lhs, lhs_node)?;
+            rhs = self.bind_default_member_value_context(rhs, rhs_node)?;
             let lhs_converted = self.is_object_operand(&lhs);
             let rhs_converted = self.is_object_operand(&rhs);
             lhs = self.object_operand_value(lhs);
@@ -561,7 +561,10 @@ impl<'a> ProcLower<'a> {
                         let args = self.bind_com_args(node.index_arg_list(), com_member)?;
                         return Ok(value_bound(
                             self.early_com_call(
-                                member_name,
+                                ComCallSelector::Default {
+                                    receiver: tok.text,
+                                    name: member_name,
+                                },
                                 member_kind,
                                 interface_name,
                                 com_member,

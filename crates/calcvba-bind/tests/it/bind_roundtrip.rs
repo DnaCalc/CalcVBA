@@ -4689,6 +4689,50 @@ impl TypeLibResolver for DefaultValueTypeLibs {
     }
 }
 
+#[test]
+fn semantic_model_reports_explicit_and_default_com_accessors_after_an_error() {
+    use calcvba_bundle::ProjectMemberKind::{PropertyGet, PropertyLet};
+
+    let main = "Option Explicit\nSub Main()\n    Dim n As Long\n    Dim w As Widget\n    MissingProc\n    w = 10\n    n = w + w.Value\nEnd Sub\n";
+    let mut manifest = manifest(main);
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "Widget".into(),
+        guid: None,
+        version_major: Some(1),
+        version_minor: Some(0),
+        lcid: None,
+        import_lib: None,
+    });
+    let model = calcvba_bind::analyze_program(
+        &manifest,
+        &DefaultValueTypeLibs,
+        calcvba_symbol::portability::Mode::Native,
+    );
+    assert_eq!(model.errors.len(), 1, "{:?}", model.errors);
+    let calls: Vec<_> = model
+        .com_calls
+        .iter()
+        .map(|call| {
+            let span = call.location.span;
+            (
+                &main[span.start as usize..span.end as usize],
+                call.member_name.as_str(),
+                call.kind,
+                call.implicit_default,
+                call.dispid,
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("w", "Value", PropertyLet, true, 0),
+            ("w", "Value", PropertyGet, true, 0),
+            ("Value", "Value", PropertyGet, false, 0),
+        ]
+    );
+}
+
 struct DefaultValuePutFirstTypeLibs;
 impl TypeLibResolver for DefaultValuePutFirstTypeLibs {
     fn resolve(

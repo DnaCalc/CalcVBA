@@ -24,6 +24,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::error::BindError;
 use crate::expr::{builtin, value_bound};
+use crate::semantic::ComCallSelector;
 use crate::types;
 use crate::{Bound, ProcLower};
 
@@ -959,7 +960,7 @@ impl<'a> ProcLower<'a> {
                 VarTypeRef::Builtin(_) | VarTypeRef::FixedString(_)
             )
         }) {
-            bound = self.bind_default_member_value_context(bound, expr.text().trim())?;
+            bound = self.bind_default_member_value_context(bound, expr)?;
         }
         let value = match param {
             Some(p) => {
@@ -2047,7 +2048,7 @@ impl<'a> ProcLower<'a> {
                 let mut args = self.bind_com_property_put_index_args(arglist, &com_member)?;
                 args.push(CoreArg::ByVal(rhs.clone()));
                 Ok(Some(vec![CoreStmt::Eval(self.early_com_call(
-                    member,
+                    ComCallSelector::Named(member),
                     kind,
                     &interface_name,
                     &com_member,
@@ -2319,7 +2320,10 @@ impl<'a> ProcLower<'a> {
                     let mut args = self.bind_com_property_put_index_args(arglist, &com_member)?;
                     args.push(CoreArg::ByVal(rhs.clone()));
                     Ok(Some(vec![CoreStmt::Eval(self.early_com_call(
-                        member_name,
+                        ComCallSelector::Default {
+                            receiver: receiver_name,
+                            name: member_name,
+                        },
                         kind,
                         &interface_name,
                         &com_member,
@@ -2368,6 +2372,7 @@ impl<'a> ProcLower<'a> {
     pub(crate) fn bind_default_member_value(
         &mut self,
         receiver: Bound,
+        receiver_source: &str,
         receiver_label: &str,
     ) -> Result<Option<Bound>, BindError> {
         let ty = receiver.ty.clone();
@@ -2381,6 +2386,7 @@ impl<'a> ProcLower<'a> {
             &ty,
             receiver.value,
             default_binding,
+            receiver_source,
             receiver_label,
         )
     }
@@ -2390,6 +2396,7 @@ impl<'a> ProcLower<'a> {
         receiver_ty: &VarTypeRef,
         receiver_value: CoreValue,
         default_binding: Binding,
+        receiver_source: &str,
         receiver_label: &str,
     ) -> Result<Option<Bound>, BindError> {
         match &default_binding.route {
@@ -2430,7 +2437,10 @@ impl<'a> ProcLower<'a> {
                 let args = self.bind_com_args(None, com_member)?;
                 Ok(Some(value_bound(
                     self.early_com_call(
-                        receiver_label,
+                        ComCallSelector::Default {
+                            receiver: receiver_source,
+                            name: receiver_label,
+                        },
                         kind,
                         interface_name,
                         com_member,
@@ -2508,7 +2518,10 @@ impl<'a> ProcLower<'a> {
                     let mut args = self.bind_com_property_put_index_args(None, &com_member)?;
                     args.push(CoreArg::ByVal(rhs.clone()));
                     Ok(Some(vec![CoreStmt::Eval(self.early_com_call(
-                        member_name,
+                        ComCallSelector::Default {
+                            receiver: receiver_name,
+                            name: member_name,
+                        },
                         ProjectMemberKind::PropertyLet,
                         &interface_name,
                         &com_member,
@@ -3433,7 +3446,7 @@ impl<'a> ProcLower<'a> {
                     let args = self.bind_com_args(None, com_member)?;
                     Ok(value_bound(
                         self.early_com_call(
-                            member,
+                            ComCallSelector::Named(member),
                             member_kind,
                             interface_name,
                             com_member,
@@ -3720,7 +3733,7 @@ impl<'a> ProcLower<'a> {
                     };
                     Ok(value_bound(
                         self.early_com_call(
-                            member,
+                            ComCallSelector::Named(member),
                             member_kind,
                             interface_name,
                             com_member,
@@ -3802,7 +3815,7 @@ impl<'a> ProcLower<'a> {
     ) -> Result<Bound, BindError> {
         let property_args = self.bind_com_args(None, property_member)?;
         let property_value = self.early_com_call(
-            property_name,
+            ComCallSelector::Named(property_name),
             ProjectMemberKind::PropertyGet,
             interface_name,
             property_member,
@@ -3828,7 +3841,10 @@ impl<'a> ProcLower<'a> {
                 let args = self.bind_com_args(arglist, &default_member)?;
                 Ok(value_bound(
                     self.early_com_call(
-                        &member_name,
+                        ComCallSelector::Default {
+                            receiver: property_name,
+                            name: &member_name,
+                        },
                         member_kind,
                         &interface_name,
                         &default_member,
@@ -3947,22 +3963,20 @@ impl<'a> ProcLower<'a> {
         }
     }
 
-    /// Build an early-bound COM dispatch (`recv.member`), receiver arg0. `name`/`kind`
-    /// are the **call-site** selector name + dispatch accessor (a value read coerces
-    /// `kind` to `PropertyGet`; a default-member access passes the receiver label as
-    /// `name`); `interface_name` is the declared receiver COM type; `member` is the
-    /// full canonical typed descriptor the de-erased `EarlyCom` carries into OxIR (the
-    /// dispid is `member.token`). Cloned once here so the ~8 call sites can pass the
-    /// route's field by reference regardless of whether the route is owned or borrowed.
+    /// Build an early-bound COM dispatch, with the receiver as argument zero.
+    /// Retain the canonical member descriptor for lowering to OxIR.
     pub(crate) fn early_com_call(
         &self,
-        name: &str,
+        selector: ComCallSelector<'_>,
         kind: ProjectMemberKind,
         interface_name: &str,
         member: &TypeLibMemberMetadata,
         recv: CoreValue,
         mut method_args: Vec<CoreArg>,
     ) -> CoreValue {
+        if let Some(collector) = self.g.collector {
+            collector.com_call(&selector, kind, interface_name, member);
+        }
         self.g
             .retained_object_names
             .borrow_mut()
@@ -3979,7 +3993,7 @@ impl<'a> ProcLower<'a> {
         args.append(&mut method_args);
         CoreValue::Call {
             callee: CoreCallee::EarlyCom {
-                name: name.to_string(),
+                name: selector.name().to_string(),
                 kind: Some(kind),
                 interface_name: interface_name.to_string(),
                 member: Box::new(member.clone()),

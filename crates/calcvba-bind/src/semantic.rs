@@ -19,6 +19,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use calcvba_bundle::ProjectMemberKind;
+use calcvba_com::{ComInterfaceIid, TypeLibMemberMetadata};
 use calcvba_diagnostics::SourceSpan;
 use calcvba_symbol::ResolutionEnvironment;
 use calcvba_symbol::binding::{Binding, DispatchRoute};
@@ -162,6 +164,22 @@ pub struct ExpressionType {
     pub ty: VarTypeRef,
 }
 
+/// One early-bound Automation call selected by the binder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticComCall {
+    /// The selector token, or the receiver token for an omitted selector.
+    pub location: SourceLocation,
+    /// The declared receiver type used to resolve the member.
+    pub interface_name: String,
+    /// The COM identity of the interface that defines the member, when available.
+    pub interface_iid: Option<ComInterfaceIid>,
+    pub member_name: String,
+    pub dispid: i32,
+    pub kind: ProjectMemberKind,
+    /// The binder selected a default member without an explicit selector.
+    pub implicit_default: bool,
+}
+
 /// One project's semantic model.
 #[derive(Debug, Default)]
 pub struct SemanticModel {
@@ -179,6 +197,9 @@ pub struct SemanticModel {
     /// The type of every expression the binder bound, in module and text
     /// order.
     pub expression_types: Vec<ExpressionType>,
+    /// Resolved early-bound Automation calls in module and text order. An
+    /// implicit default access may share its token with another bound call.
+    pub com_calls: Vec<SemanticComCall>,
     by_key: HashMap<SymbolKey, usize>,
 }
 
@@ -476,12 +497,43 @@ struct TypeRecord {
     ty: VarTypeRef,
 }
 
+pub(crate) enum ComCallSelector<'a> {
+    Named(&'a str),
+    Default { receiver: &'a str, name: &'a str },
+}
+
+impl<'a> ComCallSelector<'a> {
+    pub(crate) fn name(&self) -> &'a str {
+        match *self {
+            Self::Named(name) | Self::Default { name, .. } => name,
+        }
+    }
+
+    fn source(&self) -> &'a str {
+        match *self {
+            Self::Named(name) => name,
+            Self::Default { receiver, .. } => receiver,
+        }
+    }
+}
+
+struct ComCallRecord {
+    address: usize,
+    interface_name: String,
+    interface_iid: Option<ComInterfaceIid>,
+    member_name: String,
+    dispid: i32,
+    kind: ProjectMemberKind,
+    implicit_default: bool,
+}
+
 /// What an analysis has collected so far.
 #[derive(Default)]
 pub(crate) struct Collector {
     errors: RefCell<Vec<LocatedBindError>>,
     links: RefCell<Vec<Link>>,
     types: RefCell<Vec<TypeRecord>>,
+    com_calls: RefCell<Vec<ComCallRecord>>,
 }
 
 impl Collector {
@@ -534,10 +586,29 @@ impl Collector {
         });
     }
 
+    pub(crate) fn com_call(
+        &self,
+        selector: &ComCallSelector<'_>,
+        kind: ProjectMemberKind,
+        interface_name: &str,
+        member: &TypeLibMemberMetadata,
+    ) {
+        self.com_calls.borrow_mut().push(ComCallRecord {
+            address: selector.source().as_ptr() as usize,
+            interface_name: interface_name.to_string(),
+            interface_iid: member.interface_iid,
+            member_name: member.name.clone(),
+            dispid: member.token,
+            kind,
+            implicit_default: matches!(selector, ComCallSelector::Default { .. }),
+        });
+    }
+
     fn finish(self, env: &ResolutionEnvironment) -> SemanticModel {
         let index = TokenIndex::build(env);
         let mut model = SemanticModel {
             errors: self.errors.take(),
+            com_calls: com_calls(&index, self.com_calls.take()),
             ..SemanticModel::default()
         };
         let keys = KeyMaker { env };
@@ -800,6 +871,33 @@ impl Collector {
             .sort_by_key(|record| record.location.order());
         model
     }
+}
+
+fn com_calls(index: &TokenIndex<'_>, records: Vec<ComCallRecord>) -> Vec<SemanticComCall> {
+    let mut by_token = std::collections::BTreeMap::<_, Vec<SemanticComCall>>::new();
+    for record in records {
+        let Some((module, offset, len)) = index.locate(record.address) else {
+            continue;
+        };
+        let call = SemanticComCall {
+            location: SourceLocation {
+                project: index.modules[module].0.clone(),
+                module: index.modules[module].1.clone(),
+                span: SourceSpan::new(offset, offset + len),
+            },
+            interface_name: record.interface_name,
+            interface_iid: record.interface_iid,
+            member_name: record.member_name,
+            dispid: record.dispid,
+            kind: record.kind,
+            implicit_default: record.implicit_default,
+        };
+        let at_token = by_token.entry((module, offset)).or_default();
+        if !at_token.contains(&call) {
+            at_token.push(call);
+        }
+    }
+    by_token.into_values().flatten().collect()
 }
 
 impl SemanticModel {
@@ -1611,5 +1709,7 @@ impl SemanticModel {
             .retain_mut(|reference| map_location(project, maps, &mut reference.location));
         self.expression_types
             .retain_mut(|record| map_location(project, maps, &mut record.location));
+        self.com_calls
+            .retain_mut(|call| map_location(project, maps, &mut call.location));
     }
 }

@@ -20,6 +20,7 @@ use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 use crate::call::err_field;
 use crate::error::BindError;
 use crate::expr::comparison_binop;
+use crate::semantic::ComCallSelector;
 use crate::types;
 use crate::{LoopContext, ProcLower};
 
@@ -241,10 +242,8 @@ impl<'a> ProcLower<'a> {
         }
         // A property target (`obj.Prop = x` / bare `Prop = x`) is a setter call,
         // not a place store: Let → Property Let, Set → Property Set.
-        let value_text = value_node.text();
-        let value_label = value_text.trim();
         if let Some(stmts) =
-            self.try_err_field_assignment(target_node, intent, val.clone(), value_label)?
+            self.try_err_field_assignment(target_node, intent, val.clone(), value_node)?
         {
             return Ok(stmts);
         }
@@ -269,7 +268,7 @@ impl<'a> ProcLower<'a> {
         if let Some(stmts) = self.try_foreign_assignment(target_node, intent, &val)? {
             return Ok(stmts);
         }
-        if let Some(stmts) = self.try_property_assignment(target_node, intent, &val, value_label)? {
+        if let Some(stmts) = self.try_property_assignment(target_node, intent, &val, value_node)? {
             return Ok(stmts);
         }
         let (place, target_ty) = self.bind_place(target_node)?;
@@ -280,7 +279,7 @@ impl<'a> ProcLower<'a> {
             self.reject_udt_variant_assignment(&target_ty, &val.ty)?;
         }
         if intent == AssignmentIntent::Let && !types::is_object(&target_ty) {
-            val = self.bind_default_member_value_context(val, value_label)?;
+            val = self.bind_default_member_value_context(val, value_node)?;
             // A UDT value (a record-returning function's static type arrives as the type's
             // name) never holds an object: no default-member read.
             let is_udt = |ty: &VarTypeRef| match ty {
@@ -325,8 +324,6 @@ impl<'a> ProcLower<'a> {
             .assign_value()
             .ok_or_else(|| BindError::Malformed("LSet/RSet value".into()))?;
         let (place, target_ty) = self.bind_place(target_node)?;
-        let value_text = value_node.text();
-        let value_label = value_text.trim();
         match (&target_ty, native) {
             (VarTypeRef::Builtin(BuiltinType::String) | VarTypeRef::FixedString(_), _) => {}
             (VarTypeRef::Udt(_), NativeImplId::LSetStmt) => {
@@ -354,7 +351,7 @@ impl<'a> ProcLower<'a> {
         }
 
         let mut val = self.bind_expr(value_node)?;
-        val = self.bind_default_member_value_context(val, value_label)?;
+        val = self.bind_default_member_value_context(val, value_node)?;
         let aligned = CoreValue::Call {
             callee: CoreCallee::Native(native),
             args: vec![
@@ -408,7 +405,7 @@ impl<'a> ProcLower<'a> {
         target: SyntaxNode<'_>,
         intent: AssignmentIntent,
         mut val: crate::Bound,
-        value_label: &str,
+        value_node: SyntaxNode<'_>,
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         if target.kind() != SyntaxKind::MemberExpr {
             return Ok(None);
@@ -437,7 +434,7 @@ impl<'a> ProcLower<'a> {
                 "Err.LastDllError is read-only".into(),
             ));
         }
-        val = self.bind_default_member_value_context(val, value_label)?;
+        val = self.bind_default_member_value_context(val, value_node)?;
         Ok(Some(vec![CoreStmt::Error(ErrorOp::SetErrField {
             field,
             value: self.g.coerce_store(
@@ -526,10 +523,16 @@ impl<'a> ProcLower<'a> {
     pub(crate) fn bind_default_member_value_context(
         &mut self,
         mut val: crate::Bound,
-        label: &str,
+        node: SyntaxNode<'_>,
     ) -> Result<crate::Bound, BindError> {
+        let text = node.text();
+        let label = text.trim();
+        let source = node
+            .first_significant_token()
+            .map_or("", |token| token.text);
         for _ in 0..16 {
-            let Some(defaulted) = self.bind_default_member_value(val.clone(), label)? else {
+            let Some(defaulted) = self.bind_default_member_value(val.clone(), source, label)?
+            else {
                 return Ok(val);
             };
             val = defaulted;
@@ -547,7 +550,7 @@ impl<'a> ProcLower<'a> {
         target: SyntaxNode<'_>,
         intent: AssignmentIntent,
         val: &crate::Bound,
-        value_label: &str,
+        value_node: SyntaxNode<'_>,
     ) -> Result<Option<Vec<CoreStmt>>, BindError> {
         let kind = match intent {
             AssignmentIntent::Set => ProjectMemberKind::PropertySet,
@@ -555,7 +558,7 @@ impl<'a> ProcLower<'a> {
         };
         let rhs = match kind {
             ProjectMemberKind::PropertyLet => {
-                self.bind_default_member_value_context(val.clone(), value_label)?
+                self.bind_default_member_value_context(val.clone(), value_node)?
                     .value
             }
             _ => val.value.clone(),
@@ -689,7 +692,7 @@ impl<'a> ProcLower<'a> {
                         ..
                     }) => {
                         let call = self.early_com_call(
-                            member,
+                            ComCallSelector::Named(member),
                             kind,
                             &interface_name,
                             &com_member,

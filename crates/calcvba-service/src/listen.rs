@@ -193,8 +193,7 @@ fn publish(server: &mut Server, connections: &mut BTreeMap<u64, Connection>) {
         for id in gone {
             if let Some(connection) = connections.remove(&id) {
                 connection.output.retire();
-                changed |=
-                    server.release(&connection.client, connections.values().map(|c| &c.client));
+                changed |= server.release(&connection.client);
             }
         }
         if !changed {
@@ -206,7 +205,7 @@ fn publish(server: &mut Server, connections: &mut BTreeMap<u64, Connection>) {
 /// A connection has gone: the projects only it held open close, and the
 /// others hear of it.
 fn leave(server: &mut Server, connections: &mut BTreeMap<u64, Connection>, gone: Client) {
-    if server.release(&gone, connections.values().map(|c| &c.client)) {
+    if server.release(&gone) {
         publish(server, connections);
     }
 }

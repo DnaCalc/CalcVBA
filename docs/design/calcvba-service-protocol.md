@@ -36,9 +36,12 @@ section "Not yet implemented" lists what it does not serve yet.
   `initialize` settings (position encoding, events); each must `initialize`
   first. An edit on one connection is an event on every connection that
   asked for events. A project stays open while a connection that opened it
-  (`workspace.open`, `workspace.open_inline`) is connected: when the last
-  of them closes, the project closes as by `workspace.close` (with its
-  `diagnostics` events), so an IDE's unsaved text does not outlive it.
+  (`workspace.open`, `workspace.open_inline`, with the projects it
+  references) is connected: when the last of them closes, the project
+  closes as by `workspace.close` (with its `diagnostics` events), so an
+  IDE's unsaved text does not outlive it. `workspace.close` from one
+  connection lets go of a project another connected client opened without
+  closing it (`closed: false`).
 - `calcvba-service --shared` is an IDE's way into the service vbacli uses
   (cvr1 0249 finding 8): started on stdio as `--stdio` is, it finds this
   user's service the way vbacli does (the endpoint named after this
@@ -129,15 +132,19 @@ that closed:
 that snapshot. A query makes no event.
 
 A client that asks for `module_text` events (1.3) gets one, before any
-`diagnostics` events, for each module whose text is not the text the client
-has: a change another connection made, or a file a `skills.call` command
-wrote (vbacli on the shared service, cvr1 0249 finding 8), with the
-module's whole text and version; a module the client had that is gone
-(removed, or its project closed) has `text: null` and `removed: true`. A
-client's own edits (`module.set_text`, `module.change`, `module.add`, and
-the listing changes their responses carry) make no `module_text` event for
-it. An IDE on the shared service uses it to replace the text of a document
-another client changed:
+`diagnostics` events, for each module of a project it opened (with the
+projects that one references) whose text is not the text the client has:
+a change another connection made, or a file a `skills.call` command wrote
+(vbacli on the shared service, cvr1 0249 finding 8), with the module's
+whole text and version; a module the client had that is gone (removed, or
+its project closed) has `text: null` and `removed: true`. A client that
+opens a project another client already has open gets one, right after its
+`workspace.open` response, for each module whose text is not what its file
+held when this service last read or wrote it (the other client's unsaved
+edit): the client read the file. A client's own edits (`module.set_text`,
+`module.change`, `module.add`, and the listing changes their responses
+carry) make no `module_text` event for it. An IDE on the shared service
+uses it to replace the text of a document another client changed:
 
 ```json
 {"event": "module_text", "protocol": "1.3", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
@@ -298,7 +305,7 @@ the next run on it; 73 ms from process start to exit.
 | command | args | data |
 |---|---|---|
 | `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last; `duplicate_project` (nothing opened) when a project of the closure has the name of an open project read from another file or made in memory |
-| `workspace.close` | `project` | `{}`; its modules leave the workspace and projects referencing it no longer find it |
+| `workspace.close` | `project` | `{closed}`; its modules leave the workspace and projects referencing it no longer find it. On a listening service, a project another connected client opened stays open for it: `closed: false` (1.3) |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
 

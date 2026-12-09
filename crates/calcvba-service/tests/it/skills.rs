@@ -1014,6 +1014,131 @@ fn an_ides_projects_close_when_the_last_ide_that_opened_them_leaves() {
     assert!(Router::new(Ok(config), "cli").stop_service());
 }
 
+// cvr1 0249 finding 8: DNA Kode runs one bridge per open project, so on the
+// shared service an IDE hears only of the projects it opened, not of every
+// keystroke in another window's project; and its `workspace.close` lets go
+// of a project another IDE still has open instead of closing it under it.
+#[test]
+fn an_ide_hears_of_its_own_projects_and_a_close_leaves_others_theirs() {
+    let config = config("ide-own");
+    let project = shared_project("ide-own-project");
+    let other_dir = scratch("ide-own-other");
+    std::fs::write(
+        other_dir.join("Lone.bas"),
+        "Attribute VB_Name = \"Lone\"\r\nPublic Function One() As Long\r\n    One = 1\r\nEnd Function\r\n",
+    )
+    .unwrap();
+    let other = other_dir.join("Other.basproj");
+    std::fs::write(
+        &other,
+        "<Project><PropertyGroup><ProjectName>Other</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"Lone.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut first = Ide::start(&config.endpoint);
+    first.call("initialize", json!({"events": ["module_text"]}));
+    first.call("workspace.open", json!({"path": project}));
+    let mut second = Ide::start(&config.endpoint);
+    second.call("initialize", json!({"events": ["module_text"]}));
+    second.call("workspace.open", json!({"path": other}));
+    second.call(
+        "module.set_text",
+        json!({"module": "Other.Lone", "text": "Attribute VB_Name = \"Lone\"\r\nPublic Function One() As Long\r\n    One = 2\r\nEnd Function\r\n"}),
+    );
+    first.call("ping", json!({}));
+    assert_eq!(
+        first.skipped, 0,
+        "events for a project the IDE did not open"
+    );
+
+    // Both have Shared open: an edit in one is an event in the other.
+    second.call("workspace.open", json!({"path": project}));
+    let edited = SHARED_MODULE1.replace("Base = 1", "Base = 3");
+    second.call(
+        "module.set_text",
+        json!({"module": "Shared.Module1", "text": edited}),
+    );
+    let event = first.line();
+    assert_eq!(event["event"], json!("module_text"), "{event}");
+    assert_eq!(event["data"]["module"], json!("Module1"), "{event}");
+    assert_eq!(event["data"]["text"], json!(edited), "{event}");
+
+    // The first IDE closes Shared; the second still has it, with its text.
+    let closed = first.call("workspace.close", json!({"project": "Shared"}));
+    assert_eq!(closed["data"]["closed"], json!(false), "{closed}");
+    let text = second.call("module.text", json!({"module": "Shared.Module1"}));
+    assert_eq!(text["data"]["text"], json!(edited), "{text}");
+    // The last one to close it closes it.
+    let closed = second.call("workspace.close", json!({"project": "Shared"}));
+    assert_eq!(closed["data"]["closed"], json!(true), "{closed}");
+    let status = second.call("workspace.status", json!({}));
+    let names: Vec<&Value> = status["data"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| &project["name"])
+        .collect();
+    assert_eq!(names, [&json!("Other")], "{status}");
+
+    first.call("shutdown", json!({}));
+    assert!(first.exit().success());
+    second.call("shutdown", json!({}));
+    assert!(second.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 0249 finding 8: a second DNA Kode window that opens a project the
+// first has edited reads the module files from disk; so right after its
+// `workspace.open` it hears of each module whose text in the service is not
+// its file's (the first window's unsaved edit), with that text's version,
+// and of no other.
+#[test]
+fn an_ide_that_opens_a_project_another_ide_edited_hears_its_unsaved_text() {
+    let config = config("ide-unsaved");
+    let project = shared_project("ide-unsaved-project");
+    let mut first = Ide::start(&config.endpoint);
+    first.call("initialize", json!({"events": ["module_text"]}));
+    first.call("workspace.open", json!({"path": project}));
+    let edited = SHARED_MODULE1.replace("Base = 1", "Base = 3");
+    first.call(
+        "module.set_text",
+        json!({"module": "Shared.Module1", "text": edited}),
+    );
+
+    let mut second = Ide::start(&config.endpoint);
+    second.call("initialize", json!({"events": ["module_text"]}));
+    let opened = second.call("workspace.open", json!({"path": project}));
+    let modules = &opened["data"]["projects"][0]["modules"];
+    let version = modules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("Module1"))
+        .map(|m| m["version"].clone())
+        .unwrap();
+    let event = second.line();
+    assert_eq!(event["event"], json!("module_text"), "{event}");
+    assert_eq!(event["data"]["project"], json!("Shared"), "{event}");
+    assert_eq!(event["data"]["module"], json!("Module1"), "{event}");
+    assert_eq!(event["data"]["text"], json!(edited), "{event}");
+    assert_eq!(event["data"]["version"], version, "{event}");
+    // Module2 is as its file has it: no event for it, nor for the first IDE.
+    let skipped = second.skipped;
+    second.call("ping", json!({}));
+    assert_eq!(
+        second.skipped, skipped,
+        "events after the module_text event"
+    );
+    first.call("ping", json!({}));
+    assert_eq!(first.skipped, 0, "events for another IDE's open");
+
+    first.call("shutdown", json!({}));
+    assert!(first.exit().success());
+    second.call("shutdown", json!({}));
+    assert!(second.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
 // cvr1 0249 finding 8: an IDE on the shared service that asks for
 // `module_text` events hears of the text vbacli writes to a module it has
 // open, at once, and not of its own edits.

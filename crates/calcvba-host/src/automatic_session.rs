@@ -388,13 +388,17 @@ impl Session<'_> {
                 .ok()
                 .and_then(|executing| Some((executing, state.try_borrow_mut().ok()?)))
         };
-        let result = match idle {
+        let owner_id = self.object_owner.borrow().id();
+        let values_in = &mut values;
+        // The handler's run is a native call of its own: an event the handler's own writes raise
+        // finds this context (as the typed route's delivery gives it), and runs nested.
+        let result = api::with_native_call(context, || match idle {
             Some((_executing, mut vm)) => {
                 vm.set_execution_budget(u64::MAX);
                 // An earlier run the debugger ended is not this handler's.
                 vm.debug_take_terminated();
                 let result = vm
-                    .invoke_handler_values(unit, procedure, me, &mut values)
+                    .invoke_handler_values(unit, procedure, me, values_in)
                     .map_err(vm_error);
                 if vm.debug_take_terminated() {
                     Err(Error::Ended)
@@ -403,11 +407,11 @@ impl Session<'_> {
                 }
             }
             None => match calcvba_runtime::events::call_project_handler_for(
-                self.object_owner.borrow().id(),
+                owner_id,
                 unit,
                 procedure.0,
                 me,
-                &mut values,
+                values_in,
             ) {
                 None => Err(Error::Reentry),
                 Some(Ok(())) => Ok(()),
@@ -417,7 +421,7 @@ impl Session<'_> {
                     vba_source: fault.source.to_string_lossy(),
                 }),
             },
-        };
+        });
         for (arg, value) in args.iter_mut().zip(&values) {
             if let Value::Boolean(b) = arg {
                 *b = value.as_bool().unwrap_or(*b);

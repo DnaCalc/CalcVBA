@@ -135,6 +135,10 @@ pub(crate) struct ProjectState {
     pub(crate) closed: bool,
     /// The file the project was read from (canonical), if any.
     pub(crate) origin: Option<PathBuf>,
+    /// The project file each of its file-backed project references names
+    /// (folded project name, canonical path): the reference binds only the
+    /// project read from that file (cvr1 0249 finding 4).
+    pub(crate) reference_origins: Vec<(String, PathBuf)>,
 }
 
 pub(crate) struct ModuleState {
@@ -368,16 +372,19 @@ impl Solution {
         &mut self,
         manifest: SymbolProjectManifest,
     ) -> Result<ProjectId, WorkspaceError> {
-        self.add_project_from(manifest, None, HashMap::new())
+        self.add_project_from(manifest, None, HashMap::new(), Vec::new())
     }
 
     /// Add a project read from `origin`, each module's document the file in
-    /// `documents` (by folded module name) when it has one.
+    /// `documents` (by folded module name) when it has one, and each of its
+    /// project references in `referenced` (project name, project file) to
+    /// that file.
     fn add_project_from(
         &mut self,
         mut manifest: SymbolProjectManifest,
         origin: Option<PathBuf>,
         mut documents: HashMap<String, (PathBuf, String)>,
+        referenced: Vec<(String, PathBuf)>,
     ) -> Result<ProjectId, WorkspaceError> {
         if let Some(open) = self.project_by_name(&manifest.project_name) {
             return Err(match origin {
@@ -401,9 +408,14 @@ impl Solution {
         // workspace, its current text, for as long as it is open. The
         // loader's copy of it is not kept: closed, the reference finds
         // nothing, as the project's run closure does (cvr1 finding 12).
-        manifest
-            .reference_projects
-            .retain(|referenced| self.project_by_name(&referenced.project_name).is_none());
+        let reference_origins: Vec<(String, PathBuf)> = referenced
+            .into_iter()
+            .map(|(name, path)| (fold_identifier(&name), path))
+            .collect();
+        manifest.reference_projects.retain(|referenced| {
+            self.reference_target(&reference_origins, &referenced.project_name)
+                .is_none()
+        });
         let id = ProjectId(self.projects.len() as u32);
         let units = std::mem::take(&mut manifest.modules);
         self.projects.push(Arc::new(ProjectState {
@@ -411,6 +423,7 @@ impl Solution {
             modules: Vec::new(),
             closed: false,
             origin,
+            reference_origins,
         }));
         for unit in units {
             let document = documents.remove(&fold_identifier(&unit.module_name));
@@ -418,6 +431,23 @@ impl Solution {
         }
         self.changed();
         Ok(id)
+    }
+
+    /// The open project a reference of `project` named `name` binds: the
+    /// open project of that name, read from the file the reference names
+    /// when it was read from a project file. A reference whose file is
+    /// closed finds nothing, though another file's project has the name.
+    pub(crate) fn referenced_project(&self, project: ProjectId, name: &str) -> Option<ProjectId> {
+        self.reference_target(&self.projects[project.0 as usize].reference_origins, name)
+    }
+
+    fn reference_target(&self, origins: &[(String, PathBuf)], name: &str) -> Option<ProjectId> {
+        let open = self.project_by_name(name)?;
+        let folded = fold_identifier(name);
+        match origins.iter().find(|(n, _)| *n == folded) {
+            Some((_, file)) => (self.project_origin(open) == Some(file.as_path())).then_some(open),
+            None => Some(open),
+        }
     }
 
     /// The open project read from `origin` (a canonical path).
@@ -456,7 +486,12 @@ impl Solution {
                         .then_some((key, (path, text)))
                 })
                 .collect();
-            ids.push(self.add_project_from(project.manifest, Some(project.path), documents)?);
+            ids.push(self.add_project_from(
+                project.manifest,
+                Some(project.path),
+                documents,
+                project.referenced,
+            )?);
         }
         Ok(ids)
     }
@@ -547,7 +582,7 @@ impl Solution {
             .project
             .to_manifest()
             .map_err(|error| WorkspaceError::Load(format!("`{}`: {error}", path.display())))?;
-        self.add_project_from(manifest, Some(origin), HashMap::new())
+        self.add_project_from(manifest, Some(origin), HashMap::new(), Vec::new())
     }
 
     fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
@@ -756,7 +791,7 @@ impl Solution {
             .map(|m| m.unit())
             .collect();
         for referenced in &mut manifest.reference_projects {
-            if let Some(source) = self.project_by_name(&referenced.project_name) {
+            if let Some(source) = self.referenced_project(project, &referenced.project_name) {
                 *referenced = self.reference_surface(source);
             }
         }
@@ -768,7 +803,7 @@ impl Solution {
                     .reference_projects
                     .iter()
                     .any(|r| r.project_name.eq_ignore_ascii_case(referenced_project_name))
-                && let Some(source) = self.project_by_name(referenced_project_name)
+                && let Some(source) = self.referenced_project(project, referenced_project_name)
             {
                 manifest
                     .reference_projects
@@ -803,7 +838,7 @@ impl Solution {
             }
             seen.push(project);
             for referenced in &ws.compiler_manifest(project).reference_projects {
-                if let Some(source) = ws.project_by_name(&referenced.project_name) {
+                if let Some(source) = ws.referenced_project(project, &referenced.project_name) {
                     visit(ws, source, out, seen);
                 }
             }

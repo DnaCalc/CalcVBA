@@ -48,6 +48,9 @@ pub struct ClosureProject {
     /// The files its modules were read from. A module the loader makes
     /// (an entry-point shim) has none.
     pub module_files: Vec<crate::load::ModuleSourceFile>,
+    /// Each direct project reference: the referenced project's name and its
+    /// project file, canonical.
+    pub referenced: Vec<(String, PathBuf)>,
 }
 
 /// As [`load_project_closure`], with each project's file and module files.
@@ -122,10 +125,16 @@ fn load_closure(
             conditional_compilation_target: node.conditional_compilation_target,
             codepage: node.codepage,
         };
+        let referenced = node
+            .direct_refs
+            .iter()
+            .filter_map(|dep| Some((nodes.get(dep)?.project_name.clone(), dep.clone())))
+            .collect();
         manifests.push(ClosureProject {
             manifest,
             path: canonical_path.clone(),
             module_files: node.module_files.clone(),
+            referenced,
         });
     }
     Ok(manifests)

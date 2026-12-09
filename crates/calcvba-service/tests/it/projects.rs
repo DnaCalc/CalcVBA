@@ -423,6 +423,49 @@ fn closing_a_referenced_project_leaves_the_reference_unresolved() {
     assert_eq!(symbol["symbol"]["declaration"]["project"], json!("Lib"));
 }
 
+// cvr1 0249 finding 4: a reference read from a project file is to that
+// file. With it closed, another file whose project has the same name and
+// the same function is not bound or run in its place; the reference is
+// found again when its own file is opened again.
+#[test]
+fn a_closed_reference_does_not_rebind_to_another_file_with_its_name() {
+    let app = app_and_lib("close-dependency-rebind");
+    let dir = app.parent().unwrap().parent().unwrap().to_path_buf();
+    let other_code = LIB_CODE.replace("Twice = x * 2", "Twice = x * 3");
+    write(&dir, "Other/LibCode.bas", &other_code);
+    let other = write(
+        &dir,
+        "Other/Lib.basproj",
+        &basproj("Lib", r#"<Module Include="LibCode.bas"/>"#),
+    );
+    let mut session = Session::started();
+    session.open(&app);
+    let ran = session.ok("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(ran["result"]["text"], json!("42"), "{ran}");
+
+    session.ok("workspace.close", json!({"project": "Lib"}));
+    session.open(&other);
+    let diagnostics = session.ok("diagnostics", json!({"project": "App"}));
+    assert_eq!(error_count(&diagnostics), 1, "{diagnostics}");
+    let twice = at(APP_CODE, "Twice(21)");
+    let error = session.error("symbol.at", json!({"module": "AppCode", "position": twice}));
+    assert_eq!(error["code"], json!("symbol_not_found"), "{error}");
+    let compiled = session.ok("compile", json!({"project": "App"}));
+    assert_eq!(compiled["ok"], json!(false), "{compiled}");
+    let error = session.error("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(error["code"], json!("compile_failed"), "{error}");
+
+    // The reference's own file again.
+    session.ok("workspace.close", json!({"project": "Lib"}));
+    session.open(&dir.join("Lib/Lib.basproj"));
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    let ran = session.ok("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(ran["result"]["text"], json!("42"), "{ran}");
+}
+
 // cvr1 finding 11: `compile` compiles what `run` compiles, the project and
 // every project it references, and reports an error in a referenced
 // project at its own project and module. `diagnostics` stays per project.

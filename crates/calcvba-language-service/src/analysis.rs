@@ -75,7 +75,7 @@ impl ProjectAnalysis {
         let active = env.modules().count();
         let mut index = active;
         for referenced in &self.manifest.reference_projects {
-            let source = ws.project_by_name(&referenced.project_name);
+            let source = ws.referenced_project(self.project, &referenced.project_name);
             for module in &referenced.modules {
                 if index >= self.env_modules.len() {
                     return;

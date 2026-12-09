@@ -3,8 +3,8 @@
 # Spec JSON: {"cases":[{"id":"x","modules":[{"name":"M","kind":1,"path":"C:\\...\\M.bas"}],"entry":"M.Run"}]}
 #   kind 1 = standard module, 2 = class module. Each case gets a fresh workbook; the modules are
 #   imported, compiled through the visible VBE (Debug > Compile, command 578) with the PID-scoped
-#   UIA guardian recording any dialog, and `entry` (a String function) is run only when the compile
-#   passed. Results go to <Directory>\results.json.
+#   UIA guardian recording any dialog, and `entry` (a String function; optional, leave it out for a
+#   compile-only case) is run only when the compile passed. Results go to <Directory>\results.json.
 #
 # Run it under the private-desktop guard so no window reaches the owner's desktop:
 #   pwsh -File on-private-desktop.ps1 -Command "pwsh -File scripts/run-excel-probe-session.ps1 ..." -SessionRoot <Directory> ...
@@ -126,10 +126,12 @@ function Invoke-ProbeCase($Case) {
         elseif (-not $control.Enabled) { $record.compile_status='ok' }
         else { $record.compile_status='no-dialog-unverified' }
         $excel.VBE.MainWindow.Visible=$false
-        if ($record.compile_status -eq 'ok' -and $Case.entry) {
+        # `entry` is optional: a compile-only case leaves it out (StrictMode refuses a missing property).
+        $entry=if ($Case.PSObject.Properties['entry']) { [string]$Case.entry } else { '' }
+        if ($record.compile_status -eq 'ok' -and $entry) {
             $runOp='run-'+[Guid]::NewGuid().ToString('N')
             $runArm=Set-ProbePhase run $runOp
-            try { $record.run_value=[string]$excel.Run("'$($wb.Name)'!$($Case.entry)") }
+            try { $record.run_value=[string]$excel.Run("'$($wb.Name)'!$entry") }
             catch { $record.run_error=$_.Exception.Message }
             $runEvents=@(Wait-GuardianEventFlush -EventsFile $script:eventsFile -OperationId $runOp -ArmRecord $runArm -InvocationCompletedUtc ([DateTime]::UtcNow))
             $record.run_dialogs=@($runEvents | Where-Object event_type -eq 'dialog-observation')

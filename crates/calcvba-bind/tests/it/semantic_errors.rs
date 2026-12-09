@@ -757,3 +757,21 @@ fn global_in_a_class_module_is_a_compile_error() {
         );
     }
 }
+
+/// dc-nk6k4: the error-tolerant binder (the language service's) resolves a Public or `Global`
+/// Declare from another module as the ordinary compile does, and reports a Private one there as
+/// not defined there.
+#[test]
+fn a_public_declare_binds_from_another_module_and_a_private_one_does_not() {
+    let declared = "Public Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long\r\n\
+Global Declare PtrSafe Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\r\n\
+Private Declare PtrSafe Function PrivTick Lib \"kernel32\" Alias \"GetTickCount\" () As Long\r\n";
+    let user = "Option Explicit\r\nSub U()\r\n    Debug.Print GetTickCount(), Module1.GetTickCount()\r\n    Sleep 1\r\n    Module1.Sleep 1\r\nEnd Sub\r\n";
+    assert_eq!(errors(&[("Module1", declared), ("Module2", user)]), []);
+    let private = "Option Explicit\r\nSub U()\r\n    Debug.Print PrivTick()\r\nEnd Sub\r\n";
+    let found = errors(&[("Module1", declared), ("Module2", private)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "Module2");
+    assert!(found[0].1.starts_with("PrivTick"), "{found:?}");
+    assert_eq!(found[0].2, "Sub or Function not defined: PrivTick");
+}

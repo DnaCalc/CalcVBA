@@ -846,3 +846,87 @@ fn end_closes_the_files_open_opened() {
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }
+
+#[derive(Default)]
+struct Printed(std::sync::Mutex<Vec<String>>);
+
+impl calcvba_hal::callbacks::HostCallbacks for Printed {
+    fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
+        style.max(1)
+    }
+    fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+        default.to_string()
+    }
+    fn on_status_bar(&self, _text: &str) {}
+    fn on_debug_print(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_string());
+    }
+}
+
+/// `End` destroys the objects module variables hold without their `Class_Terminate` (the End
+/// statement page: "Code you have placed in the ... Terminate events of ... class modules is
+/// not executed"), here an object an earlier call stored; the reset project runs on.
+#[test]
+fn end_destroys_held_objects_without_class_terminate() {
+    use calcvba_symbol::manifest as sym;
+    let module = |name: &str, kind: sym::ModuleKind, source: &str| sym::ModuleUnit {
+        module_name: name.into(),
+        module_kind: kind,
+        attributes: sym::ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "Ender".into(),
+        project_kind: sym::ProjectKind::Source,
+        modules: vec![
+            module(
+                "Main",
+                sym::ModuleKind::Procedural,
+                "Private held As Tracer\nPublic Function Hold() As Long\nSet held = New Tracer\nHold = 1\nEnd Function\nPublic Function Ender() As Long\nEnd\nEnd Function\nPublic Function Drop() As Long\nSet held = Nothing\nDrop = 2\nEnd Function\n",
+            ),
+            module(
+                "Tracer",
+                sym::ModuleKind::Class,
+                "Private Sub Class_Terminate()\nDebug.Print \"terminate\"\nEnd Sub\n",
+            ),
+        ],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    for backend in backends() {
+        let printed = std::sync::Arc::new(Printed::default());
+        let host = calcvba_hal::adapters::builder::HostBuilder::new()
+            .profile(calcvba_hal::model::HalProfileId::Linux)
+            .callbacks(printed.clone())
+            .build();
+        let session = Module::load_project(&manifest, &calcvba_symbol::CatalogTypeLibResolver)
+            .unwrap()
+            .with_host(host)
+            .into_session(backend)
+            .unwrap();
+        let call = |name: &str| {
+            let handle = session.bind("Main", name, ProcedureKind::Function).unwrap();
+            session.call_bound(&handle, &[], 10_000)
+        };
+        // Without End, releasing the object runs its Class_Terminate.
+        assert_eq!(call("Hold").unwrap().as_i32(), Some(1), "{backend:?}");
+        assert_eq!(call("Drop").unwrap().as_i32(), Some(2), "{backend:?}");
+        assert_eq!(
+            std::mem::take(&mut *printed.0.lock().unwrap()),
+            ["terminate"],
+            "{backend:?}"
+        );
+        assert_eq!(call("Hold").unwrap().as_i32(), Some(1), "{backend:?}");
+        assert!(matches!(call("Ender"), Err(Error::Ended)), "{backend:?}");
+        assert_eq!(call("Drop").unwrap().as_i32(), Some(2), "{backend:?}");
+        assert_eq!(call("Hold").unwrap().as_i32(), Some(1), "{backend:?}");
+        assert!(
+            printed.0.lock().unwrap().is_empty(),
+            "{backend:?}: {:?}",
+            printed.0.lock().unwrap()
+        );
+    }
+}

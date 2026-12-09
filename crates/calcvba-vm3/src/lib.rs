@@ -413,6 +413,9 @@ pub struct Vm3<'h> {
     debug_programs: Vec<std::sync::Arc<CalcProgram>>,
     /// A run ended with `End` since the host last asked ([`Vm3::take_ended`]).
     ended: bool,
+    /// `End` ended the current run: until the next run starts, the objects it destroys run no
+    /// `Class_Terminate` (the End statement page).
+    halting: bool,
 }
 
 impl<'h> Vm3<'h> {
@@ -436,6 +439,7 @@ impl<'h> Vm3<'h> {
             debugger: None,
             debug_programs: Vec::new(),
             ended: false,
+            halting: false,
         }
     }
 
@@ -700,6 +704,7 @@ impl<'h> Vm3<'h> {
             debugger: None,
             debug_programs: Vec::new(),
             ended: false,
+            halting: false,
         };
         // Every cross-project reference must resolve before any code runs.
         vm.validate_links()?;
@@ -1431,6 +1436,9 @@ impl<'h> Vm3<'h> {
     /// recursion is bounded by the frame ceiling (error 28), never a host stack
     /// overflow — and the model mirrors vm2's iterative dispatch.
     fn run_loop(&mut self, base: usize) -> Result<(), Vm3Error> {
+        if self.run_depth == 0 {
+            self.halting = false;
+        }
         self.run_depth += 1;
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.loop_bases.push(base);
@@ -1463,6 +1471,7 @@ impl<'h> Vm3<'h> {
     fn halt_to(&mut self, base: usize) {
         self.debug_note_end();
         self.ended = true;
+        self.halting = true;
         self.truncate_frames_with_withevents_cleanup(base + 1);
         self.prune_param_array_aliases_from_depth(self.frames.len());
         // Re-derive `cur` to the surviving (base/entry) frame's program: `End` may fire inside a
@@ -7220,8 +7229,9 @@ impl<'h> Vm3<'h> {
             self,
             |vm| &mut vm.exec,
             |vm, bundle, proc, me| {
-                // After `End` no further `Class_Terminate` runs.
-                if vm.debug_drain_ended() {
+                // After `End` no further `Class_Terminate` runs: the End statement page, "without
+                // invoking the ... Terminate event".
+                if vm.halting || vm.debug_drain_ended() {
                     return false;
                 }
                 match vm.run_proc_with_me(bundle, proc, me, &[]) {

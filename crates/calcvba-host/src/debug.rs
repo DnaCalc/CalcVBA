@@ -7,11 +7,12 @@
 //! the session (a worksheet function a recalculation calls, a macro, an event handler) stops in
 //! place on the owner thread. While no VBA runs, the host's idle handler lets the agent answer
 //! ([`OwnedSession::debug_idle`]). Watch expressions and Immediate lines compile in the stopped
-//! procedure against what the project was compiled from ([`FrameCompiler`]).
+//! procedure against what the project was compiled from, and an edit the run continues with
+//! compiles against the same libraries ([`FrameCompiler`]).
 use super::*;
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_ir::elaborate::ElaborateOptions;
-use calcvba_ir::source_map::{FrameCode, SourceMap};
+use calcvba_ir::source_map::{FrameCode, ProgramFingerprint, SourceMap};
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugPauseHandle};
 
@@ -41,14 +42,77 @@ pub(crate) struct DebugSource {
 
 /// Compiles a watch expression or an Immediate line in a stopped procedure of the session's
 /// project, from the manifest and type libraries the project was compiled from and with the
-/// host's elaboration (`calcvba_bind::frame_code::compile_in_frame`).
+/// host's elaboration (`calcvba_bind::frame_code::compile_in_frame`), and an edited project the
+/// run continues with (edit and continue).
 pub struct FrameCompiler<'a> {
     source: &'a DebugSource,
     /// The project's linked unit (referenced projects come first and have no source map).
     unit: usize,
+    /// The project's text once the run took an edit.
+    edited: Option<sym::SymbolProjectManifest>,
 }
 
 impl FrameCompiler<'_> {
+    fn manifest(&self) -> &sym::SymbolProjectManifest {
+        self.edited.as_ref().unwrap_or(&self.source.manifest)
+    }
+
+    fn with_edits(&self, edits: &[(&str, &str)]) -> Result<sym::SymbolProjectManifest, String> {
+        let mut manifest = self.manifest().clone();
+        for (name, text) in edits {
+            let module = manifest
+                .modules
+                .iter_mut()
+                .find(|module| module.module_name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("the project has no module {name}"))?;
+            module.source = (*text).to_string();
+        }
+        Ok(manifest)
+    }
+
+    /// Compile the project of linked unit `unit` with `edits` (module name, whole text) in place
+    /// of those modules' texts while `linked`, its running program, is stopped: the imports keep
+    /// `linked`'s numbering, so `Vm3::debug_replace_program` can take the result. An error is
+    /// the compiler's message.
+    pub fn compile_edit(
+        &mut self,
+        unit: usize,
+        edits: &[(&str, &str)],
+        linked: &CalcProgram,
+    ) -> Result<(CalcProgram, SourceMap), String> {
+        if unit != self.unit {
+            return Err("a referenced project's modules have no source here".into());
+        }
+        let manifest = self.with_edits(edits)?;
+        let core = calcvba_bind::bind_program_with_source_map_keeping_imports(
+            &manifest,
+            &*self.source.typelibs,
+            &linked.imports,
+        )
+        .map_err(|error| error.to_string())?;
+        let (mut program, map) = calcvba_ir::elaborate::elaborate_with_source_map(
+            &core,
+            &ElaborateOptions {
+                byref_references: false,
+            },
+        )
+        .map_err(|error| format!("elaborate: {error}"))?;
+        let mut map = map.ok_or("a debug compilation has no source map")?;
+        // As the session's own program (`Module::load_project_unchecked`): no run entry.
+        program.entry = None;
+        map.program = Some(ProgramFingerprint::of(&program));
+        Ok((program, map))
+    }
+
+    /// The run took `edits`: later compilations start from these texts.
+    pub fn edited(&mut self, unit: usize, edits: &[(&str, &str)]) {
+        if unit == self.unit
+            && let Ok(manifest) = self.with_edits(edits)
+        {
+            self.edited = Some(manifest);
+        }
+    }
+
     /// Compile `input` in procedure `func` of linked unit `unit`, whose program is `program`
     /// with source map `map`, for `Vm3::debug_execute` while VBA is stopped there.
     pub fn compile_in_frame(
@@ -75,7 +139,7 @@ impl FrameCompiler<'_> {
             &compiled
         };
         calcvba_bind::frame_code::compile_in_frame(
-            &self.source.manifest,
+            self.manifest(),
             &*self.source.typelibs,
             program,
             map,
@@ -150,6 +214,7 @@ impl<'a> Session<'a> {
             compiler: FrameCompiler {
                 source,
                 unit: module.reference_programs.len(),
+                edited: None,
             },
         });
         vm.set_debug_host(Some(install.host)).map_err(vm_error)?;

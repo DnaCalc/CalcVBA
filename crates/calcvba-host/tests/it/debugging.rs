@@ -9,7 +9,8 @@ use calcvba_bind::frame_code::FrameInput;
 use calcvba_host::{
     Backend, DebugInstall, DebugInstaller, DebugTarget, Error, Module, ProcedureKind, portability,
 };
-use calcvba_ir::source_map::{SourceResolution, SourceSlot};
+use calcvba_ir::CalcProgram;
+use calcvba_ir::source_map::{SourceMap, SourceResolution, SourceSlot};
 use calcvba_runtime::Variant;
 use calcvba_symbol::manifest as sym;
 use calcvba_vm3::Vm3;
@@ -58,16 +59,27 @@ struct Seen {
     reset: bool,
     /// Answer the next stop with Terminate (the VBE's Reset at a stop).
     terminate: bool,
+    /// Continue the next stop with this module text (edit and continue).
+    edit: Option<(&'static str, String)>,
 }
 
 struct Host<'a> {
     target: DebugTarget<'a>,
     seen: Rc<RefCell<Seen>>,
+    /// The project as the run continues with it after an edit.
+    edited: Option<(CalcProgram, SourceMap)>,
 }
 
 impl<'a> DebugHost<'a> for Host<'a> {
     fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
-        let map = self.target.maps[stop.at.unit].expect("the project's map");
+        let unit = stop.at.unit;
+        let (program, map) = match &self.edited {
+            Some((program, map)) => (program, map),
+            None => (
+                self.target.programs[unit],
+                self.target.maps[unit].expect("the project's map"),
+            ),
+        };
         let frame = vm.debug_frames().last().cloned().expect("a frame");
         let source = map.func(frame.at.func).expect("a source procedure");
         let locals = source
@@ -82,13 +94,12 @@ impl<'a> DebugHost<'a> for Host<'a> {
                 SourceSlot::Global(_) => None,
             })
             .collect();
-        let program = self.target.programs[stop.at.unit];
         let name = program.funcs[stop.at.func.0].name.clone();
         let code = self
             .target
             .compiler
             .compile_in_frame(
-                stop.at.unit,
+                unit,
                 program,
                 map,
                 frame.at.func,
@@ -102,6 +113,18 @@ impl<'a> DebugHost<'a> for Host<'a> {
         let mut seen = self.seen.borrow_mut();
         seen.stops.push((name, locals));
         seen.watches.push(watch);
+        if let Some((module, text)) = seen.edit.take() {
+            let edits = [(module, text.as_str())];
+            let (program, map) = self
+                .target
+                .compiler
+                .compile_edit(unit, &edits, program)
+                .expect("the edit compiles");
+            vm.debug_replace_program(unit, program.clone(), &map)
+                .expect("the run takes the edit");
+            self.target.compiler.edited(unit, &edits);
+            self.edited = Some((program, map));
+        }
         if std::mem::take(&mut seen.terminate) {
             return DebugResume::Terminate;
         }
@@ -134,6 +157,7 @@ impl DebugInstaller for Installer {
             host: Box::new(Host {
                 target,
                 seen: Rc::clone(&self.seen),
+                edited: None,
             }),
             idle: Box::new(move |vm: &mut Vm3<'a>| {
                 assert!(vm.set_breakpoint(at));
@@ -273,4 +297,49 @@ fn a_reset_the_ide_asks_for_starts_static_state_again_and_keeps_the_breakpoints(
     session.detach_debugger().unwrap();
     assert!(!session.debugger_attached());
     session.reset().unwrap();
+}
+
+#[test]
+fn an_edit_at_a_stop_runs_from_the_procedures_next_call_and_watches_see_it() {
+    let session = debug_module().into_session(Backend::Interpreter).unwrap();
+    let count = session
+        .bind("Udfs", "Count", ProcedureKind::Function)
+        .unwrap();
+    let scale = session
+        .bind("Udfs", "Scale", ProcedureKind::Function)
+        .unwrap();
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    session
+        .attach_debugger(Box::new(Installer {
+            line: 4,
+            seen: Rc::clone(&seen),
+        }))
+        .unwrap();
+    session.debug_idle().unwrap();
+    let calls = || {
+        session
+            .call_bound(&count, &[], 10_000)
+            .unwrap()
+            .as_i32()
+            .unwrap()
+    };
+    let scaled = |x: f64| {
+        session
+            .call_bound(&scale, &[Variant::from_f64(x)], 10_000)
+            .unwrap()
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(calls(), 1);
+    // At the stop in Scale, Count (not on the stack) gets a new body.
+    seen.borrow_mut().edit = Some((
+        "Udfs",
+        SOURCE.replace("calls = calls + 1", "calls = calls + 10"),
+    ));
+    assert_eq!(scaled(7.0), 21.0);
+    // Its next call runs the new code; its Static state stays.
+    assert_eq!(calls(), 11);
+    // A watch at the next stop compiles against the edited project.
+    assert_eq!(scaled(8.0), 24.0);
+    assert_eq!(seen.borrow().watches, [Some(21.0), Some(24.0)]);
 }

@@ -1310,6 +1310,14 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
         ));
     }
 
+    // A LocaleID "different than the system LocaleID" converts with that locale's ANSI code
+    // page; a locale without one, like no LocaleID, uses the active page.
+    let _locale_page = (!matches!(raw_lcid, 0 | 0x0400 | 0x0800))
+        .then(|| calcvba_runtime::regional::ansi_codepage_for_lcid(effective_lcid))
+        .flatten()
+        .filter(|&page| calcvba_runtime::ansi::is_supported_codepage(page))
+        .map(|page| calcvba_runtime::ansi::enter_codepage(Some(page)));
+
     let units = if mode & VB_UNICODE != 0 {
         // The string's own bytes are read as ANSI text, one wide character per byte.
         if let Some(array) = input.as_safearray() {

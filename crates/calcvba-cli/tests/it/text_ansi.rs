@@ -249,3 +249,45 @@ fn a_letter_the_code_page_lacks_is_written_as_its_windows_best_fit() {
         assert_eq!(line, "101|65|63|101");
     }
 }
+
+#[test]
+fn strconv_locale_id_selects_that_locales_code_page() {
+    // The VBA reference: StrConv's LCID is "the LocaleID, if different than the system
+    // LocaleID". Each locale has an ANSI code page (Windows' LOCALE_IDEFAULTANSICODEPAGE):
+    // Russian 1049 -> 1251, Japanese 1041 -> 932, Greek 1032 -> 1253, US English 1033 -> 1252.
+    let body = r#"
+    Dim b() As Byte, s As String
+    b = StrConv(ChrW(1055) & ChrW(1088), vbFromUnicode, 1049)
+    s = CStr(UBound(b)) & ":" & CStr(b(0)) & ":" & CStr(b(1))
+    b = StrConv(ChrW(&H3042), vbFromUnicode, 1041)
+    s = s & "|" & CStr(UBound(b)) & ":" & CStr(b(0)) & ":" & CStr(b(1))
+    b = StrConv(ChrW(233) & ChrW(937), vbFromUnicode, 1032)
+    s = s & "|" & CStr(UBound(b)) & ":" & CStr(b(0)) & ":" & CStr(b(1))
+    b = StrConv(ChrW(233), vbFromUnicode, 1033)
+    s = s & "|" & CStr(UBound(b)) & ":" & CStr(b(0))
+    b = StrConv(ChrW(233), vbFromUnicode)
+    s = s & "|" & CStr(UBound(b)) & ":" & CStr(b(0))
+    s = s & "|" & CStr(AscW(StrConv(ChrB(207) & ChrB(240), vbUnicode, 1049)))
+    s = s & ":" & CStr(Len(StrConv(ChrB(207) & ChrB(240), vbUnicode, 1049)))
+    s = s & "|" & CStr(AscW(StrConv(ChrB(&H82) & ChrB(&HA0), vbUnicode, 1041)))
+    s = s & ":" & CStr(Len(StrConv(ChrB(&H82) & ChrB(&HA0), vbUnicode, 1041)))
+    s = s & "|" & CStr(AscW(StrConv(ChrW(1087), vbUpperCase, 1049)))
+    s = s & ":" & CStr(AscW(StrConv(ChrW(1055), vbLowerCase, 1049)))
+    Debug.Print s
+"#;
+    for (codepage, expected) in [
+        (
+            "1252",
+            "1:207:240|1:130:160|1:101:217|0:233|0:233|1055:2|12354:1|1055:1087",
+        ),
+        (
+            "1251",
+            "1:207:240|1:130:160|1:101:217|0:233|0:101|1055:2|12354:1|1055:1087",
+        ),
+    ] {
+        for (line, root) in run_under_codepage("strconv-lcid", codepage, &[], body) {
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(line, expected, "cp{codepage}");
+        }
+    }
+}

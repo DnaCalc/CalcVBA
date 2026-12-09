@@ -27,13 +27,31 @@ impl<'a> ProcLower<'a> {
     pub(crate) fn bind_block(&mut self, block: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
         use calcvba_bundle::source::{SourceMark, SourceSpan, StatementKind};
         let mut out = Vec::new();
-        for stmt in block.statements() {
+        let then_part_end = self.then_part_end.take();
+        let statements = block.statements();
+        let leads = match self.source_module {
+            Some(_) => crate::source::statement_leads(block),
+            None => Vec::new(),
+        };
+        let last = statements.len().saturating_sub(1);
+        for (index, stmt) in statements.into_iter().enumerate() {
             let (with_depth, loop_depth) = (self.with_stack.len(), self.loop_stack.len());
-            self.statement_span = self.source_module.and_then(|module| {
-                let (start, end) = crate::source::statement_span(stmt)?;
+            // The VBE highlights a statement from the colon or label before it on its line,
+            // and a single-line If's then-part up to its `Else`.
+            let span = crate::source::statement_span(stmt).map(|(start, end)| {
+                let start = leads.get(index).copied().flatten().unwrap_or(start);
+                let end = match then_part_end {
+                    Some(else_end) if index == last => else_end.max(end),
+                    _ => end,
+                };
+                (start, end)
+            });
+            let span = self.source_module.and_then(|module| {
+                let (start, end) = span?;
                 let (start, end) = self.g.own_texts.span(module, start, end);
                 Some(SourceSpan { module, start, end })
             });
+            self.statement_span = span;
             let mut bound = match self.bind_stmt(stmt) {
                 Ok(bound) => bound,
                 Err(error) => {
@@ -45,10 +63,10 @@ impl<'a> ProcLower<'a> {
                     continue;
                 }
             };
-            let Some(module) = self.source_module else {
+            if self.source_module.is_none() {
                 out.extend(bound);
                 continue;
-            };
+            }
             // A debug compilation keeps `Stop` as an effect-free statement the debugger
             // breaks on; an ordinary compilation drops it.
             let kind = if Self::is_stop_statement(stmt) {
@@ -59,17 +77,47 @@ impl<'a> ProcLower<'a> {
             };
             if !bound.is_empty()
                 && stmt.kind() != SyntaxKind::LabelStmt
-                && let Some((start, end)) = crate::source::statement_span(stmt)
+                && let Some(span) = span
             {
-                let (start, end) = self.g.own_texts.span(module, start, end);
-                out.push(CoreStmt::Source(SourceMark {
-                    span: SourceSpan { module, start, end },
-                    kind,
-                }));
+                out.push(CoreStmt::Source(SourceMark { span, kind }));
             }
             out.extend(bound);
         }
         Ok(out)
+    }
+
+    /// Debug compilations: a stop on a line that runs nothing itself (`End If`, `Next`, a
+    /// procedure's declaration, ...) — a source mark and an effect-free statement. Nothing in
+    /// an ordinary compilation.
+    pub(crate) fn line_stop(&self, span: Option<(u32, u32)>) -> Vec<CoreStmt> {
+        use calcvba_bundle::source::{SourceSpan, StatementKind};
+        let (Some(module), Some((start, end))) = (self.source_module, span) else {
+            return Vec::new();
+        };
+        let (start, end) = self.g.own_texts.span(module, start, end);
+        self.mark_stop(SourceSpan { module, start, end }, StatementKind::Line)
+    }
+
+    fn mark_stop(
+        &self,
+        span: calcvba_bundle::source::SourceSpan,
+        kind: calcvba_bundle::source::StatementKind,
+    ) -> Vec<CoreStmt> {
+        vec![
+            CoreStmt::Source(calcvba_bundle::source::SourceMark { span, kind }),
+            CoreStmt::Eval(CoreValue::Const(CoreConst::Empty)),
+        ]
+    }
+
+    /// Debug compilations: the stop before each test of a pre-test loop's condition after the
+    /// first, with the loop statement's own span (`span`, the statement's at entry).
+    fn retest_stop(&self, span: Option<calcvba_bundle::source::SourceSpan>) -> Vec<CoreStmt> {
+        match (self.source_module, span) {
+            (Some(_), Some(span)) => {
+                self.mark_stop(span, calcvba_bundle::source::StatementKind::Line)
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn is_stop_statement(node: SyntaxNode<'_>) -> bool {
@@ -944,28 +992,52 @@ impl<'a> ProcLower<'a> {
     // ── Control flow ────────────────────────────────────────
 
     fn bind_if(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        // A block If (one with `End If`) stops on a taken `ElseIf`/`Else` clause and on its
+        // `End If`; a single-line If highlights its then-part up to its `Else`.
+        let end_if = crate::source::tail_span(node);
         let mut arms = Vec::new();
         let cond = self.bind_required(node.condition_expr(), "If condition");
         let cond = self.recover_value(node, cond)?;
-        let body = self.bind_opt_block(node.if_then_block())?;
+        if end_if.is_none() {
+            self.then_part_end = node.if_else_clause().and_then(|clause| {
+                clause
+                    .first_significant_token()
+                    .map(|token| token.offset + token.text.len() as u32)
+            });
+        }
+        let body = self.bind_opt_block(node.if_then_block());
+        self.then_part_end = None;
         arms.push(CoreIfArm {
             condition: cond,
-            body,
+            body: body?,
         });
         for elif in node.if_elseif_clauses() {
             let c = self.bind_required(elif.condition_expr(), "ElseIf condition");
             let c = self.recover_value(node, c)?;
-            let b = self.bind_opt_block(elif.body_block())?;
+            let mut b = Vec::new();
+            if end_if.is_some() {
+                b = self.line_stop(crate::source::statement_span(elif));
+            }
+            b.extend(self.bind_opt_block(elif.body_block())?);
             arms.push(CoreIfArm {
                 condition: c,
                 body: b,
             });
         }
         let else_body = match node.if_else_clause() {
-            Some(ec) => self.bind_opt_block(ec.body_block())?,
+            Some(ec) => {
+                let mut body = Vec::new();
+                if end_if.is_some() {
+                    body = self.line_stop(crate::source::statement_span(ec));
+                }
+                body.extend(self.bind_opt_block(ec.body_block())?);
+                body
+            }
             None => Vec::new(),
         };
-        Ok(vec![CoreStmt::If { arms, else_body }])
+        let mut out = vec![CoreStmt::If { arms, else_body }];
+        out.extend(self.line_stop(end_if));
+        Ok(out)
     }
 
     fn bind_for(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
@@ -994,7 +1066,8 @@ impl<'a> ProcLower<'a> {
                     validate_for_each_control_variable(item_ty, &source.value, &resolved_source_ty);
                 self.recover(node, valid)?;
             }
-            let body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            let mut body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            body.extend(self.line_stop(crate::source::tail_span(node)));
             let (Some((item, _)), Some(source)) = (item, source) else {
                 return Ok(body);
             };
@@ -1031,7 +1104,8 @@ impl<'a> ProcLower<'a> {
                 }
                 None => None,
             };
-            let body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            let mut body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
+            body.extend(self.line_stop(crate::source::tail_span(node)));
             let Some((var, _)) = place else {
                 return Ok(body);
             };
@@ -1046,7 +1120,14 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_do(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
-        let body = self.bind_loop_body(node.body_block(), LoopContext::Do)?;
+        // `Loop …` stops at the end of each pass; `Do While/Until` stops again before each
+        // test of its condition.
+        let span = self.statement_span;
+        let mut body = self.bind_loop_body(node.body_block(), LoopContext::Do)?;
+        body.extend(self.line_stop(crate::source::tail_span(node)));
+        if node.do_pre_cond().is_some() {
+            body.extend(self.retest_stop(span));
+        }
         if let Some(pre) = node.do_pre_cond() {
             let condition = self.bind_expr(pre).map(|bound| bound.value);
             let condition = self.recover_value(node, condition)?;
@@ -1077,9 +1158,12 @@ impl<'a> ProcLower<'a> {
     }
 
     fn bind_while(&mut self, node: SyntaxNode<'_>) -> Result<Vec<CoreStmt>, BindError> {
+        let span = self.statement_span;
         let condition = self.bind_required(node.condition_expr(), "While condition");
         let condition = self.recover_value(node, condition)?;
-        let body = self.bind_loop_body(node.body_block(), LoopContext::While)?;
+        let mut body = self.bind_loop_body(node.body_block(), LoopContext::While)?;
+        body.extend(self.line_stop(crate::source::tail_span(node)));
+        body.extend(self.retest_stop(span));
         Ok(vec![CoreStmt::DoLoop {
             condition,
             until: false,
@@ -1106,7 +1190,9 @@ impl<'a> ProcLower<'a> {
         let mut case_else = Vec::new();
         for clause in node.select_case_clauses() {
             let specs = clause.case_specs();
-            let body = self.bind_opt_block(clause.body_block())?;
+            // The taken `Case` clause is a stop of its own.
+            let mut body = self.line_stop(crate::source::statement_span(clause));
+            body.extend(self.bind_opt_block(clause.body_block())?);
             if specs.iter().any(|s| matches!(s, CaseSpec::Else)) {
                 case_else = body;
                 continue;
@@ -1118,12 +1204,14 @@ impl<'a> ProcLower<'a> {
             }
             cases.push(CoreCaseBlock { clauses, body });
         }
-        Ok(vec![CoreStmt::Select {
+        let mut out = vec![CoreStmt::Select {
             selector,
             cases,
             case_else,
             compare_mode: self.info.compare_mode,
-        }])
+        }];
+        out.extend(self.line_stop(crate::source::tail_span(node)));
+        Ok(out)
     }
 
     fn bind_case_clause(&mut self, spec: CaseSpec<'_>) -> Result<Option<CaseClause>, BindError> {
@@ -1180,6 +1268,7 @@ impl<'a> ProcLower<'a> {
             receiver: obj.value,
             body: body?,
         });
+        stmts.extend(self.line_stop(crate::source::tail_span(node)));
         Ok(stmts)
     }
 

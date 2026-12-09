@@ -45,6 +45,20 @@ struct FuncSites {
     sites: Vec<Site>,
     /// The entry block of the statement whose code the block holds.
     statements: Vec<Option<BlockId>>,
+    /// Statement entries that share their source span with another entry (a pre-test loop's
+    /// repeated test): a breakpoint on one is a breakpoint on all of them.
+    same_line: Vec<Vec<BlockId>>,
+}
+
+impl FuncSites {
+    /// `block` and every other entry with the same span.
+    fn entries_like(&self, block: BlockId) -> Vec<BlockId> {
+        self.same_line
+            .iter()
+            .find(|group| group.contains(&block))
+            .cloned()
+            .unwrap_or_else(|| vec![block])
+    }
 }
 
 /// How a debug invocation continues.
@@ -80,8 +94,9 @@ pub enum StopReason {
 /// When a break watch stops: the VBE's Add Watch "Watch Type" options that break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchBreak {
-    /// Break When Value Is True: the expression is true or any nonzero value (not valid for a
-    /// string expression, which never breaks).
+    /// Break When Value Is True: the expression becomes true or any nonzero value (not valid
+    /// for a string expression, which never breaks). It breaks once, at the statement entry
+    /// after the change, and not again while the value stays true.
     WhenTrue,
     /// Break When Value Changes.
     WhenChanged,
@@ -354,6 +369,12 @@ impl Debugger<'_> {
             .unwrap_or(Site::None)
     }
 
+    /// `at` and the entries that share its line's statement (see [`FuncSites::same_line`]).
+    fn entries_like(&self, at: CodeLocation) -> Vec<BlockId> {
+        self.func_sites(at.unit, at.func)
+            .map_or_else(|| vec![at.block], |func| func.entries_like(at.block))
+    }
+
     fn statement_entry(&self, location: CodeLocation) -> Option<BlockId> {
         *self
             .func_sites(location.unit, location.func)?
@@ -396,6 +417,7 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             class_module: false,
             sites: vec![Site::None; blocks],
             statements: vec![None; blocks],
+            same_line: Vec::new(),
         };
         if let Some(map) = map
             && let Some(source) = map.func(FuncId(index))
@@ -407,12 +429,27 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             for statement in &source.statements {
                 if let Some(site) = sites.sites.get_mut(statement.entry.0) {
                     *site = match statement.kind {
-                        StatementKind::Statement => Site::Statement,
+                        StatementKind::Statement | StatementKind::Line => Site::Statement,
                         StatementKind::Stop => Site::Stop,
                         StatementKind::Assert => Site::Assert,
                     };
                 }
             }
+            let mut by_span: Vec<(calcvba_ir::source_map::SourceSpan, Vec<BlockId>)> = Vec::new();
+            for statement in &source.statements {
+                if statement.kind == StatementKind::Assert {
+                    continue;
+                }
+                match by_span.iter_mut().find(|(span, _)| *span == statement.span) {
+                    Some((_, entries)) => entries.push(statement.entry),
+                    None => by_span.push((statement.span, vec![statement.entry])),
+                }
+            }
+            sites.same_line = by_span
+                .into_iter()
+                .filter(|(_, entries)| entries.len() > 1)
+                .map(|(_, entries)| entries)
+                .collect();
             for (block, statement) in source.block_statement.iter().enumerate() {
                 if let (Some(entry), Some(statement)) = (
                     sites.statements.get_mut(block),
@@ -609,7 +646,9 @@ impl<'h> Vm3<'h> {
         if debugger.site(at) == Site::None {
             return false;
         }
-        debugger.breakpoints.insert(at);
+        for block in debugger.entries_like(at) {
+            debugger.breakpoints.insert(CodeLocation { block, ..at });
+        }
         true
     }
 
@@ -621,9 +660,14 @@ impl<'h> Vm3<'h> {
     }
 
     pub fn clear_breakpoint(&mut self, at: CodeLocation) -> bool {
-        self.debugger
-            .as_mut()
-            .is_some_and(|debugger| debugger.breakpoints.remove(&at))
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        let mut removed = false;
+        for block in debugger.entries_like(at) {
+            removed |= debugger.breakpoints.remove(&CodeLocation { block, ..at });
+        }
+        removed
     }
 
     pub fn clear_breakpoints(&mut self) {
@@ -1409,7 +1453,11 @@ impl<'h> Vm3<'h> {
             let host = self.exec.host;
             let watch = &mut self.debugger.as_mut().expect("checked above").watches[index];
             let holds = match (watch.kind, &current) {
-                (WatchBreak::WhenTrue, Some(current)) => is_true(current, host),
+                // The VBE breaks once when the value becomes true, not again while it stays so.
+                (WatchBreak::WhenTrue, Some(current)) => {
+                    is_true(current, host)
+                        && !watch.last.as_ref().is_some_and(|last| is_true(last, host))
+                }
                 (WatchBreak::WhenChanged, Some(current)) => watch
                     .last
                     .as_ref()

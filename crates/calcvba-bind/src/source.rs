@@ -55,8 +55,68 @@ fn header_tokens(node: SyntaxNode<'_>, range: &mut Option<(u32, u32)>) -> bool {
     false
 }
 
+/// Where the VBE's highlight of each statement of `block` starts, parallel to
+/// `block.statements()`: a statement after a `:` on its line starts at that colon, and one after
+/// a label on its line starts at the label (`10  y = 8`); `None` for any other statement.
+pub(crate) fn statement_leads(block: SyntaxNode<'_>) -> Vec<Option<u32>> {
+    let mut leads = Vec::new();
+    let mut lead = None;
+    for child in block.children() {
+        match child {
+            SyntaxElement::Token(token) => match token.kind {
+                SyntaxKind::Newline => lead = None,
+                SyntaxKind::Colon => lead = lead.or(Some(token.offset)),
+                _ => {}
+            },
+            SyntaxElement::Node(node) => {
+                if node.kind().is_trivia() || node.kind() == SyntaxKind::Block {
+                    continue;
+                }
+                leads.push(lead);
+                lead = match node.kind() {
+                    SyntaxKind::LabelStmt => {
+                        lead.or_else(|| node.first_significant_token().map(|t| t.offset))
+                    }
+                    _ => None,
+                };
+            }
+        }
+    }
+    leads
+}
+
+/// The text after a block statement's body, which the VBE stops on: `End If`, `Next i`,
+/// `Loop`, `Loop Until c`, `Wend`, `End Select`, `End With`. `None` for a single-line `If`.
+pub(crate) fn tail_span(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
+    let children = node.children();
+    let body = children.iter().rposition(|child| {
+        matches!(child, SyntaxElement::Node(n) if matches!(
+            n.kind(),
+            SyntaxKind::Block
+                | SyntaxKind::ElseIfClause
+                | SyntaxKind::ElseClause
+                | SyntaxKind::CaseClause
+                | SyntaxKind::DefaultCaseClause
+        ))
+    })?;
+    let mut range: Option<(u32, u32)> = None;
+    for child in &children[body + 1..] {
+        let (start, end) = match child {
+            SyntaxElement::Node(child) => match child.significant_range() {
+                Some(range) => range,
+                None => continue,
+            },
+            SyntaxElement::Token(token) if token.kind == SyntaxKind::Newline => break,
+            SyntaxElement::Token(token) if token.kind.is_trivia() => continue,
+            SyntaxElement::Token(token) => (token.offset, token.offset + token.text.len() as u32),
+        };
+        range = Some(range.map_or((start, end), |(first, _)| (first, end)));
+    }
+    range
+}
+
 /// The `End Sub`/`End Function`/`End Property` after a procedure's body.
-fn end_span(decl: SyntaxNode<'_>) -> Option<(u32, u32)> {
+pub(crate) fn end_span(decl: SyntaxNode<'_>) -> Option<(u32, u32)> {
     let mut after_body = false;
     let mut range: Option<(u32, u32)> = None;
     for child in decl.children() {

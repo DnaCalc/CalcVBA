@@ -131,6 +131,9 @@ pub struct ModuleParse {
     pub source: String,
     /// The conditional-compilation error, when the directives are unbalanced.
     pub directive_error: Option<String>,
+    /// The directive the error is at (an `#If` left open: the `#If`),
+    /// without its indentation and line break.
+    pub directive_error_range: Option<crate::text::TextRange>,
     /// The lines conditional compilation left out of `source`, in text order.
     pub excluded: Vec<ExcludedLine>,
 }
@@ -574,16 +577,25 @@ impl Solution {
                         &manifest.conditional_constants,
                         manifest.conditional_compilation_target,
                     );
+                    // The first directive error is the one `preprocess`
+                    // stops at; the compiler reports it at its directive.
                     let (source, directive_error) =
-                        match cond_comp::preprocess(&state.text, &constants) {
-                            Ok(source) => (source, None),
-                            Err(error) => (state.text.clone(), Some(error)),
+                        match cond_comp::preprocess_collecting(&state.text, &constants) {
+                            (source, errors) if errors.is_empty() => (source, None),
+                            (_, mut errors) => (state.text.clone(), Some(errors.swap_remove(0))),
                         };
+                    let (directive_error, directive_error_range) = match directive_error {
+                        Some((message, (start, end))) => {
+                            (Some(message), Some(crate::text::TextRange::new(start, end)))
+                        }
+                        None => (None, None),
+                    };
                     Arc::new(ModuleParse {
                         parse: calcvba_syntax::parse(&source),
                         excluded: excluded_lines(&state.text, &source),
                         source,
                         directive_error,
+                        directive_error_range,
                     })
                 })
                 .clone(),

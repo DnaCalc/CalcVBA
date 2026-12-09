@@ -351,25 +351,36 @@ fn early_bound_scripting_reference_distinguishes_portable_dictionary_from_other_
         "{dict_only:#?}"
     );
 
+    // The file-system classes are the portable FileSystemObject's off Windows.
     let text_stream = check_project(
         &[make_project(
-            "Sub Main()\nDim ts As Scripting.TextStream\nEnd Sub\n",
+            "Sub Main()\nDim ts As Scripting.TextStream\nDim f As File\nEnd Sub\n",
         )],
         Host::Linux,
     )
     .unwrap();
     assert_eq!(
         text_stream.verdict,
-        Verdict::NeedsWindows,
+        Verdict::PortableWithShims,
         "{text_stream:#?}"
     );
     assert!(
         text_stream
             .findings
             .iter()
-            .any(|f| f.feature == "Early-bound reference" && f.verdict == Support::Reject),
+            .any(|f| f.feature == "Early-bound reference" && f.verdict == Support::Replace),
         "{text_stream:#?}"
     );
+
+    // A class the reference pages do not list stays with the Scripting runtime.
+    let encoder = check_project(
+        &[make_project(
+            "Sub Main()\nDim e As Scripting.Encoder\nEnd Sub\n",
+        )],
+        Host::Linux,
+    )
+    .unwrap();
+    assert_eq!(encoder.verdict, Verdict::NeedsWindows, "{encoder:#?}");
 }
 
 /// VBScript_RegExp_55 is the registered library on Windows and the engine's RegExp elsewhere

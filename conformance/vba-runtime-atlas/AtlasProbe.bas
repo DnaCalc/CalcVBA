@@ -745,7 +745,269 @@ Private Function ApplyTyped(ByVal fn As String, a() As Variant, ByVal n As Long)
         Case "Mid:SL": s1 = a(1): l2 = a(2): ApplyTyped = Mid(s1, l2)
         Case "LeftB:SL": s1 = a(1): l2 = a(2): ApplyTyped = LeftB(s1, l2)
         Case "String:LS": l1 = a(1): s2 = a(2): ApplyTyped = String(l1, s2)
-        Case Else: Err.Raise 1002, "AtlasProbe", "no call for " & n & " " & fn
+        Case Else: ApplyTyped = ApplyTypedMore(fn, a)
+    End Select
+End Function
+
+' More typed operands (dc-759hh.4), kept out of ApplyTyped to keep each procedure small: logical
+' operators ("And:SD" is s1 And d2) and arithmetic Let back into the first typed variable ("+=:LL"
+' is l1 = l1 + l2, answering l1).
+Private Function ApplyTypedMore(ByVal fn As String, a() As Variant) As Variant
+    Dim s1 As String, s2 As String, d1 As Double, d2 As Double, l1 As Long, l2 As Long
+    Dim i1 As Integer, i2 As Integer, c1 As Currency, c2 As Currency, y1 As Byte, y2 As Byte
+    Dim f1 As Single, f2 As Single, t1 As Date, t2 As Date, b1 As Boolean, b2 As Boolean
+    Select Case fn
+        Case "And:SD": s1 = a(1): d2 = a(2): ApplyTypedMore = s1 And d2
+        Case "Or:SD": s1 = a(1): d2 = a(2): ApplyTypedMore = s1 Or d2
+        Case "Xor:SD": s1 = a(1): d2 = a(2): ApplyTypedMore = s1 Xor d2
+        Case "Eqv:SD": s1 = a(1): d2 = a(2): ApplyTypedMore = s1 Eqv d2
+        Case "Imp:SD": s1 = a(1): d2 = a(2): ApplyTypedMore = s1 Imp d2
+        Case "And:SL": s1 = a(1): l2 = a(2): ApplyTypedMore = s1 And l2
+        Case "Or:SL": s1 = a(1): l2 = a(2): ApplyTypedMore = s1 Or l2
+        Case "Xor:SL": s1 = a(1): l2 = a(2): ApplyTypedMore = s1 Xor l2
+        Case "Eqv:SL": s1 = a(1): l2 = a(2): ApplyTypedMore = s1 Eqv l2
+        Case "Imp:SL": s1 = a(1): l2 = a(2): ApplyTypedMore = s1 Imp l2
+        Case "And:SI": s1 = a(1): i2 = a(2): ApplyTypedMore = s1 And i2
+        Case "Or:SI": s1 = a(1): i2 = a(2): ApplyTypedMore = s1 Or i2
+        Case "Xor:SI": s1 = a(1): i2 = a(2): ApplyTypedMore = s1 Xor i2
+        Case "Eqv:SI": s1 = a(1): i2 = a(2): ApplyTypedMore = s1 Eqv i2
+        Case "Imp:SI": s1 = a(1): i2 = a(2): ApplyTypedMore = s1 Imp i2
+        Case "And:SC": s1 = a(1): c2 = a(2): ApplyTypedMore = s1 And c2
+        Case "Or:SC": s1 = a(1): c2 = a(2): ApplyTypedMore = s1 Or c2
+        Case "Xor:SC": s1 = a(1): c2 = a(2): ApplyTypedMore = s1 Xor c2
+        Case "Eqv:SC": s1 = a(1): c2 = a(2): ApplyTypedMore = s1 Eqv c2
+        Case "Imp:SC": s1 = a(1): c2 = a(2): ApplyTypedMore = s1 Imp c2
+        Case "And:SY": s1 = a(1): y2 = a(2): ApplyTypedMore = s1 And y2
+        Case "Or:SY": s1 = a(1): y2 = a(2): ApplyTypedMore = s1 Or y2
+        Case "Xor:SY": s1 = a(1): y2 = a(2): ApplyTypedMore = s1 Xor y2
+        Case "Eqv:SY": s1 = a(1): y2 = a(2): ApplyTypedMore = s1 Eqv y2
+        Case "Imp:SY": s1 = a(1): y2 = a(2): ApplyTypedMore = s1 Imp y2
+        Case "And:SF": s1 = a(1): f2 = a(2): ApplyTypedMore = s1 And f2
+        Case "Or:SF": s1 = a(1): f2 = a(2): ApplyTypedMore = s1 Or f2
+        Case "Xor:SF": s1 = a(1): f2 = a(2): ApplyTypedMore = s1 Xor f2
+        Case "Eqv:SF": s1 = a(1): f2 = a(2): ApplyTypedMore = s1 Eqv f2
+        Case "Imp:SF": s1 = a(1): f2 = a(2): ApplyTypedMore = s1 Imp f2
+        Case "And:ST": s1 = a(1): t2 = a(2): ApplyTypedMore = s1 And t2
+        Case "Or:ST": s1 = a(1): t2 = a(2): ApplyTypedMore = s1 Or t2
+        Case "Xor:ST": s1 = a(1): t2 = a(2): ApplyTypedMore = s1 Xor t2
+        Case "Eqv:ST": s1 = a(1): t2 = a(2): ApplyTypedMore = s1 Eqv t2
+        Case "Imp:ST": s1 = a(1): t2 = a(2): ApplyTypedMore = s1 Imp t2
+        Case "And:SB": s1 = a(1): b2 = a(2): ApplyTypedMore = s1 And b2
+        Case "Or:SB": s1 = a(1): b2 = a(2): ApplyTypedMore = s1 Or b2
+        Case "Xor:SB": s1 = a(1): b2 = a(2): ApplyTypedMore = s1 Xor b2
+        Case "Eqv:SB": s1 = a(1): b2 = a(2): ApplyTypedMore = s1 Eqv b2
+        Case "Imp:SB": s1 = a(1): b2 = a(2): ApplyTypedMore = s1 Imp b2
+        Case "And:DS": d1 = a(1): s2 = a(2): ApplyTypedMore = d1 And s2
+        Case "Or:DS": d1 = a(1): s2 = a(2): ApplyTypedMore = d1 Or s2
+        Case "Xor:DS": d1 = a(1): s2 = a(2): ApplyTypedMore = d1 Xor s2
+        Case "Eqv:DS": d1 = a(1): s2 = a(2): ApplyTypedMore = d1 Eqv s2
+        Case "Imp:DS": d1 = a(1): s2 = a(2): ApplyTypedMore = d1 Imp s2
+        Case "And:LS": l1 = a(1): s2 = a(2): ApplyTypedMore = l1 And s2
+        Case "Or:LS": l1 = a(1): s2 = a(2): ApplyTypedMore = l1 Or s2
+        Case "Xor:LS": l1 = a(1): s2 = a(2): ApplyTypedMore = l1 Xor s2
+        Case "Eqv:LS": l1 = a(1): s2 = a(2): ApplyTypedMore = l1 Eqv s2
+        Case "Imp:LS": l1 = a(1): s2 = a(2): ApplyTypedMore = l1 Imp s2
+        Case "And:IS": i1 = a(1): s2 = a(2): ApplyTypedMore = i1 And s2
+        Case "Or:IS": i1 = a(1): s2 = a(2): ApplyTypedMore = i1 Or s2
+        Case "Xor:IS": i1 = a(1): s2 = a(2): ApplyTypedMore = i1 Xor s2
+        Case "Eqv:IS": i1 = a(1): s2 = a(2): ApplyTypedMore = i1 Eqv s2
+        Case "Imp:IS": i1 = a(1): s2 = a(2): ApplyTypedMore = i1 Imp s2
+        Case "And:CS": c1 = a(1): s2 = a(2): ApplyTypedMore = c1 And s2
+        Case "Or:CS": c1 = a(1): s2 = a(2): ApplyTypedMore = c1 Or s2
+        Case "Xor:CS": c1 = a(1): s2 = a(2): ApplyTypedMore = c1 Xor s2
+        Case "Eqv:CS": c1 = a(1): s2 = a(2): ApplyTypedMore = c1 Eqv s2
+        Case "Imp:CS": c1 = a(1): s2 = a(2): ApplyTypedMore = c1 Imp s2
+        Case "And:YS": y1 = a(1): s2 = a(2): ApplyTypedMore = y1 And s2
+        Case "Or:YS": y1 = a(1): s2 = a(2): ApplyTypedMore = y1 Or s2
+        Case "Xor:YS": y1 = a(1): s2 = a(2): ApplyTypedMore = y1 Xor s2
+        Case "Eqv:YS": y1 = a(1): s2 = a(2): ApplyTypedMore = y1 Eqv s2
+        Case "Imp:YS": y1 = a(1): s2 = a(2): ApplyTypedMore = y1 Imp s2
+        Case "And:FS": f1 = a(1): s2 = a(2): ApplyTypedMore = f1 And s2
+        Case "Or:FS": f1 = a(1): s2 = a(2): ApplyTypedMore = f1 Or s2
+        Case "Xor:FS": f1 = a(1): s2 = a(2): ApplyTypedMore = f1 Xor s2
+        Case "Eqv:FS": f1 = a(1): s2 = a(2): ApplyTypedMore = f1 Eqv s2
+        Case "Imp:FS": f1 = a(1): s2 = a(2): ApplyTypedMore = f1 Imp s2
+        Case "And:TS": t1 = a(1): s2 = a(2): ApplyTypedMore = t1 And s2
+        Case "Or:TS": t1 = a(1): s2 = a(2): ApplyTypedMore = t1 Or s2
+        Case "Xor:TS": t1 = a(1): s2 = a(2): ApplyTypedMore = t1 Xor s2
+        Case "Eqv:TS": t1 = a(1): s2 = a(2): ApplyTypedMore = t1 Eqv s2
+        Case "Imp:TS": t1 = a(1): s2 = a(2): ApplyTypedMore = t1 Imp s2
+        Case "And:BS": b1 = a(1): s2 = a(2): ApplyTypedMore = b1 And s2
+        Case "Or:BS": b1 = a(1): s2 = a(2): ApplyTypedMore = b1 Or s2
+        Case "Xor:BS": b1 = a(1): s2 = a(2): ApplyTypedMore = b1 Xor s2
+        Case "Eqv:BS": b1 = a(1): s2 = a(2): ApplyTypedMore = b1 Eqv s2
+        Case "Imp:BS": b1 = a(1): s2 = a(2): ApplyTypedMore = b1 Imp s2
+        Case "And:SS": s1 = a(1): s2 = a(2): ApplyTypedMore = s1 And s2
+        Case "Or:SS": s1 = a(1): s2 = a(2): ApplyTypedMore = s1 Or s2
+        Case "Xor:SS": s1 = a(1): s2 = a(2): ApplyTypedMore = s1 Xor s2
+        Case "Eqv:SS": s1 = a(1): s2 = a(2): ApplyTypedMore = s1 Eqv s2
+        Case "Imp:SS": s1 = a(1): s2 = a(2): ApplyTypedMore = s1 Imp s2
+        Case "And:DD": d1 = a(1): d2 = a(2): ApplyTypedMore = d1 And d2
+        Case "Or:DD": d1 = a(1): d2 = a(2): ApplyTypedMore = d1 Or d2
+        Case "Xor:DD": d1 = a(1): d2 = a(2): ApplyTypedMore = d1 Xor d2
+        Case "Eqv:DD": d1 = a(1): d2 = a(2): ApplyTypedMore = d1 Eqv d2
+        Case "Imp:DD": d1 = a(1): d2 = a(2): ApplyTypedMore = d1 Imp d2
+        Case "And:LL": l1 = a(1): l2 = a(2): ApplyTypedMore = l1 And l2
+        Case "Or:LL": l1 = a(1): l2 = a(2): ApplyTypedMore = l1 Or l2
+        Case "Xor:LL": l1 = a(1): l2 = a(2): ApplyTypedMore = l1 Xor l2
+        Case "Eqv:LL": l1 = a(1): l2 = a(2): ApplyTypedMore = l1 Eqv l2
+        Case "Imp:LL": l1 = a(1): l2 = a(2): ApplyTypedMore = l1 Imp l2
+        Case "And:II": i1 = a(1): i2 = a(2): ApplyTypedMore = i1 And i2
+        Case "Or:II": i1 = a(1): i2 = a(2): ApplyTypedMore = i1 Or i2
+        Case "Xor:II": i1 = a(1): i2 = a(2): ApplyTypedMore = i1 Xor i2
+        Case "Eqv:II": i1 = a(1): i2 = a(2): ApplyTypedMore = i1 Eqv i2
+        Case "Imp:II": i1 = a(1): i2 = a(2): ApplyTypedMore = i1 Imp i2
+        Case "And:CC": c1 = a(1): c2 = a(2): ApplyTypedMore = c1 And c2
+        Case "Or:CC": c1 = a(1): c2 = a(2): ApplyTypedMore = c1 Or c2
+        Case "Xor:CC": c1 = a(1): c2 = a(2): ApplyTypedMore = c1 Xor c2
+        Case "Eqv:CC": c1 = a(1): c2 = a(2): ApplyTypedMore = c1 Eqv c2
+        Case "Imp:CC": c1 = a(1): c2 = a(2): ApplyTypedMore = c1 Imp c2
+        Case "And:YY": y1 = a(1): y2 = a(2): ApplyTypedMore = y1 And y2
+        Case "Or:YY": y1 = a(1): y2 = a(2): ApplyTypedMore = y1 Or y2
+        Case "Xor:YY": y1 = a(1): y2 = a(2): ApplyTypedMore = y1 Xor y2
+        Case "Eqv:YY": y1 = a(1): y2 = a(2): ApplyTypedMore = y1 Eqv y2
+        Case "Imp:YY": y1 = a(1): y2 = a(2): ApplyTypedMore = y1 Imp y2
+        Case "And:FF": f1 = a(1): f2 = a(2): ApplyTypedMore = f1 And f2
+        Case "Or:FF": f1 = a(1): f2 = a(2): ApplyTypedMore = f1 Or f2
+        Case "Xor:FF": f1 = a(1): f2 = a(2): ApplyTypedMore = f1 Xor f2
+        Case "Eqv:FF": f1 = a(1): f2 = a(2): ApplyTypedMore = f1 Eqv f2
+        Case "Imp:FF": f1 = a(1): f2 = a(2): ApplyTypedMore = f1 Imp f2
+        Case "And:TT": t1 = a(1): t2 = a(2): ApplyTypedMore = t1 And t2
+        Case "Or:TT": t1 = a(1): t2 = a(2): ApplyTypedMore = t1 Or t2
+        Case "Xor:TT": t1 = a(1): t2 = a(2): ApplyTypedMore = t1 Xor t2
+        Case "Eqv:TT": t1 = a(1): t2 = a(2): ApplyTypedMore = t1 Eqv t2
+        Case "Imp:TT": t1 = a(1): t2 = a(2): ApplyTypedMore = t1 Imp t2
+        Case "And:BB": b1 = a(1): b2 = a(2): ApplyTypedMore = b1 And b2
+        Case "Or:BB": b1 = a(1): b2 = a(2): ApplyTypedMore = b1 Or b2
+        Case "Xor:BB": b1 = a(1): b2 = a(2): ApplyTypedMore = b1 Xor b2
+        Case "Eqv:BB": b1 = a(1): b2 = a(2): ApplyTypedMore = b1 Eqv b2
+        Case "Imp:BB": b1 = a(1): b2 = a(2): ApplyTypedMore = b1 Imp b2
+        Case "+=:SD": s1 = a(1): d2 = a(2): s1 = s1 + d2: ApplyTypedMore = s1
+        Case "-=:SD": s1 = a(1): d2 = a(2): s1 = s1 - d2: ApplyTypedMore = s1
+        Case "*=:SD": s1 = a(1): d2 = a(2): s1 = s1 * d2: ApplyTypedMore = s1
+        Case "\=:SD": s1 = a(1): d2 = a(2): s1 = s1 \ d2: ApplyTypedMore = s1
+        Case "Mod=:SD": s1 = a(1): d2 = a(2): s1 = s1 Mod d2: ApplyTypedMore = s1
+        Case "+=:SL": s1 = a(1): l2 = a(2): s1 = s1 + l2: ApplyTypedMore = s1
+        Case "-=:SL": s1 = a(1): l2 = a(2): s1 = s1 - l2: ApplyTypedMore = s1
+        Case "*=:SL": s1 = a(1): l2 = a(2): s1 = s1 * l2: ApplyTypedMore = s1
+        Case "\=:SL": s1 = a(1): l2 = a(2): s1 = s1 \ l2: ApplyTypedMore = s1
+        Case "Mod=:SL": s1 = a(1): l2 = a(2): s1 = s1 Mod l2: ApplyTypedMore = s1
+        Case "+=:SI": s1 = a(1): i2 = a(2): s1 = s1 + i2: ApplyTypedMore = s1
+        Case "-=:SI": s1 = a(1): i2 = a(2): s1 = s1 - i2: ApplyTypedMore = s1
+        Case "*=:SI": s1 = a(1): i2 = a(2): s1 = s1 * i2: ApplyTypedMore = s1
+        Case "\=:SI": s1 = a(1): i2 = a(2): s1 = s1 \ i2: ApplyTypedMore = s1
+        Case "Mod=:SI": s1 = a(1): i2 = a(2): s1 = s1 Mod i2: ApplyTypedMore = s1
+        Case "+=:SC": s1 = a(1): c2 = a(2): s1 = s1 + c2: ApplyTypedMore = s1
+        Case "-=:SC": s1 = a(1): c2 = a(2): s1 = s1 - c2: ApplyTypedMore = s1
+        Case "*=:SC": s1 = a(1): c2 = a(2): s1 = s1 * c2: ApplyTypedMore = s1
+        Case "\=:SC": s1 = a(1): c2 = a(2): s1 = s1 \ c2: ApplyTypedMore = s1
+        Case "Mod=:SC": s1 = a(1): c2 = a(2): s1 = s1 Mod c2: ApplyTypedMore = s1
+        Case "+=:SY": s1 = a(1): y2 = a(2): s1 = s1 + y2: ApplyTypedMore = s1
+        Case "-=:SY": s1 = a(1): y2 = a(2): s1 = s1 - y2: ApplyTypedMore = s1
+        Case "*=:SY": s1 = a(1): y2 = a(2): s1 = s1 * y2: ApplyTypedMore = s1
+        Case "\=:SY": s1 = a(1): y2 = a(2): s1 = s1 \ y2: ApplyTypedMore = s1
+        Case "Mod=:SY": s1 = a(1): y2 = a(2): s1 = s1 Mod y2: ApplyTypedMore = s1
+        Case "+=:SF": s1 = a(1): f2 = a(2): s1 = s1 + f2: ApplyTypedMore = s1
+        Case "-=:SF": s1 = a(1): f2 = a(2): s1 = s1 - f2: ApplyTypedMore = s1
+        Case "*=:SF": s1 = a(1): f2 = a(2): s1 = s1 * f2: ApplyTypedMore = s1
+        Case "\=:SF": s1 = a(1): f2 = a(2): s1 = s1 \ f2: ApplyTypedMore = s1
+        Case "Mod=:SF": s1 = a(1): f2 = a(2): s1 = s1 Mod f2: ApplyTypedMore = s1
+        Case "+=:ST": s1 = a(1): t2 = a(2): s1 = s1 + t2: ApplyTypedMore = s1
+        Case "-=:ST": s1 = a(1): t2 = a(2): s1 = s1 - t2: ApplyTypedMore = s1
+        Case "*=:ST": s1 = a(1): t2 = a(2): s1 = s1 * t2: ApplyTypedMore = s1
+        Case "\=:ST": s1 = a(1): t2 = a(2): s1 = s1 \ t2: ApplyTypedMore = s1
+        Case "Mod=:ST": s1 = a(1): t2 = a(2): s1 = s1 Mod t2: ApplyTypedMore = s1
+        Case "+=:SB": s1 = a(1): b2 = a(2): s1 = s1 + b2: ApplyTypedMore = s1
+        Case "-=:SB": s1 = a(1): b2 = a(2): s1 = s1 - b2: ApplyTypedMore = s1
+        Case "*=:SB": s1 = a(1): b2 = a(2): s1 = s1 * b2: ApplyTypedMore = s1
+        Case "\=:SB": s1 = a(1): b2 = a(2): s1 = s1 \ b2: ApplyTypedMore = s1
+        Case "Mod=:SB": s1 = a(1): b2 = a(2): s1 = s1 Mod b2: ApplyTypedMore = s1
+        Case "+=:DS": d1 = a(1): s2 = a(2): d1 = d1 + s2: ApplyTypedMore = d1
+        Case "-=:DS": d1 = a(1): s2 = a(2): d1 = d1 - s2: ApplyTypedMore = d1
+        Case "*=:DS": d1 = a(1): s2 = a(2): d1 = d1 * s2: ApplyTypedMore = d1
+        Case "\=:DS": d1 = a(1): s2 = a(2): d1 = d1 \ s2: ApplyTypedMore = d1
+        Case "Mod=:DS": d1 = a(1): s2 = a(2): d1 = d1 Mod s2: ApplyTypedMore = d1
+        Case "+=:LS": l1 = a(1): s2 = a(2): l1 = l1 + s2: ApplyTypedMore = l1
+        Case "-=:LS": l1 = a(1): s2 = a(2): l1 = l1 - s2: ApplyTypedMore = l1
+        Case "*=:LS": l1 = a(1): s2 = a(2): l1 = l1 * s2: ApplyTypedMore = l1
+        Case "\=:LS": l1 = a(1): s2 = a(2): l1 = l1 \ s2: ApplyTypedMore = l1
+        Case "Mod=:LS": l1 = a(1): s2 = a(2): l1 = l1 Mod s2: ApplyTypedMore = l1
+        Case "+=:IS": i1 = a(1): s2 = a(2): i1 = i1 + s2: ApplyTypedMore = i1
+        Case "-=:IS": i1 = a(1): s2 = a(2): i1 = i1 - s2: ApplyTypedMore = i1
+        Case "*=:IS": i1 = a(1): s2 = a(2): i1 = i1 * s2: ApplyTypedMore = i1
+        Case "\=:IS": i1 = a(1): s2 = a(2): i1 = i1 \ s2: ApplyTypedMore = i1
+        Case "Mod=:IS": i1 = a(1): s2 = a(2): i1 = i1 Mod s2: ApplyTypedMore = i1
+        Case "+=:CS": c1 = a(1): s2 = a(2): c1 = c1 + s2: ApplyTypedMore = c1
+        Case "-=:CS": c1 = a(1): s2 = a(2): c1 = c1 - s2: ApplyTypedMore = c1
+        Case "*=:CS": c1 = a(1): s2 = a(2): c1 = c1 * s2: ApplyTypedMore = c1
+        Case "\=:CS": c1 = a(1): s2 = a(2): c1 = c1 \ s2: ApplyTypedMore = c1
+        Case "Mod=:CS": c1 = a(1): s2 = a(2): c1 = c1 Mod s2: ApplyTypedMore = c1
+        Case "+=:YS": y1 = a(1): s2 = a(2): y1 = y1 + s2: ApplyTypedMore = y1
+        Case "-=:YS": y1 = a(1): s2 = a(2): y1 = y1 - s2: ApplyTypedMore = y1
+        Case "*=:YS": y1 = a(1): s2 = a(2): y1 = y1 * s2: ApplyTypedMore = y1
+        Case "\=:YS": y1 = a(1): s2 = a(2): y1 = y1 \ s2: ApplyTypedMore = y1
+        Case "Mod=:YS": y1 = a(1): s2 = a(2): y1 = y1 Mod s2: ApplyTypedMore = y1
+        Case "+=:FS": f1 = a(1): s2 = a(2): f1 = f1 + s2: ApplyTypedMore = f1
+        Case "-=:FS": f1 = a(1): s2 = a(2): f1 = f1 - s2: ApplyTypedMore = f1
+        Case "*=:FS": f1 = a(1): s2 = a(2): f1 = f1 * s2: ApplyTypedMore = f1
+        Case "\=:FS": f1 = a(1): s2 = a(2): f1 = f1 \ s2: ApplyTypedMore = f1
+        Case "Mod=:FS": f1 = a(1): s2 = a(2): f1 = f1 Mod s2: ApplyTypedMore = f1
+        Case "+=:TS": t1 = a(1): s2 = a(2): t1 = t1 + s2: ApplyTypedMore = t1
+        Case "-=:TS": t1 = a(1): s2 = a(2): t1 = t1 - s2: ApplyTypedMore = t1
+        Case "*=:TS": t1 = a(1): s2 = a(2): t1 = t1 * s2: ApplyTypedMore = t1
+        Case "\=:TS": t1 = a(1): s2 = a(2): t1 = t1 \ s2: ApplyTypedMore = t1
+        Case "Mod=:TS": t1 = a(1): s2 = a(2): t1 = t1 Mod s2: ApplyTypedMore = t1
+        Case "+=:BS": b1 = a(1): s2 = a(2): b1 = b1 + s2: ApplyTypedMore = b1
+        Case "-=:BS": b1 = a(1): s2 = a(2): b1 = b1 - s2: ApplyTypedMore = b1
+        Case "*=:BS": b1 = a(1): s2 = a(2): b1 = b1 * s2: ApplyTypedMore = b1
+        Case "\=:BS": b1 = a(1): s2 = a(2): b1 = b1 \ s2: ApplyTypedMore = b1
+        Case "Mod=:BS": b1 = a(1): s2 = a(2): b1 = b1 Mod s2: ApplyTypedMore = b1
+        Case "+=:SS": s1 = a(1): s2 = a(2): s1 = s1 + s2: ApplyTypedMore = s1
+        Case "-=:SS": s1 = a(1): s2 = a(2): s1 = s1 - s2: ApplyTypedMore = s1
+        Case "*=:SS": s1 = a(1): s2 = a(2): s1 = s1 * s2: ApplyTypedMore = s1
+        Case "\=:SS": s1 = a(1): s2 = a(2): s1 = s1 \ s2: ApplyTypedMore = s1
+        Case "Mod=:SS": s1 = a(1): s2 = a(2): s1 = s1 Mod s2: ApplyTypedMore = s1
+        Case "+=:DD": d1 = a(1): d2 = a(2): d1 = d1 + d2: ApplyTypedMore = d1
+        Case "-=:DD": d1 = a(1): d2 = a(2): d1 = d1 - d2: ApplyTypedMore = d1
+        Case "*=:DD": d1 = a(1): d2 = a(2): d1 = d1 * d2: ApplyTypedMore = d1
+        Case "\=:DD": d1 = a(1): d2 = a(2): d1 = d1 \ d2: ApplyTypedMore = d1
+        Case "Mod=:DD": d1 = a(1): d2 = a(2): d1 = d1 Mod d2: ApplyTypedMore = d1
+        Case "+=:LL": l1 = a(1): l2 = a(2): l1 = l1 + l2: ApplyTypedMore = l1
+        Case "-=:LL": l1 = a(1): l2 = a(2): l1 = l1 - l2: ApplyTypedMore = l1
+        Case "*=:LL": l1 = a(1): l2 = a(2): l1 = l1 * l2: ApplyTypedMore = l1
+        Case "\=:LL": l1 = a(1): l2 = a(2): l1 = l1 \ l2: ApplyTypedMore = l1
+        Case "Mod=:LL": l1 = a(1): l2 = a(2): l1 = l1 Mod l2: ApplyTypedMore = l1
+        Case "+=:II": i1 = a(1): i2 = a(2): i1 = i1 + i2: ApplyTypedMore = i1
+        Case "-=:II": i1 = a(1): i2 = a(2): i1 = i1 - i2: ApplyTypedMore = i1
+        Case "*=:II": i1 = a(1): i2 = a(2): i1 = i1 * i2: ApplyTypedMore = i1
+        Case "\=:II": i1 = a(1): i2 = a(2): i1 = i1 \ i2: ApplyTypedMore = i1
+        Case "Mod=:II": i1 = a(1): i2 = a(2): i1 = i1 Mod i2: ApplyTypedMore = i1
+        Case "+=:CC": c1 = a(1): c2 = a(2): c1 = c1 + c2: ApplyTypedMore = c1
+        Case "-=:CC": c1 = a(1): c2 = a(2): c1 = c1 - c2: ApplyTypedMore = c1
+        Case "*=:CC": c1 = a(1): c2 = a(2): c1 = c1 * c2: ApplyTypedMore = c1
+        Case "\=:CC": c1 = a(1): c2 = a(2): c1 = c1 \ c2: ApplyTypedMore = c1
+        Case "Mod=:CC": c1 = a(1): c2 = a(2): c1 = c1 Mod c2: ApplyTypedMore = c1
+        Case "+=:YY": y1 = a(1): y2 = a(2): y1 = y1 + y2: ApplyTypedMore = y1
+        Case "-=:YY": y1 = a(1): y2 = a(2): y1 = y1 - y2: ApplyTypedMore = y1
+        Case "*=:YY": y1 = a(1): y2 = a(2): y1 = y1 * y2: ApplyTypedMore = y1
+        Case "\=:YY": y1 = a(1): y2 = a(2): y1 = y1 \ y2: ApplyTypedMore = y1
+        Case "Mod=:YY": y1 = a(1): y2 = a(2): y1 = y1 Mod y2: ApplyTypedMore = y1
+        Case "+=:FF": f1 = a(1): f2 = a(2): f1 = f1 + f2: ApplyTypedMore = f1
+        Case "-=:FF": f1 = a(1): f2 = a(2): f1 = f1 - f2: ApplyTypedMore = f1
+        Case "*=:FF": f1 = a(1): f2 = a(2): f1 = f1 * f2: ApplyTypedMore = f1
+        Case "\=:FF": f1 = a(1): f2 = a(2): f1 = f1 \ f2: ApplyTypedMore = f1
+        Case "Mod=:FF": f1 = a(1): f2 = a(2): f1 = f1 Mod f2: ApplyTypedMore = f1
+        Case "+=:TT": t1 = a(1): t2 = a(2): t1 = t1 + t2: ApplyTypedMore = t1
+        Case "-=:TT": t1 = a(1): t2 = a(2): t1 = t1 - t2: ApplyTypedMore = t1
+        Case "*=:TT": t1 = a(1): t2 = a(2): t1 = t1 * t2: ApplyTypedMore = t1
+        Case "\=:TT": t1 = a(1): t2 = a(2): t1 = t1 \ t2: ApplyTypedMore = t1
+        Case "Mod=:TT": t1 = a(1): t2 = a(2): t1 = t1 Mod t2: ApplyTypedMore = t1
+        Case "+=:BB": b1 = a(1): b2 = a(2): b1 = b1 + b2: ApplyTypedMore = b1
+        Case "-=:BB": b1 = a(1): b2 = a(2): b1 = b1 - b2: ApplyTypedMore = b1
+        Case "*=:BB": b1 = a(1): b2 = a(2): b1 = b1 * b2: ApplyTypedMore = b1
+        Case "\=:BB": b1 = a(1): b2 = a(2): b1 = b1 \ b2: ApplyTypedMore = b1
+        Case "Mod=:BB": b1 = a(1): b2 = a(2): b1 = b1 Mod b2: ApplyTypedMore = b1
+        Case Else: Err.Raise 1002, "AtlasProbe", "no call for 2 " & fn
     End Select
 End Function
 
@@ -843,6 +1105,16 @@ Private Function ApplyTypedFn(ByVal fn As String, a() As Variant) As Variant
         Case "Int:S": s1 = a(1): ApplyTypedFn = Int(s1)
         Case "Neg:S": s1 = a(1): ApplyTypedFn = -s1
         Case "Not:S": s1 = a(1): ApplyTypedFn = Not s1
+        Case "If:S": s1 = a(1): If s1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:D": d1 = a(1): If d1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:F": f1 = a(1): If f1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:C": c1 = a(1): If c1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:T": t1 = a(1): If t1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:L": l1 = a(1): If l1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:I": i1 = a(1): If i1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:Y": y1 = a(1): If y1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "If:B": b1 = a(1): If b1 Then ApplyTypedFn = True Else ApplyTypedFn = False
+        Case "CBool:S": s1 = a(1): ApplyTypedFn = CBool(s1)
         Case Else: Err.Raise 1002, "AtlasProbe", "no call for 1 " & fn
     End Select
 End Function

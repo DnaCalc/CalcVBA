@@ -10,9 +10,49 @@ use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
 
 pub(in crate::adapters::standard) enum TextStream {
-    Input { units: Vec<u16>, offset: usize },
-    Output { file: File, unicode: bool },
+    Input {
+        units: Vec<u16>,
+        offset: usize,
+    },
+    Output {
+        file: File,
+        unicode: bool,
+        /// Line and Column after what has been written, and whether it ended in a CR.
+        position: Position,
+    },
     Closed,
+}
+
+/// A stream position as Line and Column count it: each CR, LF or CR LF ends a line.
+#[derive(Clone, Copy)]
+pub(in crate::adapters::standard) struct Position {
+    line: i32,
+    column: i32,
+    after_cr: bool,
+}
+
+impl Position {
+    /// Before anything is read or written: line 1, column 1.
+    const START: Self = Self {
+        line: 1,
+        column: 1,
+        after_cr: false,
+    };
+
+    fn advance(mut self, units: &[u16]) -> Self {
+        for &unit in units {
+            let after_cr = std::mem::replace(&mut self.after_cr, unit == 13);
+            match unit {
+                10 if after_cr => {}
+                10 | 13 => {
+                    self.line = self.line.saturating_add(1);
+                    self.column = 1;
+                }
+                _ => self.column = self.column.saturating_add(1),
+            }
+        }
+        self
+    }
 }
 
 impl TextStream {
@@ -39,7 +79,15 @@ impl TextStream {
             file.write_all(&[0xFF, 0xFE])
                 .map_err(|error| com_file_error(host, "fso_create_text_file", &file_path, error))?;
         }
-        BuiltinObject::TextStream(Self::Output { file, unicode }.into()).retain(host)
+        BuiltinObject::TextStream(
+            Self::Output {
+                file,
+                unicode,
+                position: Position::START,
+            }
+            .into(),
+        )
+        .retain(host)
     }
 
     pub(super) fn open(host: &StandardHostServices, args: &[DynamicCallArg]) -> HalResult<Variant> {
@@ -94,7 +142,11 @@ impl TextStream {
                         com_file_error(host, "fso_open_text_file", &path, error)
                     })?;
                 }
-                Self::Output { file, unicode }
+                Self::Output {
+                    file,
+                    unicode,
+                    position: Position::START,
+                }
             }
             _ => return Err(fault(host, 5)),
         };
@@ -118,7 +170,7 @@ impl TextStream {
                     *offset = units.len();
                     Ok(text)
                 }
-                "readline" if args.is_empty() => {
+                "readline" | "skipline" if args.is_empty() => {
                     let remainder = &units[*offset..];
                     let end = remainder
                         .iter()
@@ -131,28 +183,82 @@ impl TextStream {
                         _ => 0,
                     };
                     *offset += end + newline;
-                    Ok(text)
+                    Ok(if member == "readline" {
+                        text
+                    } else {
+                        Variant::empty()
+                    })
+                }
+                "read" | "skip" => {
+                    let [characters] = ordered_arguments(host, args, ["characters"])?;
+                    let Some(characters) = characters else {
+                        return Err(fault(host, 449));
+                    };
+                    let count = usize::try_from(long_arg(host, Some(characters), 0)?)
+                        .map_err(|_| fault(host, 5))?;
+                    let end = offset.saturating_add(count).min(units.len());
+                    let text = Variant::from_utf16_units(&units[*offset..end]);
+                    *offset = end;
+                    Ok(if member == "read" {
+                        text
+                    } else {
+                        Variant::empty()
+                    })
                 }
                 "atendofstream" if args.is_empty() => {
                     Ok(Variant::from_bool(*offset == units.len()))
                 }
+                "atendofline" if args.is_empty() => Ok(Variant::from_bool(matches!(
+                    units.get(*offset),
+                    None | Some(10 | 13)
+                ))),
+                "line" | "column" if args.is_empty() => {
+                    let position = Position::START.advance(&units[..*offset]);
+                    Ok(Variant::from_i32(if member == "line" {
+                        position.line
+                    } else {
+                        position.column
+                    }))
+                }
                 _ => Err(fault(host, 438)),
             },
-            Self::Output { file, unicode } if matches!(member, "write" | "writeline") => {
-                let [arg] = ordered_arguments(host, args, ["text"])?;
-                let mut units = match arg {
-                    Some(text) => variant_to_vba_string(text)
-                        .map_err(|_| fault(host, 13))?
-                        .payload_units()
-                        .to_vec(),
-                    None if member == "writeline" => Vec::new(),
-                    None => return Err(fault(host, 449)),
+            Self::Output { position, .. } if matches!(member, "line" | "column") => {
+                Ok(Variant::from_i32(if member == "line" {
+                    position.line
+                } else {
+                    position.column
+                }))
+            }
+            Self::Output {
+                file,
+                unicode,
+                position,
+            } if matches!(member, "write" | "writeline" | "writeblanklines") => {
+                let units = if member == "writeblanklines" {
+                    let [lines] = ordered_arguments(host, args, ["lines"])?;
+                    let Some(lines) = lines else {
+                        return Err(fault(host, 449));
+                    };
+                    let lines = usize::try_from(long_arg(host, Some(lines), 0)?)
+                        .map_err(|_| fault(host, 5))?;
+                    [13, 10].repeat(lines)
+                } else {
+                    let [arg] = ordered_arguments(host, args, ["text"])?;
+                    let mut units = match arg {
+                        Some(text) => variant_to_vba_string(text)
+                            .map_err(|_| fault(host, 13))?
+                            .payload_units()
+                            .to_vec(),
+                        None if member == "writeline" => Vec::new(),
+                        None => return Err(fault(host, 449)),
+                    };
+                    if member == "writeline" {
+                        units.extend([13, 10]);
+                    }
+                    units
                 };
-                if member == "writeline" {
-                    units.extend([13, 10]);
-                }
                 let bytes = if *unicode {
-                    units.into_iter().flat_map(u16::to_le_bytes).collect()
+                    units.iter().copied().flat_map(u16::to_le_bytes).collect()
                 } else {
                     ansi_encode_units(&units)
                 };
@@ -164,6 +270,7 @@ impl TextStream {
                         error,
                     )
                 })?;
+                *position = position.advance(&units);
                 Ok(Variant::empty())
             }
             _ => Err(fault(host, 438)),

@@ -107,3 +107,26 @@ End Sub
 "#,
     );
 }
+
+#[test]
+fn jit_string_local_as_a_condition_matches_vm3() {
+    // `If s Then` with s As String (or String * n) converts the text as a Variant String does:
+    // the JIT declined the whole module ("Truthy ... got Str").
+    assert_jit_matches_vm3(
+        r#"
+Public r As Variant, e As Variant
+
+Sub Main()
+    Dim s As String, f As String * 4
+    s = "3": f = "0"
+    If s Then r = "s"
+    If f Then r = r & "f" Else r = r & "-"
+    s = "x"
+    On Error Resume Next
+    e = 0
+    If s Then e = -1
+    e = e + Err.Number
+End Sub
+"#,
+    );
+}

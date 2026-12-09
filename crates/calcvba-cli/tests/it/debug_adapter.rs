@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -19,13 +20,22 @@ fn demo_file(tag: &str) -> PathBuf {
     module_file(tag, DEMO)
 }
 
-fn module_file(tag: &str, text: &str) -> PathBuf {
+/// A new temporary folder of this test's own, its name one Windows takes too (no `:`, as an
+/// `Instant`'s `{:?}` has there).
+fn temp_folder(tag: &str) -> PathBuf {
+    static FOLDERS: AtomicU32 = AtomicU32::new(0);
     let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-{tag}-{}-{:?}",
+        "calcvba-dap-{tag}-{}-{}",
         std::process::id(),
-        Instant::now()
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
     ));
+    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn module_file(tag: &str, text: &str) -> PathBuf {
+    let folder = temp_folder(tag);
     let path = folder.join("Demo.bas");
     std::fs::write(&path, text).unwrap();
     path
@@ -498,11 +508,7 @@ const APP_COUNTER: &str = "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\
 /// `App/App.basproj` (constant FLAVOR = 2, a class file with its export header) referencing
 /// `Lib/Lib.basproj`; returns the folder.
 fn app_and_lib_projects(tag: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-{tag}-{}-{:?}",
-        std::process::id(),
-        Instant::now()
-    ));
+    let folder = temp_folder(tag);
     for (name, text) in [
         (
             "Lib/LibCode.bas",
@@ -608,13 +614,7 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
 /// shown as the project's own procedure, though another module has a `Main` of its own.
 #[test]
 fn an_executable_project_starts_in_its_own_startup_procedure() {
-    let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-exe-{}-{:?}",
-        std::process::id(),
-        Instant::now()
-    ));
-    std::fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let folder = temp_folder("exe").canonicalize().unwrap();
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
     write(
         "App.bas",

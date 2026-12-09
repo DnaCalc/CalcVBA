@@ -1095,7 +1095,7 @@ fn insert_line(line: usize, text: &str) -> String {
 /// for new parameters, a Static's new type and an edit to a caller's line on the stack.
 #[test]
 fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
-    let cases: [(&str, String, usize); 8] = [
+    let cases: [(&str, String, usize); 9] = [
         // a) an already-run line.
         ("a", edit_line(22, Some("    t = t & \"?\"")), 1),
         // b) the current line.
@@ -1119,6 +1119,8 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
             ),
             1,
         ),
+        // g) a new module-level variable.
+        ("g", insert_line(4, "Dim newMod As Long"), 1),
         // j) an already-run line deleted.
         ("j", edit_line(21, None), 1),
         // k) a Static's type.
@@ -1165,6 +1167,19 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
                 };
                 log.push(format!("line {}", stopped.location.unwrap().line));
             }
+            if name == "g" {
+                // Usable at once; the module's other variables keep their values.
+                for expression in ["VarType(newMod)", "modArr(1)"] {
+                    let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                        expression: expression.into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    }) else {
+                        panic!("evaluate")
+                    };
+                    log.push(format!("{expression} = {}", value.value));
+                }
+            }
             if name == "d" {
                 // The run goes on without the variable the edit declared.
                 let typed = adapter.call(Command::Evaluate {
@@ -1202,6 +1217,10 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
                  context\"); LocalsInner = 6; t = \"abc!\"; hits = 1"
             ),
             "f; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+            format!(
+                "g; {edited}; line 25; VarType(newMod) = 3; modArr(1) = \"m\"; LocalsInner = 6; \
+                 t = \"abc!\"; hits = 1"
+            ),
             format!("j; {edited}; line 23; LocalsInner = 6; t = \"abc!\"; hits = 1"),
             "k; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
             "l; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),

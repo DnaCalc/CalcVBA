@@ -525,7 +525,10 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
         codepage,
     } = new;
     [
-        (old.globals == *globals, "module variables or Statics"),
+        (
+            old.globals == *globals || global_mapping(old, new).is_some(),
+            "module variables or Statics",
+        ),
         (old.classes == *classes, "classes"),
         (
             old.record_layouts == *record_layouts && old.record_names == *record_names,
@@ -550,6 +553,57 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(same, what)| (!same).then_some(what))
+}
+
+/// Where each of `new`'s module variables and Statics was in `old` (`None` for one the edit
+/// declares), when the edit keeps every old one by name and type and declares only ones that
+/// start Empty or Nothing (RUN-ON-WINDOWS Q8g). A new variable shifts the later ones: Statics
+/// come after every module's variables.
+fn global_mapping(old: &CalcProgram, new: &CalcProgram) -> Option<Vec<Option<usize>>> {
+    let mut mapping = vec![None; new.globals.len()];
+    for (index, global) in old.globals.iter().enumerate() {
+        let mut same = new
+            .globals
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.name == global.name);
+        match (same.next(), same.next()) {
+            (Some((at, other)), None)
+                if other.ty == global.ty
+                    && other.array_element == global.array_element
+                    && mapping[at].is_none() =>
+            {
+                mapping[at] = Some(index);
+            }
+            _ => return None,
+        }
+    }
+    for (at, global) in new.globals.iter().enumerate() {
+        if mapping[at].is_some() {
+            continue;
+        }
+        let plain = global.array_element.is_none()
+            && !matches!(
+                global.ty,
+                calcvba_ir::CalcTy::Array(..)
+                    | calcvba_ir::CalcTy::Record(_)
+                    | calcvba_ir::CalcTy::FixedStr(_)
+            );
+        let as_new = new
+            .funcs
+            .iter()
+            .flat_map(|func| &func.blocks)
+            .flat_map(|block| &block.instrs)
+            .any(|inst| {
+                matches!(inst, calcvba_ir::CalcInst::AsNew {
+                    place: calcvba_ir::CalcPlace::Global(id), ..
+                } if id.0 == at)
+            });
+        if !plain || as_new {
+            return None;
+        }
+    }
+    Some(mapping)
 }
 
 fn malformed(message: &str) -> Vm3Error {
@@ -1646,7 +1700,13 @@ impl<'h> Vm3<'h> {
         let mut all = Vec::with_capacity(edits.len());
         for ((unit, program, map), changed) in edits.into_iter().zip(plans) {
             let sites = unit_sites(&program, Some(map));
+            let globals = (self.exec.programs[unit].program.globals != program.globals)
+                .then(|| global_mapping(self.exec.programs[unit].program, &program))
+                .flatten();
             self.swap_program(unit, Arc::new(program), &changed);
+            if let Some(mapping) = globals {
+                self.remap_globals(unit, &mapping);
+            }
             let debugger = self.debugger.as_mut().expect("checked above");
             debugger.funcs[unit] = sites;
             debugger
@@ -1662,6 +1722,68 @@ impl<'h> Vm3<'h> {
         Ok(all)
     }
 
+    /// Move unit `unit`'s module variables and Statics to the places its new program gives them
+    /// (`mapping`, from [`global_mapping`]), and every reference the run holds to them. A new
+    /// one starts as a fresh link's does.
+    fn remap_globals(&mut self, unit: usize, mapping: &[Option<usize>]) {
+        let program = self.exec.programs[unit].program;
+        let mut old: Vec<Option<Variant>> = std::mem::take(&mut self.exec.programs[unit].globals)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut values = Vec::with_capacity(mapping.len());
+        for (at, from) in mapping.iter().enumerate() {
+            let global = &program.globals[at];
+            // A new one starts as the program's initializer would have set it.
+            values.push(match from.and_then(|index| old[index].take()) {
+                Some(value) => value,
+                None => crate::scalar_zero(&global.ty).unwrap_or_else(|| {
+                    Self::initial_value_for_slot(program, &global.ty, global.array_element.as_ref())
+                        .unwrap_or_else(|_| Variant::empty())
+                }),
+            });
+        }
+        self.exec.programs[unit].globals = values;
+        let fix = |loc: Loc| match loc {
+            Loc::Global(owner, index) if owner == unit => Loc::Global(
+                owner,
+                mapping
+                    .iter()
+                    .position(|from| *from == Some(index))
+                    .unwrap_or(index),
+            ),
+            other => other,
+        };
+        for frame in &mut self.frames {
+            for (_, loc) in &mut frame.aliases {
+                *loc = fix(*loc);
+            }
+            if let Some(dst) = frame.dst.as_mut() {
+                *dst = fix(*dst);
+            }
+        }
+        self.for_each = std::mem::take(&mut self.for_each)
+            .into_iter()
+            .map(|(loc, mut state)| {
+                state.array_source = state.array_source.map(fix);
+                (fix(loc), state)
+            })
+            .collect();
+        self.param_array_aliases = std::mem::take(&mut self.param_array_aliases)
+            .into_iter()
+            .map(|(loc, aliases)| {
+                (
+                    fix(loc),
+                    aliases.into_iter().map(|alias| alias.map(fix)).collect(),
+                )
+            })
+            .collect();
+        self.as_new_slots = std::mem::take(&mut self.as_new_slots)
+            .into_iter()
+            .map(|(loc, binding)| (fix(loc), binding))
+            .collect();
+    }
+
     /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
     fn remap_stopped_frame(&mut self, remap: FrameRemap) {
         let top = self.frames.len() - 1;
@@ -1670,8 +1792,14 @@ impl<'h> Vm3<'h> {
         let code = self.get_or_compile(prog, func);
         let frame = &mut self.frames[top];
         let mut slots = vec![Variant::empty(); code.num_slots];
-        // A variable the edit declares starts as a fresh frame's does (`Nothing` for an
-        // object); the others keep their values.
+        // A variable the edit declares starts as it would in a fresh frame (0 for a `Long`,
+        // `Nothing` for an object); the others keep their values.
+        let locals = &self.exec.programs[prog].program.funcs[func.0].locals;
+        for (index, local) in locals.iter().enumerate() {
+            if let Some(zero) = crate::scalar_zero(&local.ty) {
+                slots[index] = zero;
+            }
+        }
         for init in &code.non_empty_locals {
             if let LocalSlotInit::Object(index) = *init {
                 slots[index] = Variant::nothing();
@@ -2049,7 +2177,13 @@ impl<'h> Vm3<'h> {
             edits.push((unit, Arc::clone(program), changed));
         }
         for (unit, program, changed) in edits {
+            let mapping = (next.exec.programs[unit].program.globals != program.globals)
+                .then(|| global_mapping(next.exec.programs[unit].program, &program))
+                .flatten();
             next.swap_program(unit, program, &changed);
+            if let Some(mapping) = mapping {
+                next.remap_globals(unit, &mapping);
+            }
         }
         for unit in &mut next.cache.typed_entries {
             for entry in unit.iter_mut() {

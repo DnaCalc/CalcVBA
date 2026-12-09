@@ -1569,8 +1569,15 @@ impl<'p> Session<'p> {
             for (index, text) in list {
                 self.sources[index].text = text.to_string();
             }
+            // The compiler's own procedures (`__vba_global_initialize`) are no one's edit.
             for func in funcs {
-                changed.push(self.function_name(unit, func));
+                let hidden = self.programs[unit]
+                    .funcs
+                    .get(func.0)
+                    .is_some_and(|func| func.name.starts_with("__vba_"));
+                if !hidden {
+                    changed.push(self.function_name(unit, func));
+                }
             }
         }
         Ok(Reply::Edited {

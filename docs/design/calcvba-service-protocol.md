@@ -393,11 +393,12 @@ the workspace; the file is not written.
   two snapshots, and a refusal of the second leaves the file with two
   texts; so an editor that shares a file between projects asks for 1.5
   (`initialize`'s `protocol`) and refuses an older service.
-- A file has one text in the workspace (cvr1 15:29 finding 7): a project
-  opened while the open projects that include one of its files hold
-  unsaved text there, all the same, starts with that text, not the disk's
-  (a `module_text` event says so). Its save is checked against the file
-  that text was made from.
+- Opening a project reconciles its files with their copies in open projects
+  in one snapshot. Clean copies take the new disk text and digest. A common
+  unsaved text keeps its original save digest and is shared with the new
+  project. The service sends `module_text` events for affected clients.
+  Different unsaved copies return `conflicting_edits` and leave the
+  workspace at its existing snapshot.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

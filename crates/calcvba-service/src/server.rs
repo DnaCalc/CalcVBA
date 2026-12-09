@@ -594,12 +594,21 @@ impl Server {
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| OFFICE_EXTENSIONS.iter().any(|o| o.eq_ignore_ascii_case(e)));
-        let live = self.ws.projects();
+        let base = self.ws.snapshot();
+        let mut candidate = Workspace::from_solution(self.ws.current_solution());
+        let live = candidate.projects();
         let ids = if office {
-            vec![self.ws.load_office_file(path).map_err(workspace_failure)?]
+            vec![
+                candidate
+                    .load_office_file(path)
+                    .map_err(workspace_failure)?,
+            ]
         } else {
-            self.ws.load_project_file(path).map_err(workspace_failure)?
+            candidate
+                .load_project_file(path)
+                .map_err(workspace_failure)?
         };
+        self.publish_open(base, candidate.current_solution(), &ids, &live)?;
         // A project another client has open may hold its unsaved text,
         // which this client, reading the files, does not have.
         if self.client.text_events {
@@ -631,70 +640,94 @@ impl Server {
                 }
             }
         }
-        self.take_unsaved_texts(&ids, &live)?;
         Ok(json!({"projects": self.project_infos(&ids)}))
     }
 
-    /// Give each module of the projects `opened` that were not `live` the
-    /// unsaved text another client gave its file in a live project (a file
-    /// two projects include has one text, cvr1 15:29 finding 7): the one
-    /// text the live modules of the file have, when the file was not read
-    /// so. The client, which reads the files, hears of it.
-    fn take_unsaved_texts(
+    /// Publish the open and all its linked documents together. A common unsaved
+    /// text keeps the digest it was edited against. Clean copies take the newly read
+    /// file and digest.
+    fn publish_open(
         &mut self,
+        base: u64,
+        read: Solution,
         opened: &[ProjectId],
         live: &[ProjectId],
     ) -> Result<(), Failure> {
-        let read = self.ws.current_solution();
         let file_of = |module: ModuleId| {
             read.module_file(module)
                 .map(calcvba_skills::commands::write_destination)
         };
-        let mut read_from: BTreeMap<PathBuf, Vec<ModuleId>> = BTreeMap::new();
-        for module in live.iter().flat_map(|project| read.modules(*project)) {
-            if let Some(file) = file_of(module) {
-                read_from.entry(file).or_default().push(module);
-            }
-        }
-        let mut next = read.clone();
-        let mut taken = Vec::new();
+        let mut files: BTreeMap<PathBuf, (Vec<ModuleId>, Vec<ModuleId>)> = BTreeMap::new();
         for module in opened
             .iter()
             .filter(|project| !live.contains(project))
             .flat_map(|project| read.modules(*project))
         {
-            let Some([first, rest @ ..]) = file_of(module)
-                .and_then(|file| read_from.get(&file))
-                .map(Vec::as_slice)
-            else {
-                continue;
-            };
-            let Some(text) = read.module_text(*first) else {
-                continue;
-            };
-            let one_text = rest.iter().all(|m| read.module_text(*m) == Some(text));
-            let Some(base) = self.saved.get(first).cloned() else {
-                continue;
-            };
-            let unsaved = sha256_hex(text.as_bytes()) != base;
-            if one_text && unsaved && read.module_text(module) != Some(text) {
-                let version = read.module_version(*first).unwrap_or(0);
-                next = next
-                    .with_module_text(module, text, version)
-                    .map_err(workspace_failure)?;
-                // What the text was made from: a file changed since refuses
-                // its save here too.
-                self.saved.insert(module, base);
-                taken.push(module);
+            if let Some(file) = file_of(module) {
+                files.entry(file).or_default().0.push(module);
             }
         }
-        if !taken.is_empty() {
-            self.ws
-                .try_apply(read.snapshot(), next)
-                .map_err(workspace_failure)?;
-            if self.client.text_events {
-                self.client.owed.extend(taken);
+        for module in live.iter().flat_map(|project| read.modules(*project)) {
+            if let Some(group) = file_of(module).and_then(|file| files.get_mut(&file)) {
+                group.1.push(module);
             }
+        }
+        let mut next = read.clone();
+        let mut saved = Vec::new();
+        let mut changed = Vec::new();
+        for (file, (fresh, existing)) in files {
+            let text_of = |module| read.module_text(module).unwrap_or_default();
+            let version_of = |module| read.module_version(module).unwrap_or(0);
+            let mut dirty = existing.iter().filter_map(|&module| {
+                let text = text_of(module);
+                let digest = self.saved.get(&module)?;
+                (sha256_hex(text.as_bytes()) != *digest).then(|| (text, digest, version_of(module)))
+            });
+            let (text, digest, version) = if let Some((text, digest, mut version)) = dirty.next() {
+                for (other, other_digest, other_version) in dirty {
+                    if text != other || digest != other_digest {
+                        return Err(fail(
+                            codes::CONFLICTING_EDITS,
+                            format!(
+                                "{} has different unsaved edits in its open projects",
+                                file.display()
+                            ),
+                        ));
+                    }
+                    version = version.max(other_version);
+                }
+                (text, digest.clone(), version)
+            } else {
+                let text = text_of(fresh[0]);
+                if fresh.iter().any(|&module| text_of(module) != text) {
+                    return Err(fail(
+                        codes::CONFLICTING_EDITS,
+                        format!(
+                            "{} changed while its projects were being opened",
+                            file.display()
+                        ),
+                    ));
+                }
+                (text, sha256_hex(text.as_bytes()), 0)
+            };
+            for (module, version) in fresh.into_iter().map(|module| (module, version)).chain(
+                existing
+                    .into_iter()
+                    .map(|module| (module, version.max(version_of(module).saturating_add(1)))),
+            ) {
+                if text_of(module) != text {
+                    next = next
+                        .with_module_text(module, text, version)
+                        .map_err(workspace_failure)?;
+                    changed.push(module);
+                }
+                saved.push((module, digest.clone()));
+            }
+        }
+        self.ws.try_apply(base, next).map_err(workspace_failure)?;
+        self.saved.extend(saved);
+        if self.client.text_events {
+            self.client.owed.extend(changed);
         }
         Ok(())
     }

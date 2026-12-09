@@ -1673,6 +1673,76 @@ fn unsaved_text_a_project_opens_with_does_not_save_over_a_changed_file() {
     assert_eq!(std::fs::read_to_string(&util).unwrap(), theirs);
 }
 
+#[test]
+fn opening_a_linked_project_refreshes_a_clean_open_copy_and_its_digest() {
+    let (app, lib, util) = shared_file_projects("linked-open-clean");
+    let mut server = Server::new();
+    request(
+        &mut server,
+        0,
+        "initialize",
+        json!({"events": ["module_text"]}),
+    );
+    request(&mut server, 1, "workspace.open", json!({"path": lib}));
+    let external = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    std::fs::write(&util, &external).unwrap();
+
+    let opened = request(&mut server, 2, "workspace.open", json!({"path": app}));
+    let events = server.events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let refreshed: Value = serde_json::from_str(&events[0]).unwrap();
+    assert_eq!(refreshed["event"], "module_text");
+    assert_eq!(refreshed["snapshot"], opened["snapshot"]);
+    assert_eq!(refreshed["data"]["project"], "Lib");
+    assert_eq!(refreshed["data"]["text"], json!(external));
+    for (id, module) in [(3, "Lib.Util"), (4, "App.Util")] {
+        let text = request(&mut server, id, "module.text", json!({"module": module}));
+        assert_eq!(text["snapshot"], opened["snapshot"]);
+        assert_eq!(text["data"]["text"], json!(external), "{module}");
+    }
+    let edited = external.replace("Base = 2", "Base = 3");
+    request(
+        &mut server,
+        5,
+        "module.set_text",
+        json!({"module": "Lib.Util", "text": edited, "linked": true}),
+    );
+    request(&mut server, 6, "module.save", json!({"module": "Lib.Util"}));
+    assert_eq!(std::fs::read_to_string(util).unwrap(), edited);
+}
+
+#[test]
+fn opening_a_linked_project_with_conflicting_dirty_copies_is_atomic() {
+    let (app, _, util) = shared_file_projects("linked-open-conflict");
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    for (id, module, value) in [(2, "Lib.Util", 2), (3, "App.Util", 3)] {
+        let edited = SHARED_UTIL.replace("Base = 1", &format!("Base = {value}"));
+        request(
+            &mut server,
+            id,
+            "module.set_text",
+            json!({"module": module, "text": edited}),
+        );
+    }
+    let before = server.workspace().snapshot();
+    let other = app.with_file_name("Other.basproj");
+    std::fs::write(
+        &other,
+        r#"<Project><PropertyGroup><ProjectName>Other</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup><Module Include="../shared/Util.bas"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    let open = json!({"id": 4, "command": "workspace.open", "args": {"path": other}});
+    let response: Value = serde_json::from_str(&server.handle(&open.to_string()).line).unwrap();
+    assert_eq!(
+        response["errors"][0]["code"], "conflicting_edits",
+        "{response}"
+    );
+    assert_eq!(response["snapshot"], before);
+    assert_eq!(server.workspace().projects().len(), 2);
+    assert_eq!(std::fs::read_to_string(util).unwrap(), SHARED_UTIL);
+}
+
 // cvr1 0249 finding 8: an IDE on the shared service that asks for
 // `module_text` events hears of the text vbacli writes to a module it has
 // open, at once, and not of its own edits.

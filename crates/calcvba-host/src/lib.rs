@@ -762,6 +762,23 @@ impl<'a> Session<'a> {
             metadata: index,
         })
     }
+    /// One of this session's [`Self::procedures`], Private or not: for a host that runs the
+    /// procedure its user is in, as the VBE's Run Sub does. [`Self::bind`] finds a Public one
+    /// by name.
+    pub fn bind_procedure(&self, procedure: &Procedure) -> Result<BoundProcedure, Error> {
+        let index = self
+            .module
+            .procedures
+            .iter()
+            .position(|p| p == procedure)
+            .ok_or(Error::StaleHandle)?;
+        Ok(BoundProcedure {
+            owner: self.owner.clone(),
+            generation: self.generation,
+            id: procedure.id,
+            metadata: index,
+        })
+    }
     fn validate(&self, handle: &BoundProcedure) -> Result<(), Error> {
         if handle.generation != self.generation || !Rc::ptr_eq(&handle.owner, &self.owner) {
             return Err(Error::StaleHandle);

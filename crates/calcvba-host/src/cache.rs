@@ -116,6 +116,10 @@ impl OwnedSession {
     ) -> Result<BoundProcedure, Error> {
         self.cell.with_dependent(|_, s| s.bind(module, name, kind))
     }
+    /// [`Session::bind_procedure`].
+    pub fn bind_procedure(&self, procedure: &Procedure) -> Result<BoundProcedure, Error> {
+        self.cell.with_dependent(|_, s| s.bind_procedure(procedure))
+    }
     pub fn bind_typed<A: Arguments, R: Scalar>(
         &self,
         module: &str,

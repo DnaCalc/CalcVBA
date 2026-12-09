@@ -433,6 +433,34 @@ fn com_library_exports_only_the_in_process_server_entries() {
 }
 
 #[test]
+fn live_class_factories_keep_the_image_loaded() {
+    let directory = Directory::new("factory_lifetime");
+    let server = build(&directory);
+    let clsid = server.clsid("Account");
+    assert_eq!(server.can_unload(), 0);
+    assert_eq!(
+        server.class_object(&clsid, &guid(IID_IDISPATCH)),
+        Err(E_NOINTERFACE)
+    );
+    assert_eq!(server.can_unload(), 0, "a rejected query leaves no factory");
+
+    let first = server
+        .class_object(&clsid, &guid(IID_ICLASSFACTORY))
+        .unwrap();
+    let second = server.class_object(&clsid, &guid(IID_IUNKNOWN)).unwrap();
+    let while_both_live = server.can_unload();
+    // SAFETY: both class object pointers own one factory reference.
+    unsafe {
+        assert_eq!(release(first), 0);
+        let while_one_lives = server.can_unload();
+        assert_eq!(release(second), 0);
+        assert_eq!(while_both_live, 1, "both factories are live");
+        assert_eq!(while_one_lives, 1, "one factory is still live");
+    }
+    assert_eq!(server.can_unload(), 0, "the last factory was released");
+}
+
+#[test]
 fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
     let directory = Directory::new("server");
     let server = build(&directory);

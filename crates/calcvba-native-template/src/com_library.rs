@@ -146,7 +146,7 @@ static FACTORY_TABLE: FactoryTable = FactoryTable {
 /// The image's class table, built on the owning thread by the first `DllGetClassObject`
 /// and never freed.
 static SERVER: AtomicPtr<Server> = AtomicPtr::new(ptr::null_mut());
-/// Live project objects and server locks: `DllCanUnloadNow` answers S_OK at zero.
+/// Live project objects, class factories and server locks.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -812,6 +812,7 @@ unsafe extern "system" fn factory_release(this: *mut ClassFactory) -> u32 {
         let remaining = (*this).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if remaining == 0 {
             drop(Box::from_raw(this));
+            LIVE.fetch_sub(1, Ordering::AcqRel);
         }
         remaining
     }
@@ -929,6 +930,7 @@ pub unsafe extern "C" fn cvb_com_class_object(
                 references: AtomicU32::new(1),
                 class,
             }));
+            LIVE.fetch_add(1, Ordering::AcqRel);
             let status = factory_query(factory, iid, out);
             factory_release(factory);
             status
@@ -937,8 +939,8 @@ pub unsafe extern "C" fn cvb_com_class_object(
     work.unwrap_or(E_UNEXPECTED)
 }
 
-/// `DllCanUnloadNow` of a compiled COM library: S_OK when no project object and no server
-/// lock is alive.
+/// `DllCanUnloadNow` of a compiled COM library: S_OK when no project object, class factory
+/// or server lock is alive.
 ///
 /// # Safety
 /// The generated export passes its image's state.

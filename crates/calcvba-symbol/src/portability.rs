@@ -1310,18 +1310,11 @@ fn collect_public_exports(
             K::SubDecl | K::FunctionDecl | K::PropertyDecl | K::DeclareStmt => {
                 add_name(names, procedure_name(node));
             }
-            K::DimStmt => {
-                if is_explicit_public_decl(node) {
-                    for decl in node.declarators() {
-                        add_name(names, decl.declarator_name());
-                    }
+            K::DimStmt | K::ConstStmt if is_explicit_public_decl(node) => {
+                for decl in node.declarators() {
+                    add_name(names, decl.declarator_name());
                 }
-            }
-            K::ConstStmt => {
-                if is_explicit_public_decl(node) {
-                    for decl in node.declarators() {
-                        add_name(names, decl.declarator_name());
-                    }
+                if node.kind() == K::ConstStmt {
                     collect_string_consts(node, consts);
                 }
             }

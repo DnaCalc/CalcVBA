@@ -824,6 +824,60 @@ End Sub
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A Mac project in the faithful mode finds none of Windows: its environment is POSIX's, under
+/// names in their own case, and kernel32 is a missing library.
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_mac_project_has_no_windows_environment_or_libraries() {
+    let root = std::env::temp_dir().join(format!("calcvba-mac-host-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let project = root.join("Fixture.basproj");
+    fs::write(&project, r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>MacFixture</ProjectName><Dialect>mac</Dialect></PropertyGroup><ItemGroup><Module Include="Entry.bas"/></ItemGroup></Project>"#).unwrap();
+    fs::write(
+        root.join("Entry.bas"),
+        r#"Option Explicit
+Private Declare PtrSafe Function GetTickCount Lib "kernel32" () As Long
+Public Sub Main()
+    Dim name As Variant, ticks As Long
+    For Each name In Array("HOME", "USER", "home", "OS", "SystemRoot", "TEMP", "COMPUTERNAME", "PRIVATE")
+        Debug.Print Environ$(name) & "|";
+    Next
+    Debug.Print Environ$(1) Like "*=*"
+    On Error Resume Next
+    ticks = GetTickCount()
+    Debug.Print Err.Number
+End Sub
+"#,
+    )
+    .unwrap();
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run-project",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+            ])
+            .args(["--portability-mode", "windows-faithful"])
+            .args(["--entry", "Entry.Main"])
+            .arg(&project)
+            .env("HOME", "/Users/probe")
+            .env("USER", "probe")
+            .env("PRIVATE", "kept from the project")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            ["/Users/probe|probe|||||||True", " 53 "],
+            "{backend}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// VBA for Mac's own functions, and its version constant, exist in a Mac project only.
 #[test]
 #[cfg(target_os = "linux")]

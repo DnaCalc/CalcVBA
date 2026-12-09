@@ -580,6 +580,15 @@ impl ProcessEnvHal for StandardHostServices {
             }
             if self.native_process_enabled() || self.wasi_native() || self.files.is_virtual() {
                 #[cfg(not(windows))]
+                if let Some(variables) = self.mac_environment() {
+                    let value = variables
+                        .into_iter()
+                        .find(|(key, _)| key.to_str() == Some(name))
+                        .map(|(_, value)| value)
+                        .unwrap_or_default();
+                    return Ok(environment_value(&value));
+                }
+                #[cfg(not(windows))]
                 if self.policy.windows_faithful || self.uses_windows_paths() {
                     let folded_name = fold_env_name(name);
                     let value = self
@@ -624,7 +633,9 @@ impl ProcessEnvHal for StandardHostServices {
         }
         if self.native_process_enabled() || self.wasi_native() || self.files.is_virtual() {
             #[cfg(not(windows))]
-            let variables: Vec<_> = if self.policy.windows_faithful || self.uses_windows_paths() {
+            let variables: Vec<_> = if let Some(variables) = self.mac_environment() {
+                variables
+            } else if self.policy.windows_faithful || self.uses_windows_paths() {
                 self.windows_environment()
             } else {
                 std::env::vars_os().collect()
@@ -825,6 +836,27 @@ impl StandardHostServices {
         }
         let mut state = self.borrow_settings(capability, operation)?;
         operation_body(&mut state)
+    }
+
+    /// The environment of a Mac project in the faithful mode: the host's POSIX variables and the
+    /// ones passed through. Their names keep their case.
+    #[cfg(not(windows))]
+    fn mac_environment(&self) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        const POSIX: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
+        (self.policy.mac_dialect && self.policy.windows_faithful).then(|| {
+            std::env::vars_os()
+                .filter(|(name, _)| {
+                    name.to_str().is_some_and(|name| {
+                        POSIX.contains(&name)
+                            || self
+                                .policy
+                                .windows_environment_passthrough
+                                .iter()
+                                .any(|passed| passed == name)
+                    })
+                })
+                .collect()
+        })
     }
 
     #[cfg(not(windows))]

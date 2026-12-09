@@ -305,9 +305,12 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
     assert_eq!(stopped["reason"], "entry");
     let stack = client.request("stackTrace", json!({"threadId": 1}));
     assert_eq!(stack["stackFrames"][0]["name"], "Demo.Main");
-    assert_eq!(stack["stackFrames"][0]["line"], 8);
-    client.request("next", json!({"threadId": 1}));
-    assert_eq!(client.event("stopped")["reason"], "step");
+    // The VBE's first stop is the procedure's declaration line.
+    assert_eq!(stack["stackFrames"][0]["line"], 6);
+    for _ in 0..2 {
+        client.request("next", json!({"threadId": 1}));
+        assert_eq!(client.event("stopped")["reason"], "step");
+    }
     client.request("stepIn", json!({"threadId": 1}));
     assert_eq!(client.event("stopped")["reason"], "step");
     let stack = client.request("stackTrace", json!({"threadId": 1}));
@@ -826,14 +829,22 @@ fn breakpoint_locations_are_the_lines_a_breakpoint_binds_on() {
             &mut client,
             json!({"source": source, "line": 1, "endLine": 11})
         ),
-        ["4:5-4:10", "5:5-5:18", "6:9-7:18", "10:5-10:18"]
+        [
+            "2:1-2:11",
+            "4:5-4:10",
+            "5:5-5:18",
+            "6:9-7:18",
+            "8:5-8:11",
+            "10:5-10:18",
+            "11:1-11:8"
+        ]
     );
     // One line: its statement; a line with none, or a continuation line, has no location.
     assert_eq!(
         locations(&mut client, json!({"source": source, "line": 4})),
         ["4:5-4:10"]
     );
-    for line in [3, 7, 8, 9] {
+    for line in [3, 7, 9] {
         assert!(
             locations(&mut client, json!({"source": source, "line": line})).is_empty(),
             "line {line}"

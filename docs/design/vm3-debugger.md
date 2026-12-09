@@ -43,8 +43,23 @@ lowered program equals an ordinary compilation's. Each procedure lists its
 parameters, `Me`, locals, implicit locals, Statics and result variable with
 their slots; standard modules list their variables. Module revisions are
 FNV-1a hashes of the source; lines blanked by conditional compilation are
-reported as inactive. Which lines the VBE stops on beyond statement starts
-(`Sub`, `End Sub`, `Next`, `Loop`, `Case`, `ElseIf`) is still to be observed.
+reported as inactive.
+
+A debug compilation stops where Excel's VBE stops (observed on Excel 16.0
+build 20625). Besides each statement, it stops on the procedure's declaration
+line on entry and on its `End` line, on `End If`, `End Select`, `End With`,
+on a taken `ElseIf`, `Else` or `Case` clause, on `Next` after each pass, on
+`Loop`/`Loop Until …`/`Wend` after each pass, and on a pre-test loop's
+`Do While`/`While` line before each test. A `For` line and a post-test `Do`
+line stop once. These lines are `StatementKind::Line` entries: a source mark
+and an effect-free statement, so the debug program differs from an ordinary
+one only by those statements. A pre-test loop's two entries share a span, and
+a breakpoint on one is set on both. A statement's span is the VBE's highlight:
+from the colon before it on its line (`: y = 2`), or from the line label
+(`10  y = 8`); a single-line `If`'s then-part runs to its `Else`. A
+continued statement's span covers its lines; the VBE does not highlight the
+continuation lines' indentation. Declarations (`Dim`, `Static`, module-level
+lines) take no breakpoint: the VBE says "Breakpoint not allowed on this line".
 
 ### Pause, continue and step
 

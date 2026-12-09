@@ -20,7 +20,7 @@ use calcvba_vm3::debug::{
     StopReason,
 };
 
-struct NullTypeLibs;
+pub(super) struct NullTypeLibs;
 
 impl TypeLibResolver for NullTypeLibs {
     fn resolve(
@@ -31,7 +31,7 @@ impl TypeLibResolver for NullTypeLibs {
     }
 }
 
-fn manifest(modules: &[(&str, ModuleKind, &str)]) -> SymbolProjectManifest {
+pub(super) fn manifest(modules: &[(&str, ModuleKind, &str)]) -> SymbolProjectManifest {
     SymbolProjectManifest {
         project_name: "Proj".into(),
         project_kind: ProjectKind::Source,
@@ -52,14 +52,14 @@ fn manifest(modules: &[(&str, ModuleKind, &str)]) -> SymbolProjectManifest {
     }
 }
 
-struct Compiled {
-    program: CalcProgram,
-    map: SourceMap,
-    sources: Vec<String>,
-    manifest: SymbolProjectManifest,
+pub(super) struct Compiled {
+    pub(super) program: CalcProgram,
+    pub(super) map: SourceMap,
+    pub(super) sources: Vec<String>,
+    pub(super) manifest: SymbolProjectManifest,
 }
 
-fn compile(modules: &[(&str, ModuleKind, &str)]) -> Compiled {
+pub(super) fn compile(modules: &[(&str, ModuleKind, &str)]) -> Compiled {
     let manifest = manifest(modules);
     let core = bind_program_with_source_map(&manifest, &NullTypeLibs).expect("bind");
     let (program, map) =
@@ -72,12 +72,12 @@ fn compile(modules: &[(&str, ModuleKind, &str)]) -> Compiled {
     }
 }
 
-fn module(source: &str) -> Compiled {
+pub(super) fn module(source: &str) -> Compiled {
     compile(&[("Mod1", ModuleKind::Procedural, source)])
 }
 
 impl Compiled {
-    fn func(&self, name: &str) -> FuncId {
+    pub(super) fn func(&self, name: &str) -> FuncId {
         FuncId(
             self.program
                 .funcs
@@ -88,7 +88,7 @@ impl Compiled {
     }
 
     /// The text of the statement whose code `at` holds.
-    fn text(&self, at: CodeLocation) -> String {
+    pub(super) fn text(&self, at: CodeLocation) -> String {
         let statement = self
             .map
             .statement_of_block(at.func, at.block)
@@ -99,7 +99,7 @@ impl Compiled {
     }
 
     /// The statement text a stop parked at; it must be a statement entry.
-    fn stop_text(&self, stop: &DebugStop) -> String {
+    pub(super) fn stop_text(&self, stop: &DebugStop) -> String {
         assert!(
             self.map
                 .statement_entered_at(stop.at.func, stop.at.block)
@@ -109,7 +109,7 @@ impl Compiled {
         self.text(stop.at)
     }
 
-    fn slot(&self, func: FuncId, name: &str) -> SourceSlot {
+    pub(super) fn slot(&self, func: FuncId, name: &str) -> SourceSlot {
         self.map
             .func(func)
             .unwrap()
@@ -121,7 +121,7 @@ impl Compiled {
             .slot
     }
 
-    fn breakpoint(&self, func: &str, text: &str) -> CodeLocation {
+    pub(super) fn breakpoint(&self, func: &str, text: &str) -> CodeLocation {
         let func = self.func(func);
         let statement = self
             .map
@@ -142,28 +142,33 @@ impl Compiled {
     }
 }
 
-fn stopped(outcome: DebugOutcome) -> DebugStop {
+pub(super) fn stopped(outcome: DebugOutcome) -> DebugStop {
     match outcome {
         DebugOutcome::Stopped(stop) => stop,
         DebugOutcome::Finished(value) => panic!("finished with {value:?}"),
     }
 }
 
-fn finished(outcome: DebugOutcome) -> Variant {
+pub(super) fn finished(outcome: DebugOutcome) -> Variant {
     match outcome {
         DebugOutcome::Finished(value) => value,
         DebugOutcome::Stopped(stop) => panic!("stopped at {stop:?}"),
     }
 }
 
-fn read(vm: &Vm3<'_>, compiled: &Compiled, frame: &DebugFrame, name: &str) -> Option<Variant> {
+pub(super) fn read(
+    vm: &Vm3<'_>,
+    compiled: &Compiled,
+    frame: &DebugFrame,
+    name: &str,
+) -> Option<Variant> {
     match compiled.slot(frame.at.func, name) {
         SourceSlot::Local(local) => vm.debug_local(frame, local).cloned(),
         SourceSlot::Global(global) => vm.debug_global(frame.at.unit, global).cloned(),
     }
 }
 
-fn long(value: Option<Variant>) -> i32 {
+pub(super) fn long(value: Option<Variant>) -> i32 {
     value.and_then(|v| v.as_i32()).expect("a Long")
 }
 
@@ -195,16 +200,22 @@ fn step_into_visits_every_statement_including_each_call() {
     assert_eq!(
         seen,
         [
+            "Sub Main()",
             "r = 3",
             "r = Twice(r) + Twice(1)",
+            "Function Twice(ByVal v As Long) As Long",
             "Twice = v * 2",
+            "End Function",
+            "Function Twice(ByVal v As Long) As Long",
             "Twice = v * 2",
-            "r = r + 1"
+            "End Function",
+            "r = r + 1",
+            "End Sub"
         ]
     );
     // The two calls are separate activations; Main keeps its own.
-    assert_ne!(activations[2], activations[3]);
-    assert_eq!(activations[0], activations[4]);
+    assert_ne!(activations[3], activations[6]);
+    assert_eq!(activations[0], activations[9]);
     assert!(vm.debug_stopped().is_none());
 }
 
@@ -215,16 +226,22 @@ fn step_over_and_out_wait_for_the_selected_activation_or_a_live_caller() {
     let mut vm = Vm3::link(&[&compiled.program], &host).unwrap();
     vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
     let main = compiled.func("Main");
-    stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
-    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
-    assert_eq!(compiled.stop_text(&stop), "r = Twice(r) + Twice(1)");
-    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
-    assert_eq!(compiled.stop_text(&stop), "r = r + 1");
-    finished(vm.debug_resume(DebugStep::Over).unwrap());
+    let stop = stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "Sub Main()");
+    let mut over = Vec::new();
+    while let DebugOutcome::Stopped(stop) = vm.debug_resume(DebugStep::Over).unwrap() {
+        over.push(compiled.stop_text(&stop));
+    }
+    assert_eq!(
+        over,
+        ["r = 3", "r = Twice(r) + Twice(1)", "r = r + 1", "End Sub"]
+    );
 
     // Out of the first Twice: the sibling call Twice(1) is not a live caller.
     stopped(vm.debug_call(0, main, Vec::new(), DebugStep::Into).unwrap());
-    stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    for _ in 0..3 {
+        stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    }
     let inside = stopped(vm.debug_resume(DebugStep::Into).unwrap());
     assert_eq!(compiled.stop_text(&inside), "Twice = v * 2");
     let stop = stopped(vm.debug_resume(DebugStep::Out).unwrap());
@@ -244,15 +261,34 @@ fn stepping_over_a_recursive_call_stays_in_the_same_activation() {
     let fact = compiled.func("Fact");
     let args = || vec![Variant::from_i32(3)];
     let stop = stopped(vm.debug_call(0, fact, args(), DebugStep::Into).unwrap());
-    assert_eq!(compiled.stop_text(&stop), "If n <= 1 Then");
-    let stop = stopped(vm.debug_resume(DebugStep::Over).unwrap());
-    assert_eq!(compiled.stop_text(&stop), "Fact = n * Fact(n - 1)");
-    let value = finished(vm.debug_resume(DebugStep::Over).unwrap());
+    assert_eq!(
+        compiled.stop_text(&stop),
+        "Function Fact(ByVal n As Long) As Long"
+    );
+    let mut over = Vec::new();
+    let value = loop {
+        match vm.debug_resume(DebugStep::Over).unwrap() {
+            DebugOutcome::Stopped(stop) => over.push(compiled.stop_text(&stop)),
+            DebugOutcome::Finished(value) => break value,
+        }
+    };
+    assert_eq!(
+        over,
+        [
+            "If n <= 1 Then",
+            "Else",
+            "Fact = n * Fact(n - 1)",
+            "End If",
+            "End Function"
+        ]
+    );
     assert_eq!(value.as_i32(), Some(6));
 
     // Into the recursion: each level is its own frame with its own n.
     stopped(vm.debug_call(0, fact, args(), DebugStep::Into).unwrap());
-    stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    for _ in 0..4 {
+        stopped(vm.debug_resume(DebugStep::Into).unwrap());
+    }
     let stop = stopped(vm.debug_resume(DebugStep::Into).unwrap());
     assert_eq!(compiled.stop_text(&stop), "If n <= 1 Then");
     let frames = vm.debug_frames();
@@ -260,8 +296,11 @@ fn stepping_over_a_recursive_call_stays_in_the_same_activation() {
     assert_eq!(long(read(&vm, &compiled, &frames[0], "n")), 2);
     assert_eq!(long(read(&vm, &compiled, &frames[1], "n")), 3);
     assert_eq!(compiled.text(frames[1].at), "Fact = n * Fact(n - 1)");
-    // Out of the n = 2 level lands back in the n = 3 level after its call returns.
-    let value = finished(vm.debug_resume(DebugStep::Out).unwrap());
+    // Out of the n = 2 level lands on the n = 3 level's next line after its call returns.
+    let stop = stopped(vm.debug_resume(DebugStep::Out).unwrap());
+    assert_eq!(compiled.stop_text(&stop), "End If");
+    assert_eq!(long(read(&vm, &compiled, &vm.debug_frames()[0], "n")), 3);
+    let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(value.as_i32(), Some(6));
 }
 
@@ -356,7 +395,8 @@ fn a_pause_request_from_another_thread_stops_a_running_loop() {
             "Do While i >= 0",
             "i = i + 1",
             "If i > 2000000000 Then",
-            "i = 0"
+            "i = 0",
+            "Loop"
         ]
         .contains(&text.as_str()),
         "{text}"
@@ -545,7 +585,7 @@ fn an_in_place_host_steps_through_an_ordinary_invocation() {
         [
             "Breakpoint r = 3 [1]",
             "Step r = Twice(r) + Twice(1) [1]",
-            "Step Twice = v * 2 [2]",
+            "Step Function Twice(ByVal v As Long) As Long [2]",
             "Step r = r + 1 [1]",
         ]
     );
@@ -1374,8 +1414,10 @@ fn stops(list: &[(&str, i32, usize)]) -> Vec<(String, i32, usize)> {
 fn a_watch_breaks_after_each_statement_its_value_is_true_after() {
     use calcvba_vm3::debug::WatchBreak;
     assert_eq!(
+        // The VBE (Q7e) breaks once, on the line after the change, and runs on to the end
+        // while the value stays true.
         watch_stops("Main", "total > 6", WatchBreak::WhenTrue),
-        stops(&[("total = total + i", 10, 1), ("total = total * 2", 15, 1)])
+        stops(&[("Next i", 10, 1)])
     );
     // Not valid for a string: a string never breaks.
     assert!(watch_stops("Main", "\"1\"", WatchBreak::WhenTrue).is_empty());
@@ -1386,12 +1428,14 @@ fn a_watch_breaks_after_each_statement_that_changes_its_value() {
     use calcvba_vm3::debug::WatchBreak;
     assert_eq!(
         watch_stops("Main", "total", WatchBreak::WhenChanged),
+        // The VBE (Q7e): at `Next i` after each change, and at `End Sub` after the last.
         stops(&[
-            ("total = total + i", 1, 1),
-            ("total = total + i", 3, 1),
-            ("total = total + i", 6, 1),
-            ("total = total + i", 10, 1),
-            ("total = total * 2", 15, 1),
+            ("Next i", 1, 1),
+            ("Next i", 3, 1),
+            ("Next i", 6, 1),
+            ("Next i", 10, 1),
+            ("Next i", 15, 1),
+            ("End Sub", 30, 1),
         ])
     );
 }
@@ -1403,7 +1447,8 @@ fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
         watch_stops("Main2", "total", WatchBreak::WhenChanged),
         stops(&[
             ("total = total + 100", 100, 2),
-            ("total = total + 1", 200, 1)
+            ("End Sub", 200, 2),
+            ("End Sub", 201, 1)
         ])
     );
 }
@@ -1599,15 +1644,13 @@ fn a_source_map_from_another_compilation_is_refused() {
 
 #[test]
 fn a_pause_interrupts_a_loop_with_no_statements() {
-    // cvr1 finding 6: the loop's back edge never reaches a statement entry.
-    for (source, statement) in [
-        ("Do While True\r\n    Loop", "Do While True"),
-        ("Do\r\n    Loop Until n = 0", "Do"),
-        ("While n > 0\r\n    Wend", "While n > 0"),
-        (
-            "For i = 1 To 2000000000\r\n    Next i",
-            "For i = 1 To 2000000000",
-        ),
+    // cvr1 finding 6: a loop whose body runs no statement still stops for a pause, on the
+    // lines the VBE steps through in it (Q3b supplement).
+    for (source, lines) in [
+        ("Do While True\r\n    Loop", &["Do While True", "Loop"][..]),
+        ("Do\r\n    Loop Until n = 0", &["Loop Until n = 0"][..]),
+        ("While n > 0\r\n    Wend", &["While n > 0", "Wend"][..]),
+        ("For i = 1 To 2000000000\r\n    Next i", &["Next i"][..]),
     ] {
         let source = format!(
             "Public n As Long\r\nSub Main()\r\n    Dim i As Long\r\n    n = 1\r\n    {source}\r\nEnd Sub\r\n"
@@ -1630,7 +1673,10 @@ fn a_pause_interrupts_a_loop_with_no_statements() {
         requester.join().unwrap();
         let stop = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
         assert_eq!(stop.reason, StopReason::Pause, "{source}");
-        assert_eq!(compiled.text(stop.at), statement, "{source}");
+        assert!(
+            lines.contains(&compiled.stop_text(&stop).as_str()),
+            "{source}"
+        );
         assert_eq!(vm.debug_frames()[0].at, stop.at);
         // Continuing runs the loop on from there until the next pause.
         let requester = request_later();
@@ -1638,7 +1684,10 @@ fn a_pause_interrupts_a_loop_with_no_statements() {
         requester.join().unwrap();
         let again = stopped(outcome.unwrap_or_else(|error| panic!("{source}: {error:?}")));
         assert_eq!(again.reason, StopReason::Pause, "{source}");
-        assert_eq!(compiled.text(again.at), statement, "{source}");
+        assert!(
+            lines.contains(&compiled.stop_text(&again).as_str()),
+            "{source}"
+        );
         vm.debug_abandon();
     }
     // A loop that runs a statement takes the pause at a statement entry, as before.
@@ -1656,7 +1705,7 @@ fn a_pause_interrupts_a_loop_with_no_statements() {
     requester.join().unwrap();
     let stop = stopped(outcome.unwrap());
     assert_eq!(stop.reason, StopReason::Pause);
-    assert_eq!(compiled.stop_text(&stop), "n = (n + 1) Mod 7");
+    assert!(["n = (n + 1) Mod 7", "Loop"].contains(&compiled.stop_text(&stop).as_str()));
     vm.debug_abandon();
 }
 

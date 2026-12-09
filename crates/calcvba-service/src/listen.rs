@@ -1,12 +1,16 @@
 //! `--listen <endpoint>`: local connections, each a client session over the
 //! one workspace. A Unix domain socket on Linux and macOS; a named pipe
-//! (`\\.\pipe\<name>`) on Windows.
+//! (`\\.\pipe\<name>`) on Windows, open to this user only.
 //!
-//! A thread accepts connections and a thread per connection reads its
-//! lines; every request is handled on the thread that called [`listen`],
-//! one at a time in arrival order, so the workspace and any `run` stay on
-//! that thread. After each request every connection gets the events it
-//! asked for.
+//! A thread accepts connections, and each connection has a thread that
+//! reads its lines and one that writes its output. Every request is handled
+//! on the thread that called [`listen`], one at a time in arrival order, so
+//! the workspace and any `run` stay on that thread. After each request
+//! every connection gets the events it asked for.
+//!
+//! Output goes to a connection through a bounded queue, so a client that
+//! stops reading never holds up the others: once [`QUEUE_LINES`] lines wait
+//! for it, the service closes that connection.
 //!
 //! With an idle time ([`listen_until_idle`]) the service exits once it has
 //! had no connection and no request for that long: it first stops taking
@@ -14,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -23,8 +27,17 @@ use crate::server::{Client, Server};
 type Reader = Box<dyn Read + Send>;
 type Writer = Box<dyn Write + Send>;
 
+/// The lines a connection's output queue holds. A client that lets this
+/// many responses and events wait unread has stopped reading, and the
+/// service closes its connection.
+const QUEUE_LINES: usize = 1024;
+
+/// How long the service waits, when it shuts down, for the response to
+/// `shutdown` to reach the client that asked.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(5);
+
 enum Message {
-    Connected(u64, Writer),
+    Connected(u64, Output),
     Line(u64, String),
     Closed(u64),
     Failed(io::Error),
@@ -32,7 +45,51 @@ enum Message {
 
 struct Connection {
     client: Client,
-    writer: Writer,
+    output: Output,
+}
+
+/// A connection's output: the queue its writer thread drains, and a way to
+/// end the connection from the service's side.
+struct Output {
+    queue: SyncSender<String>,
+    closer: platform::Closer,
+    /// Disconnected when the writer thread ends.
+    done: Receiver<()>,
+}
+
+impl Output {
+    fn new(writer: Writer, closer: platform::Closer) -> Self {
+        let (queue, lines) = mpsc::sync_channel(QUEUE_LINES);
+        let (finished, done) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            write_lines(writer, &lines);
+            drop(finished);
+        });
+        Self {
+            queue,
+            closer,
+            done,
+        }
+    }
+
+    /// Queue `line`; false when the connection is gone or has stopped
+    /// reading.
+    fn send(&self, line: &str) -> bool {
+        self.queue.try_send(format!("{line}\n")).is_ok()
+    }
+
+    /// End a connection that stopped reading: its client sees the end of
+    /// the stream, and its reader and writer threads stop.
+    fn retire(self) {
+        self.closer.close();
+    }
+
+    /// Let the writer thread write what is queued, for at most `within`.
+    fn finish(self, within: Duration) {
+        let Self { queue, done, .. } = self;
+        drop(queue);
+        let _ = done.recv_timeout(within);
+    }
 }
 
 /// Serve `server` at `endpoint` until a client's `shutdown` is answered.
@@ -75,9 +132,9 @@ pub fn listen_until_idle(
             },
         };
         let (id, line) = match message {
-            Message::Connected(id, writer) => {
+            Message::Connected(id, output) => {
                 let client = Client::default();
-                connections.insert(id, Connection { client, writer });
+                connections.insert(id, Connection { client, output });
                 continue;
             }
             Message::Closed(id) => {
@@ -99,42 +156,56 @@ pub fn listen_until_idle(
         server.swap_client(&mut connection.client);
         let reply = server.handle(&line);
         server.swap_client(&mut connection.client);
-        if write_line(&mut connection.writer, &reply.line).is_err() {
-            connections.remove(&id);
-        }
+        let sent = connection.output.send(&reply.line);
         if reply.shutdown {
+            if sent && let Some(connection) = connections.remove(&id) {
+                connection.output.finish(SHUTDOWN_FLUSH);
+            }
             return Ok(());
+        }
+        if !sent && let Some(connection) = connections.remove(&id) {
+            connection.output.retire();
         }
         let mut gone = Vec::new();
         for (id, connection) in &mut connections {
             server.swap_client(&mut connection.client);
             let events = server.events();
             server.swap_client(&mut connection.client);
-            if events
-                .iter()
-                .any(|event| write_line(&mut connection.writer, event).is_err())
-            {
+            if !events.iter().all(|event| connection.output.send(event)) {
                 gone.push(*id);
             }
         }
         for id in gone {
-            connections.remove(&id);
+            if let Some(connection) = connections.remove(&id) {
+                connection.output.retire();
+            }
         }
     }
 }
 
-fn write_line(writer: &mut Writer, line: &str) -> io::Result<()> {
-    writeln!(writer, "{line}").and_then(|()| writer.flush())
+fn write_lines(mut writer: Writer, lines: &Receiver<String>) {
+    for line in lines {
+        if writer
+            .write_all(line.as_bytes())
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 fn accept(mut listener: platform::Listener, tx: Sender<Message>) {
     let mut next = 0;
     loop {
         match listener.accept() {
-            Ok((reader, writer)) => {
+            Ok((reader, writer, closer)) => {
                 next += 1;
                 let id = next;
-                if tx.send(Message::Connected(id, writer)).is_err() {
+                if tx
+                    .send(Message::Connected(id, Output::new(writer, closer)))
+                    .is_err()
+                {
                     return;
                 }
                 let tx = tx.clone();
@@ -164,12 +235,24 @@ fn read_lines(id: u64, reader: Reader, tx: Sender<Message>) {
 mod platform {
     use std::io;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
     use super::{Reader, Writer};
 
     pub(super) struct Listener(UnixListener);
+
+    /// Ends a connection from the service's side.
+    pub(super) struct Closer(UnixStream);
+
+    impl Closer {
+        /// Shut the socket down both ways: the client reads what was sent
+        /// and then the end of the stream, and a blocked read or write on
+        /// the service's side returns.
+        pub(super) fn close(&self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
 
     /// The socket's path, removed when the service stops listening.
     pub(super) struct Endpoint(PathBuf);
@@ -191,10 +274,11 @@ mod platform {
     }
 
     impl Listener {
-        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer)> {
+        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
             let (stream, _) = self.0.accept()?;
             let writer = stream.try_clone()?;
-            Ok((Box::new(stream), Box::new(writer)))
+            let closer = Closer(stream.try_clone()?);
+            Ok((Box::new(stream), Box::new(writer), closer))
         }
     }
 }
@@ -203,21 +287,32 @@ mod platform {
 mod platform {
     use std::io::{self, Read, Write};
     use std::ptr;
+    use std::sync::Arc;
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
         WriteFile,
     };
-    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
-    use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken,
+    };
 
     use super::{Reader, Writer};
 
@@ -228,6 +323,10 @@ mod platform {
     // exactly one `Handle`, which closes it once.
     unsafe impl Send for Handle {}
 
+    // SAFETY: shared handles are only passed to kernel calls, which any
+    // thread may make on a handle concurrently; none of them closes it.
+    unsafe impl Sync for Handle {}
+
     impl Drop for Handle {
         fn drop(&mut self) {
             // SAFETY: `self.0` is an open handle this value owns.
@@ -237,16 +336,126 @@ mod platform {
 
     pub(super) struct Listener {
         name: Vec<u16>,
+        /// Who may open the pipe: every instance is made with it.
+        security: OwnerOnly,
         /// The pipe instance waiting for the next client.
         first: Option<Handle>,
+    }
+
+    /// A security descriptor whose DACL lets this process's user, and no
+    /// one else, open the pipe (as the Unix socket's mode 0600 does). Not
+    /// the default DACL, which also lets Everyone and Anonymous read.
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+    // SAFETY: the descriptor is memory this value owns and frees once; the
+    // kernel only reads it.
+    unsafe impl Send for OwnerOnly {}
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor came from LocalAlloc (through
+            // ConvertStringSecurityDescriptorToSecurityDescriptorW).
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    impl OwnerOnly {
+        fn new() -> io::Result<Self> {
+            let sddl = format!("D:P(A;;GA;;;{})", user_sid()?);
+            let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid
+            // place for the new descriptor's address.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(descriptor))
+        }
+    }
+
+    /// This process's user's SID, as text (`S-1-5-21-...`).
+    pub(super) fn user_sid() -> io::Result<String> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: the pseudo-handle of this process needs no closing and
+        // `token` is a valid place for the token's handle.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = Handle(token);
+        let mut len = 0u32;
+        // SAFETY: a null buffer of length 0 asks only for the length.
+        unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut len) };
+        // u64s, so the TOKEN_USER at its start is aligned.
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        // SAFETY: `buffer` holds at least `len` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                len,
+                &mut len,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: GetTokenInformation wrote a TOKEN_USER at the buffer's
+        // start (aligned for it) and the SID it points to after it.
+        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let mut text = ptr::null_mut();
+        // SAFETY: `sid` is a valid SID inside `buffer`, which is alive.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `text` is a NUL-terminated UTF-16 string from LocalAlloc;
+        // it is read up to its NUL and then freed once.
+        let string = unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let string = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            string
+        };
+        Ok(string)
     }
 
     /// Nothing to remove: a named pipe goes when its last handle closes.
     pub(super) struct Endpoint;
 
+    /// Ends a connection from the service's side; it shares the
+    /// connection's handles, so they stay open while it can use them.
+    pub(super) struct Closer {
+        pipe: Arc<Handle>,
+        writer: Arc<Handle>,
+    }
+
+    impl Closer {
+        /// Disconnect the client, then cancel the reads and writes in
+        /// flight on the service's side: those threads see an error and
+        /// stop, and any later read or write fails at once.
+        pub(super) fn close(&self) {
+            // SAFETY: both handles are open (this value shares them) and
+            // a null OVERLAPPED cancels every operation on the handle.
+            unsafe {
+                DisconnectNamedPipe(self.pipe.0);
+                CancelIoEx(self.pipe.0, ptr::null());
+                CancelIoEx(self.writer.0, ptr::null());
+            }
+        }
+    }
+
     /// Make the first instance of the pipe `endpoint` (a bare name is put
     /// under `\\.\pipe\`). It must be the first: another process serving
-    /// the name is an error. Remote clients are refused.
+    /// the name is an error. Remote clients are refused, and only this
+    /// process's user may open it.
     pub(super) fn bind(endpoint: &str) -> io::Result<(Listener, Endpoint)> {
         let full = if endpoint.starts_with(r"\\") {
             endpoint.to_string()
@@ -254,23 +463,30 @@ mod platform {
             format!(r"\\.\pipe\{endpoint}")
         };
         let name: Vec<u16> = full.encode_utf16().chain(Some(0)).collect();
-        let first = instance(&name, true)?;
+        let security = OwnerOnly::new()?;
+        let first = instance(&name, &security, true)?;
         Ok((
             Listener {
                 name,
+                security,
                 first: Some(first),
             },
             Endpoint,
         ))
     }
 
-    fn instance(name: &[u16], first: bool) -> io::Result<Handle> {
+    fn instance(name: &[u16], security: &OwnerOnly, first: bool) -> io::Result<Handle> {
         let mut open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if first {
             open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the
-        // call; a null security-attributes pointer asks for the defaults.
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: `name` is a NUL-terminated UTF-16 string and `attributes`
+        // points to a valid descriptor; both outlive the call.
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -280,7 +496,7 @@ mod platform {
                 65536,
                 65536,
                 0,
-                ptr::null(),
+                &attributes,
             )
         };
         if handle == INVALID_HANDLE_VALUE {
@@ -290,10 +506,10 @@ mod platform {
     }
 
     impl Listener {
-        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer)> {
+        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
             let pipe = match self.first.take() {
                 Some(pipe) => pipe,
-                None => instance(&self.name, false)?,
+                None => instance(&self.name, &self.security, false)?,
             };
             let mut overlapped = Overlapped::new()?;
             // SAFETY: `pipe` is an open overlapped pipe instance and
@@ -311,9 +527,14 @@ mod platform {
             }
             // The next client's instance, made now so that the name always
             // has one waiting.
-            self.first = Some(instance(&self.name, false)?);
-            let writer = duplicate(&pipe)?;
-            Ok((Box::new(Pipe(pipe)), Box::new(Pipe(writer))))
+            self.first = Some(instance(&self.name, &self.security, false)?);
+            let writer = Arc::new(duplicate(&pipe)?);
+            let pipe = Arc::new(pipe);
+            let closer = Closer {
+                pipe: Arc::clone(&pipe),
+                writer: Arc::clone(&writer),
+            };
+            Ok((Box::new(Pipe(pipe)), Box::new(Pipe(writer)), closer))
         }
     }
 
@@ -384,7 +605,7 @@ mod platform {
         }
     }
 
-    struct Pipe(Handle);
+    struct Pipe(Arc<Handle>);
 
     impl Pipe {
         /// Start a read into, or a write from, `len` bytes at `buffer` and
@@ -442,6 +663,82 @@ mod platform {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ptr;
+
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+            SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        use super::{bind, user_sid};
+
+        /// The DACL of a pipe instance, as SDDL.
+        fn dacl(handle: &super::Handle) -> String {
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            // SAFETY: `handle` is an open pipe instance with READ_CONTROL;
+            // the descriptor is written to `descriptor` and freed below.
+            let error = unsafe {
+                GetSecurityInfo(
+                    handle.0,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut descriptor,
+                )
+            };
+            assert_eq!(error, 0, "GetSecurityInfo");
+            let mut text = ptr::null_mut();
+            // SAFETY: `descriptor` is the valid descriptor read above.
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    ptr::null_mut(),
+                )
+            };
+            assert_ne!(
+                ok, 0,
+                "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+            );
+            // SAFETY: `text` is a NUL-terminated UTF-16 string from
+            // LocalAlloc, read up to its NUL; both allocations are freed once.
+            unsafe {
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+                sddl
+            }
+        }
+
+        #[test]
+        fn every_pipe_instance_lets_only_this_user_open_it() {
+            let name = format!(r"\\.\pipe\calcvba-service-dacl-{}", std::process::id());
+            let (mut listener, _endpoint) = bind(&name).unwrap();
+            let sid = user_sid().unwrap();
+            let first = listener.first.take().unwrap();
+            let later = super::instance(&listener.name, &listener.security, false).unwrap();
+            for handle in [&first, &later] {
+                let sddl = dacl(handle);
+                // Protected, so nothing is inherited, with one ACE: this user's.
+                assert!(sddl.starts_with("D:P"), "{sddl}");
+                let aces: Vec<&str> = sddl.split('(').skip(1).collect();
+                assert_eq!(aces.len(), 1, "{sddl}");
+                assert!(aces[0].starts_with("A;;"), "{sddl}");
+                assert!(aces[0].ends_with(&format!(";;;{sid})")), "{sddl}");
+            }
         }
     }
 }

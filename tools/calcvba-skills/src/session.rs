@@ -9,11 +9,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use calcvba_language_service::{
-    LineIndex, ModuleId, ModuleKind, Position, ProjectId, TextRange, Workspace,
+    LineIndex, ModuleId, ModuleKind, Position, ProjectId, SharedTypeLibResolver, TextRange,
+    Workspace,
 };
+use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{ModuleAttributes, ModuleUnit, ProjectKind, SymbolProjectManifest};
 use serde_json::{Value, json};
 
@@ -211,7 +214,10 @@ pub struct Session {
 
 impl Session {
     pub fn load(target: Target) -> Result<Session, CommandError> {
-        let mut ws = Workspace::new();
+        Self::load_into(target, Workspace::new())
+    }
+
+    fn load_into(target: Target, mut ws: Workspace) -> Result<Session, CommandError> {
         let mut office_file = None;
         let mut office_sha256 = None;
         let (projects, project_files, scan_dirs) = match &target {
@@ -390,12 +396,19 @@ impl Session {
         }
     }
 
-    /// Libraries `project` uses that this tool cannot load here, so names
-    /// they provide do not bind: type libraries the catalog does not know
-    /// and, for an Office file, the host application's object library.
+    /// Libraries `project` uses that the workspace cannot load here.
     pub fn unavailable_libraries(&self, project: ProjectId) -> Vec<String> {
-        use calcvba_symbol::TypeLibResolver;
         use calcvba_symbol::manifest::ProjectReference;
+        let typelibs = self.ws.type_libraries();
+        let mut unlisted_host = match &self.target {
+            Target::OfficeFile(path) => Some(match extension(path).as_deref().map(|e| &e[..2]) {
+                Some("xl") => "Excel",
+                Some("do") => "Word",
+                Some("pp" | "po") => "PowerPoint",
+                _ => "the host application",
+            }),
+            _ => None,
+        };
         let mut out = Vec::new();
         for reference in &self.ws.compiler_manifest(project).references {
             if let ProjectReference::TypeLibrary {
@@ -407,6 +420,9 @@ impl Session {
                 import_lib,
             } = reference
             {
+                if unlisted_host.is_some_and(|host| name.eq_ignore_ascii_case(host)) {
+                    unlisted_host = None;
+                }
                 let request = calcvba_com::TypeLibResolveRequest {
                     reference_name: name.clone(),
                     requested_coclass: None,
@@ -416,24 +432,13 @@ impl Session {
                     minor_version_hint: *version_minor,
                     lcid_hint: *lcid,
                 };
-                if calcvba_symbol::CatalogTypeLibResolver
-                    .resolve(&request)
-                    .is_none()
-                {
+                if typelibs.resolve(&request).is_none() {
                     out.push(name.clone());
                 }
             }
         }
-        if let Target::OfficeFile(path) = &self.target {
-            let host = match extension(path).as_deref().map(|e| &e[..2]) {
-                Some("xl") => "Excel",
-                Some("do") => "Word",
-                Some("pp" | "po") => "PowerPoint",
-                _ => "the host application",
-            };
-            if !out.iter().any(|name| name.eq_ignore_ascii_case(host)) {
-                out.insert(0, host.to_string());
-            }
+        if let Some(host) = unlisted_host {
+            out.insert(0, host.to_string());
         }
         out
     }
@@ -669,10 +674,16 @@ impl Session {
     }
 }
 
-/// The modules sessions are cached by.
-#[derive(Default)]
+/// Loaded workspaces sharing a type-library resolver.
 pub struct Sessions {
     map: HashMap<Target, Session>,
+    typelibs: SharedTypeLibResolver,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self::with_type_libraries(Arc::new(CatalogTypeLibResolver))
+    }
 }
 
 /// How a session was obtained for a call.
@@ -683,6 +694,13 @@ pub struct Acquired<'a> {
 }
 
 impl Sessions {
+    pub fn with_type_libraries(typelibs: SharedTypeLibResolver) -> Self {
+        Self {
+            map: HashMap::new(),
+            typelibs,
+        }
+    }
+
     pub fn acquire(&mut self, path: Option<&str>) -> Result<Acquired<'_>, CommandError> {
         let start = Instant::now();
         let target = Target::resolve(path)?;
@@ -695,7 +713,8 @@ impl Sessions {
             None => "cold",
         };
         if !self.map.contains_key(&target) {
-            let session = Session::load(target.clone())?;
+            let ws = Workspace::with_type_libraries(self.typelibs.clone());
+            let session = Session::load_into(target.clone(), ws)?;
             self.map.insert(target.clone(), session);
         }
         let load_ms = start.elapsed().as_secs_f64() * 1000.0;

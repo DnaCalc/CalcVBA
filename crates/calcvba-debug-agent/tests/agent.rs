@@ -439,7 +439,7 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
         log,
         [
             "bp true line 2 2:5-2:18",
-            "bp false Some(\"no executable statement on this line\")",
+            "bp false Some(\"Breakpoint not allowed on this line\")",
             "bp false Some(\"the module has 14 lines\")",
             "stopped at line 2",
             "frame Mod1.Twice line 2",

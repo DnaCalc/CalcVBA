@@ -3,10 +3,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use calcvba_com::{
+    ComDefaultValue, TypeLibConstantMetadata, TypeLibMetadataBlob, TypeLibResolveRequest,
+    TypeLibResolvedIdentity,
+};
+use calcvba_language_service::Workspace;
 use calcvba_service::Server;
 use calcvba_skills::service::{Router, ServiceConfig};
+use calcvba_symbol::TypeLibResolver;
 use serde_json::{Value, json};
 
 /// The sample project in `examples/skills/Orders`.
@@ -71,6 +78,99 @@ fn skills_call_runs_vbacli_commands_and_keeps_the_workspace_warm() {
     let second = skills_call(&mut server, 2, args);
     assert_eq!(second["transport"]["workspace"], json!("warm"), "{second}");
     assert_eq!(second["data"], first["data"]);
+}
+
+#[test]
+fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
+    struct HostCatalog;
+
+    impl TypeLibResolver for HostCatalog {
+        fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            if !matches!(request.reference_name.as_str(), "Inventory" | "Excel") {
+                return None;
+            }
+            Some(TypeLibMetadataBlob {
+                identity: TypeLibResolvedIdentity {
+                    reference_name: request.reference_name.clone(),
+                    requested_coclass: None,
+                    importlib: "inventory descriptor".into(),
+                    libid: None,
+                    major_version: 1,
+                    minor_version: 0,
+                    lcid: None,
+                    cache_key: format!("host descriptor: {}", request.reference_name),
+                },
+                constants: vec![TypeLibConstantMetadata {
+                    owner: "InventoryNumbers".into(),
+                    name: "stockLimit".into(),
+                    value: ComDefaultValue::Int(42),
+                }],
+                activation_prog_id: None,
+                member_name_to_token: Vec::new(),
+                members: Vec::new(),
+                events: Vec::new(),
+                coclass_names: Vec::new(),
+                enum_type_names: Vec::new(),
+                coclass_prog_ids: Vec::new(),
+                app_objects: Vec::new(),
+                extensible: false,
+            })
+        }
+    }
+
+    let dir = scratch("skills-host-catalog");
+    let project = dir.join("Stock.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project>
+  <PropertyGroup><ProjectName>Stock</ProjectName><OutputType>Library</OutputType></PropertyGroup>
+  <ItemGroup><Module Include="Stock.bas"/><COMReference Include="Inventory"/></ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Stock.bas"),
+        "Attribute VB_Name = \"Stock\"\nOption Explicit\nPublic Function ReadLimit() As Long\n    ReadLimit = stockLimit\nEnd Function\n",
+    )
+    .unwrap();
+    let mut server = Server::with_workspace(Workspace::with_type_libraries(Arc::new(HostCatalog)));
+    let response = server.handle(r#"{"id": 0, "command": "initialize", "args": {}}"#);
+    assert!(response.line.contains(r#""ok":true"#), "{}", response.line);
+
+    let info = skills_call(
+        &mut server,
+        1,
+        json!({"command_id": "workspace.info", "input": {"workspace_path": project}}),
+    );
+    assert_eq!(info["data"]["error_count"], 0, "{info:#}");
+    assert!(
+        info["data"]["projects"][0]
+            .get("unavailable_libraries")
+            .is_none()
+    );
+    let symbol = skills_call(
+        &mut server,
+        2,
+        json!({
+            "command_id": "nav.find_symbol",
+            "input": {"workspace_path": project, "file_path": "Stock.bas", "line": 4, "column": 18},
+        }),
+    );
+    assert_eq!(symbol["ok"], true, "{symbol:#}");
+    assert_eq!(symbol["data"]["external"], true, "{symbol:#}");
+    assert_eq!(symbol["data"]["name"], "stockLimit", "{symbol:#}");
+
+    let workbook = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../calcvba-office/tests/formats/FormsWorkbook.xlsm");
+    let office_info = skills_call(
+        &mut server,
+        3,
+        json!({"command_id": "workspace.info", "input": {"workspace_path": workbook}}),
+    );
+    let unavailable = office_info["data"]["projects"][0]["unavailable_libraries"]
+        .as_array()
+        .unwrap();
+    assert!(!unavailable.contains(&json!("Excel")), "{office_info:#}");
 }
 
 #[test]

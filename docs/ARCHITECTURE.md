@@ -82,7 +82,10 @@ lower the scalar instruction subset. The general JIT path uses `lowering.rs`
 and its runtime slot helpers. AOT's `native.rs` and `native_values.rs` add
 separate admission, frame setup, calls, error transfer and owning value
 lowering for native exports. AOT's template also implements its own finalizer
-drain and ParamArray write-through for native storage. The `calcvba-aot` crate
+drain and ParamArray write-through for native storage. Native `End` returns a
+typed status that passes every On Error handler; the drain then skips the
+Class_Terminate of the objects the run destroys, and the export wrapper resets
+the project (module-level and Static storage, runtime services, initializer). The `calcvba-aot` crate
 supplies the PE and ELF module backends used by that compiler.
 
 The typed host entries use unboxed physical storage when admitted. An owning

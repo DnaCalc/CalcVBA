@@ -55,12 +55,19 @@ impl Solution {
             .map(|m| (*m, self.declaration_offsets(*m)))
             .collect();
 
-        // What the project spells each name as, apart from these lines.
+        // What the project spells each name as, apart from these lines: its
+        // own and its modules' names, the referenced libraries' names, then
+        // its declarations and uses.
         let mut existing = Spellings::default();
         for name in std::iter::once(self.project_name(project))
             .chain(modules.iter().filter_map(|m| self.module_name(*m)))
         {
             existing.library(name);
+        }
+        if let Ok(env) = &self.analysis(project).env {
+            for name in env.library_spellings() {
+                existing.library(&name);
+            }
         }
         for m in &modules {
             let Some(module_text) = self.module_text(*m) else {
@@ -384,8 +391,8 @@ fn library_spelling(name: &str) -> Option<&'static str> {
 /// declaration modifiers.
 fn reserved_identifier(name: &str) -> Option<&'static str> {
     [
-        "Any", "Boolean", "Byte", "Currency", "Date", "Decimal", "Double", "Integer", "Long",
-        "LongLong", "LongPtr", "Object", "PtrSafe", "Single", "String", "Variant",
+        "Boolean", "Byte", "Currency", "Date", "Decimal", "Double", "Integer", "Long", "LongLong",
+        "LongPtr", "Object", "PtrSafe", "Single", "String", "Variant",
     ]
     .into_iter()
     .find(|k| k.eq_ignore_ascii_case(name))
@@ -395,8 +402,8 @@ fn reserved_identifier(name: &str) -> Option<&'static str> {
 /// names: a name of the project spells them first.
 fn keyword_name_spelling(name: &str) -> Option<&'static str> {
     [
-        "Database", "Global", "Module", "Text", "Unlock", "Put", "Seek", "Width", "Spc", "Tab",
-        "Len",
+        "Any", "Database", "Global", "Module", "Text", "Unlock", "Put", "Seek", "Width", "Spc",
+        "Tab", "Len",
     ]
     .into_iter()
     .find(|k| k.eq_ignore_ascii_case(name))

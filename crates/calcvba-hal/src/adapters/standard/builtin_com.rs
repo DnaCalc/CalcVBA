@@ -47,6 +47,8 @@ pub(super) enum BuiltinObject {
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
+    /// The process's environment variables, as WshShell's `Environment` gives them.
+    WshEnvironment,
     WshNetwork,
     /// A Scriptlet.TypeLib, by the GUID text it made.
     ScriptletTypeLib(Vec<u16>),
@@ -70,6 +72,7 @@ impl BuiltinObject {
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "IWshShell3",
+            Self::WshEnvironment => "IWshEnvironment",
             Self::WshNetwork => "IWshNetwork2",
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
@@ -92,7 +95,7 @@ impl BuiltinObject {
     fn default_member(&self) -> Option<&'static str> {
         Some(match self {
             Self::Entry { .. } | Self::Drive(_) => "path",
-            Self::Entries { .. } | Self::Drives => "item",
+            Self::Entries { .. } | Self::Drives | Self::WshEnvironment => "item",
             Self::Xml(object) => return object.default_member(),
             Self::DotNet(object) => object.default_member(),
             _ => return None,
@@ -313,6 +316,7 @@ impl BuiltinObject {
             Self::TextStream(stream) if !put => stream.borrow_mut().call(host, member, args),
             Self::AdoStream(stream) => stream.borrow_mut().call(host, member, put, args),
             Self::WshShell => wsh_shell::call(host, member, put, args),
+            Self::WshEnvironment => wsh_shell::process_environment(host, member, put, args),
             Self::WshNetwork => wsh_shell::network(host, member, put, args),
             Self::ScriptletTypeLib(guid) if !put && member == "guid" && args.is_empty() => {
                 Ok(Variant::from_utf16_units(guid))

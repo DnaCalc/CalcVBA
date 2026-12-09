@@ -7,6 +7,31 @@ use calcvba_runtime::{VarType, Variant};
 
 use super::StandardHostServices;
 
+#[cfg(not(windows))]
+impl StandardHostServices {
+    /// `WScript.Shell`'s `Popup`: the host's own where it has callbacks, else a message box.
+    pub(super) fn popup(
+        &self,
+        prompt: &Variant,
+        title: &str,
+        style: i32,
+        seconds: i32,
+    ) -> HalResult<Variant> {
+        let capability = CapabilityId::UiInteraction;
+        if self.policy.ui_virtualization == UiVirtualizationMode::HostCallback
+            && self.policy.allow_interaction
+            && self.supports(capability)
+            && let Some(callbacks) = &self.callbacks
+        {
+            let prompt = self.variant_to_display_text(prompt);
+            return Ok(Variant::from_i32(
+                callbacks.on_popup(&prompt, title, style, seconds),
+            ));
+        }
+        self.msg_box_variant(prompt.clone(), Variant::from_i32(style))
+    }
+}
+
 impl UiInteractionHal for StandardHostServices {
     fn msg_box_variant(&self, prompt: Variant, style: Variant) -> HalResult<Variant> {
         let capability = CapabilityId::UiInteraction;

@@ -353,18 +353,37 @@ impl ResolutionEnvironment {
     /// The single source-agnostic lookup site: source scope chain, then providers
     /// in chain order (first hit wins → positional shadowing).
     pub fn resolve(&self, ctx: &ResolutionContext, name: &str) -> Option<Binding> {
+        self.resolve_source(ctx, name, |_| true)
+            .or_else(|| self.resolve_in_libraries(name))
+    }
+
+    /// `name` resolved where a type is written (`As name`, `New name`): a variable or
+    /// procedure of the same name is passed over.
+    pub fn resolve_type_name(&self, ctx: &ResolutionContext, name: &str) -> Option<Binding> {
+        self.resolve_source(ctx, name, SymbolKind::names_a_type)
+            .or_else(|| self.resolve_in_libraries(name))
+    }
+
+    fn resolve_source(
+        &self,
+        ctx: &ResolutionContext,
+        name: &str,
+        accepts: impl Fn(SymbolKind) -> bool,
+    ) -> Option<Binding> {
         // The innermost scope that declares `name` wins (a parameter shadows a module-level
         // `Const` of the same name); within one scope, the namespace priority decides.
         let mut scope = Some(ctx.scope);
         while let Some(scope_id) = scope {
             for ns in NAMESPACE_PRIORITY {
-                if let Ok(Some(symbol)) = self.symbols.find_in_scope(scope_id, *ns, name) {
+                if let Ok(Some(symbol)) = self.symbols.find_in_scope(scope_id, *ns, name)
+                    && self.symbols.symbol(symbol).is_some_and(|s| accepts(s.kind))
+                {
                     return Some(self.binding_for_symbol(symbol));
                 }
             }
             scope = self.symbols.scope(scope_id).ok().and_then(|s| s.parent);
         }
-        self.resolve_in_libraries(name)
+        None
     }
 
     /// `name` resolved against the providers only (the referenced libraries), skipping the

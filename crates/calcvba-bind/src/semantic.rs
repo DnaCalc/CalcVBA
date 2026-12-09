@@ -1097,7 +1097,7 @@ fn link_type_names(
                     break;
                 }
                 let binding = if end == 1 {
-                    env.resolve(&calcvba_symbol::ResolutionContext::at(scope), parts[0])
+                    env.resolve_type_name(&calcvba_symbol::ResolutionContext::at(scope), parts[0])
                 } else {
                     env.resolve_qualified(&parts)
                 };
@@ -1105,14 +1105,7 @@ fn link_type_names(
                     .symbol
                     .and_then(|id| env.symbols.symbol(id))
                 {
-                    Some(symbol) => matches!(
-                        symbol.kind,
-                        SymbolKind::Class
-                            | SymbolKind::Module
-                            | SymbolKind::Type
-                            | SymbolKind::Enum
-                            | SymbolKind::Project
-                    ),
+                    Some(symbol) => symbol.kind.names_a_type(),
                     None => matches!(binding.route, DispatchRoute::ComObjectRoot { .. }),
                 };
                 let name = names[end - 1].text;

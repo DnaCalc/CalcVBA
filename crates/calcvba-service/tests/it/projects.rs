@@ -386,10 +386,7 @@ fn closing_a_referenced_project_leaves_the_reference_unresolved() {
         error_count(&session.ok("diagnostics", json!({"project": "App"}))),
         0
     );
-    let ran = session.ok(
-        "run",
-        json!({"module": "AppCode", "procedure": "UseLib"}),
-    );
+    let ran = session.ok("run", json!({"module": "AppCode", "procedure": "UseLib"}));
     assert_eq!(ran["result"]["text"], json!("42"), "{ran}");
 
     // The open dependency's current text is what the referrer binds.
@@ -409,17 +406,11 @@ fn closing_a_referenced_project_leaves_the_reference_unresolved() {
     let diagnostics = session.ok("diagnostics", json!({"project": "App"}));
     assert_eq!(error_count(&diagnostics), 1, "{diagnostics}");
     let twice = at(APP_CODE, "Twice(21)");
-    let error = session.error(
-        "symbol.at",
-        json!({"module": "AppCode", "position": twice}),
-    );
+    let error = session.error("symbol.at", json!({"module": "AppCode", "position": twice}));
     assert_eq!(error["code"], json!("symbol_not_found"), "{error}");
     let compiled = session.ok("compile", json!({"project": "App"}));
     assert_eq!(compiled["ok"], json!(false), "{compiled}");
-    let error = session.error(
-        "run",
-        json!({"module": "AppCode", "procedure": "UseLib"}),
-    );
+    let error = session.error("run", json!({"module": "AppCode", "procedure": "UseLib"}));
     assert_eq!(error["code"], json!("compile_failed"), "{error}");
 
     // Opened again, it is found again, from its file.
@@ -428,9 +419,6 @@ fn closing_a_referenced_project_leaves_the_reference_unresolved() {
         error_count(&session.ok("diagnostics", json!({"project": "App"}))),
         0
     );
-    let symbol = session.ok(
-        "symbol.at",
-        json!({"module": "AppCode", "position": twice}),
-    );
+    let symbol = session.ok("symbol.at", json!({"module": "AppCode", "position": twice}));
     assert_eq!(symbol["symbol"]["declaration"]["project"], json!("Lib"));
 }

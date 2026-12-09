@@ -136,5 +136,34 @@ class DigestsIncomplete(unittest.TestCase):
             self.assertTrue(lines[-1].startswith("0 of 0 complete paired"), lines[-1])
 
 
+
+class JudgeBank(unittest.TestCase):
+    """`judge <report-dir> --bank <dir>`: one bank file per set and function, none overwritten."""
+
+    def test_functions_whose_names_differ_only_in_symbols_keep_their_own_files(self):
+        work = tempfile.mkdtemp(prefix="atlas-bank-")
+        self.addCleanup(shutil.rmtree, work)
+        names = ["<Text", "=Text", "^", "+", "-", "Mid", "Mid$"]
+        rows = [(str(i), fn, "r8:3ff0000000000000 r8:4000000000000000") for i, fn in enumerate(names, 1)]
+        answers = {rid: ("i2:0001", "0") for rid, _, _ in rows}
+        sets = {"s": (rows, answers, {"excel_build": "16.0.1"})}
+        report = os.path.join(work, "report")
+        os.mkdir(report)
+        with open(os.path.join(report, "s.vm3.tsv"), "w", encoding="utf-8") as f:
+            f.write("".join(f"{rid}\ti2:0000\t0\n" for rid, _, _ in rows))
+        bank = os.path.join(work, "bank")
+        with mock.patch.object(atlas, "all_sets", return_value=sets), \
+                contextlib.redirect_stdout(io.StringIO()):
+            atlas.cmd_judge(report, "--bank", bank, "--lane", "test")
+        files = sorted(os.listdir(bank))
+        self.assertEqual(len(files), len(names), files)
+        functions = set()
+        for name in files:
+            with open(os.path.join(bank, name), encoding="utf-8") as f:
+                witness = atlas.json.load(f)
+            self.assertEqual(len(witness["witnesses"]), 1, name)
+            functions.add(witness["function"])
+        self.assertEqual(functions, {"VBA." + fn for fn in names})
+
 if __name__ == "__main__":
     unittest.main()

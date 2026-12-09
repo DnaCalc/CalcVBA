@@ -450,3 +450,101 @@ fn rename_lists_late_bound_calls_it_leaves_alone() {
     assert_eq!(late[0]["line"], 8);
     assert_eq!(late[0]["text"], "o.Bump");
 }
+
+/// Put `text` in `path` keeping its length and modification time, as a save
+/// can that lands after the session last looked at the file: the session's
+/// fingerprint of the folder does not move.
+fn save_unseen(path: &Path, text: &str) {
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), text.len() as u64);
+    std::fs::write(path, text).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn a_checked_edit_does_not_overwrite_a_save_it_did_not_read() {
+    let dir = sample_copy("unseen-save");
+    let pricing = dir.join("Pricing.bas");
+    let mut sessions = Sessions::default();
+    let window = ok(run(
+        &mut sessions,
+        &dir,
+        "ctx.read_window",
+        json!({"file_path": "Pricing", "start_line": 4, "end_line": 4}),
+    ));
+    let read_sha = window["sha256"].as_str().unwrap().to_string();
+    // The user saves while the tool's edit is under way.
+    let saved = read(&dir, "Pricing.bas").replace("= 0.2", "= 0.3");
+    save_unseen(&pricing, &saved);
+    let edit = run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({
+            "operations": [{"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"}],
+            "expected_file_hashes": {"Pricing": read_sha},
+        }),
+    );
+    assert_eq!(error_code(&edit), "hash_mismatch", "{edit:#}");
+    assert_eq!(
+        edit["errors"][0]["details"]["actual"],
+        json!(sha256_hex(saved.as_bytes()))
+    );
+    assert_eq!(read(&dir, "Pricing.bas"), saved);
+    // The next call reads the file again and edits the saved text.
+    let again = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({
+            "operations": [{"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"}],
+            "expected_file_hashes": {"Pricing": sha256_hex(saved.as_bytes())},
+        }),
+    ));
+    assert_eq!(again["applied"], true);
+    assert_eq!(
+        read(&dir, "Pricing.bas"),
+        saved.replace("' A net amount", "' The net amount")
+    );
+}
+
+#[test]
+fn an_edit_stages_its_own_temporary_files_and_leaves_none_behind() {
+    let dir = sample_copy("own-temp");
+    // Another writer's staged text, at the name a single shared temporary
+    // file would have.
+    let other = dir.join("Pricing.bas.vbacli-tmp");
+    std::fs::write(&other, "another writer's text").unwrap();
+    let mut sessions = Sessions::default();
+    let edit = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"},
+            {"kind": "replace_text", "file_path": "Main", "old_text": "' Builds two", "new_text": "' Makes two"},
+        ]}),
+    ));
+    assert_eq!(edit["applied"], true);
+    assert!(read(&dir, "Pricing.bas").contains("' The net amount"));
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "another writer's text"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Main.bas",
+            "Order.cls",
+            "Orders.basproj",
+            "Pricing.bas",
+            "Pricing.bas.vbacli-tmp"
+        ]
+    );
+}

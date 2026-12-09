@@ -492,6 +492,64 @@ fn diagnostics_list_every_compile_error_and_compile_the_first() {
     assert_eq!(compiled["diagnostics"][0], listed["diagnostics"][0]);
 }
 
+// cvr1 finding 18: a conditional-compilation error is placed at its
+// directive, in `diagnostics`, `compile` and the events, for every module
+// whose directives fail.
+#[test]
+fn directive_errors_are_placed_at_their_directive() {
+    let open_if = "Option Explicit\r\n#If Win64 Then\r\nSub A()\r\nEnd Sub\r\n";
+    let stray_else = "Sub B()\r\nEnd Sub\r\n  #Else\r\n#End If\r\n";
+    let mut session = Session::new();
+    session.ok("initialize", json!({"events": ["diagnostics"]}));
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "A", "text": open_if},
+            {"name": "B", "text": stray_else},
+        ]}}),
+    );
+    let placed = |diagnostics: &Value, module: &str| -> Value {
+        let found = diagnostics
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["module"] == json!(module))
+            .unwrap_or_else(|| panic!("no diagnostic in {module}: {diagnostics}"));
+        assert_eq!(found["severity"], json!("error"), "{found}");
+        found["range"].clone()
+    };
+    let at_open_if = json!({
+        "start": {"line": 2, "column": 1, "offset": 17},
+        "end": {"line": 2, "column": 15, "offset": 31},
+    });
+    let at_else = json!({
+        "start": {"line": 3, "column": 3, "offset": 20},
+        "end": {"line": 3, "column": 8, "offset": 25},
+    });
+    let listed = session.ok("diagnostics", json!({}))["diagnostics"].clone();
+    assert_eq!(placed(&listed, "A"), at_open_if);
+    assert_eq!(placed(&listed, "B"), at_else);
+    let module_b = session.ok("diagnostics", json!({"module": "B"}))["diagnostics"].clone();
+    assert_eq!(placed(&module_b, "B"), at_else);
+    // The editor's list has each failing directive of a module.
+    let lines: Vec<_> = module_b
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["range"]["start"]["line"].clone())
+        .collect();
+    assert_eq!(lines, [json!(3), json!(4)], "{module_b}");
+    let compiled = session.ok("compile", json!({}));
+    assert_eq!(compiled["ok"], json!(false));
+    assert_eq!(compiled["diagnostics"][0]["module"], json!("A"));
+    assert_eq!(compiled["diagnostics"][0]["range"], at_open_if);
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let evented = &events[0]["data"]["diagnostics"];
+    assert_eq!(placed(evented, "A"), at_open_if);
+    assert_eq!(placed(evented, "B"), at_else);
+}
+
 // cvr1 finding 15: the tree keeps directives and inactive code; the
 // compiler's view is asked for by name.
 #[test]

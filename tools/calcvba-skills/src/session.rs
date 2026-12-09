@@ -202,12 +202,18 @@ pub struct Session {
     /// The Office file an `OfficeFile` workspace was read from, as last read
     /// or written.
     pub(crate) office: Option<calcvba_office::OfficeFile>,
+    /// The SHA-256 of that file's bytes as last read or written.
+    pub(crate) office_sha256: Option<String>,
+    /// Set when a write found the files changed on disk: the next call
+    /// loads them again.
+    stale: bool,
 }
 
 impl Session {
     pub fn load(target: Target) -> Result<Session, CommandError> {
         let mut ws = Workspace::new();
         let mut office_file = None;
+        let mut office_sha256 = None;
         let (projects, project_files, scan_dirs) = match &target {
             Target::ProjectFile(path) => {
                 let projects = ws.load_project_file(path).map_err(|e| {
@@ -231,7 +237,7 @@ impl Session {
                 (vec![project], Vec::new(), vec![dir.clone()])
             }
             Target::OfficeFile(path) => {
-                let office = calcvba_office::OfficeFile::open(path).map_err(|e| {
+                let cannot = |e: &dyn std::fmt::Display| {
                     CommandError::new(
                         code::LOAD_FAILED,
                         format!(
@@ -239,7 +245,19 @@ impl Session {
                             display_path(path)
                         ),
                     )
-                })?;
+                };
+                // The bytes are read once, so the hash a write checks is of
+                // the file the project came from.
+                let limits = calcvba_office::ReadLimits::default();
+                if std::fs::metadata(path).map_err(|e| cannot(&e))?.len()
+                    > limits.workbook_bytes as u64
+                {
+                    return Err(cannot(&calcvba_office::Error::Limit("workbook bytes")));
+                }
+                let bytes = std::fs::read(path).map_err(|e| cannot(&e))?;
+                office_sha256 = Some(sha256_hex(&bytes));
+                let office =
+                    calcvba_office::OfficeFile::read(&bytes, &limits).map_err(|e| cannot(&e))?;
                 let manifest = office.project.to_manifest().map_err(|e| {
                     CommandError::new(code::LOAD_FAILED, format!("`{}`: {e}", display_path(path)))
                 })?;
@@ -260,6 +278,8 @@ impl Session {
             fingerprint: Vec::new(),
             models: Default::default(),
             office: office_file,
+            office_sha256,
+            stale: false,
         };
         session.map_files();
         session.map_office_modules();
@@ -270,7 +290,13 @@ impl Session {
     /// Whether files changed on disk since the session was loaded or last
     /// wrote them.
     pub fn is_stale(&self) -> bool {
-        self.compute_fingerprint() != self.fingerprint
+        self.stale || self.compute_fingerprint() != self.fingerprint
+    }
+
+    /// Load the files again on the next call: a write found them changed
+    /// on disk in a way the fingerprint did not show.
+    pub(crate) fn mark_stale(&mut self) {
+        self.stale = true;
     }
 
     /// Record the current state of the files after this session wrote them.

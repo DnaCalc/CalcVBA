@@ -57,6 +57,17 @@ impl FrameCompiler<'_> {
         self.edited.as_ref().unwrap_or(&self.source.manifest)
     }
 
+    /// The project's modules with the texts they compiled from (after an edit the run took,
+    /// the edited texts): the texts the source map's lines and revisions are of.
+    pub fn modules(&self) -> &[sym::ModuleUnit] {
+        &self.manifest().modules
+    }
+
+    /// The project's linked unit: referenced projects come before it.
+    pub fn unit(&self) -> usize {
+        self.unit
+    }
+
     fn with_edits(&self, edits: &[(&str, &str)]) -> Result<sym::SymbolProjectManifest, String> {
         let mut manifest = self.manifest().clone();
         for (name, text) in edits {

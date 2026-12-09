@@ -14,6 +14,7 @@ calcvba-ir.workspace = true
 calcvba-runtime.workspace = true
 calcvba-hal.workspace = true
 calcvba-bind.workspace = true
+calcvba-host.workspace = true
 
 [dev-dependencies]
 calcvba-symbol.workspace = true

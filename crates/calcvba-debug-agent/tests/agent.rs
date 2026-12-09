@@ -1820,6 +1820,12 @@ fn a_silent_connection_does_not_hold_up_the_next_adapter() {
     ));
 }
 
+#[path = "agent/hosted.rs"]
+mod hosted;
+
+/// A process has one rendezvous file: one attach point at a time.
+static ONE_ATTACH_POINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The IDE's side of an adapter (`calcvba_dap::serve`) running in this process over pipes.
 struct Ide {
     to_adapter: std::io::PipeWriter,
@@ -1916,6 +1922,9 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         Run,
         Quit,
     }
+    let _one = ONE_ATTACH_POINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let modules: Modules = &[("Mod1", ModuleKind::Procedural, CALLS)];
     let (program, map) = compile(modules);
     let services = NullHostServices::new(HostPolicy::default());

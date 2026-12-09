@@ -17,10 +17,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use calcvba_debug_wire::{
-    BreakWatch, Command, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Line, Message,
-    ModuleEdit, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome, SourceBreakpoint,
-    StopReason, Variable, WatchKind, WireError, new_token, read_line, read_message, revision_text,
-    write_message,
+    BreakWatch, Command, ErrorCode, ErrorInfo, ErrorTrapping, EvaluateContext, Event, Hello, Line,
+    Message, ModuleEdit, ModuleInfo, PROTOCOL, Rendezvous, Reply, Request, RunOutcome,
+    SourceBreakpoint, StopReason, Variable, WatchKind, WireError, new_token, read_line,
+    read_message, revision_text, write_message,
 };
 use serde_json::{Value, json};
 
@@ -121,6 +121,7 @@ struct Adapter<W: Write> {
     exited: bool,
     terminated: bool,
     agent_connected: bool,
+    supports_watch_context: bool,
     config: AdapterConfig,
     /// The Error Trapping option the client chose.
     trapping: ErrorTrapping,
@@ -237,6 +238,7 @@ impl<W: Write> Adapter<W> {
             exited: false,
             terminated: false,
             agent_connected: false,
+            supports_watch_context: false,
             config,
             trapping: ErrorTrapping::Off,
             error: None,
@@ -317,6 +319,13 @@ impl<W: Write> Adapter<W> {
 
     fn event(&mut self, event: &str, body: Value) -> io::Result<()> {
         self.send(json!({"type": "event", "event": event, "body": body}))
+    }
+
+    fn agent_capabilities(&mut self) -> io::Result<()> {
+        self.event(
+            "capabilities",
+            json!({"capabilities": {"supportsWatchContext": self.supports_watch_context}}),
+        )
     }
 
     fn respond(&mut self, seq: i64, command: &str, body: Value) -> io::Result<()> {
@@ -646,7 +655,8 @@ impl<W: Write> Adapter<W> {
             );
         }
         self.internal(Command::ConfigurationDone, json!({}), None);
-        self.respond(seq, "restart", json!({}))
+        self.respond(seq, "restart", json!({}))?;
+        self.agent_capabilities()
     }
 
     fn resumed(&mut self) {
@@ -764,10 +774,16 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The compiled module a DAP source names ([`Self::resolve`]), and the revision of the
-    /// text the client's lines are in: its file's document, or the compiled text for a module
-    /// with no file (the client shows what `source` returned).
+    /// text the client's lines are in. A client mapping into a `source` reply can give
+    /// that reply's revision. Ordinary file positions use the file's document revision.
     fn module_of(&self, source: &Value) -> Result<(u64, String), String> {
         let info = self.resolve(source)?;
+        if let Some(revision) = source
+            .get("adapterData")
+            .and_then(|data| str_arg(data, "positionRevision"))
+        {
+            return Ok((info.id, revision.to_string()));
+        }
         let revision = Self::file_of(info, source)
             .and_then(|path| self.document(path))
             .map_or_else(|| info.revision.clone(), |text| revision_text(&text));
@@ -915,8 +931,7 @@ impl<W: Write> Adapter<W> {
                         "supportsStepBack": false,
                         "supportsExceptionInfoRequest": true,
                         "supportsGotoTargetsRequest": true,
-                        // CalcVBA's own: `evaluate` takes a `watchContext`.
-                        "supportsWatchContext": true,
+                        "supportsWatchContext": false,
                         // The VBE's Error Trapping options (Tools > Options > General), worded
                         // as the Options dialog's documentation words them. They are one
                         // choice: with several filters set, the widest applies.
@@ -934,6 +949,7 @@ impl<W: Write> Adapter<W> {
             "launch" => match self.launch(&arguments) {
                 Ok(()) => {
                     self.respond(seq, &command, json!({}))?;
+                    self.agent_capabilities()?;
                     self.event("initialized", json!({}))?;
                 }
                 Err(error) => self.fail(seq, &command, &error)?,
@@ -941,6 +957,7 @@ impl<W: Write> Adapter<W> {
             "attach" => match self.attach(&arguments) {
                 Ok(()) => {
                     self.respond(seq, &command, json!({}))?;
+                    self.agent_capabilities()?;
                     self.event("initialized", json!({}))?;
                 }
                 Err(error) => self.fail(seq, &command, &error)?,
@@ -1190,6 +1207,15 @@ impl<W: Write> Adapter<W> {
                 // CalcVBA's own argument: the Watch dialog's context, as a break watch's
                 // dataId gives it, in place of a frame the client would choose.
                 let wire = match str_arg(&arguments, "watchContext") {
+                    Some(_) if !self.supports_watch_context => {
+                        self.fail_with(
+                            seq,
+                            &command,
+                            "the connected CalcVBA agent does not support scoped watches",
+                            ErrorCode::Unsupported,
+                        )?;
+                        return Ok(true);
+                    }
                     Some(scope) => Command::EvaluateWatch {
                         context: scope.to_string(),
                         expression,
@@ -1306,11 +1332,7 @@ impl<W: Write> Adapter<W> {
         Ok(true)
     }
 
-    fn start_agent_reader(
-        &mut self,
-        stream: TcpStream,
-        modules: Vec<ModuleInfo>,
-    ) -> io::Result<()> {
+    fn start_agent_reader(&mut self, stream: TcpStream, hello: Hello) -> io::Result<()> {
         stream.set_nodelay(true)?;
         let read_half = stream.try_clone()?;
         let inputs = self.inputs.clone();
@@ -1341,7 +1363,8 @@ impl<W: Write> Adapter<W> {
                 let _ = inputs.send(Input::AgentClosed(generation));
             })?;
         self.agent = Some(stream);
-        self.modules = modules;
+        self.modules = hello.modules;
+        self.supports_watch_context = hello.supports_watch_context;
         self.agent_connected = true;
         Ok(())
     }
@@ -1500,7 +1523,7 @@ impl<W: Write> Adapter<W> {
         }
         drop(input);
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-        self.start_agent_reader(stream, hello.modules)
+        self.start_agent_reader(stream, hello)
             .map_err(|e| e.to_string())
     }
 
@@ -1546,10 +1569,16 @@ impl<W: Write> Adapter<W> {
             }
             other => return Err(format!("expected the agent's hello, got {other:?}")),
         };
+        if hello.protocol != PROTOCOL {
+            return Err(format!(
+                "unsupported CalcVBA agent protocol {}",
+                hello.protocol
+            ));
+        }
         drop(input);
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
         self.mode = Some(Mode::Attach);
-        self.start_agent_reader(stream, hello.modules)
+        self.start_agent_reader(stream, hello)
             .map_err(|e| e.to_string())
     }
 
@@ -1829,7 +1858,9 @@ impl<W: Write> Adapter<W> {
                 self.children_fields(&mut value, &variable);
                 value
             }
-            Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
+            Reply::Source { text } => {
+                json!({"content": text, "mimeType": "text/x-vba", "revision": revision_text(&text)})
+            }
             Reply::Edited { changed, modules } => {
                 self.edited_documents(documents);
                 let before = std::mem::replace(&mut self.modules, modules);
@@ -2032,6 +2063,100 @@ mod tests {
             }
         }
         events
+    }
+
+    #[test]
+    fn a_protocol_1_agent_without_watch_context_gets_no_scoped_requests() {
+        let (inputs, _receiver) = mpsc::channel();
+        let mut adapter = Adapter::new(
+            Vec::new(),
+            inputs,
+            AdapterConfig {
+                host: PathBuf::new(),
+                host_args: Vec::new(),
+            },
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            assert!(matches!(
+                read_message(&mut input).unwrap(),
+                Some(Message::Attach { protocol: 1, .. })
+            ));
+            writeln!(
+                stream,
+                "{}",
+                json!({"type": "hello", "protocol": 1, "pid": 7, "host": "older",
+                    "program": "Probe", "state": "idle", "modules": []})
+            )
+            .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(250)))
+                .unwrap();
+            read_message(&mut input).ok().flatten()
+        });
+        for (seq, command, arguments) in [
+            (1, "initialize", json!({})),
+            (2, "attach", json!({"port": port})),
+            (
+                3,
+                "evaluate",
+                json!({"context": "watch", "watchContext": "Mod", "expression": "x"}),
+            ),
+        ] {
+            adapter
+                .dap(json!({"seq": seq, "type": "request", "command": command, "arguments": arguments}))
+                .unwrap();
+        }
+        assert!(
+            peer.join().unwrap().is_none(),
+            "forwarded a scoped watch to an older agent"
+        );
+        let mut output = Cursor::new(adapter.out);
+        let messages: Vec<Value> = std::iter::from_fn(|| read_dap(&mut output).unwrap()).collect();
+        assert_eq!(messages[0]["body"]["supportsWatchContext"], false);
+        let capabilities = messages
+            .iter()
+            .find(|msg| msg["event"] == "capabilities")
+            .unwrap();
+        assert_eq!(
+            capabilities["body"]["capabilities"]["supportsWatchContext"],
+            false
+        );
+        let refusal = messages.iter().find(|msg| msg["request_seq"] == 3).unwrap();
+        assert_eq!(refusal["success"], false);
+        assert_eq!(refusal["body"]["error"]["variables"]["code"], "unsupported");
+    }
+
+    #[test]
+    fn compiled_positions_keep_their_revision_after_the_source_file_is_saved() {
+        let (mut adapter, _inputs, _agent) = launched();
+        let path = std::env::temp_dir().join(format!(
+            "calcvba-dap-revision-{}-Tools.bas",
+            std::process::id()
+        ));
+        let running = "Sub Main()\r\nStop\r\nEnd Sub\r\n";
+        let saved = format!("' line inserted on disk\r\n{running}");
+        std::fs::write(&path, &saved).unwrap();
+        let revision = revision_text(running);
+        adapter.modules = vec![ModuleInfo {
+            id: 1,
+            project: "Work".into(),
+            name: "Tools".into(),
+            path: Some(path.to_string_lossy().into_owned()),
+            revision: revision.clone(),
+            lines: 4,
+        }];
+        let ordinary = adapter.source_of(1);
+        let mut mapped = ordinary.clone();
+        mapped["adapterData"]["positionRevision"] = json!(revision);
+        let ordinary = adapter.module_of(&ordinary);
+        let mapped = adapter.module_of(&mapped);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(ordinary, Ok((1, revision_text(&saved))));
+        assert_eq!(mapped, Ok((1, revision)));
     }
 
     #[test]

@@ -204,12 +204,33 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
     assert_eq!(breakpoints["breakpoints"][0]["column"], 5);
     assert_eq!(breakpoints["breakpoints"][1]["verified"], false);
 
+    // The host compiled Demo before the editor saved a new first line.
+    std::fs::write(&path, format!("' added on disk\r\n{DEMO}")).unwrap();
+    let loaded = client.request("loadedSources", json!({}));
+    let mut running = loaded["sources"][0].clone();
+    let source = client.request("source", json!({"source": running}));
+    assert_eq!(source["content"], DEMO);
+    assert_eq!(source["revision"], calcvba_debug_wire::revision_text(DEMO));
+    let ordinary = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path}, "breakpoints": [{"line": 4}]}),
+    );
+    assert_eq!(ordinary["breakpoints"][0]["verified"], false);
+    running["adapterData"]["positionRevision"] = source["revision"].clone();
+    let mapped = client.request(
+        "setBreakpoints",
+        json!({"source": running, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(mapped["breakpoints"][0]["verified"], true, "{mapped}");
+
     let run_started = Instant::now();
     client.request("configurationDone", json!({}));
     let stopped = client.event("stopped");
     let to_breakpoint = run_started.elapsed();
     assert_eq!(stopped["reason"], "breakpoint");
     assert_eq!(stopped["threadId"], 1);
+    let targets = client.request("gotoTargets", json!({"source": running, "line": 3}));
+    assert_eq!(targets["targets"][0]["line"], 3, "{targets}");
 
     let threads = client.request("threads", json!({}));
     assert_eq!(threads["threads"][0]["id"], 1);
@@ -321,6 +342,65 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
         to_breakpoint.as_millis()
     );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn negotiated_module_watches_work_without_a_frame_and_with_a_shadow() {
+    let folder = temp_folder("watch-context");
+    let project = folder.join("WatchProbe.basproj");
+    std::fs::write(
+        &project,
+        r#"<Project Sdk="CalcVBA.Sdk/0.1.0">
+<PropertyGroup><ProjectName>WatchProbe</ProjectName><OutputType>Exe</OutputType></PropertyGroup>
+<ItemGroup><Module Include="Demo.bas"/><Module Include="Values.bas"/></ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("Demo.bas"),
+        "Public Sub Main()\r\nValues.Seed\r\nStop\r\nValues.Shadow\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("Values.bas"),
+        "Private counter As Long\r\nPublic Sub Seed()\r\ncounter = 42\r\nEnd Sub\r\n\
+         Public Sub Shadow()\r\nDim counter As Long\r\ncounter = 7\r\nStop\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    let mut client = Client::start();
+    let initialize = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(initialize["supportsWatchContext"], false);
+    client.request("launch", json!({"program": project}));
+    assert_eq!(
+        client.event("capabilities")["capabilities"]["supportsWatchContext"],
+        true
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    for (procedure, shadow) in [
+        ("WatchProbe.Demo.Main", None),
+        ("WatchProbe.Values.Shadow", Some("7")),
+    ] {
+        client.event("stopped");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        assert_eq!(stack["stackFrames"][0]["name"], procedure);
+        if let Some(expected) = shadow {
+            let frame = client.request(
+                "evaluate",
+                json!({"context": "watch", "expression": "counter"}),
+            );
+            assert_eq!(frame["result"], expected);
+        }
+        let scoped = client.request(
+            "evaluate",
+            json!({"context": "watch", "watchContext": "WatchProbe.Values", "expression": "counter"}),
+        );
+        assert_eq!(scoped["result"], "42", "{scoped}");
+        client.request("continue", json!({"threadId": 1}));
+    }
+    client.event("terminated");
+    client.finish();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

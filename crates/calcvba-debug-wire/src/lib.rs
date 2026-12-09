@@ -53,6 +53,9 @@ pub struct Hello {
     pub token: Option<String>,
     pub state: RunState,
     pub modules: Vec<ModuleInfo>,
+    /// The agent can handle `EvaluateWatch` in a qualified Watch context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_watch_context: bool,
 }
 
 /// What the agent's owner thread is doing.

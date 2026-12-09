@@ -545,8 +545,13 @@ fn a_watch_context_names_its_project_with_both_linked_copies_on_the_stack() {
     let (result, (names, watches)) =
         debug_linked_call_in(session, SHARED, "stack", move |_, mut ide, ready| {
             let initialized = ide.request("initialize", json!({"adapterID": "calcvba"}));
-            assert_eq!(initialized["supportsWatchContext"], true, "{initialized}");
+            assert_eq!(initialized["supportsWatchContext"], false, "{initialized}");
             ide.request("attach", json!({"processId": std::process::id()}));
+            let capabilities = ide.event("capabilities");
+            assert_eq!(
+                capabilities["capabilities"]["supportsWatchContext"], true,
+                "{capabilities}"
+            );
             ide.event("initialized");
             let lib = loaded_source(&mut ide, "Lib");
             ide.request(

@@ -94,6 +94,7 @@ pub fn run(
         token,
         state: RunState::Configuring,
         modules: module_infos(&[debug.program], &debug.sources),
+        supports_watch_context: true,
     };
     let (link, incoming, attach_point) = match connection {
         Connection::Listen {

@@ -519,7 +519,7 @@ control.
 | `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state; a host that links a fresh VM for that hands the debugger over (`Vm3::debug_hand_over`: breakpoints, watches, Error Trapping, front end, pause flag and edits move). A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, with the accepted edits no save has replaced (the VBE's Reset keeps the code in its editor), replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
-| `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project, and `adapterData`, its module (`{project, module}`); `applyEdits`, `source` and `breakpointLocations` find a source's module as `setBreakpoints` does |
+| `source {sourceReference}`, `loadedSources` | `source` returns the compiled module's `content` and `revision`. Every source has `origin`, its project, and `adapterData`, its module (`{project, module}`); `applyEdits`, `source` and `breakpointLocations` find a source's module as `setBreakpoints` does. For positions mapped into that compiled content, add `positionRevision` to the source's `adapterData` with the returned revision on `setBreakpoints`, `breakpointLocations` and `gotoTargets`. The agent checks that revision against the loaded module. |
 | Events | `stopped` (entry, breakpoint, data breakpoint, step, pause, Stop statement, Debug.Assert, exception, goto); `output` (`Debug.Print`); `continued`; `breakpoint` (changed, after a restart); `loadedSource`; `exited`/`terminated` from the host process or the closed connection |
 
 The wire tolerates peers of other revisions (DNA Calc pins CalcVBA by revision): a request an
@@ -544,7 +544,7 @@ test in `crates/calcvba-cli/tests/it/debug_adapter.rs` or, for hosts that stay l
 | `supportsExceptionInfoRequest` | true | The stop's run-time error |
 | `supportsGotoTargetsRequest` | true | Set Next Statement (`gotoTargets`, `goto`) |
 | `supportsDataBreakpoints` | true | Break watches in a procedure's, module's or all modules' context |
-| `supportsWatchContext` (CalcVBA's own) | true | `evaluate` takes the Watch dialog's context as `watchContext` |
+| `supportsWatchContext` (CalcVBA's own) | advertised in the `capabilities` event after the agent handshake | When true, `evaluate` takes the Watch dialog's context as `watchContext`. An agent that omits the capability cannot receive a scoped evaluation. |
 | `exceptionBreakpointFilters` | `all`, `classModule`, `unhandled` (default) | The three Error Trapping options, with the Options dialog's documented wording |
 | `supportsConditionalBreakpoints`, `supportsHitConditionalBreakpoints` | false | The VBE has neither; its break watches are the data breakpoints |
 | `supportsStepBack` | false | |

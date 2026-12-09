@@ -2914,6 +2914,7 @@ fn a_silent_connection_does_not_hold_up_the_next_adapter() {
         token: None,
         state: RunState::Configuring,
         modules: Vec::new(),
+        supports_watch_context: false,
     };
     let (done, accepted) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -2964,6 +2965,7 @@ fn dropping_the_attach_point_closes_its_port() {
         token: None,
         state: RunState::Idle,
         modules: Vec::new(),
+        supports_watch_context: false,
     };
     let (point, incoming) = AttachPoint::open(hello, std::sync::Arc::new(|| {})).unwrap();
     let addr = point.local_addr();
@@ -3101,6 +3103,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         token: None,
         state: RunState::Idle,
         modules: module_infos(&[&program], &sources),
+        supports_watch_context: false,
     };
     let (point, incoming) = AttachPoint::open(hello, waker).unwrap();
     assert!(rendezvous_path(std::process::id()).exists());
@@ -3220,6 +3223,7 @@ fn an_unknown_command_is_refused_and_the_link_stays() {
         token: None,
         state: RunState::Idle,
         modules: Vec::new(),
+        supports_watch_context: false,
     };
     let (links, accepted) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -3303,6 +3307,7 @@ fn a_reply_the_adapter_cannot_read_fails_only_its_request() {
             token: None,
             state: RunState::Paused,
             modules: Vec::new(),
+            supports_watch_context: false,
         };
         write_message(&mut stream, &Message::Hello(hello)).unwrap();
         for round in 0..2 {
@@ -3387,6 +3392,7 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
         token: None,
         state: RunState::Idle,
         modules: module_infos(&[&program], &sources),
+        supports_watch_context: false,
     };
     let listener = Listener::bind("127.0.0.1:0", Some("tok".into())).unwrap();
     let port = listener.local_addr().unwrap().port();

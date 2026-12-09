@@ -264,6 +264,7 @@ impl DebugInstaller for Installer {
             token: None,
             state: RunState::Idle,
             modules: module_infos(&target.programs, &sources),
+            supports_watch_context: true,
         };
         let mut link = None;
         let mut incoming = None;

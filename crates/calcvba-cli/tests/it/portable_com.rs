@@ -90,6 +90,18 @@ fn faithful_mode_runs_early_bound_file_system_object_code() {
 }
 
 #[test]
+fn early_bound_scripting_code_has_the_type_library_s_enums_and_default_members() {
+    // The Scripting type library (scrrun.dll 6.2.26100, portable-host-shm1's Windows export):
+    // its enumerations as types and qualifiers, Drive, and Path as the default member of File,
+    // Folder and Drive (dc-8svfs.8).
+    assert_scripting_project_probe(
+        "fso-type-library",
+        include_str!("../fixtures/portable-fso-type-library.bas"),
+        "8|-1|2|1|-2|C:|True|C|C:\\|Note.txt|C:\\Data|C:\\Data\\Note.txt|2",
+    );
+}
+
+#[test]
 fn faithful_mode_uses_the_portable_regexp() {
     assert_probe(
         "regexp",
@@ -202,12 +214,12 @@ fn faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns() {
 
 #[test]
 fn faithful_mode_get_special_folder_answers_the_temporary_folder() {
-    // TemporaryFolder is the session's TEMP; the Windows and System folders have no portable
-    // counterpart and are refused at the call (dc-8svfs.8).
+    // TemporaryFolder is the session's TEMP; the Windows and System folders are the persona's
+    // (dc-8svfs.8).
     assert_probe(
         "fso-special-folder",
         include_str!("../fixtures/portable-fso-special-folder.bas"),
-        "Folder|True|True|5|5|5",
+        "Folder|True|True|0|0|5",
     );
 }
 
@@ -522,25 +534,11 @@ fn native_dom_load_reads_an_absolute_file_url() {
 }
 
 #[test]
-fn faithful_file_system_object_takes_documented_argument_names() {
-    // VBA reference syntax: CopyFile and CopyFolder (source, destination, [overwrite]),
-    // MoveFile (source, destination), DeleteFile (filespec, [force]), DeleteFolder
-    // (folderspec, [force]), File.Copy (destination, [overwrite]). A name a method does not
-    // have is error 448 and an argument past its last parameter error 450 (cvr1 review
-    // finding 12, dc-bkkka).
-    assert_probe(
-        "fso-named-args",
-        include_str!("../fixtures/portable-fso-named-args.bas"),
-        "True|True\nTrue|450|True|0|True\n448|True|0|False|0|False\n0|True",
-    );
-}
-
-#[test]
 fn faithful_delete_folder_keeps_a_read_only_folder_without_force() {
     // VBA reference, DeleteFolder: "force: True if folders with the read-only attribute set
     // are to be deleted; False (default) if they are not"; Folder.Delete has the same force.
-    // Force also deletes a read-only subfolder with files in it. The error's number is not
-    // yet observed (shm1 fsoargs probe) (cvr1 review finding 6, dc-bkkka).
+    // Force also deletes a read-only subfolder with files in it (cvr1 review finding 6,
+    // dc-bkkka; Excel's error number is in portable_com_excel's fsoargs).
     assert_probe(
         "fso-delete-read-only-folder",
         include_str!("../fixtures/portable-fso-delete-read-only-folder.bas"),

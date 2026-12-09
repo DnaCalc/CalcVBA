@@ -19,7 +19,7 @@ use crate::model::{
 use crate::providers::com::ComTypeLibProvider;
 use crate::providers::host::HostProvider;
 use crate::providers::project::ProjectProvider;
-use crate::providers::scripting_library::{ScriptingLibraryProvider, is_scripting_reference};
+use crate::providers::scripting_library::{self, ScriptingLibraryProvider, is_scripting_reference};
 use crate::providers::surface_provider::SurfaceProvider;
 use crate::providers::vba_library::{
     RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
@@ -2312,6 +2312,10 @@ fn build_environment(
     // Chain order: active project → referenced-project surfaces → VBA library →
     // host → COM typelibs. Active names shadow referenced ones (active-wins on a
     // collision); a referenced project's surface is consulted before the library.
+    let scripting_enum_aliases: Vec<String> = scripting_libraries
+        .iter()
+        .flat_map(|library| scripting_library::enum_type_aliases(library))
+        .collect();
     let mut providers: Vec<Box<dyn Provider>> = Vec::new();
     providers.push(Box::new(project_provider));
     for surface in &referenced_surfaces {
@@ -2341,7 +2345,7 @@ fn build_environment(
         .map(|surface| fold_identifier(&surface.project_name))
         .collect();
     let mut enum_types = type_index.enum_types;
-    for com in &com_enum_aliases {
+    for com in com_enum_aliases.iter().chain(&scripting_enum_aliases) {
         enum_types.insert(com.clone());
     }
 

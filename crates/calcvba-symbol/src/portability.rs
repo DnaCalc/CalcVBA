@@ -1399,15 +1399,14 @@ fn collect_locals(
 
 /// Whether every Scripting class a project names is one the engine serves off Windows: the
 /// Dictionary, or a file-system class of the portable FileSystemObject
-/// (`providers::scripting_library`). The portable FileSystemObject has no Drive objects, so
-/// Drive, Drives and the members that reach them (GetDrive, Drives, DriveExists) are not
-/// served; the provider still declares them for the editor.
+/// (`providers::scripting_library`). Its Encoder, and the FileSystemObject's standard streams
+/// and file versions, are not; the provider still declares those members for the editor.
 fn scripting_reference_uses_portable_classes(
     prepared: &[(&ModuleUnit, calcvba_syntax::Parse)],
     project_names: &HashSet<String>,
 ) -> bool {
     /// Scripting classes the engine does not serve.
-    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder", "drive", "drives"];
+    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder"];
     const SERVED_SCRIPTING_TYPES: &[&str] = &[
         "dictionary",
         "idictionary",
@@ -1417,9 +1416,19 @@ fn scripting_reference_uses_portable_classes(
         "folder",
         "files",
         "folders",
+        "drive",
+        "drives",
+        // Enumerations.
+        "comparemethod",
+        "iomode",
+        "tristate",
+        "fileattribute",
+        "drivetypeconst",
+        "specialfolderconst",
+        "standardstreamtypes",
     ];
     /// FileSystemObject members the portable one does not have.
-    const UNSERVED_SCRIPTING_MEMBERS: &[&str] = &["getdrive", "drives", "driveexists"];
+    const UNSERVED_SCRIPTING_MEMBERS: &[&str] = &["getstandardstream", "getfileversion"];
 
     fn check_type_name(raw: &str, project_names: &HashSet<String>) -> bool {
         let trimmed = raw.trim();

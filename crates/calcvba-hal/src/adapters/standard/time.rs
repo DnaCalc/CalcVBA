@@ -154,6 +154,19 @@ pub(super) fn system_time_to_local_vba_serial(time: std::time::SystemTime) -> f6
     utc_system_time_to_vba_serial(time)
 }
 
+/// A file time as VBA reads it: FileDateTime and the FileSystemObject's dates carry whole
+/// seconds (Excel, portable-host-shm1 fso2 and fso4).
+pub(super) fn file_time_to_local_vba_serial(time: std::time::SystemTime) -> f64 {
+    let whole = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| {
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since.as_secs()))
+        })
+        .unwrap_or(time);
+    system_time_to_local_vba_serial(whole)
+}
+
 fn local_clock_components() -> ClockComponents {
     clock_components_from_vba_serial(system_time_to_local_vba_serial(std::time::SystemTime::now()))
 }

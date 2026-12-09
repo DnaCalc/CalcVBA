@@ -1,11 +1,14 @@
 mod ado_stream;
+mod drive;
 mod fso;
 mod text_stream;
 mod wsh_shell;
 mod xml;
 
 use calcvba_com::call::ComFault;
-use calcvba_com::{DynamicCallArg, DynamicCallKind, DynamicCallRequest, DynamicMemberSelector};
+use calcvba_com::{
+    DynamicCallArg, DynamicCallKind, DynamicCallRequest, DynamicMemberSelector, DynamicValue,
+};
 use calcvba_runtime::{
     ObjectRef, ObjectRefExt, RuntimeCallResult, VarType, Variant, coerce::coerce_to,
     variant_to_vba_string,
@@ -33,6 +36,10 @@ pub(super) enum BuiltinObject {
         folders: bool,
         path: Vec<u16>,
     },
+    /// A mapped drive, by its letter.
+    Drive(char),
+    /// The FileSystemObject's `Drives` collection.
+    Drives,
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
@@ -74,6 +81,8 @@ impl BuiltinObject {
             Self::Entry { folder: false, .. } => "File",
             Self::Entries { folders: false, .. } => "Files",
             Self::Entries { folders: true, .. } => "Folders",
+            Self::Drive(_) => "Drive",
+            Self::Drives => "Drives",
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
@@ -91,6 +100,24 @@ impl BuiltinObject {
             Self::NodeList { named: false, .. } => "IXMLDOMNodeList",
             Self::NodeList { named: true, .. } => "IXMLDOMNamedNodeMap",
         }
+    }
+
+    /// Whether `member` is a property without parameters that gives a collection.
+    fn gives_collection(&self, member: &str) -> bool {
+        match self {
+            Self::FileSystem => member == "drives",
+            Self::Entry { folder: true, .. } => matches!(member, "files" | "subfolders"),
+            _ => false,
+        }
+    }
+
+    /// The member `object` alone stands for, in the class's type library.
+    fn default_member(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Entry { .. } | Self::Drive(_) => "path",
+            Self::Entries { .. } | Self::Drives => "item",
+            _ => return None,
+        })
     }
 
     pub(super) fn create(host: &StandardHostServices, prog_id: &str) -> HalResult<Option<Variant>> {
@@ -137,9 +164,31 @@ impl BuiltinObject {
             DynamicMemberSelector::Name(name) | DynamicMemberSelector::TokenNamed { name, .. } => {
                 name.to_ascii_lowercase()
             }
-            _ => return Err(fault(host, 438)),
+            DynamicMemberSelector::DefaultMember => object
+                .default_member()
+                .ok_or_else(|| fault(host, 438))?
+                .to_owned(),
+            DynamicMemberSelector::Token(_) => return Err(fault(host, 438)),
         };
-        let value = object.call(host, &member, request.call_kind_hint, &request.args)?;
+        // `folder.Files("a.txt")`: arguments to a property that takes none go to the default
+        // member of the collection it gives (Excel, portable-host-shm1 fso2 and fso5).
+        if !request.args.is_empty() && object.gives_collection(&member) {
+            let collection = object.call(host, &member, request.call_kind_hint, &[])?;
+            let collection = collection.as_object_ref().ok_or_else(|| fault(host, 91))?;
+            return Self::invoke(
+                host,
+                &DynamicCallRequest {
+                    object: collection,
+                    member: DynamicMemberSelector::DefaultMember,
+                    args: request.args.clone(),
+                    call_kind_hint: request.call_kind_hint,
+                },
+            );
+        }
+        let value = match object.with_default_members(host, &request.args)? {
+            Some(args) => object.call(host, &member, request.call_kind_hint, &args)?,
+            None => object.call(host, &member, request.call_kind_hint, &request.args)?,
+        };
         if let Self::Document(document) = &*object {
             let identity = request.object.compat_identity();
             document
@@ -150,6 +199,48 @@ impl BuiltinObject {
         Ok(Some(RuntimeCallResult::value(value)))
     }
 
+    /// `args` with each File, Folder or Drive in them read as its path, or `None` when there is
+    /// none: `fso.CopyFile aFile, ...` passes the object where the Scripting classes take a
+    /// string, and Automation reads its default member there.
+    fn with_default_members(
+        &self,
+        host: &StandardHostServices,
+        args: &[DynamicCallArg],
+    ) -> HalResult<Option<Vec<DynamicCallArg>>> {
+        if !matches!(
+            self,
+            Self::FileSystem
+                | Self::Entry { .. }
+                | Self::Entries { .. }
+                | Self::Drive(_)
+                | Self::Drives
+                | Self::TextStream(_)
+        ) {
+            return Ok(None);
+        }
+        let path_object = |arg: &DynamicCallArg| {
+            let object = arg.value.as_ref()?.variant().as_object_ref()?;
+            object
+                .local_state::<Self>()
+                .filter(|state| state.default_member() == Some("path"))
+        };
+        if !args.iter().any(|arg| path_object(arg).is_some()) {
+            return Ok(None);
+        }
+        args.iter()
+            .map(|arg| {
+                let mut arg = arg.clone();
+                if let Some(object) = path_object(&arg) {
+                    let get = Some(DynamicCallKind::PropertyGet);
+                    let path = object.call(host, "path", get, &[])?;
+                    arg.value = Some(DynamicValue::from_variant(path));
+                }
+                Ok(arg)
+            })
+            .collect::<HalResult<Vec<_>>>()
+            .map(Some)
+    }
+
     /// The items `For Each` visits in a built-in collection, or `None` for another object.
     pub(super) fn enumerate(
         host: &StandardHostServices,
@@ -157,6 +248,7 @@ impl BuiltinObject {
     ) -> HalResult<Option<Vec<Variant>>> {
         match object.local_state::<Self>().as_deref() {
             Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
+            Some(Self::Drives) => drive::items(host).map(Some),
             Some(Self::NodeList { items, .. }) => Ok(Some(items.clone())),
             _ => Ok(None),
         }
@@ -185,10 +277,16 @@ impl BuiltinObject {
             if let Some(value) = fso::entry(host, member, args)? {
                 return Ok(value);
             }
+            if let Some(value) = drive::call(host, member, args)? {
+                return Ok(value);
+            }
         }
         if let Self::Entry { folder, path } = self {
             if put && member == "name" {
                 return fso::rename_entry(host, *folder, path, args);
+            }
+            if put && member == "attributes" {
+                return fso::set_entry_attributes(host, &path.borrow(), args);
             }
             if !put && let Some(value) = fso::entry_method(host, *folder, path, member, args)? {
                 return Ok(value);
@@ -209,6 +307,12 @@ impl BuiltinObject {
         }
         if let Self::Entries { folders, path } = self
             && !put
+            && member == "item"
+        {
+            return fso::entry_named(host, *folders, path, args);
+        }
+        if let Self::Entries { folders, path } = self
+            && !put
             && member == "count"
             && args.is_empty()
         {
@@ -222,14 +326,15 @@ impl BuiltinObject {
                 TextStream::create(host, args)
             }
             Self::FileSystem if member == "opentextfile" && !put => TextStream::open(host, args),
+            Self::Drive(letter) if !put => drive::property(host, *letter, member, args),
+            Self::Drives if !put => drive::collection(host, member, args),
             Self::TextStream(stream) if !put => stream.borrow_mut().call(host, member, args),
             Self::AdoStream(stream) => stream.borrow_mut().call(host, member, put, args),
             Self::WshShell => wsh_shell::call(host, member, put, args),
             Self::WshNetwork => wsh_shell::network(host, member, put, args),
             Self::FileSystem if !put && matches!(member, "getfilename" | "getextensionname") => {
                 let extension = member == "getextensionname";
-                let parameter = if extension { "path" } else { "pathspec" };
-                let path = variant_to_vba_string(argument(host, args, parameter)?)
+                let path = variant_to_vba_string(argument(host, args, "path")?)
                     .map_err(|_| fault(host, 13))?;
                 let name = windows_file_name(path.payload_units());
                 let result = if extension {

@@ -127,7 +127,7 @@ fn expand(host: &StandardHostServices, text: &[u16]) -> Vec<u16> {
     expanded
 }
 
-fn environment(host: &StandardHostServices, key: &str) -> Option<String> {
+pub(super) fn environment(host: &StandardHostServices, key: &str) -> Option<String> {
     host.windows_environment()
         .into_iter()
         .find(|(name, _)| name.to_str().is_some_and(|name| fold_env_name(name) == key))

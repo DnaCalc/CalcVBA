@@ -197,6 +197,74 @@ impl XmlElement {
     }
 }
 
+/// The text of the file `DOMDocument.load` names, or `None` when it cannot be read or decoded
+/// ("Returns True if the load succeeded; False if the load failed"). A path or a file: URL goes
+/// through the file facet; other URLs need the network and are refused.
+pub(super) fn read_file(
+    host: &StandardHostServices,
+    source: &Variant,
+) -> HalResult<Option<String>> {
+    const OPERATION: &str = "xml_load";
+    let text = variant_to_vba_string(source).map_err(|_| fault(host, 13))?;
+    let text = text.as_str();
+    let lower = text.to_ascii_lowercase();
+    if ["http:", "https:", "ftp:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
+        return Err(host.unsupported(CapabilityId::ComActivationDispatch, OPERATION));
+    }
+    let path = if lower.starts_with("file:///") {
+        &text["file:///".len()..]
+    } else {
+        text.as_str()
+    };
+    let path = super::com_file_path(host, Some(&Variant::from_string(path)), OPERATION, false)?;
+    Ok(std::fs::read(path).ok().and_then(|bytes| decode(&bytes)))
+}
+
+/// An XML file's text: a byte order mark (UTF-8, UTF-16) or the declared encoding (UTF-8 when
+/// none is declared); `None` for an encoding the portable DOM does not read.
+fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (units, odd) = rest.as_chunks::<2>();
+        odd.is_empty()
+            .then(|| String::from_utf16(&units.iter().copied().map(unit).collect::<Vec<_>>()))?
+            .ok()
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    match declared_encoding(bytes)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "utf-8" | "utf8" => String::from_utf8(bytes.to_vec()).ok(),
+        "iso-8859-1" | "latin1" => Some(bytes.iter().copied().map(char::from).collect()),
+        "windows-1252" | "us-ascii" => calcvba_runtime::ansi::decode_codepage(bytes, 1252, false),
+        _ => None,
+    }
+}
+
+/// The `encoding` of a leading `<?xml ...?>` declaration.
+fn declared_encoding(bytes: &[u8]) -> Option<String> {
+    let declaration = bytes.strip_prefix(b"<?xml")?;
+    let end = declaration.windows(2).position(|pair| pair == b"?>")?;
+    let declaration = std::str::from_utf8(&declaration[..end]).ok()?;
+    let (_, rest) = declaration.split_once("encoding")?;
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (value, _) = rest[1..].split_once(quote)?;
+    Some(value.to_owned())
+}
+
 /// An attribute's name as written, with any prefix.
 fn qualified_name<'t>(text: &'t str, attribute: &Attribute<'_, '_>) -> &'t str {
     &text[attribute.range_qname()]

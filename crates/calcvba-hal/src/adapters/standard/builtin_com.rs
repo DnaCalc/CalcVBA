@@ -238,12 +238,15 @@ impl BuiltinObject {
             Self::Document(doc) if member == "async" && !put && args.is_empty() => {
                 Ok(Variant::from_bool(doc.borrow().asynchronous))
             }
-            Self::Document(doc) if member == "loadxml" && !put => {
-                let xml = variant_to_vba_string(argument(host, args, "bstrXML")?)
-                    .map_err(|_| fault(host, 13))?;
-                let element = String::from_utf16(xml.payload_units())
-                    .ok()
-                    .and_then(|text| XmlElement::parse(&text).map(Self::Element));
+            Self::Document(doc) if matches!(member, "loadxml" | "load") && !put => {
+                let text = if member == "load" {
+                    xml::read_file(host, argument(host, args, "xmlSource")?)?
+                } else {
+                    let xml = variant_to_vba_string(argument(host, args, "bstrXML")?)
+                        .map_err(|_| fault(host, 13))?;
+                    String::from_utf16(xml.payload_units()).ok()
+                };
+                let element = text.and_then(|text| XmlElement::parse(&text).map(Self::Element));
                 let loaded = element.is_some();
                 doc.borrow_mut().root = match element {
                     Some(root) => root.retain(host)?,

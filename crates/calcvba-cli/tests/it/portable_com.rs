@@ -349,6 +349,18 @@ fn portable_dom_selects_node_lists_and_reads_attributes() {
 }
 
 #[test]
+fn portable_dom_loads_a_file() {
+    // DOMDocument.load: "Returns True if the load succeeded; False if the load failed", and a
+    // failed load "sets the documentElement property of the DOMDocument to Null" (MSXML
+    // reference). The file's UTF-8 byte order mark and declaration are honoured (dc-8svfs.8).
+    assert_probe(
+        "xml-load",
+        include_str!("../fixtures/portable-xml-load.bas"),
+        "True:cfg:True|False:True",
+    );
+}
+
+#[test]
 fn faithful_file_system_object_matches_excel_ww33_fso1() {
     // Excel 16.0.20625 (ww33, portable-host-ww33/fso1.bas): BuildPath joins with one separator
     // and keeps a path alone for an empty name; GetBaseName and GetParentFolderName read past a

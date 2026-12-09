@@ -789,6 +789,40 @@ def numtext_shape():
     return [(f"numtext-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(dict.fromkeys(calls))]
 
 
+def numtie_shape():
+    """Questions numtext-shape left open (dc-759hh.4): where Excel's tie point lies beside each of
+    the tiniest Doubles (about 2^-1128 off, mostly above, below at 15.5 * 2^-1074), in steps of
+    2^-1131; and Val of 34 digits 2^-72 to 2^-88 either side of a tie, at decimal exponents where
+    numtext-shape's answers are 2^-76 to 2^-84 off. One `^` row (dc-q6brh.112) tells a fused from an
+    unfused logarithm in Excel's pow."""
+    from decimal import Decimal, localcontext
+    calls = []
+    with localcontext() as context:
+        context.prec = 1400
+
+        def sig(d, n):
+            q = Decimal(1).scaleb(d.adjusted() - n + 1)
+            return format(d.quantize(q, rounding="ROUND_DOWN"), "E").replace("E+", "E")
+
+        for n in [*range(0, 48), *range(48, 320, 8)]:
+            x = (Decimal(n) + Decimal("0.5")) * Decimal(2) ** -1074
+            for k in (-16, -8, -6, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16):
+                text = sig(x + k * Decimal(2) ** -1131, 20)
+                calls.append(("CDbl", bstr(text)))
+                if n < 16:
+                    calls.append(("Val", bstr(text)))
+        for ten in (*range(-45, -18, 2), -15, 45, *range(50, 61, 2), *range(64, 140, 8)):
+            for lead in ("1.1", "2.7", "4.3", "6.1", "8.9"):
+                exponent = math.frexp(float(f"{lead}E{ten}"))[1] - 53
+                mantissa = int(Decimal(f"{lead}E{ten}") / Decimal(2) ** exponent)
+                x = (Decimal(mantissa) + Decimal("0.5")) * Decimal(2) ** exponent
+                for k in range(72, 89, 2):
+                    step = Decimal(2) ** -k
+                    calls += [("Val", bstr(sig(x * (1 - step), 34))), ("Val", bstr(sig(x * (1 + step), 34)))]
+    calls.append(("^", r8(159.02) + " " + r8(12.0)))
+    return [(f"numtie-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(dict.fromkeys(calls))]
+
+
 def week_shape():
     """Week numbers around each year end (dc-759hh.4): Format "ww" and DatePart "ww" for 24
     December to 8 January of 2009/10 to 2029/30, every first day of the week and first week of
@@ -1300,6 +1334,8 @@ def cmd_rows():
     write_rows("week-shape", week_shape(), "Format and DatePart ww around 21 year ends, every week option")
     write_rows("numtext-shape", numtext_shape(),
                "number text at and beside the ties of Doubles, Val at 26-45 digits, dotted date text, a time before a date")
+    write_rows("numtie-shape", numtie_shape(),
+               "number text in fine steps around the ties of the tiniest Doubles, and of 34 digits by decimal exponent")
     write_rows("logic-edges", logic_edges(),
                "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
                " IsObject IsMissing of every cell")

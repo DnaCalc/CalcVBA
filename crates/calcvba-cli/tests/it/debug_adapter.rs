@@ -598,6 +598,59 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A `.basproj` in design mode (dk3, jzs2 J12): Immediate lines and watches run in the project
+/// and the projects it references, and a line stops at a breakpoint in a referenced project.
+#[test]
+fn a_basproj_in_design_mode_runs_immediate_lines_in_its_references() {
+    let folder = app_and_lib_projects("basproj-design");
+    let project = folder.join("App/App.basproj");
+    let lib = folder.join("Lib/LibCode.bas");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": project.to_str().unwrap(), "designMode": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    let twice = client.request(
+        "evaluate",
+        json!({"expression": "Twice(21)", "context": "watch"}),
+    );
+    assert_eq!(twice["result"], "42", "{twice}");
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": lib.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    let line = client.send(
+        "evaluate",
+        json!({"expression": "Debug.Print Twice(5)", "context": "repl"}),
+    );
+    assert_eq!(client.event("stopped")["reason"], "breakpoint");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    assert_eq!(
+        stack["stackFrames"][0]["name"], "Lib.LibCode.Twice",
+        "{stack}"
+    );
+    client.request("continue", json!({"threadId": 1}));
+    loop {
+        let message = client.next();
+        if message["type"] == "response" && message["request_seq"] == line {
+            assert_eq!(message["success"], true, "{message}");
+            break;
+        }
+        client.events.push(message);
+    }
+    // A number prints with its sign space and a trailing space, as `Debug.Print` does.
+    assert_eq!(client.event("output")["output"], " 10 \n");
+    client.request("terminate", json!({}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
 /// stopped, and `applyEdits` puts the new code into the run.
 #[test]

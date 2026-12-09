@@ -768,10 +768,14 @@ impl Server {
             }
         };
         let text = self.ws.module_text(module).unwrap_or_default().to_string();
+        // The file the Include names, found once (cvr1 09:09 finding 4): the
+        // modules it backs and the write both go by it, and the write is
+        // `path_changed` if the Include names another file meanwhile.
+        let target = calcvba_skills::commands::write_destination(&path);
         // Two projects can include one file (cvr1 0249 finding 5): each
         // other module it backs takes the saved text, unless it holds
         // different unsaved text of its own, which refuses the save.
-        let sharing = self.sharing_file(module, &path);
+        let sharing = self.sharing_file(module, &target);
         let mut follow = Vec::new();
         for other in &sharing {
             let theirs = self.ws.module_text(*other).unwrap_or_default();
@@ -796,10 +800,11 @@ impl Server {
             }
             follow.push(*other);
         }
-        calcvba_skills::commands::write_checked(&path, &expected, text.as_bytes()).map_err(
-            |error| {
+        calcvba_skills::commands::write_checked_to(&path, &target, &expected, text.as_bytes())
+            .map_err(|error| {
                 let code = match error.code {
                     "hash_mismatch" => codes::HASH_MISMATCH,
+                    "path_changed" => codes::PATH_CHANGED,
                     _ => codes::IO_ERROR,
                 };
                 Failure {
@@ -807,8 +812,7 @@ impl Server {
                     message: error.message,
                     details: error.details,
                 }
-            },
-        )?;
+            })?;
         let sha = sha256_hex(text.as_bytes());
         self.saved.insert(module, sha.clone());
         for other in sharing {
@@ -832,11 +836,10 @@ impl Server {
         }))
     }
 
-    /// The other open modules read from `path`, the file of `module`: one
-    /// file is one `write_destination`, the file `write_checked` replaces.
-    fn sharing_file(&self, module: ModuleId, path: &Path) -> Vec<ModuleId> {
+    /// The other open modules read from `file`, the `write_destination` of
+    /// `module`'s file: the file `write_checked_to` replaces.
+    fn sharing_file(&self, module: ModuleId, file: &Path) -> Vec<ModuleId> {
         let identity = calcvba_skills::commands::write_destination;
-        let file = identity(path);
         self.ws
             .projects()
             .into_iter()
@@ -846,7 +849,7 @@ impl Server {
                     && self
                         .ws
                         .module_file(*other)
-                        .is_some_and(|p| identity(p) == file)
+                        .is_some_and(|p| identity(p) == *file)
             })
             .collect()
     }

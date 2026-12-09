@@ -23,6 +23,9 @@ pub mod code {
     /// `details.reason`: not_renamable, invalid_name, conflict or breaks_compile.
     pub const RENAME_REFUSED: &str = "rename_refused";
     pub const HASH_MISMATCH: &str = "hash_mismatch";
+    /// A module's file path names another file than the one the edit was made from (a link
+    /// retargeted while it wrote): `details.expected_target`, `details.actual_target`.
+    pub const PATH_CHANGED: &str = "path_changed";
     pub const TEXT_NOT_FOUND: &str = "text_not_found";
     pub const TEXT_AMBIGUOUS: &str = "text_ambiguous";
     pub const NOT_EDITABLE: &str = "not_editable";

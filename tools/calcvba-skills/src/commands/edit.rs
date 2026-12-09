@@ -51,7 +51,8 @@ pub(super) fn commit(
             .count()
     };
     let edited: Vec<ModuleId> = new_texts.keys().copied().collect();
-    let new_texts = by_file(session, new_texts)?;
+    let targets = destinations(session);
+    let new_texts = by_file(session, &targets, new_texts)?;
     let sharing: Vec<ModuleId> = new_texts
         .keys()
         .filter(|m| !edited.contains(m))
@@ -105,7 +106,7 @@ pub(super) fn commit(
     let written = match (apply, &office) {
         (false, _) => Ok(None),
         (true, Some(office)) => write_office(session, office).map(Some),
-        (true, None) => write_all(session, &new_texts, &originals).map(|()| None),
+        (true, None) => write_all(session, &targets, &new_texts, &originals).map(|()| None),
     };
     if !apply || written.is_err() {
         for (module, text) in &originals {
@@ -177,15 +178,15 @@ pub(super) fn commit(
 /// written once and every project holds what it holds.
 fn by_file(
     session: &Session,
+    targets: &BTreeMap<ModuleId, PathBuf>,
     new_texts: BTreeMap<ModuleId, String>,
 ) -> Result<BTreeMap<ModuleId, String>, CommandError> {
     let mut files: BTreeMap<PathBuf, ModuleId> = BTreeMap::new();
     for (module, text) in &new_texts {
-        let Some(file) = session.file(*module) else {
+        let (Some(file), Some(path)) = (session.file(*module), targets.get(module)) else {
             continue;
         };
-        let path = write_destination(&file.path);
-        match files.get(&path) {
+        match files.get(path) {
             Some(first) if new_texts[first] != *text => {
                 let (a, b) = (
                     session.qualified_module(*first),
@@ -202,16 +203,16 @@ fn by_file(
             }
             Some(_) => {}
             None => {
-                files.insert(path, *module);
+                files.insert(path.clone(), *module);
             }
         }
     }
     // A module that has text its file does not (an editor's, in a shared
     // session) joins too, so an applied edit is refused (`unsaved_changes`).
     let mut out = new_texts.clone();
-    for (module, file) in &session.files {
+    for module in session.files.keys() {
         if !out.contains_key(module)
-            && let Some(first) = files.get(&write_destination(&file.path))
+            && let Some(first) = targets.get(module).and_then(|path| files.get(path))
         {
             out.insert(*module, new_texts[first].clone());
         }
@@ -329,8 +330,25 @@ fn write_office(
 /// calcvba-service (`module.save`), so its saves and vbacli's edits never
 /// interleave.
 pub fn write_checked(path: &Path, read_sha256: &str, bytes: &[u8]) -> Result<(), CommandError> {
-    write_files(
-        &[(path.to_path_buf(), read_sha256.to_string(), bytes)],
+    write_checked_to(path, &write_destination(path), read_sha256, bytes)
+}
+
+/// [`write_checked`] to `target`, the [`write_destination`] of `path` the caller found the
+/// modules that file backs by (cvr1 09:09 finding 4): if `path` names another file by the
+/// time the write is checked, replaced or done, the write is `path_changed`.
+pub fn write_checked_to(
+    path: &Path,
+    target: &Path,
+    read_sha256: &str,
+    bytes: &[u8],
+) -> Result<(), CommandError> {
+    write_files_to(
+        &[(
+            path.to_path_buf(),
+            target.to_path_buf(),
+            read_sha256.to_string(),
+            bytes,
+        )],
         &mut |_| Ok(()),
     )
 }
@@ -344,26 +362,38 @@ pub fn write_destination(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Write every module file.
+/// Write every module file, each to the file `targets` found it backs by.
 fn write_all(
     session: &Session,
+    targets: &BTreeMap<ModuleId, PathBuf>,
     texts: &BTreeMap<ModuleId, String>,
     originals: &BTreeMap<ModuleId, String>,
 ) -> Result<(), CommandError> {
     // Modules backed by one file carry one text (`by_file`): write it once.
     let mut seen = std::collections::HashSet::new();
-    let files: Vec<(PathBuf, String, &[u8])> = texts
+    let files: Vec<(PathBuf, PathBuf, String, &[u8])> = texts
         .iter()
         .filter_map(|(module, text)| {
             let file = session.file(*module)?;
-            if !seen.insert(write_destination(&file.path)) {
+            let target = targets.get(module)?;
+            if !seen.insert(target.clone()) {
                 return None;
             }
             let read = sha256_hex(originals[module].as_bytes());
-            Some((file.path.clone(), read, text.as_bytes()))
+            Some((file.path.clone(), target.clone(), read, text.as_bytes()))
         })
         .collect();
-    write_files(&files, &mut |_| Ok(()))
+    write_files_to(&files, &mut |_| Ok(()))
+}
+
+/// The file each module's file path names now ([`write_destination`]): one identity for
+/// grouping the modules one file backs and for writing it (cvr1 09:09 finding 4).
+fn destinations(session: &Session) -> BTreeMap<ModuleId, PathBuf> {
+    session
+        .files
+        .iter()
+        .map(|(module, file)| (*module, write_destination(&file.path)))
+        .collect()
 }
 
 /// A new file's bytes written beside the file they replace.
@@ -375,6 +405,8 @@ struct Staged {
     temp: PathBuf,
     /// The file's bytes before the edit, to put back if a later file fails.
     original: Vec<u8>,
+    /// The SHA-256 of the bytes the edit was made from.
+    read: String,
     /// The SHA-256 of the bytes this edit puts in the file.
     installed: String,
 }
@@ -390,6 +422,12 @@ enum NotReplaced {
         kept: PathBuf,
     },
     Io(std::io::Error),
+    /// The path names another file now (`write_destination`) than `target`, the one staged
+    /// for.
+    Moved {
+        target: PathBuf,
+        now: PathBuf,
+    },
 }
 
 /// Replace each `(path, sha256 of the bytes the edit was made from, new
@@ -414,13 +452,46 @@ fn write_files(
     files: &[(PathBuf, String, &[u8])],
     before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), CommandError> {
-    let _lock = WriteLock::acquire()?;
-    let targets: Vec<PathBuf> = files
+    let files: Vec<(PathBuf, PathBuf, String, &[u8])> = files
         .iter()
-        .map(|(path, _, _)| write_destination(path))
+        .map(|(path, read, bytes)| (path.clone(), write_destination(path), read.clone(), *bytes))
         .collect();
+    write_files_to(&files, before_replace)
+}
+
+/// The file `path` names now, when it is not `target`.
+fn moved(path: &Path, target: &Path) -> Option<PathBuf> {
+    let now = write_destination(path);
+    (now != target).then_some(now)
+}
+
+/// The first of `staged` whose path names another file than its target now.
+fn any_moved(staged: &[Staged]) -> Option<(&Staged, NotReplaced)> {
+    staged.iter().find_map(|file| {
+        moved(&file.path, &file.target).map(|now| {
+            let target = file.target.clone();
+            (file, NotReplaced::Moved { target, now })
+        })
+    })
+}
+
+/// [`write_files`] for `(path, target, sha256 read, new bytes)`, `target` being the file the
+/// caller found `path` names ([`write_destination`]). Each path must still name its target
+/// when the write starts, just before its file is replaced, and once every file is replaced
+/// (cvr1 09:09 finding 4: a link retargeted meanwhile); else the files replaced are put back
+/// and the write is `path_changed`.
+fn write_files_to(
+    files: &[(PathBuf, PathBuf, String, &[u8])],
+    before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> Result<(), CommandError> {
+    let _lock = WriteLock::acquire()?;
+    for (path, target, _, _) in files {
+        if let Some(now) = moved(path, target) {
+            return Err(path_changed(path, target, &now, &[]));
+        }
+    }
     let mut originals = Vec::new();
-    for ((path, read, _), target) in files.iter().zip(&targets) {
+    for (path, target, read, _) in files {
         let current = std::fs::read(target).map_err(|e| {
             CommandError::new(
                 code::IO_ERROR,
@@ -437,13 +508,14 @@ fn write_files(
         originals.push(current);
     }
     let mut staged: Vec<Staged> = Vec::new();
-    for (((path, _, bytes), target), original) in files.iter().zip(targets).zip(originals) {
-        match stage(&target, bytes) {
+    for ((path, target, read, bytes), original) in files.iter().zip(originals) {
+        match stage(target, bytes) {
             Ok(temp) => staged.push(Staged {
                 path: path.clone(),
-                target,
+                target: target.clone(),
                 temp,
                 original,
+                read: read.clone(),
                 installed: sha256_hex(bytes),
             }),
             Err(error) => {
@@ -460,60 +532,112 @@ fn write_files(
             }
         }
     }
-    for (at, (file, (_, read, _))) in staged.iter().zip(files).enumerate() {
-        let failed = match before_replace(&file.path) {
-            Ok(()) => replace_if(&file.temp, &file.target, read),
-            Err(e) => {
+    for (at, file) in staged.iter().enumerate() {
+        let ready = match before_replace(&file.path) {
+            Err(e) => Err((file, NotReplaced::Io(e))),
+            Ok(()) => any_moved(&staged[..=at]).map_or(Ok(()), Err),
+        };
+        let replaced = match ready {
+            Ok(()) => {
+                replace_if(&file.temp, &file.target, &file.read).map_err(|failed| (file, failed))
+            }
+            Err(failed) => {
                 let _ = std::fs::remove_file(&file.temp);
-                Err(NotReplaced::Io(e))
+                Err(failed)
             }
         };
-        let Err(failed) = failed else {
-            continue;
-        };
-        for rest in &staged[at + 1..] {
-            let _ = std::fs::remove_file(&rest.temp);
+        if let Err((failing, failed)) = replaced {
+            return Err(undo(&staged, at, failing, failed, before_replace));
         }
-        let mut kept = Vec::new();
-        for done in &staged[..at] {
-            let restored = match before_replace(&done.path) {
-                Ok(()) => stage(&done.target, &done.original)
-                    .map_err(NotReplaced::Io)
-                    .and_then(|temp| replace_if(&temp, &done.target, &done.installed)),
-                Err(e) => Err(NotReplaced::Io(e)),
-            };
-            match restored {
-                Ok(()) => {}
-                Err(NotReplaced::Changed(actual)) => kept.push(json!({
-                    "file": display_path(&done.path),
-                    "error": format!("changed since this edit wrote it (sha256 {actual}); left as it is"),
-                })),
-                Err(NotReplaced::Kept { actual, kept: other }) => kept.push(json!({
-                    "file": display_path(&done.path),
-                    "error": format!(
-                        "saved twice while it was put back: it holds one save (sha256 {actual}) and the other is in {}",
-                        display_path(&other)
-                    ),
-                    "recovery": [display_path(&other)],
-                })),
-                Err(NotReplaced::Io(e)) => {
-                    kept.push(json!({"file": display_path(&done.path), "error": e.to_string()}))
-                }
-            }
-        }
-        return Err(match failed {
-            NotReplaced::Changed(actual) => changed_on_disk(&file.path, read, &actual, &kept),
-            NotReplaced::Kept {
-                actual,
-                kept: other,
-            } => saved_twice(&file.path, read, &actual, &other, &kept),
-            NotReplaced::Io(error) => {
-                let message = format!("cannot write {}: {error}", display_path(&file.path));
-                with_kept(CommandError::new(code::IO_ERROR, message), &kept)
-            }
-        });
+    }
+    // Every file is replaced: each path must still name the file it replaced.
+    if let Some((failing, failed)) = any_moved(&staged) {
+        return Err(undo(&staged, staged.len(), failing, failed, before_replace));
     }
     Ok(())
+}
+
+/// The error for `failed`, at the staged file `failing`, after the files before `staged[at]`,
+/// which this edit replaced, are put back (each only while it holds what the edit wrote) and
+/// the staged files after it removed.
+fn undo(
+    staged: &[Staged],
+    at: usize,
+    failing: &Staged,
+    failed: NotReplaced,
+    before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> CommandError {
+    let (path, read) = (failing.path.as_path(), failing.read.as_str());
+    for rest in staged.iter().skip(at + 1) {
+        let _ = std::fs::remove_file(&rest.temp);
+    }
+    let mut kept = Vec::new();
+    for done in &staged[..at.min(staged.len())] {
+        let restored = match before_replace(&done.path) {
+            Ok(()) => stage(&done.target, &done.original)
+                .map_err(NotReplaced::Io)
+                .and_then(|temp| replace_if(&temp, &done.target, &done.installed)),
+            Err(e) => Err(NotReplaced::Io(e)),
+        };
+        match restored {
+            Ok(()) => {}
+            Err(NotReplaced::Changed(actual)) => kept.push(json!({
+                "file": display_path(&done.path),
+                "error": format!("changed since this edit wrote it (sha256 {actual}); left as it is"),
+            })),
+            Err(NotReplaced::Kept { actual, kept: other }) => kept.push(json!({
+                "file": display_path(&done.path),
+                "error": format!(
+                    "saved twice while it was put back: it holds one save (sha256 {actual}) and the other is in {}",
+                    display_path(&other)
+                ),
+                "recovery": [display_path(&other)],
+            })),
+            Err(NotReplaced::Io(e)) => {
+                kept.push(json!({"file": display_path(&done.path), "error": e.to_string()}))
+            }
+            Err(NotReplaced::Moved { .. }) => {
+                unreachable!("putting a file back replaces its own target")
+            }
+        }
+    }
+    match failed {
+        NotReplaced::Changed(actual) => changed_on_disk(path, read, &actual, &kept),
+        NotReplaced::Kept {
+            actual,
+            kept: other,
+        } => saved_twice(path, read, &actual, &other, &kept),
+        NotReplaced::Io(error) => {
+            let message = format!("cannot write {}: {error}", display_path(path));
+            with_kept(CommandError::new(code::IO_ERROR, message), &kept)
+        }
+        NotReplaced::Moved { target, now } => path_changed(path, &target, &now, &kept),
+    }
+}
+
+/// `path_changed` (cvr1 09:09 finding 4): `path` names `now`, not `target`, the file the edit
+/// was made from and wrote to, with the files already replaced that could not be put back.
+fn path_changed(path: &Path, target: &Path, now: &Path, kept: &[Value]) -> CommandError {
+    let error = CommandError::new(
+        code::PATH_CHANGED,
+        format!(
+            "{} names another file than it did when the edit was made ({}, not {})",
+            display_path(path),
+            display_path(now),
+            display_path(target)
+        ),
+    );
+    let mut error = with_kept(error, kept);
+    error.message.push_str("; read it again");
+    let mut details = json!({
+        "file": display_path(path),
+        "expected_target": display_path(target),
+        "actual_target": display_path(now),
+    });
+    if let Some(not_restored) = error.details.take() {
+        details["not_restored"] = not_restored["not_restored"].clone();
+    }
+    error.with_details(details)
 }
 
 /// `hash_mismatch` for a file that no longer holds the bytes the edit was
@@ -1313,6 +1437,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// cvr1 09:09 finding 4: an Include that is a link is retargeted (an external checkout)
+    /// while the edit stages. The two files hold the same bytes, so the hash check cannot tell;
+    /// the file the link named is not replaced, and the write is a path change.
+    #[cfg(unix)]
+    #[test]
+    fn retargeting_a_link_while_the_edit_stages_writes_nothing() {
+        let (dir, paths) = files_in("link-retarget", &["A.bas", "B.bas"]);
+        let link = dir.join("Shared.bas");
+        std::os::unix::fs::symlink(&paths[0], &link).unwrap();
+        let files = [(link.clone(), sha256_hex(b"old"), b"new".as_slice())];
+        let error = write_files(&files, &mut |_| {
+            std::fs::remove_file(&link)?;
+            std::os::unix::fs::symlink(&paths[1], &link)
+        })
+        .unwrap_err();
+        assert_eq!(error.code, code::PATH_CHANGED, "{}", error.message);
+        assert!(
+            error.message.contains("no file was changed"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["old", "old"]
+        );
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas", "Shared.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cvr1 09:09 finding 4: the link of a file the edit already replaced is retargeted
+    /// before the edit finishes. Success would name a file that does not hold the edit: the
+    /// replaced files are put back and the write is a path change.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_retargeted_after_its_file_was_replaced_puts_the_edit_back() {
+        let (dir, paths) = files_in("link-moved", &["A.bas", "B.bas", "C.bas"]);
+        let link = dir.join("Shared.bas");
+        std::os::unix::fs::symlink(&paths[0], &link).unwrap();
+        let read_sha = sha256_hex(b"old");
+        let files = [
+            (link.clone(), read_sha.clone(), b"new A".as_slice()),
+            (paths[2].clone(), read_sha, b"new C".as_slice()),
+        ];
+        let mut calls = 0;
+        let error = write_files(&files, &mut |_| {
+            calls += 1;
+            if calls == 2 {
+                std::fs::remove_file(&link)?;
+                std::os::unix::fs::symlink(&paths[1], &link)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, code::PATH_CHANGED, "{}", error.message);
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["old", "old", "old"]
+        );
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas", "C.bas", "Shared.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// cvr1 0249 finding 2: putting a file back after a later file fails never replaces a
     /// save made to it after this edit wrote it; the file is named as not put back.
     #[test]
@@ -1377,6 +1563,7 @@ mod tests {
             Some(Ok(())) => panic!("replaced a save"),
             Some(Err(NotReplaced::Io(e))) => panic!("{e}"),
             Some(Err(NotReplaced::Kept { kept, .. })) => panic!("kept {}", kept.display()),
+            Some(Err(NotReplaced::Moved { now, .. })) => panic!("moved to {}", now.display()),
             None => panic!("this filesystem cannot exchange: {}", dir.display()),
         }
         assert_eq!(read(&paths[1]), "editor B");
@@ -1435,6 +1622,9 @@ mod tests {
                 }
                 Some(Err(NotReplaced::Changed(_))) => panic!("{at:?}: says nothing changed"),
                 Some(Err(NotReplaced::Io(e))) => panic!("{at:?}: {e}"),
+                Some(Err(NotReplaced::Moved { now, .. })) => {
+                    panic!("{at:?}: moved to {}", now.display())
+                }
                 Some(Ok(())) => panic!("{at:?}: replaced a save"),
                 None => panic!("this filesystem cannot exchange: {}", dir.display()),
             }

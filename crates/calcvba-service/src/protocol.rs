@@ -26,6 +26,7 @@ pub mod codes {
     pub const RUN_FAILED: &str = "run_failed";
     pub const NOT_EDITABLE: &str = "not_editable";
     pub const HASH_MISMATCH: &str = "hash_mismatch";
+    pub const PATH_CHANGED: &str = "path_changed";
     pub const CONFLICTING_EDITS: &str = "conflicting_edits";
     pub const IO_ERROR: &str = "io_error";
     pub const INTERNAL_ERROR: &str = "internal_error";

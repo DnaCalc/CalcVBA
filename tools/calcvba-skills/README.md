@@ -29,7 +29,10 @@ What it copies from RoslynSkills:
   by exchanging the files and checking the one exchanged out; if another
   program saved twice meanwhile, the file keeps one save and
   `details.recovery` names the file beside it that holds the other). A
-  symlinked module file is written through to the file it names. Modules
+  symlinked module file is written through to the file it names, the one
+  it named when the edit began: if the link names another file by the
+  time a file is replaced or the edit is done, the files are put back and
+  the edit is `path_changed`. Modules
   of two projects backed by one file must get the same text
   (`conflicting_edits`), and that file is written once.
 - `list-commands`, `describe-command`, `quickstart`; the catalog in

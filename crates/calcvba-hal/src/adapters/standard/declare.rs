@@ -115,6 +115,15 @@ fn vba_fault(host: &StandardHostServices, number: i32, message: impl Into<String
     fault(host, message).with_host_error_code(number)
 }
 
+/// Why a DLL or its entry point cannot be called, in words `Err.Description` keeps.
+fn dll_fault(host: &StandardHostServices, number: i32, message: String) -> HalError {
+    let info = crate::error::HostErrorInfo {
+        description: Some(message.as_str().into()),
+        ..Default::default()
+    };
+    vba_fault(host, number, message).with_host_error_info(info)
+}
+
 impl StandardHostServices {
     /// A built-in shim refuses the call it is running; `invoke` raises `error` when it returns.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -253,7 +262,7 @@ pub(super) fn plan(
             descriptor.library,
         )
     {
-        return Err(vba_fault(
+        return Err(dll_fault(
             host,
             53,
             format!(
@@ -268,7 +277,7 @@ pub(super) fn plan(
         None => {
             let library = Arc::new(
                 OwnedLibrary::load(descriptor.library)
-                    .map_err(|message| vba_fault(host, 48, message))?,
+                    .map_err(|message| dll_fault(host, 48, message))?,
             );
             state
                 .native_modules
@@ -293,7 +302,7 @@ pub(super) fn plan(
             .alias
             .strip_prefix('#')
             .unwrap_or(descriptor.alias);
-        vba_fault(
+        dll_fault(
             host,
             if descriptor.ordinal_alias { 452 } else { 453 },
             format!(
@@ -952,7 +961,7 @@ fn check_record_argument(
     if fits {
         return Ok(());
     }
-    Err(vba_fault(
+    Err(dll_fault(
         host,
         53,
         format!(

@@ -11,8 +11,8 @@ use calcvba_com::call::ComFault;
 use calcvba_com::platform::portable::DotNetClass;
 use calcvba_runtime::string_compare::compare_utf16;
 use calcvba_runtime::{
-    ObjectRef, ObjectRefExt, VarType, Variant, coerce::coerce_to, safe_array::SafeArray,
-    variant_to_vba_string,
+    ObjectRef, ObjectRefExt, RuntimeValueType, VarType, Variant, decimal::Decimal96,
+    safe_array::SafeArray, variant_to_vba_string,
 };
 use md5::Md5;
 use sha1::Sha1;
@@ -29,7 +29,8 @@ pub struct DotNet {
 }
 
 enum State {
-    List(RefCell<Vec<Variant>>),
+    /// An ArrayList's items, and its capacity.
+    List(RefCell<Vec<Variant>>, Cell<usize>),
     /// StringBuilder's UTF-16 text.
     Text(RefCell<Vec<u16>>),
     Encoding,
@@ -104,6 +105,7 @@ impl Algorithm {
 }
 
 /// The HRESULTs of .NET's exceptions, which are the error numbers VBA sees.
+const ARGUMENT: i32 = 0x8007_0057_u32 as i32;
 const ARGUMENT_OUT_OF_RANGE: i32 = 0x8013_1502_u32 as i32;
 const INVALID_OPERATION: i32 = 0x8013_1509_u32 as i32;
 const OBJECT_DISPOSED: i32 = 0x8013_1622_u32 as i32;
@@ -120,12 +122,23 @@ fn exception(host: &StandardHostServices, number: i32, message: &str) -> HalErro
 }
 
 fn index_error(host: &StandardHostServices) -> HalError {
+    range_error(host, "index")
+}
+
+fn range_error(host: &StandardHostServices, parameter: &str) -> HalError {
     exception(
         host,
         ARGUMENT_OUT_OF_RANGE,
-        "Index was out of range. Must be non-negative and less than the size of the collection.\r\n\
-         Parameter name: index",
+        &format!(
+            "Index was out of range. Must be non-negative and less than the size of the \
+             collection.\r\nParameter name: {parameter}"
+        ),
     )
+}
+
+/// An overload one of whose arguments no VBA value is: error 430 (Excel, portable-host-cpa1 c8).
+fn no_such_value(host: &StandardHostServices) -> HalError {
+    fault(host, 430)
 }
 
 /// A member .NET documents that has no portable implementation.
@@ -133,7 +146,8 @@ fn refused(host: &StandardHostServices) -> HalError {
     host.unsupported(CapabilityId::ComActivationDispatch, "dotnet_member")
 }
 
-/// The arguments of a method that takes exactly these.
+/// The arguments of a method that takes exactly these; without one of them error 5, with another
+/// 450 (Excel, portable-host-cpa1 c8).
 fn all<'a, const N: usize>(
     host: &StandardHostServices,
     args: &'a [DynamicCallArg],
@@ -141,7 +155,7 @@ fn all<'a, const N: usize>(
 ) -> HalResult<[&'a Variant; N]> {
     let values = ordered_arguments(host, args, names)?;
     if values.iter().any(Option::is_none) {
-        return Err(fault(host, 450));
+        return Err(fault(host, 5));
     }
     Ok(values.map(|value| value.expect("every argument is there")))
 }
@@ -150,6 +164,18 @@ fn text(host: &StandardHostServices, value: &Variant) -> HalResult<Vec<u16>> {
     variant_to_vba_string(value)
         .map(|text| text.payload_units().to_vec())
         .map_err(|_| fault(host, 13))
+}
+
+/// The argument of a method that takes a Byte array, and no other value; nor a Variant variable
+/// that holds one (Excel, portable-host-cpa1 c8).
+fn bytes(host: &StandardHostServices, args: &[DynamicCallArg], name: &str) -> HalResult<Vec<u8>> {
+    let [value] = all(host, args, [name])?;
+    let variable = args[0]
+        .by_ref
+        .is_some_and(|slot| slot.expected_type == Some(RuntimeValueType::Variant));
+    byte_array(value)
+        .filter(|_| !variable)
+        .ok_or_else(|| fault(host, 5))
 }
 
 fn int(host: &StandardHostServices, value: &Variant) -> HalResult<i32> {
@@ -168,10 +194,9 @@ fn range(
         (Ok(start), Ok(count)) if start.checked_add(count).is_some_and(|end| end <= length) => {
             Ok(start..start + count)
         }
-        // An ArgumentException (E_INVALIDARG), which VBA reads as error 5.
         (Ok(_), Ok(_)) => Err(exception(
             host,
-            5,
+            ARGUMENT,
             "Offset and length were out of bounds for the array or count is greater than the \
              number of elements from index to the end of the source collection.",
         )),
@@ -201,7 +226,7 @@ impl DotNet {
             })
         };
         let state = match class {
-            C::ArrayList => State::List(RefCell::default()),
+            C::ArrayList => State::List(RefCell::default(), Cell::default()),
             C::StringBuilder => State::Text(RefCell::default()),
             C::AsciiEncoding | C::UnicodeEncoding | C::Utf8Encoding => State::Encoding,
             C::Md5CryptoServiceProvider => hash(Algorithm::Md5, false),
@@ -225,7 +250,7 @@ impl DotNet {
     /// The class's indexer, or ToString.
     pub fn default_member(&self) -> &'static str {
         match self.state {
-            State::List(_) => "item",
+            State::List(..) => "item",
             State::Text(_) => "chars",
             _ => "tostring",
         }
@@ -234,7 +259,7 @@ impl DotNet {
     /// The items `For Each` visits.
     pub fn items(&self) -> Option<Vec<Variant>> {
         match &self.state {
-            State::List(items) => Some(items.borrow().clone()),
+            State::List(items, _) => Some(items.borrow().clone()),
             _ => None,
         }
     }
@@ -249,7 +274,7 @@ impl DotNet {
         args: &[DynamicCallArg],
     ) -> HalResult<Variant> {
         let found = match &self.state {
-            State::List(items) => list(host, items, member, put, args)?,
+            State::List(items, capacity) => list(host, items, capacity, member, put, args)?,
             State::Text(units) => builder(host, this, units, member, put, args)?,
             State::Encoding if !put => self.encoding(host, member, args)?,
             State::Hash(hash) => hash.call(host, member, put, args)?,
@@ -316,24 +341,10 @@ impl DotNet {
                 let [value] = all(host, args, ["s"])?;
                 int_variant(host, encode(&text(host, value)?).len())?
             }
-            "getstring" | "getstring_2" => {
-                let [bytes, start, count] =
-                    ordered_arguments(host, args, ["bytes", "index", "count"])?;
-                let bytes = bytes
-                    .and_then(byte_array)
-                    .ok_or_else(|| fault(host, if bytes.is_some() { 13 } else { 450 }))?;
-                let part = match (start, count) {
-                    (None, None) => &bytes[..],
-                    (Some(start), Some(count)) => &bytes[range(host, start, count, bytes.len())?],
-                    _ => return Err(fault(host, 450)),
-                };
-                Variant::from_utf16_units(&decode(part))
-            }
-            "getcharcount" => {
-                let [bytes] = all(host, args, ["bytes"])?;
-                let bytes = byte_array(bytes).ok_or_else(|| fault(host, 13))?;
-                int_variant(host, decode(&bytes).len())?
-            }
+            "getstring" => Variant::from_utf16_units(&decode(&bytes(host, args, "bytes")?)),
+            "getcharcount" => int_variant(host, decode(&bytes(host, args, "bytes")?).len())?,
+            // Of a Char array.
+            "getbytes" | "getbytecount" => return Err(fault(host, 5)),
             // A new UTF8Encoding writes no byte order mark.
             "getpreamble" => match self.class {
                 UnicodeEncoding => byte_variant(host, &[0xFF, 0xFE])?,
@@ -343,8 +354,8 @@ impl DotNet {
             "webname" | "bodyname" | "headername" => Variant::from_string(web_name),
             "codepage" => Variant::from_i32(page),
             "issinglebyte" => Variant::from_bool(self.class == AsciiEncoding),
-            "getbytes" | "getbytes_2" | "getbytes_3" | "getbytecount" | "getbytecount_3"
-            | "getchars" | "getchars_2" | "getdecoder" | "getencoder" | "clone" => {
+            "getbytes_2" | "getbytes_3" | "getbytecount_3" | "getchars" | "getchars_2"
+            | "getdecoder" | "getencoder" | "clone" => {
                 return Err(refused(host));
             }
             _ => return Ok(None),
@@ -371,7 +382,7 @@ impl Hash {
         if let (Some(key), "key") = (&self.key, member) {
             if put {
                 let [value] = all(host, args, ["value"])?;
-                key.replace(byte_array(value).ok_or_else(|| fault(host, 13))?);
+                key.replace(byte_array(value).ok_or_else(|| fault(host, 5))?);
                 return Ok(Some(Variant::empty()));
             }
             return byte_variant(host, &key.borrow()).map(Some);
@@ -379,15 +390,13 @@ impl Hash {
         if put {
             return Ok(None);
         }
-        let bytes = |value: &Variant| byte_array(value).ok_or_else(|| fault(host, 13));
         Ok(Some(match member {
-            "computehash_2" => {
-                let [buffer] = all(host, args, ["buffer"])?;
-                self.compute(host, &bytes(buffer)?)?
-            }
+            // Of a Stream.
+            "computehash" => return Err(fault(host, 5)),
+            "computehash_2" => self.compute(host, &bytes(host, args, "buffer")?)?,
             "computehash_3" => {
                 let [buffer, offset, count] = all(host, args, ["buffer", "offset", "count"])?;
-                let buffer = bytes(buffer)?;
+                let buffer = byte_array(buffer).ok_or_else(|| fault(host, 5))?;
                 let part = range(host, offset, count, buffer.len())?;
                 self.compute(host, &buffer[part])?
             }
@@ -396,9 +405,9 @@ impl Hash {
                 None => {
                     return Err(exception(
                         host,
-                        // CryptographicUnexpectedOperationException.
-                        0x8013_1431_u32 as i32,
-                        "Hash must be finalized before the hash value is retrieved.",
+                        // E_POINTER.
+                        0x8000_4003_u32 as i32,
+                        "Object reference not set to an instance of an object.",
                     ));
                 }
             },
@@ -413,7 +422,7 @@ impl Hash {
                 self.disposed.set(true);
                 Variant::empty()
             }
-            "computehash" | "transformblock" | "transformfinalblock" | "hashname" => {
+            "transformblock" | "transformfinalblock" | "hashname" => {
                 return Err(refused(host));
             }
             _ => return Ok(None),
@@ -457,7 +466,6 @@ fn builder(
             .filter(|&index| index <= length)
             .ok_or_else(|| index_error(host))
     };
-    const NEW_LINE: [u16; 2] = [13, 10];
     if put {
         match member {
             "length" => {
@@ -480,20 +488,18 @@ fn builder(
             let value = text(host, value)?;
             return append(&value[range(host, start, count, value.len())?]);
         }
-        "appendline" if args.is_empty() => return append(&NEW_LINE),
-        "appendline_2" => {
-            let [value] = all(host, args, ["value"])?;
-            let mut line = text(host, value)?;
-            line.extend(NEW_LINE);
-            return append(&line);
-        }
+        // Of a Char and of a Char array.
+        "append" => return Err(no_such_value(host)),
+        "append_2" => return Err(fault(host, 5)),
         "insert" | "insert_2" => {
-            let [at, value, count] = ordered_arguments(host, args, ["index", "value", "count"])?;
-            let (Some(at), Some(value)) = (at, value) else {
-                return Err(fault(host, 450));
+            let (at, value, count) = if member == "insert" {
+                let [at, value, count] = all(host, args, ["index", "value", "count"])?;
+                let count = usize::try_from(int(host, count)?).map_err(|_| index_error(host))?;
+                (at, value, count)
+            } else {
+                let [at, value] = all(host, args, ["index", "value"])?;
+                (at, value, 1)
             };
-            let count =
-                usize::try_from(long_arg(host, count, 1)?).map_err(|_| index_error(host))?;
             let value = text(host, value)?.repeat(count);
             let at = index(at, units.borrow().len())?;
             units.borrow_mut().splice(at..at, value);
@@ -513,14 +519,14 @@ fn builder(
             let [old, new, start, count] =
                 ordered_arguments(host, args, ["oldValue", "newValue", "startIndex", "count"])?;
             let (Some(old), Some(new)) = (old, new) else {
-                return Err(fault(host, 450));
+                return Err(fault(host, 5));
             };
             let (old, new) = (text(host, old)?, text(host, new)?);
             if old.is_empty() {
                 return Err(exception(
                     host,
-                    5,
-                    "Empty name is not legal.\r\nParameter name: oldValue",
+                    ARGUMENT,
+                    "String cannot be of zero length.\r\nParameter name: oldValue",
                 ));
             }
             let current = units.take();
@@ -554,8 +560,11 @@ fn builder(
             units.borrow_mut().clear();
             Variant::from_object_ref(this.clone())
         }
-        "tostring" if args.is_empty() => Variant::from_utf16_units(&units.borrow()),
-        "tostring" | "tostring_2" => {
+        "tostring" => {
+            let [] = all(host, args, [])?;
+            Variant::from_utf16_units(&units.borrow())
+        }
+        "tostring_2" => {
             let [start, count] = all(host, args, ["startIndex", "length"])?;
             let units = units.borrow();
             let (start, count) = (index(start, units.len())?, index(count, units.len())?);
@@ -569,10 +578,13 @@ fn builder(
             let unit = units.borrow().get(at).copied();
             Variant::from_u16(unit.ok_or_else(|| index_error(host))?)
         }
-        _ if member.starts_with("append") || member.starts_with("insert_") => {
+        // What a new one has room for; how it grows is not told.
+        "capacity" if args.is_empty() && units.borrow().len() <= 16 => Variant::from_i32(16),
+        "maxcapacity" if args.is_empty() => Variant::from_i32(i32::MAX),
+        _ if member.starts_with("append_") || member.starts_with("insert_") => {
             return Err(refused(host));
         }
-        "capacity" | "maxcapacity" | "ensurecapacity" | "copyto" | "replace_3" | "replace_4" => {
+        "capacity" | "ensurecapacity" | "copyto" | "replace_3" | "replace_4" => {
             return Err(refused(host));
         }
         _ => return Ok(None),
@@ -583,6 +595,7 @@ fn builder(
 fn list(
     host: &StandardHostServices,
     items: &RefCell<Vec<Variant>>,
+    capacity: &Cell<usize>,
     member: &str,
     put: bool,
     args: &[DynamicCallArg],
@@ -602,7 +615,18 @@ fn list(
                 // Releasing an item may run the project's code, which may use the list.
                 drop(old);
             }
-            "capacity" => return Err(refused(host)),
+            "capacity" => {
+                let [value] = all(host, args, ["value"])?;
+                let wanted = usize::try_from(int(host, value)?).ok();
+                let wanted = wanted.filter(|&wanted| wanted >= items.borrow().len());
+                capacity.set(wanted.ok_or_else(|| {
+                    exception(
+                        host,
+                        ARGUMENT_OUT_OF_RANGE,
+                        "capacity was less than the current size.\r\nParameter name: value",
+                    )
+                })?);
+            }
             _ => return Ok(None),
         }
         return Ok(Some(Variant::empty()));
@@ -644,18 +668,34 @@ fn list(
             Variant::from_bool(items.borrow().iter().any(|item| equals(item, &value)))
         }
         "indexof" | "indexof_2" | "indexof_3" => {
-            let [value, start, count] =
-                ordered_arguments(host, args, ["value", "startIndex", "count"])?;
-            let value = stored(value.ok_or_else(|| fault(host, 450))?);
             let items = items.borrow();
+            let (value, start, count) = match member {
+                "indexof" => {
+                    let [value, start] = all(host, args, ["value", "startIndex"])?;
+                    (value, Some(start), None)
+                }
+                "indexof_2" => {
+                    let [value, start, count] = all(host, args, ["value", "startIndex", "count"])?;
+                    (value, Some(start), Some(count))
+                }
+                _ => {
+                    let [value] = all(host, args, ["value"])?;
+                    (value, None, None)
+                }
+            };
+            let part = |value: Option<&Variant>, most: usize, name: &str| match value {
+                Some(value) => usize::try_from(int(host, value)?)
+                    .ok()
+                    .filter(|&value| value <= most)
+                    .ok_or_else(|| range_error(host, name)),
+                None => Ok(most),
+            };
             let start = match start {
-                Some(start) => insertion_index(host, start, items.len())?,
+                Some(_) => part(start, items.len(), "startIndex")?,
                 None => 0,
             };
-            let count = match count {
-                Some(count) => insertion_index(host, count, items.len() - start)?,
-                None => items.len() - start,
-            };
+            let count = part(count, items.len() - start, "count")?;
+            let value = stored(value);
             let found = items[start..start + count]
                 .iter()
                 .position(|item| equals(item, &value));
@@ -734,21 +774,47 @@ fn list(
         "toarray" if args.is_empty() => {
             Variant::from_safearray(SafeArray::from_variants(items.borrow().clone()))
         }
-        "clone" if args.is_empty() => BuiltinObject::DotNet(DotNet {
-            class: DotNetClass::ArrayList,
-            state: State::List(items.clone()),
-        })
-        .retain(host)?,
+        "clone" if args.is_empty() => new_list(host, items.borrow().clone())?,
+        "getrange" => {
+            let [start, count] = all(host, args, ["index", "count"])?;
+            let items = items.borrow();
+            let part = range(host, start, count, items.len())?;
+            new_list(host, items[part].to_vec())?
+        }
+        "capacity" if args.is_empty() => {
+            let count = items.borrow().len();
+            if capacity.get() < count {
+                // It starts at 4 and doubles.
+                let grown =
+                    std::iter::successors(Some(capacity.get().max(4)), |size| Some(size * 2))
+                        .find(|&size| size >= count);
+                capacity.set(grown.unwrap_or(count));
+            }
+            int_variant(host, capacity.get())?
+        }
+        // Between an array's bounds.
+        "binarysearch" => return Err(no_such_value(host)),
         "isfixedsize" | "isreadonly" | "issynchronized" if args.is_empty() => {
             Variant::from_bool(false)
         }
-        "trimtosize" if args.is_empty() => Variant::empty(),
-        "binarysearch" | "binarysearch_2" | "binarysearch_3" | "capacity" | "copyto"
-        | "copyto_2" | "copyto_3" | "getenumerator" | "getenumerator_2" | "getrange"
-        | "lastindexof_2" | "lastindexof_3" | "setrange" | "sort_2" | "sort_3" | "syncroot"
-        | "toarray_2" => return Err(refused(host)),
+        "trimtosize" if args.is_empty() => {
+            capacity.set(items.borrow().len());
+            Variant::empty()
+        }
+        "binarysearch_2" | "binarysearch_3" | "copyto" | "copyto_2" | "copyto_3"
+        | "getenumerator" | "getenumerator_2" | "lastindexof_2" | "lastindexof_3" | "setrange"
+        | "sort_2" | "sort_3" | "syncroot" | "toarray_2" => return Err(refused(host)),
         _ => return Ok(None),
     }))
+}
+
+fn new_list(host: &StandardHostServices, items: Vec<Variant>) -> HalResult<Variant> {
+    let capacity = Cell::new(items.len());
+    BuiltinObject::DotNet(DotNet {
+        class: DotNetClass::ArrayList,
+        state: State::List(RefCell::new(items), capacity),
+    })
+    .retain(host)
 }
 
 fn insertion_index(
@@ -769,34 +835,29 @@ fn insertion_index(
         })
 }
 
-/// `value` as .NET keeps it: a Currency becomes a Decimal.
+/// `value` as .NET keeps it: a Currency becomes a Decimal, and Nothing is Empty (Excel,
+/// portable-host-cpa1 c8).
 fn stored(value: &Variant) -> Variant {
     match value.vtype() {
-        VarType::Currency => coerce_to(value, VarType::Decimal).unwrap_or_else(|_| value.clone()),
+        VarType::Currency => variant_to_vba_string(value)
+            .ok()
+            .and_then(|text| Decimal96::parse_text(&text.as_str())?.ok())
+            .map_or_else(|| value.clone(), Variant::from_decimal96),
+        VarType::Object if value.as_object_ref().is_none() => Variant::empty(),
         _ => value.clone(),
     }
 }
 
-/// The items of an ArrayList or an array.
+/// The items of an ArrayList, which an array or a Collection is not.
 fn elements(host: &StandardHostServices, value: &Variant) -> HalResult<Vec<Variant>> {
-    if let Some(object) = value.as_object_ref() {
-        return object
-            .local_state::<BuiltinObject>()
-            .and_then(|state| match &*state {
-                BuiltinObject::DotNet(object) => object.items(),
-                _ => None,
-            })
-            .ok_or_else(|| fault(host, 13));
-    }
-    let (_, length) = value
-        .safearray_bounds_len()
-        .ok_or_else(|| fault(host, 13))?;
-    (0..length)
-        .map(|index| match value.safearray_element(index) {
-            Some(Ok(item)) => Ok(stored(&item)),
-            _ => Err(fault(host, 13)),
+    value
+        .as_object_ref()
+        .and_then(|object| object.local_state::<BuiltinObject>())
+        .and_then(|state| match &*state {
+            BuiltinObject::DotNet(object) => object.items(),
+            _ => None,
         })
-        .collect()
+        .ok_or_else(|| fault(host, 5))
 }
 
 /// `Object.Equals`: values of one type that are equal, or one object.

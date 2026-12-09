@@ -127,7 +127,7 @@ impl EventExecutor for JitEventExecutor {
                     });
                 };
                 let err = &exec.err_engine.err;
-                let mut fault = Fault::new(err.number, err.description.clone());
+                let mut fault = Fault::described(err.number, err.description.clone());
                 fault.source = Some(err.source.clone());
                 let reported = EventFault {
                     number: err.number,
@@ -288,7 +288,7 @@ impl EventExecutor for JitEventExecutor {
             // An error the handler left unhandled ends the run with it, as in `deliver_event`.
             Err(_) => {
                 let err = &exec.err_engine.err;
-                let mut fault = Fault::new(err.number, err.description.clone());
+                let mut fault = Fault::described(err.number, err.description.clone());
                 fault.source = Some(err.source.clone());
                 let reported = EventFault {
                     number: err.number,

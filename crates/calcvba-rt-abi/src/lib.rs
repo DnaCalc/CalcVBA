@@ -35,7 +35,7 @@ use calcvba_ir::value::{CalcArg, CalcCallArg, CalcConst, CalcOperand, CalcPlace,
 use calcvba_ir::{BlockId, CalcProgram, CalcTy, ErrorHandler, FuncId};
 use calcvba_lib::LibContext;
 use calcvba_runtime::object_ref::{ObjectRef, RuntimeClassDescriptor};
-use calcvba_runtime::{Utf16String, VarType, Variant};
+use calcvba_runtime::{Utf16String, VarType, Variant, vba_error::error_description};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -145,8 +145,19 @@ pub struct Fault {
 }
 
 impl Fault {
-    /// A fault with an explicit VBA error code and message.
-    pub fn new(code: i32, message: impl Into<Utf16String>) -> Self {
+    /// A run-time error VBA raises. `Err.Description` is VBA's text for `code`; `detail` is it only
+    /// for a number VBA has no text for.
+    pub fn new(code: i32, detail: impl AsRef<str>) -> Self {
+        Self::described(code, error_description(code, detail.as_ref()))
+    }
+
+    /// A broken promise between the engine and its runtime: error 5, saying what broke.
+    pub fn internal(detail: impl Into<Utf16String>) -> Self {
+        Self::described(5, detail)
+    }
+
+    /// A fault whose description is its own: `Err.Raise`'s, or a component's.
+    pub fn described(code: i32, message: impl Into<Utf16String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -163,18 +174,12 @@ impl Fault {
 
     /// A fault from the shared arithmetic/coercion kernel.
     pub fn from_arith(e: ArithError) -> Self {
-        Self {
-            code: e.code,
-            message: e.message.into(),
-            source: None,
-            help_file: None,
-            help_context: None,
-        }
+        Self::new(e.code, e.message)
     }
 
     /// A bare untyped runtime-helper message: VBA type mismatch (13).
-    pub fn from_string(message: String) -> Self {
-        Self::new(13, message)
+    pub fn from_string(_message: String) -> Self {
+        Self::standard(13)
     }
 
     /// A built-in library error already carries its VBA error code structurally.
@@ -194,7 +199,12 @@ impl Fault {
         let info = e.host_error_info.unwrap_or_default();
         Self {
             code: e.host_error_code.unwrap_or(5),
-            message: info.description.unwrap_or_else(|| e.message.into()),
+            // What the host itself says, else VBA's text for the number; a host that cannot do
+            // it at all says so.
+            message: info.description.unwrap_or_else(|| match e.host_error_code {
+                Some(code) => error_description(code, &e.message).into(),
+                None => e.message.into(),
+            }),
             source: info.source,
             help_file: info.help_file,
             help_context: info.help_context.map(|value| value as i32),
@@ -980,7 +990,7 @@ unsafe fn write_out<T>(state: *mut RawExecState, out: *mut T, value: T) -> i32 {
     if out.is_null() {
         // SAFETY: the caller upholds the execution-state contract even when output
         // validation fails and a fault must be recorded.
-        return unsafe { seat_fault(state, Fault::new(5, "runtime ABI output pointer is null")) };
+        return unsafe { seat_fault(state, Fault::internal("runtime ABI output pointer is null")) };
     }
     // SAFETY: null was rejected and the caller guarantees `out` names aligned,
     // initialized, uniquely writable storage for `T` for this assignment.
@@ -1007,7 +1017,7 @@ unsafe fn read_in<'a, T>(
         Err(unsafe {
             seat_fault(
                 state,
-                Fault::new(5, format!("runtime ABI {name} pointer is null")),
+                Fault::internal(format!("runtime ABI {name} pointer is null")),
             )
         })
     } else {
@@ -1028,7 +1038,7 @@ fn numeric_mode_from_raw(raw: u32) -> Result<NumericMode, Fault> {
         RT_NUMERIC_CHECKED_CURRENCY => NumericMode::Checked(NumericCoerceTarget::Currency),
         RT_NUMERIC_CHECKED_DATE => NumericMode::Checked(NumericCoerceTarget::Date),
         RT_NUMERIC_CHECKED_BOOLEAN => NumericMode::Checked(NumericCoerceTarget::Boolean),
-        _ => return Err(Fault::new(5, format!("unknown numeric mode {raw}"))),
+        _ => return Err(Fault::internal(format!("unknown numeric mode {raw}"))),
     };
     Ok(mode)
 }
@@ -1044,7 +1054,7 @@ fn numeric_target_from_raw(raw: u32) -> Result<NumericCoerceTarget, Fault> {
         RT_NUMERIC_CHECKED_CURRENCY => NumericCoerceTarget::Currency,
         RT_NUMERIC_CHECKED_DATE => NumericCoerceTarget::Date,
         RT_NUMERIC_CHECKED_BOOLEAN => NumericCoerceTarget::Boolean,
-        _ => return Err(Fault::new(5, format!("unknown numeric target {raw}"))),
+        _ => return Err(Fault::internal(format!("unknown numeric target {raw}"))),
     };
     Ok(target)
 }
@@ -1057,7 +1067,7 @@ fn compare_op_from_raw(raw: u32) -> Result<EvalCmpOp, Fault> {
         RT_COMPARE_LE => EvalCmpOp::Le,
         RT_COMPARE_GT => EvalCmpOp::Gt,
         RT_COMPARE_GE => EvalCmpOp::Ge,
-        _ => return Err(Fault::new(5, format!("unknown compare op {raw}"))),
+        _ => return Err(Fault::internal(format!("unknown compare op {raw}"))),
     };
     Ok(op)
 }
@@ -1066,7 +1076,11 @@ fn string_compare_mode_from_raw(raw: u32) -> Result<StringCompareMode, Fault> {
     let mode = match raw {
         RT_STRING_COMPARE_BINARY => StringCompareMode::Binary,
         RT_STRING_COMPARE_TEXT => StringCompareMode::Text,
-        _ => return Err(Fault::new(5, format!("unknown string compare mode {raw}"))),
+        _ => {
+            return Err(Fault::internal(format!(
+                "unknown string compare mode {raw}"
+            )));
+        }
     };
     Ok(mode)
 }
@@ -1084,7 +1098,7 @@ fn error_mode_from_raw(kind: u32, block: u32) -> Result<ErrorMode, Fault> {
         RT_ERROR_MODE_NONE => Ok(ErrorMode::None),
         RT_ERROR_MODE_RESUME_NEXT => Ok(ErrorMode::ResumeNext),
         RT_ERROR_MODE_GOTO => Ok(ErrorMode::Goto(BlockId(block as usize))),
-        _ => Err(Fault::new(5, format!("unknown error mode {kind}"))),
+        _ => Err(Fault::internal(format!("unknown error mode {kind}"))),
     }
 }
 
@@ -1116,10 +1130,9 @@ fn saved_err_from_raw(raw: RtSavedErrState) -> Result<SavedErrState, Fault> {
             handler: error_mode_from_raw(raw.active_handler_kind, raw.active_handler_block)?,
         }),
         other => {
-            return Err(Fault::new(
-                5,
-                format!("unknown active error presence flag {other}"),
-            ));
+            return Err(Fault::internal(format!(
+                "unknown active error presence flag {other}"
+            )));
         }
     };
     Ok(SavedErrState {
@@ -1642,7 +1655,10 @@ pub unsafe extern "C" fn rt_arith_v(
                 // SAFETY: the exported helper contract guarantees that non-null
                 // `state` is the live, uniquely borrowed execution state.
                 return unsafe {
-                    seat_fault(state, Fault::new(5, format!("unknown arithmetic op {op}")))
+                    seat_fault(
+                        state,
+                        Fault::internal(format!("unknown arithmetic op {op}")),
+                    )
                 };
             }
         };
@@ -1735,7 +1751,7 @@ pub unsafe extern "C" fn rt_logical_v(
                 // SAFETY: the exported helper contract guarantees that non-null
                 // `state` is the live, uniquely borrowed execution state.
                 return unsafe {
-                    seat_fault(state, Fault::new(5, format!("unknown logical op {op}")))
+                    seat_fault(state, Fault::internal(format!("unknown logical op {op}")))
                 };
             }
         };
@@ -1975,7 +1991,7 @@ pub unsafe extern "C" fn rt_variant_clone(
         if src.is_null() {
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
             return unsafe {
-                seat_fault(state, Fault::new(5, "runtime ABI source pointer is null"))
+                seat_fault(state, Fault::internal("runtime ABI source pointer is null"))
             };
         }
         // SAFETY: null was rejected and the ABI requires `src` to name a live `Variant`.
@@ -2103,14 +2119,16 @@ pub unsafe extern "C" fn rt_lib_invoke_with_policy(
                 return unsafe {
                     seat_fault(
                         state,
-                        Fault::new(5, format!("unknown library id {native_id}")),
+                        Fault::internal(format!("unknown library id {native_id}")),
                     )
                 };
             }
         };
         if args.is_null() && argc != 0 {
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
-            return unsafe { seat_fault(state, Fault::new(5, "runtime ABI args pointer is null")) };
+            return unsafe {
+                seat_fault(state, Fault::internal("runtime ABI args pointer is null"))
+            };
         }
         let argv = if argc == 0 {
             &[]
@@ -2267,22 +2285,20 @@ pub unsafe extern "C" fn rt_project_new_object(
             };
             (|| -> Result<(Variant, Option<(ProcInvokeBridge, usize)>), Fault> {
                 let Some(loaded) = exec.programs.get(program_index) else {
-                    return Err(Fault::new(5, format!("unknown program {program_index}")));
+                    return Err(Fault::internal(format!("unknown program {program_index}")));
                 };
                 let Some(descriptor) = loaded.class_descriptors.get(class_index).copied() else {
-                    return Err(Fault::new(5, format!("unknown class {class_index}")));
+                    return Err(Fault::internal(format!("unknown class {class_index}")));
                 };
                 let Some(class) = loaded.program.classes.get(class_index) else {
-                    return Err(Fault::new(5, format!("unknown class {class_index}")));
+                    return Err(Fault::internal(format!("unknown class {class_index}")));
                 };
                 let initialize = class.initialize;
                 let has_terminate = class.terminate.is_some();
                 let callback = match initialize {
                     Some(init) => Some((
                         exec.proc_invoker.ok_or_else(|| {
-                            Fault::new(
-                                5,
-                                "rt_project_new_object requires an installed ProcInvoker for Class_Initialize",
+                            Fault::internal("rt_project_new_object requires an installed ProcInvoker for Class_Initialize",
                             )
                         })?,
                         init.0,
@@ -2398,21 +2414,19 @@ pub unsafe extern "C" fn rt_project_predeclared_instance(
                     });
                 }
                 let Some(loaded) = exec.programs.get(program_index) else {
-                    return Err(Fault::new(5, format!("unknown program {program_index}")));
+                    return Err(Fault::internal(format!("unknown program {program_index}")));
                 };
                 let Some(descriptor) = loaded.class_descriptors.get(class_index).copied() else {
-                    return Err(Fault::new(5, format!("unknown class {class_index}")));
+                    return Err(Fault::internal(format!("unknown class {class_index}")));
                 };
                 let Some(class) = loaded.program.classes.get(class_index) else {
-                    return Err(Fault::new(5, format!("unknown class {class_index}")));
+                    return Err(Fault::internal(format!("unknown class {class_index}")));
                 };
                 let initialize = class.initialize;
                 let has_terminate = class.terminate.is_some();
                 let bridge = match initialize {
                     Some(_) => Some(exec.proc_invoker.ok_or_else(|| {
-                        Fault::new(
-                            5,
-                            "rt_project_predeclared_instance requires an installed ProcInvoker for Class_Initialize",
+                        Fault::internal("rt_project_predeclared_instance requires an installed ProcInvoker for Class_Initialize",
                         )
                     })?),
                     None => None,
@@ -2502,14 +2516,17 @@ pub unsafe extern "C" fn rt_project_set_predeclared_instance(
             return unsafe {
                 seat_fault(
                     state,
-                    Fault::new(5, format!("unknown program {program_index}")),
+                    Fault::internal(format!("unknown program {program_index}")),
                 )
             };
         };
         if class_index >= loaded.program.classes.len() {
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
             return unsafe {
-                seat_fault(state, Fault::new(5, format!("unknown class {class_index}")))
+                seat_fault(
+                    state,
+                    Fault::internal(format!("unknown class {class_index}")),
+                )
             };
         }
         if variant_is_nothing(value) {
@@ -2601,7 +2618,7 @@ pub unsafe extern "C" fn rt_err_i32_field(
             RT_ERR_FIELD_HELP_CONTEXT => exec.err_engine.err.help_context,
             RT_ERR_FIELD_LAST_DLL_ERROR => exec.err_engine.last_dll_error,
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
-            _ => return unsafe { seat_fault(state, Fault::new(5, "Err field is not numeric")) },
+            _ => return unsafe { seat_fault(state, Fault::internal("Err field is not numeric")) },
         };
         // SAFETY: the exported helper contract guarantees live unique state and aligned, initialized, uniquely writable typed output storage.
         unsafe { write_out(state, out, value) }
@@ -2634,12 +2651,12 @@ pub unsafe extern "C" fn rt_err_string_field_utf16(
             RT_ERR_FIELD_SOURCE => &exec.err_engine.err.source,
             RT_ERR_FIELD_HELP_FILE => &exec.err_engine.err.help_file,
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
-            _ => return unsafe { seat_fault(state, Fault::new(5, "Err field is not string")) },
+            _ => return unsafe { seat_fault(state, Fault::internal("Err field is not string")) },
         };
         let units = value.as_units();
         let Ok(len) = i32::try_from(units.len()) else {
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
-            return unsafe { seat_fault(state, Fault::new(5, "Err field string is too long")) };
+            return unsafe { seat_fault(state, Fault::internal("Err field string is too long")) };
         };
         // SAFETY: the exported helper contract guarantees live unique state and aligned, initialized, uniquely writable typed output storage.
         let status = unsafe { write_out(state, out_ptr, units.as_ptr()) };
@@ -2712,7 +2729,7 @@ pub unsafe extern "C" fn rt_err_set_field(
             RT_ERR_FIELD_HELP_FILE => ErrField::HelpFile,
             RT_ERR_FIELD_LAST_DLL_ERROR => ErrField::LastDllError,
             // SAFETY: state is live and uniquely borrowed, and exec is unused here.
-            _ => return unsafe { seat_fault(state, Fault::new(5, "unknown Err field")) },
+            _ => return unsafe { seat_fault(state, Fault::internal("unknown Err field")) },
         };
         match exec.err_engine.set_field(field, value) {
             Ok(()) => ST_OK,
@@ -2752,7 +2769,7 @@ pub unsafe extern "C" fn rt_set_error_handler(
                 return unsafe {
                     seat_fault(
                         state,
-                        Fault::new(5, format!("unknown error handler kind {handler_kind}")),
+                        Fault::internal(format!("unknown error handler kind {handler_kind}")),
                     )
                 };
             }
@@ -2928,7 +2945,7 @@ pub unsafe extern "C" fn rt_raise_error_number(
                 // SAFETY: the exported helper contract guarantees that non-null
                 // `state` is the live, uniquely borrowed execution state.
                 return unsafe {
-                    seat_fault(state, Fault::new(5, "invalid Err.Raise source length"))
+                    seat_fault(state, Fault::internal("invalid Err.Raise source length"))
                 };
             }
         };
@@ -2938,7 +2955,7 @@ pub unsafe extern "C" fn rt_raise_error_number(
             if source_ptr.is_null() {
                 // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
                 return unsafe {
-                    seat_fault(state, Fault::new(5, "invalid Err.Raise source pointer"))
+                    seat_fault(state, Fault::internal("invalid Err.Raise source pointer"))
                 };
             }
             // SAFETY: the exported helper contract requires this non-null pointer
@@ -2950,7 +2967,7 @@ pub unsafe extern "C" fn rt_raise_error_number(
                     // SAFETY: the exported helper contract guarantees that non-null
                     // `state` is the live, uniquely borrowed execution state.
                     return unsafe {
-                        seat_fault(state, Fault::new(5, "invalid Err.Raise source utf8"))
+                        seat_fault(state, Fault::internal("invalid Err.Raise source utf8"))
                     };
                 }
             }
@@ -3056,7 +3073,7 @@ pub unsafe extern "C" fn rt_route_fault(
         ) {
             Ok(action) => action,
             // SAFETY: the exported helper contract guarantees that non-null `state` is the live, uniquely borrowed execution state.
-            Err(msg) => return unsafe { seat_fault(state, Fault::new(5, msg)) },
+            Err(msg) => return unsafe { seat_fault(state, Fault::internal(msg)) },
         };
         match action {
             FaultAction::Propagate(fault) => {
@@ -3113,7 +3130,7 @@ pub unsafe extern "C" fn rt_resume(
                 return unsafe {
                     seat_fault(
                         state,
-                        Fault::new(5, format!("unknown resume target {target_kind}")),
+                        Fault::internal(format!("unknown resume target {target_kind}")),
                     )
                 };
             }
@@ -4764,7 +4781,7 @@ mod tests {
             assert!(calcvba_runtime::has_pending_terminations());
             state
                 .err_engine
-                .raise(Fault::new(7, "saved Err"), "LifecycleTest");
+                .raise(Fault::described(7, "saved Err"), "LifecycleTest");
 
             let status = rt_maybe_drain(raw_state);
 

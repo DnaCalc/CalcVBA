@@ -4335,6 +4335,8 @@ pub fn type_name(args: &[Variant]) -> LibResult<Variant> {
         VarType::Byte => "Byte",
         VarType::LongLong => "LongLong",
         VarType::ArrayVariant => "Variant()",
+        // Excel: a Char of .NET's (portable-host-cpa1 c8b).
+        VarType::UnsignedInteger => return Err(LibError::new(458, "")),
         _ => "Variant",
     };
     Ok(vstr(name))

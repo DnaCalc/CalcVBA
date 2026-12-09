@@ -15,6 +15,17 @@ pub trait HostCallbacks {
     fn on_local_time_serial(&self) -> Option<f64> {
         None
     }
+    /// Whether the host has a clipboard that VBA's DataObject reads and writes. Without one the
+    /// engine keeps a clipboard of its own for the run.
+    fn has_clipboard(&self) -> bool {
+        false
+    }
+    /// The text on the host's clipboard, when there is any.
+    fn on_clipboard_text(&self) -> Option<String> {
+        None
+    }
+    /// Puts text on the host's clipboard.
+    fn on_set_clipboard_text(&self, _text: &str) {}
     /// Called when VBA sets `Application.StatusBar`.
     fn on_status_bar(&self, text: &str);
     /// Called when VBA executes plain console `Print` on a stdio host.

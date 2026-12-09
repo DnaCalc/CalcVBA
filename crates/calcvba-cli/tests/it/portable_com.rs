@@ -190,6 +190,25 @@ fn faithful_mode_uses_the_portable_regexp() {
     );
 }
 
+/// MSForms's DataObject (dc-8svfs.8), by the class moniker code without a reference uses and
+/// through the reference. With no clipboard of the host's, one is kept for the run.
+#[test]
+fn data_object_is_portable_by_moniker_and_early_bound() {
+    assert_probe(
+        "data-object",
+        include_str!("../fixtures/portable-data-object.bas"),
+        "DataObject|caf\u{e9}|TrueFalse|False|caf\u{e9}|custom|False|-2147221404|\
+         DataObject:GetText Invalid FORMATETC structure",
+    );
+    assert_project_probe(
+        "data-object-early",
+        ("MSForms", "0D452EE1-E08F-101A-852E-02608C4D0BB4", 2),
+        "Sub Main()\nDim d As New MSForms.DataObject\nd.SetText \"a\"\nd.PutInClipboard\n\
+         d.SetText \"b\"\nd.GetFromClipboard\nDebug.Print d.GetText\nEnd Sub\n",
+        "a",
+    );
+}
+
 /// The .NET Framework's hash, text and list classes (dc-8svfs.8): RFC 1321, RFC 2202, RFC 4231
 /// and FIPS 180-4 test values, and the members VBA code names.
 #[test]

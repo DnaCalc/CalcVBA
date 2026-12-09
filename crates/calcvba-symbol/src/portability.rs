@@ -304,6 +304,13 @@ pub fn com_activation_support(
     }
 }
 
+/// Whether a `GetObject` pathname is a class moniker (`GetObject("New:{...}")`), which makes a new
+/// object as `CreateObject` does.
+pub fn is_class_moniker(path: &str) -> bool {
+    path.get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("new:"))
+}
+
 /// Whether `host`, which is not Windows, makes a portable object for `prog_id`.
 fn is_portable_prog_id(prog_id: &str, is_get_object: bool, host: Host) -> bool {
     match BuiltinProgId::resolve(prog_id) {
@@ -317,7 +324,8 @@ fn is_portable_prog_id(prog_id: &str, is_get_object: bool, host: Host) -> bool {
             | BuiltinProgId::ScriptletTypeLib
             | BuiltinProgId::XmlDocument
             | BuiltinProgId::XmlDocument60
-            | BuiltinProgId::DotNet(_),
+            | BuiltinProgId::DotNet(_)
+            | BuiltinProgId::DataObject,
         ) => host != Host::Browser,
         None => false,
     }
@@ -595,6 +603,20 @@ fn check_project_inner(
                             Support::Host,
                             TypeLibraryState::Implemented,
                         )
+                    } else if MSFORMS_LIBRARIES
+                        .iter()
+                        .any(|id| normalized_guid.eq_ignore_ascii_case(id))
+                    {
+                        // The UserForms library: whoever supplies forms supplies it.
+                        let support =
+                            lookup_matrix("VBEGlobal", "UserForms", scanner.report.host, browser)
+                                .map_or(Support::Reject, |(_, support, _)| support);
+                        let state = if support == Support::Reject {
+                            TypeLibraryState::Unknown
+                        } else {
+                            TypeLibraryState::Implemented
+                        };
+                        (FeatureClass::Host, support, state)
                     } else if let Some(library) =
                         portable_library::find(name, guid.as_deref(), *version_major)
                     {
@@ -627,20 +649,6 @@ fn check_project_inner(
                             support,
                             TypeLibraryState::Implemented,
                         )
-                    } else if MSFORMS_LIBRARIES
-                        .iter()
-                        .any(|id| normalized_guid.eq_ignore_ascii_case(id))
-                    {
-                        // The UserForms library: whoever supplies forms supplies it.
-                        let support =
-                            lookup_matrix("VBEGlobal", "UserForms", scanner.report.host, browser)
-                                .map_or(Support::Reject, |(_, support, _)| support);
-                        let state = if support == Support::Reject {
-                            TypeLibraryState::Unknown
-                        } else {
-                            TypeLibraryState::Implemented
-                        };
-                        (FeatureClass::Host, support, state)
                     } else if scanner.report.host == Host::Windows
                         && WINDOWS_LIBRARIES
                             .iter()
@@ -1065,9 +1073,17 @@ impl<'a> Scanner<'a> {
                 _ => None,
             });
             let args = args.map(|args| args.arg_items()).unwrap_or_default();
-            let prog_id =
-                string_argument(&args, usize::from(row.name == "GetObject"), "Class", consts);
-            let can_activate = if row.name == "CreateObject" {
+            let get_object = row.name == "GetObject";
+            let moniker = get_object
+                .then(|| string_argument(&args, 0, "PathName", consts))
+                .flatten()
+                .filter(|path| is_class_moniker(path));
+            let is_moniker = moniker.is_some();
+            let prog_id = moniker
+                .or_else(|| string_argument(&args, usize::from(get_object), "Class", consts));
+            let can_activate = if is_moniker {
+                true
+            } else if row.name == "CreateObject" {
                 match argument_item(&args, 1, "ServerName") {
                     None | Some(calcvba_syntax::red::ArgItem::Omitted) => true,
                     Some(server) => arg_string(server, consts).as_deref() == Some(""),
@@ -1076,7 +1092,7 @@ impl<'a> Scanner<'a> {
                 string_argument(&args, 0, "PathName", consts).as_deref() == Some("")
             };
             let portable = prog_id.as_deref().is_some_and(|id| {
-                is_portable_prog_id(id, row.name == "GetObject", self.report.host)
+                is_portable_prog_id(id, get_object && !is_moniker, self.report.host)
             });
             if support == Support::Replace && !(can_activate && portable) {
                 support = Support::Reject;

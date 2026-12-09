@@ -23,7 +23,12 @@ pub enum BuiltinProgId {
     XmlDocument,
     XmlDocument60,
     DotNet(DotNetClass),
+    /// MSForms's DataObject.
+    DataObject,
 }
+
+/// The class moniker of MSForms's DataObject, which has no ProgID.
+pub const DATA_OBJECT_MONIKER: &str = "new:{1c3b4210-f441-11ce-b9ea-00aa006b1a69}";
 
 /// The .NET Framework classes with a portable implementation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +105,7 @@ impl DotNetClass {
 }
 
 impl BuiltinProgId {
+    /// The class `name`, a ProgID or a class moniker, creates.
     pub fn resolve(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
             "scripting.dictionary" => Self::Dictionary,
@@ -114,6 +120,7 @@ impl BuiltinProgId {
             | "msxml.domdocument"
             | "microsoft.xmldom" => Self::XmlDocument,
             "msxml2.domdocument.6.0" => Self::XmlDocument60,
+            DATA_OBJECT_MONIKER => Self::DataObject,
             name => {
                 let class = DotNetClass::ALL
                     .into_iter()

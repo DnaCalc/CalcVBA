@@ -36,6 +36,21 @@ fn assert_probe(case: &str, source: &str, expected: &str) {
 
 /// `assert_probe` for a project that references the Scripting runtime (early-bound code).
 fn assert_scripting_project_probe(case: &str, source: &str, expected: &str) {
+    assert_project_probe(
+        case,
+        ("Scripting", "420B2830-E718-11CF-893D-00A0C9054228", 1),
+        source,
+        expected,
+    );
+}
+
+/// `assert_probe` for a project that references a type library: its name, id and major version.
+fn assert_project_probe(
+    case: &str,
+    (library, id, major): (&str, &str, u16),
+    source: &str,
+    expected: &str,
+) {
     let root = std::env::temp_dir().join(format!("calcvba-{case}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let dir = root.join("Data");
@@ -45,11 +60,13 @@ fn assert_scripting_project_probe(case: &str, source: &str, expected: &str) {
     let project = root.join("Probe.basproj");
     fs::write(
         &project,
-        "<Project><PropertyGroup><ProjectName>Probe</ProjectName><OutputType>Exe</OutputType>\
-         </PropertyGroup><ItemGroup><Module Include=\"Probe.bas\"/>\
-         <COMReference Include=\"Scripting\"><Guid>{420B2830-E718-11CF-893D-00A0C9054228}</Guid>\
-         <VersionMajor>1</VersionMajor><VersionMinor>0</VersionMinor><Lcid>0</Lcid></COMReference>\
-         </ItemGroup></Project>",
+        format!(
+            "<Project><PropertyGroup><ProjectName>Probe</ProjectName><OutputType>Exe</OutputType>\
+             </PropertyGroup><ItemGroup><Module Include=\"Probe.bas\"/>\
+             <COMReference Include=\"{library}\"><Guid>{{{id}}}</Guid>\
+             <VersionMajor>{major}</VersionMajor><VersionMinor>0</VersionMinor><Lcid>0</Lcid>\
+             </COMReference></ItemGroup></Project>"
+        ),
     )
     .unwrap();
 
@@ -98,6 +115,69 @@ fn early_bound_scripting_code_has_the_type_library_s_enums_and_default_members()
         "fso-type-library",
         include_str!("../fixtures/portable-fso-type-library.bas"),
         "8|-1|2|1|-2|C:|True|C|C:\\|Note.txt|C:\\Data|C:\\Data\\Note.txt|2",
+    );
+}
+
+/// MSXML, ADO and the Windows Script Host, whose classes early-bound code names through the
+/// reference (dc-8svfs.8). Members and default members are the type libraries'.
+const MSXML: &str = "F5078F18-C551-11D3-89B9-0000F81FE221";
+const ADO: &str = "B691E011-1797-432E-907A-4D8C69339129";
+const WSH: &str = "F935DC20-1CF0-11D0-ADB9-00C04FD58A0B";
+
+#[test]
+fn early_bound_msxml_code_runs_on_the_portable_document() {
+    assert_project_probe(
+        "msxml-early",
+        ("MSXML2", MSXML, 6),
+        include_str!("../fixtures/portable-msxml-early-bound.bas"),
+        "7|0|element:i,comment:b,element:i,|2|c|text:a|True|<j>d</j>|True|True|False|True|13",
+    );
+}
+
+#[test]
+fn early_bound_ado_stream_code_runs_on_the_portable_stream() {
+    assert_project_probe(
+        "ado-early",
+        ("ADODB", ADO, 6),
+        include_str!("../fixtures/portable-ado-stream-early-bound.bas"),
+        "caf\u{e9}|False|1|11|10|True",
+    );
+}
+
+#[test]
+fn early_bound_script_host_code_runs_on_the_portable_shell() {
+    assert_project_probe(
+        "wsh-early",
+        ("IWshRuntimeLibrary", WSH, 1),
+        include_str!("../fixtures/portable-wsh-early-bound.bas"),
+        "C:\\Data|True|True|portable",
+    );
+}
+
+/// The classes of a library that the engine does not serve are unavailable, as all of the
+/// library is when the engine serves none of it.
+#[test]
+fn an_early_bound_class_the_engine_does_not_serve_is_unavailable() {
+    assert_project_probe(
+        "ado-unserved",
+        ("ADODB", ADO, 6),
+        "Sub Main()\nOn Error Resume Next\nConnect\nDebug.Print Err.Number & \"|\" & adTypeText\n\
+         End Sub\nSub Connect()\nDim c As ADODB.Connection\nEnd Sub\n",
+        "429|2",
+    );
+}
+
+/// A variable of one of the library's types takes only an object that is one.
+#[test]
+fn setting_a_portable_object_to_a_variable_of_another_class_is_a_type_mismatch() {
+    assert_scripting_project_probe(
+        "fso-set",
+        "Sub Main()\nDim fso As New Scripting.FileSystemObject, f As Scripting.File\n\
+         Dim v As Variant, o As Object\nOn Error Resume Next\n\
+         Set f = fso.GetFolder(\"C:\\Data\")\nv = Err.Number: Err.Clear\n\
+         Set f = fso.GetFile(\"C:\\Data\\Note.txt\")\nv = v & \"|\" & Err.Number & \"|\" & f.Name\n\
+         Set o = f: Set f = Nothing: Set f = o\nDebug.Print v & \"|\" & Err.Number\nEnd Sub\n",
+        "13|0|Note.txt|0",
     );
 }
 

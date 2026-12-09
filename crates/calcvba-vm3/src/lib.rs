@@ -6853,6 +6853,7 @@ impl<'h> Vm3<'h> {
                     .flatten()
                     .map(|lp| lp.program);
                 if calcvba_rt_abi::object_types::set_type_mismatch(
+                    self.exec.host,
                     &obj,
                     target_type_name,
                     source,

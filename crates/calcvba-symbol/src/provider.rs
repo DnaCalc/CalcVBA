@@ -18,8 +18,8 @@ use crate::model::{
 };
 use crate::providers::com::ComTypeLibProvider;
 use crate::providers::host::HostProvider;
+use crate::providers::portable_library::{self, PortableLibraryProvider};
 use crate::providers::project::ProjectProvider;
-use crate::providers::scripting_library::{self, ScriptingLibraryProvider, is_scripting_reference};
 use crate::providers::surface_provider::SurfaceProvider;
 use crate::providers::vba_library::{
     RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
@@ -2266,13 +2266,19 @@ fn build_environment(
         &library_requests,
         &used_type_names,
     );
-    // VBScript_RegExp_55 and Scripting with no registered type library, where the engine serves
-    // the portable classes, are the engine's RegExp and FileSystemObject classes.
+    // VBScript_RegExp_55 and the libraries of the portable classes, with no registered type
+    // library and where the engine serves the classes, are the engine's.
     let mut regexp_libraries = Vec::new();
-    let mut scripting_libraries = Vec::new();
+    let mut portable_libraries = Vec::new();
     if typelibs.dictionary_source() == DictionarySource::Engine {
         for reference in &manifest.references {
-            let ProjectReference::TypeLibrary { name, guid, .. } = reference else {
+            let ProjectReference::TypeLibrary {
+                name,
+                guid,
+                version_major,
+                ..
+            } = reference
+            else {
                 continue;
             };
             if !unavailable_type_libraries
@@ -2291,16 +2297,22 @@ fn build_environment(
                 },
             ) {
                 regexp_libraries.push(name.clone());
-            } else if is_scripting_reference(name, guid) {
-                scripting_libraries.push(name.clone());
+            } else if let Some(library) = portable_library::find(name, guid, *version_major) {
+                portable_libraries.push((library, name.clone()));
             }
         }
     }
+    // A library the engine serves part of is still unavailable to code that names the rest.
     unavailable_type_libraries.retain(|missing| {
         !regexp_libraries
             .iter()
-            .chain(&scripting_libraries)
-            .any(|library| library.eq_ignore_ascii_case(missing))
+            .chain(
+                portable_libraries
+                    .iter()
+                    .filter(|(library, _)| library.is_complete())
+                    .map(|(_, name)| name),
+            )
+            .any(|name| name.eq_ignore_ascii_case(missing))
     });
     let (host_blobs, _) = resolve_typelib_provider_closures(
         typelibs,
@@ -2312,9 +2324,9 @@ fn build_environment(
     // Chain order: active project → referenced-project surfaces → VBA library →
     // host → COM typelibs. Active names shadow referenced ones (active-wins on a
     // collision); a referenced project's surface is consulted before the library.
-    let scripting_enum_aliases: Vec<String> = scripting_libraries
+    let portable_enum_aliases: Vec<String> = portable_libraries
         .iter()
-        .flat_map(|library| scripting_library::enum_type_aliases(library))
+        .flat_map(|(library, name)| library.enum_type_aliases(name))
         .collect();
     let mut providers: Vec<Box<dyn Provider>> = Vec::new();
     providers.push(Box::new(project_provider));
@@ -2328,8 +2340,8 @@ fn build_environment(
     for library in regexp_libraries {
         providers.push(Box::new(RegExpLibraryProvider::new(library)));
     }
-    for library in scripting_libraries {
-        providers.push(Box::new(ScriptingLibraryProvider::new(library)));
+    for (library, name) in portable_libraries {
+        providers.push(Box::new(PortableLibraryProvider::new(library, name)));
     }
     providers.push(Box::new(HostProvider::from_providers(host_blobs)));
     let com_enum_aliases: Vec<String> = com_providers
@@ -2345,7 +2357,7 @@ fn build_environment(
         .map(|surface| fold_identifier(&surface.project_name))
         .collect();
     let mut enum_types = type_index.enum_types;
-    for com in com_enum_aliases.iter().chain(&scripting_enum_aliases) {
+    for com in com_enum_aliases.iter().chain(&portable_enum_aliases) {
         enum_types.insert(com.clone());
     }
 

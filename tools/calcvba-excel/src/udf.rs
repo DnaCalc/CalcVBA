@@ -357,7 +357,8 @@ pub enum CallError {
 pub struct DebugOptions {
     /// What the IDE shows as the debuggee: the project file.
     pub program: String,
-    /// The file each module was read from, by module name.
+    /// The file each module was read from, by module name (a referenced project's module as
+    /// `Project.Module`, as [`UdfHost::load_file`] gives them).
     pub paths: Vec<(String, String)>,
     /// Wakes the owner thread from a transport thread (posts to its message loop), which then
     /// calls [`UdfHost::idle`].
@@ -476,7 +477,8 @@ impl UdfHost {
 
     /// Load the project file at `path` (`.basproj`, `.vbp`): see [`Self::load`]. Also gives
     /// the file each module was read from, for the debugger, when the module compiled from
-    /// that file's text as it is.
+    /// that file's text as it is: the project's modules by name, a referenced project's as
+    /// `Project.Module`.
     pub fn load_file(
         path: &Path,
         typelibs: Arc<dyn TypeLibResolver>,
@@ -485,21 +487,29 @@ impl UdfHost {
     ) -> Result<(Self, Vec<(String, String)>), String> {
         let closure =
             calcvba_project::load_project_closure_files(path).map_err(|error| error.to_string())?;
-        let project = closure.last().ok_or("the project file holds no project")?;
-        let paths = project
-            .module_files
-            .iter()
-            .filter(|file| {
-                project.manifest.modules.iter().any(|module| {
-                    module.module_name.eq_ignore_ascii_case(&file.module_name)
-                        && module.source == file.text
-                })
-            })
-            .map(|file| {
-                (
-                    file.module_name.clone(),
-                    file.path.to_string_lossy().into_owned(),
-                )
+        let (project, references) = closure
+            .split_last()
+            .ok_or("the project file holds no project")?;
+        // The project's modules by name, a referenced project's as `Project.Module`.
+        let paths = std::iter::once((project, false))
+            .chain(references.iter().map(|unit| (unit, true)))
+            .flat_map(|(unit, qualified)| {
+                unit.module_files
+                    .iter()
+                    .filter(|file| {
+                        unit.manifest.modules.iter().any(|module| {
+                            module.module_name.eq_ignore_ascii_case(&file.module_name)
+                                && module.source == file.text
+                        })
+                    })
+                    .map(move |file| {
+                        let name = if qualified {
+                            format!("{}.{}", unit.manifest.project_name, file.module_name)
+                        } else {
+                            file.module_name.clone()
+                        };
+                        (name, file.path.to_string_lossy().into_owned())
+                    })
             })
             .collect();
         let manifests: Vec<_> = closure.iter().map(|unit| unit.manifest.clone()).collect();

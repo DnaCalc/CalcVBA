@@ -407,6 +407,21 @@ pub fn with_builtin_scripting(
         .iter()
         .any(|m| m.module_name.eq_ignore_ascii_case("Dictionary"));
     let bare = has_scripting_ref && !own_dictionary;
+    // Every rewrite or activation path below requires one of these spellings.
+    let dictionary_name = if bare {
+        "dictionary"
+    } else {
+        "scripting.dictionary"
+    };
+    if !manifest.modules.iter().any(|module| {
+        let source = module.source.to_ascii_lowercase();
+        source.contains(dictionary_name)
+            || source.contains("createobject")
+            || source.contains("getobject")
+    }) {
+        return Cow::Borrowed(manifest);
+    }
+
     // Runtime class names and empty-path GetObject use the same compiled class as literal
     // CreateObject. Tokenization excludes strings/comments and does not rewrite shadowed calls.
     let mut changed = manifest.modules.iter().any(|module| {
@@ -680,6 +695,10 @@ fn create_object_end(chars: &[char], mut i: usize) -> Option<usize> {
 /// declaration names so comments, literals, bracketed names and multiline headers agree
 /// with the binder; class methods shadow only their own module.
 fn declares_create_object(source: &str, public_only: bool) -> bool {
+    if !source.to_ascii_lowercase().contains("createobject") {
+        return false;
+    }
+
     fn declares(node: calcvba_syntax::SyntaxNode<'_>, public_only: bool) -> bool {
         use calcvba_syntax::SyntaxKind as K;
         if matches!(
@@ -741,6 +760,44 @@ mod tests {
         // Review row 25: `MyVBA.CreateObject` is another object's member.
         let src = "Set e = MyVBA.CreateObject(\"Scripting.Dictionary\")\n";
         assert_eq!(rewrite_source(src, false, false), src);
+    }
+
+    #[test]
+    fn skips_scripting_rewrite_for_large_projects_without_scripting_names() {
+        use std::{fmt::Write, time::Duration, time::Instant};
+
+        let mut source = String::new();
+        for index in 0..2048 {
+            writeln!(
+                &mut source,
+                "Sub Proc{index}()\n    Dim n As Long\n    n = 1\nEnd Sub"
+            )
+            .unwrap();
+        }
+        let manifest = SymbolProjectManifest {
+            project_name: "P".into(),
+            project_kind: crate::manifest::ProjectKind::Source,
+            modules: vec![ModuleUnit {
+                module_name: "Main".into(),
+                module_kind: ModuleKind::Procedural,
+                attributes: ModuleAttributes::named("Main"),
+                source,
+            }],
+            references: Vec::new(),
+            reference_projects: Vec::new(),
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        };
+        let start = Instant::now();
+        for _ in 0..64 {
+            assert!(matches!(
+                with_builtin_scripting(&manifest, crate::DictionarySource::Engine),
+                Cow::Borrowed(_)
+            ));
+        }
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 
     #[test]

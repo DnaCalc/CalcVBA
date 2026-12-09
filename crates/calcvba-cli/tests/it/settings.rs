@@ -129,3 +129,139 @@ fn native_settings_reads_legacy_rows_through_the_next_write() {
     fs::remove_dir_all(root).unwrap();
     assert_eq!(values, "First=updated\nSecond=new");
 }
+
+#[test]
+fn native_settings_names_compare_without_case_beyond_ascii() {
+    // Registry key and value names are not case sensitive, for every letter (Windows reference,
+    // "Structure of the Registry"), so a name saved as "Ä..." is read back as "ä...".
+    let root =
+        std::env::temp_dir().join(format!("calcvba-settings-unicode-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    run(
+        &root,
+        r#"
+    SaveSetting "Pr" & ChrW(214) & "be", ChrW(196) & "sec", ChrW(201) & "key", "stored"
+    SaveSetting "Pr" & ChrW(214) & "be", ChrW(196) & "sec", ChrW(1046), "cyrillic"
+"#,
+        "vm3",
+    );
+    let read = run(
+        &root,
+        r#"
+    Dim entries As Variant
+    Debug.Print GetSetting("pr" & ChrW(246) & "BE", ChrW(228) & "SEC", ChrW(233) & "KEY", "missing")
+    Debug.Print GetSetting("pr" & ChrW(246) & "BE", ChrW(228) & "SEC", ChrW(1078), "missing")
+    SaveSetting "PR" & ChrW(246) & "BE", ChrW(228) & "SEC", ChrW(233) & "KEY", "again"
+    entries = GetAllSettings("pr" & ChrW(246) & "be", ChrW(228) & "sec")
+    Debug.Print CStr(UBound(entries, 1)) & ":" & CStr(AscW(entries(0, 0))) & ":" & entries(0, 1)
+    DeleteSetting "PR" & ChrW(246) & "BE", ChrW(228) & "SEC", ChrW(233) & "key"
+    Debug.Print GetSetting("Pr" & ChrW(214) & "be", ChrW(196) & "sec", ChrW(201) & "key", "missing")
+"#,
+        "jit",
+    );
+    fs::remove_dir_all(root).unwrap();
+    // The first spelling of a value name stays (201 is the capital the name was created with).
+    assert_eq!(read, "stored\ncyrillic\n1:201:again\nmissing");
+}
+
+#[test]
+fn native_settings_refuse_names_longer_than_a_registry_name() {
+    // "Registry Element Size Limits" (Windows reference): a key name holds 255 characters and a
+    // value name 16,383. Excel's settings are registry keys and values, and a registry failure
+    // is error 5.
+    let root = std::env::temp_dir().join(format!("calcvba-settings-long-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let body = r#"
+    On Error Resume Next
+    SaveSetting "Probe", String(255, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", String(256, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", "a\" & String(255, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", "a\" & String(256, "s"), "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting String(255, "p"), "S", "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting String(256, "p"), "S", "K", "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", "S", String(16383, "k"), "v": Debug.Print CStr(Err.Number): Err.Clear
+    SaveSetting "Probe", "S", String(16384, "k"), "v": Debug.Print CStr(Err.Number): Err.Clear
+    Debug.Print GetSetting("Probe", String(256, "s"), "K", "missing") & CStr(Err.Number): Err.Clear
+    Debug.Print GetSetting("Probe", "S", String(16384, "k"), "missing") & CStr(Err.Number): Err.Clear
+"#;
+    let actual = ["vm3", "jit"].map(|backend| run(&root, body, backend));
+    fs::remove_dir_all(root).unwrap();
+    let expected = "0\n5\n0\n5\n0\n5\n0\n5\nmissing0\nmissing0".to_owned();
+    assert_eq!(actual, [expected.clone(), expected]);
+}
+
+#[test]
+fn native_settings_reads_names_an_older_store_folded_in_ascii_only() {
+    // Before names folded beyond ASCII the store kept "Ä" and "ä" apart; both are one name now.
+    let root = std::env::temp_dir().join(format!("calcvba-settings-refold-{}", std::process::id()));
+    fs::create_dir_all(root.join("calcvba")).unwrap();
+    fs::write(
+        root.join("calcvba/settings"),
+        concat!(
+            r#"{"apps":{"probe":{"Äsec":{"Écle":{"key_name":"Écle","value":"first","seq":1}},"#,
+            r#""äsec":{"écle":{"key_name":"écle","value":"second","seq":2},"#,
+            r#""other":{"key_name":"Other","value":"third","seq":3}}}},"next_seq":3}"#
+        ),
+    )
+    .unwrap();
+    let values = run(
+        &root,
+        r#"
+    Dim entries As Variant
+    entries = GetAllSettings("Probe", ChrW(196) & "SEC")
+    Debug.Print CStr(UBound(entries, 1))
+    Debug.Print CStr(AscW(entries(0, 0))) & "=" & entries(0, 1)
+    Debug.Print entries(1, 0) & "=" & entries(1, 1)
+    Debug.Print GetSetting("Probe", ChrW(228) & "sec", ChrW(201) & "CLE", "missing")
+"#,
+        "vm3",
+    );
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(values, "1\n201=second\nOther=third\nsecond");
+}
+
+#[test]
+fn settings1_probe_for_excel_runs_alike_on_both_backends_and_leaves_no_setting() {
+    // conformance/excel-measurements/portable-host-fb1/settings1.bas is the question list for
+    // Excel (dc-8svfs.4). Its last row proves each application it used is gone again.
+    let source =
+        include_str!("../../../../conformance/excel-measurements/portable-host-fb1/settings1.bas")
+            .replace(
+                "Public Function Main() As String",
+                "Public Function Probe() As String",
+            )
+            .replace("    Main = out", "    Probe = out");
+    let lines = ["vm3", "jit"].map(|backend| {
+        let root = std::env::temp_dir().join(format!(
+            "calcvba-settings1-{backend}-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("Probe.bas");
+        fs::write(
+            &path,
+            format!("{source}\r\nPublic Sub Main()\r\n    Debug.Print Probe()\r\nEnd Sub\r\n"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["--portability-mode", "windows-faithful"])
+            .arg(&path)
+            .env("XDG_CONFIG_HOME", &root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        let stored = fs::read_to_string(root.join("calcvba/settings")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(!stored.contains("CalcVbaFb1Probe"), "{stored}");
+        stderr.trim_end().to_owned()
+    });
+    assert_eq!(lines[0], lines[1]);
+    assert!(
+        lines[0].starts_with("settings1,caseKey=0:1,"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].ends_with(",left=00,00,00,00,55,"), "{}", lines[0]);
+}

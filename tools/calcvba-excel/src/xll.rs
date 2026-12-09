@@ -10,12 +10,13 @@
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
 //! on its calculation (main) thread. Each is registered with as many arguments as
 //! `xlfRegister` takes, up to 255, Excel's limit for a function call: the registrar
-//! ([`crate::udf::Registrar`]) asks Excel first through a probe, `CALCVBA.PROBE`, registered and
-//! taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The XLL exports 1024
-//! of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
-//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose`
-//! unregisters every function it registered and deletes the hidden name `xlfRegister` defined
-//! for it ([`crate::udf::Registrations`]), so an unloaded project leaves no names behind.
+//! ([`crate::udf::Registrar`]) asks Excel first through a probe with no function name,
+//! registered and taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The
+//! XLL exports 1024 of them, each reading only the arguments Excel passed it
+//! ([`crate::slots`]), and `CALCVBA.STATUS()` names any function past those as not registered.
+//! `xlAutoClose` unregisters every function it registered, takes it out of the Function Wizard
+//! and deletes the hidden name `xlfRegister` defined for it ([`crate::udf::Registrations`]);
+//! Excel keeps that name all the same (Microsoft, xlAutoClose).
 //! `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
 //! `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
@@ -25,7 +26,8 @@
 //! Excel's recalculation, as the VBE stops a VBA worksheet function (dba1 D1): the agent's
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
-//! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
+//! stopped there, and Excel's main windows are disabled, as they are there
+//! ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
 //! thread through its own message filter: calls on accessibility interfaces that read or
 //! select run, so UI Automation reads Excel as with the VBE stopped, and every other call, the
 //! object model's and the accessibility methods that act (setting a value, invoking, toggling,
@@ -45,7 +47,9 @@
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
 use crate::slots::{PROBE, SLOTS, set_handler};
-use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
+use crate::stopped::{
+    DisabledWindows, Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped,
+};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlReference, XlValue, Xloper12, free_result,
@@ -68,6 +72,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumThreadWindows, GetClassNameW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
@@ -83,13 +88,12 @@ const XL_SHEET_NM: i32 = 5 | XL_SPECIAL;
 const XLF_REGISTER: i32 = 149;
 const XLF_UNREGISTER: i32 = 201;
 const XLF_SET_NAME: i32 = 88;
+/// The export of `CALCVBA.STATUS()`.
+const STATUS_EXPORT: &str = "calcvba_xll_status";
 const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
 const IID_IDISPATCH: GUID = GUID::from_u128(0x0002_0400_0000_0000_c000_0000_0000_0046);
-
-/// The worksheet function name the width probe is registered under, and taken back.
-const PROBE_NAME: &str = "CALCVBA.PROBE";
 
 /// The environment variables that choose the project and how it runs.
 const PROJECT_VARIABLE: &str = "CALCVBA_XLL_PROJECT";
@@ -179,6 +183,15 @@ fn register_succeeded(result: &Xloper12) -> bool {
     result.xltype & 0x0FFF != XLTYPE_ERR
 }
 
+/// How `xlfRegister` registers a function name (its macro type).
+#[derive(Clone, Copy)]
+enum Listed {
+    /// 0: a worksheet function the Function Wizard does not list.
+    No,
+    /// 1: a worksheet function.
+    Yes,
+}
+
 /// `xlfRegister` of export `procedure` as worksheet function `function`: its register id.
 fn register_function(
     dll: &mut Xloper12,
@@ -186,33 +199,39 @@ fn register_function(
     types: &str,
     function: &str,
     arguments: &str,
+    listed: Listed,
 ) -> Option<f64> {
     let mut procedure = XlString::new(procedure);
     let mut types = XlString::new(types);
     let mut function = XlString::new(function);
     let mut arguments = XlString::new(arguments);
     let mut category = XlString::new("CalcVBA");
-    // 1: a worksheet function.
-    let mut kind = Xloper12::number(1.0);
-    let (mut procedure, mut types, mut function, mut arguments, mut category) = (
-        procedure.oper(),
-        types.oper(),
-        function.oper(),
-        arguments.oper(),
-        category.oper(),
-    );
-    let mut registered = excel(
-        XLF_REGISTER,
-        &mut [
-            dll,
-            &mut procedure,
-            &mut types,
-            &mut function,
-            &mut arguments,
-            &mut kind,
-            &mut category,
-        ],
-    )?;
+    let mut kind = Xloper12::number(match listed {
+        Listed::No => 0.0,
+        Listed::Yes => 1.0,
+    });
+    call_register(&mut [
+        dll,
+        &mut procedure.oper(),
+        &mut types.oper(),
+        &mut function.oper(),
+        &mut arguments.oper(),
+        &mut kind,
+        &mut category.oper(),
+    ])
+}
+
+/// `xlfRegister` of export `procedure` with no function text, so that it defines no name: its
+/// register id.
+fn register_unnamed(dll: &mut Xloper12, procedure: &str, types: &str) -> Option<f64> {
+    let mut procedure = XlString::new(procedure);
+    let mut types = XlString::new(types);
+    call_register(&mut [dll, &mut procedure.oper(), &mut types.oper()])
+}
+
+/// `xlfRegister`: the register id.
+fn call_register(args: &mut [&mut Xloper12]) -> Option<f64> {
+    let mut registered = excel(XLF_REGISTER, args)?;
     let id = (register_succeeded(&registered) && registered.kind() == XLTYPE_NUM)
         .then(|| f64::from_bits(registered.val[0]));
     // xlfRegister's result (a register id or an error) is Excel's to free.
@@ -258,8 +277,16 @@ pub extern "system" fn xlAutoOpen() -> i32 {
         "QQQQQ#",
         "CALCVBA.RUN",
         "source,module,entry,backend",
+        Listed::Yes,
     );
-    let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
+    let status = register_function(
+        &mut name,
+        STATUS_EXPORT,
+        "Q",
+        "CALCVBA.STATUS",
+        "",
+        Listed::Yes,
+    );
     set_handler(call_slot);
     let mut registered = Registrations::default();
     for (id, text) in [(run, "CALCVBA.RUN"), (status, "CALCVBA.STATUS")] {
@@ -279,13 +306,18 @@ pub extern "system" fn xlAutoOpen() -> i32 {
     i32::from(run.is_some())
 }
 
-/// Turns the debugger off, unregisters the worksheet functions, deletes their names and drops
-/// the project.
+/// Turns the debugger off, unregisters the worksheet functions, takes their names out of the
+/// Function Wizard and deletes them, and drops the project.
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    // Nothing is left to report a refusal to while Excel unloads the XLL.
-    let _ = unregister(&loaded.registered);
+    if let Some(mut dll) = excel(XL_GET_NAME, &mut []) {
+        // Nothing is left to report a refusal to while Excel unloads the XLL.
+        let _ = loaded
+            .registered
+            .unregister(|call| unregister_call(&mut dll, call));
+        let _ = excel(XL_FREE, &mut [&mut dll]);
+    }
     if let Some(host) = &loaded.host {
         let _ = host.stop_debugging();
     }
@@ -293,16 +325,15 @@ pub extern "system" fn xlAutoClose() -> i32 {
     1
 }
 
-/// Takes `registrations` back: `xlfUnregister` of each register id and `xlfSetName` deleting
-/// its name; the registrations Excel did not take back.
-fn unregister(registrations: &Registrations) -> Registrations {
-    registrations.unregister(unregister_call)
-}
-
-/// One `xlfUnregister` or `xlfSetName` deletion: whether Excel answered TRUE (each answers
-/// FALSE, or `#VALUE!` for an argument it rejects, when it does not take the registration back).
-fn unregister_call(call: Unregister<'_>) -> bool {
+/// One call that takes a registration of this XLL (`dll`) back: whether Excel took it back.
+/// `xlfUnregister` and `xlfSetName` answer TRUE when they did, and FALSE, or `#VALUE!` for an
+/// argument they reject, when not.
+fn unregister_call(dll: &mut Xloper12, call: Unregister<'_>) -> bool {
     let result = match call {
+        Unregister::Hide(text) => {
+            return register_function(dll, STATUS_EXPORT, "Q", text, "", Listed::No)
+                .is_some_and(|id| unregister_call(dll, Unregister::Id(id)));
+        }
         Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
         Unregister::Name(text) => {
             let mut text = XlString::new(text);
@@ -371,15 +402,15 @@ fn open_project(
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
-    // The width probe ([`PROBE`] registered as [`PROBE_NAME`]) is taken back at once; one Excel
-    // did not take back is reported and tried again at unload.
+    // The width probe ([`PROBE`], registered with no function name) is taken back at once; one
+    // Excel did not take back is reported and tried again at unload.
     let (mut registrar, probes_left) = if host.functions().is_empty() {
         (Registrar::default(), Registrations::default())
     } else {
+        let dll = RefCell::new(&mut *dll);
         Registrar::negotiate_with_probe(
-            PROBE_NAME,
-            |types| register_function(dll, PROBE, types, PROBE_NAME, ""),
-            unregister_call,
+            |types| register_unnamed(&mut dll.borrow_mut(), PROBE, types),
+            |call| unregister_call(&mut dll.borrow_mut(), call),
         )
     };
     for (index, function) in host.functions().iter().enumerate() {
@@ -389,7 +420,14 @@ fn open_project(
         }
         let names = function.argument_text();
         match registrar.register(function, |types| {
-            register_function(dll, SLOTS[index], types, &function.name, &names)
+            register_function(
+                dll,
+                SLOTS[index],
+                types,
+                &function.name,
+                &names,
+                Listed::Yes,
+            )
         }) {
             Some((id, width)) => {
                 registered.push(id, &function.name);
@@ -419,7 +457,7 @@ fn open_project(
     }
     if !probes_left.is_empty() {
         status.push_str(&format!(
-            "; Excel did not take back {} of the {PROBE_NAME} width probes (xlfUnregister or xlfSetName did not answer TRUE)",
+            "; Excel did not take back {} of the width probes (xlfUnregister did not answer TRUE)",
             probes_left.len()
         ));
         registered.extend(probes_left);
@@ -524,10 +562,13 @@ thread_local! {
     static FILTER: Cell<Option<*mut core::ffi::c_void>> = const { Cell::new(None) };
     /// A `WM_QUIT` the pump took while stopped, posted again once the call returns.
     static QUIT: Cell<Option<i32>> = const { Cell::new(None) };
+    /// Excel's main windows the stopped call disabled.
+    static DISABLED: Cell<DisabledWindows<HWND>> = const { Cell::new(DisabledWindows::none()) };
 }
 
 /// One worksheet function call on this thread: the outermost call, once it returns, gives
-/// back the message filter its stop registered and posts a `WM_QUIT` the pump took.
+/// back the message filter its stop registered, enables the windows its stop disabled and posts
+/// a `WM_QUIT` the pump took.
 struct Call;
 
 impl Call {
@@ -556,6 +597,11 @@ impl Drop for Call {
                 unsafe { com_release(previous) };
             }
         }
+        let mut disabled = DISABLED.with(|disabled| disabled.replace(DisabledWindows::none()));
+        disabled.resume(|window| {
+            // SAFETY: a window handle; EnableWindow does nothing for a window that is gone.
+            unsafe { EnableWindow(window, 1) };
+        });
         if let Some(code) = QUIT.with(Cell::take) {
             // SAFETY: posts to this thread's own queue.
             unsafe { PostQuitMessage(code) };
@@ -564,9 +610,18 @@ impl Drop for Call {
 }
 
 /// The agent's pump while a worksheet function is stopped: Excel's messages, so its windows
-/// paint and answer UI Automation, with external COM calls refused and keyboard and mouse
-/// wheel input dropped ([`while_stopped`]).
+/// paint and answer UI Automation, with external COM calls refused, keyboard and mouse wheel
+/// input dropped ([`while_stopped`]) and Excel's main windows disabled ([`DisabledWindows`]).
 fn pump() {
+    if CALLS.with(Cell::get) > 0 {
+        // Out of the cell while EnableWindow sends Excel's windows their messages.
+        let mut disabled = DISABLED.with(|disabled| disabled.replace(DisabledWindows::none()));
+        disabled.stop(main_windows, |window| {
+            // SAFETY: a live window of this thread; nonzero when it was disabled already.
+            unsafe { EnableWindow(window, 0) == 0 }
+        });
+        DISABLED.with(|slot| slot.set(disabled));
+    }
     if CALLS.with(Cell::get) > 0 && FILTER.with(|filter| filter.get().is_none()) {
         let mut previous: *mut core::ffi::c_void = core::ptr::null_mut();
         // SAFETY: a static filter object on this STA thread; the previous one comes back
@@ -601,6 +656,31 @@ fn pump() {
             }
         }
     }
+}
+
+/// Excel's main windows: this thread's top-level windows of class `XLMAIN`, one for each
+/// workbook window.
+fn main_windows() -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, windows: isize) -> i32 {
+        let mut class = [0u16; 16];
+        // SAFETY: a live window of this thread and a bounded buffer.
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        if String::from_utf16_lossy(&class[..len.max(0) as usize]) == "XLMAIN" {
+            // SAFETY: `windows` is the caller's list, live for the enumeration.
+            unsafe { (*(windows as *mut Vec<HWND>)).push(window) };
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: enumerates this thread's own top-level windows into a local list.
+    unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(add),
+            core::ptr::from_mut(&mut windows) as isize,
+        )
+    };
+    windows
 }
 
 #[link(name = "ole32")]
@@ -907,31 +987,12 @@ fn host_application() -> Result<Dispatch, (i32, String)> {
     let mut main = (oper.val[0] as u32 as usize) as HWND;
     if main.is_null() {
         // The XLMAIN window of this thread: Excel's main thread runs the add-in.
-        unsafe extern "system" fn find_main(window: HWND, found: isize) -> i32 {
-            let mut class = [0u16; 16];
-            // SAFETY: a live window of this thread and a bounded buffer.
-            let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
-            if String::from_utf16_lossy(&class[..len.max(0) as usize]) == "XLMAIN" {
-                // SAFETY: `found` is the caller's HWND slot for the enumeration.
-                unsafe { *(found as *mut HWND) = window };
-                return 0;
-            }
-            1
-        }
-        // SAFETY: enumerates this thread's own top-level windows into a local slot.
-        unsafe {
-            EnumThreadWindows(
-                GetCurrentThreadId(),
-                Some(find_main),
-                core::ptr::from_mut(&mut main) as isize,
-            )
-        };
-        if main.is_null() {
-            return Err(failure(format!(
+        main = *main_windows().first().ok_or_else(|| {
+            failure(format!(
                 "xlGetHwnd gave no window (xltype {:#x}) and this thread has no XLMAIN",
                 oper.xltype
-            )));
-        }
+            ))
+        })?;
     }
     // SAFETY: plain window lookups and an accessibility query on Excel's own windows; the
     // returned IDispatch carries one reference, which the Dispatch takes over.

@@ -235,12 +235,12 @@ impl Registrar {
         Self { arguments }
     }
 
-    /// [`Registrar::negotiate`] through a probe function registered as `name`: `register` is
-    /// its `xlfRegister` with a type text (the register id, or `None` when Excel refuses it), and
-    /// each probe Excel registered is taken back at once through `excel` (as
-    /// [`Registrations::unregister`]). With the registrar, the probes Excel did not take back.
+    /// [`Registrar::negotiate`] through a probe function: `register` is its `xlfRegister` with
+    /// a type text and no function text, so that it defines no name, which Excel would keep
+    /// ([`Registrations::unregister`]): the register id, or `None` when Excel refuses it. Each
+    /// probe Excel registered is taken back at once through `excel`. With the registrar, the
+    /// probes Excel did not take back.
     pub fn negotiate_with_probe(
-        name: &str,
         mut register: impl FnMut(&str) -> Option<f64>,
         mut excel: impl FnMut(Unregister<'_>) -> bool,
     ) -> (Self, Registrations) {
@@ -249,8 +249,7 @@ impl Registrar {
             let Some(id) = register(types) else {
                 return false;
             };
-            let mut probe = Registrations::default();
-            probe.push(id, name);
+            let probe = Registrations(vec![(id, None)]);
             left.extend(probe.unregister(&mut excel));
             true
         });
@@ -266,24 +265,42 @@ impl Registrar {
     /// Registers `function` through `register` (`xlfRegister` of the type text: the register
     /// id when Excel takes it) with the registrar's arguments, or with its parameters before a
     /// `ParamArray` when it has more: its register id and the arguments it was registered with.
+    /// The probe has no function text, and Excel may refuse 255 arguments (a type text of 256
+    /// characters) with one that it takes without: a function refused there is tried with 254,
+    /// and every later one is registered with that once it is taken.
     pub fn register(
         &mut self,
         function: &WorksheetFunction,
-        register: impl FnOnce(&str) -> Option<f64>,
+        mut register: impl FnMut(&str) -> Option<f64>,
     ) -> Option<(f64, usize)> {
-        let arguments = self.arguments.max(function.least_arguments());
-        register(&function.registered_type_text(arguments)).map(|id| (id, arguments))
+        let least = function.least_arguments();
+        let arguments = self.arguments.max(least);
+        let mut with = |arguments| {
+            register(&function.registered_type_text(arguments)).map(|id| (id, arguments))
+        };
+        if let Some(registered) = with(arguments) {
+            return Some(registered);
+        }
+        if arguments < MAX_ARGUMENTS || least == MAX_ARGUMENTS {
+            return None;
+        }
+        let registered = with(MAX_ARGUMENTS - 1)?;
+        self.arguments = MAX_ARGUMENTS - 1;
+        Some(registered)
     }
 }
 
 /// The functions Excel registered: each register id with the function text it was registered
-/// under, which the XLL's unload takes back.
+/// under (the width probe has none), which the XLL's unload takes back.
 #[derive(Debug, Default, Clone)]
-pub struct Registrations(Vec<(f64, String)>);
+pub struct Registrations(Vec<(f64, Option<String>)>);
 
 /// A C API call that takes a registration back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Unregister<'a> {
+    /// `xlfRegister` of a function text with macro type 0, which the Function Wizard does not
+    /// list, and `xlfUnregister` of the id that gives.
+    Hide(&'a str),
     /// `xlfUnregister` of a register id.
     Id(f64),
     /// `xlfSetName` of a function text with no definition, which deletes that name.
@@ -293,7 +310,7 @@ pub enum Unregister<'a> {
 impl Registrations {
     /// Records the registration of `function_text` as register id `id`.
     pub fn push(&mut self, id: f64, function_text: &str) {
-        self.0.push((id, function_text.to_string()));
+        self.0.push((id, Some(function_text.to_string())));
     }
 
     /// How many functions Excel registered.
@@ -308,22 +325,32 @@ impl Registrations {
 
     /// The function texts registered, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|(_, text)| text.as_str())
+        self.0.iter().filter_map(|(_, text)| text.as_deref())
     }
 
-    /// Takes every registration back through `excel`, in the order they were made: `xlfUnregister`
-    /// of its register id, then `xlfSetName` of its function text with no definition.
-    /// `xlfRegister` also defines that text as a hidden name evaluating to the register id, and
-    /// unregistering the id leaves the name defined (Microsoft, xlfUnregister (Form 1) and
-    /// xlfSetName remarks; cvr1 finding 17). `excel` says whether Excel took it back (each
-    /// answers TRUE when it did); the registrations it did not take back are returned.
+    /// Takes every registration back through `excel`, in the order they were made:
+    /// `xlfUnregister` of its register id and, for one with a function text, `xlfSetName` of
+    /// that text with no definition. `xlfRegister` also defines the text as a hidden name
+    /// evaluating to the register id, and unregistering the id leaves the name defined
+    /// (Microsoft, xlfUnregister (Form 1) and xlfSetName remarks; cvr1 finding 17). Excel does
+    /// not delete it then either ("You cannot delete these names once they are Registered",
+    /// Microsoft's xlAutoClose page; Excel 16.0.20625, whose `xlfSetName` answers TRUE: vbe2
+    /// X8, rvf6 W3), so each function is first registered hidden: the Function Wizard does not
+    /// list one of macro type 0 (Microsoft, xlfRegister (Form 1)).
+    ///
+    /// `excel` says whether Excel took it back (`xlfUnregister` and `xlfSetName` answer TRUE
+    /// when they did); the registrations it did not take back are returned.
     pub fn unregister(&self, mut excel: impl FnMut(Unregister<'_>) -> bool) -> Registrations {
         let mut left = Registrations::default();
         for (id, function_text) in &self.0 {
+            let text = function_text.as_deref();
+            if let Some(text) = text {
+                let _ = excel(Unregister::Hide(text));
+            }
             let unregistered = excel(Unregister::Id(*id));
-            let deleted = excel(Unregister::Name(function_text));
+            let deleted = text.is_none_or(|text| excel(Unregister::Name(text)));
             if !(unregistered && deleted) {
-                left.push(*id, function_text);
+                left.0.push((*id, function_text.clone()));
             }
         }
         left

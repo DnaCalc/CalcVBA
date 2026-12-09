@@ -347,60 +347,98 @@ fn the_registrar_finds_the_widest_registration_excel_takes() {
     assert_eq!(host.call(total, &sixteen), XlValue::Num(136.0));
 }
 
-/// cvr1 finding 17 (dc-ilbmy): `xlfRegister` also defines a hidden name, the function text,
-/// which evaluates to the register id, and `xlfUnregister` of the id leaves that name defined;
-/// it is deleted with `xlfSetName` of the name and no definition (Microsoft, xlfUnregister
-/// (Form 1) and xlfSetName remarks). The XLL's unload does both for every function it
-/// registered, so no name of the unloaded project is left.
+/// Excel's registrations as Microsoft documents them: `xlfRegister` of a function text gives a
+/// register id and defines the text as a name, which the Function Wizard lists when its latest
+/// registration has macro type 1 (0: "Listed in the Function Wizard: No"). Deleting the name
+/// does nothing ("You cannot delete these names once they are Registered", the xlAutoClose
+/// page; Excel 16.0.20625, vbe2 X8 and rvf6 W3, whatever `xlfSetName` answers).
+#[derive(Default)]
+struct Excel {
+    registered: Vec<f64>,
+    names: Vec<(String, bool)>,
+    next: f64,
+    calls: Vec<String>,
+}
+
+impl Excel {
+    fn register(&mut self, text: Option<&str>, listed: bool) -> f64 {
+        self.next += 1.0;
+        self.registered.push(self.next);
+        if let Some(text) = text {
+            self.names.retain(|(name, _)| name != text);
+            self.names.push((text.to_string(), listed));
+        }
+        self.next
+    }
+
+    /// The XLL's call that takes a registration back.
+    fn call(&mut self, call: Unregister<'_>) -> bool {
+        self.calls.push(format!("{call:?}"));
+        match call {
+            Unregister::Hide(text) => {
+                let hidden = self.register(Some(text), false);
+                self.registered.retain(|id| *id != hidden);
+                true
+            }
+            Unregister::Id(id) => {
+                self.registered.retain(|registered| *registered != id);
+                true
+            }
+            Unregister::Name(_) => true,
+        }
+    }
+
+    fn listed(&self) -> Vec<&str> {
+        let listed = self.names.iter().filter(|(_, listed)| *listed);
+        listed.map(|(name, _)| name.as_str()).collect()
+    }
+}
+
+/// cvr1 finding 17 (dc-ilbmy): the XLL's unload unregisters every function it registered and
+/// deletes its name, as Microsoft's xlfUnregister (Form 1) page says. Excel keeps the name all
+/// the same, so the unload first registers it hidden (macro type 0): the Function Wizard lists
+/// no function of the unloaded project.
 #[test]
-fn unloading_unregisters_each_function_and_deletes_its_name() {
+fn unloading_unregisters_each_function_and_hides_and_deletes_its_name() {
     let host = host(&[("Udfs", UDFS)], Run::Vm3);
-    // Excel as documented: each registration a register id and a hidden name.
-    let mut ids: Vec<f64> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
+    let mut excel = Excel::default();
     let mut registrations = Registrations::default();
     for text in ["CALCVBA.RUN", "CALCVBA.STATUS"] {
-        ids.push(ids.len() as f64 + 1.0);
-        names.push(text.to_string());
-        registrations.push(ids.len() as f64, text);
+        registrations.push(excel.register(Some(text), true), text);
     }
     let mut registrar = Registrar::default();
     for function in host.functions() {
         let (id, _) = registrar
-            .register(function, |_| Some(ids.len() as f64 + 1.0))
+            .register(function, |_| {
+                Some(excel.register(Some(&function.name), true))
+            })
             .unwrap();
-        ids.push(id);
-        names.push(function.name.clone());
         registrations.push(id, &function.name);
     }
     assert_eq!(registrations.len(), host.functions().len() + 2);
-    let mut calls = Vec::new();
-    registrations.unregister(|call| {
-        match call {
-            Unregister::Id(id) => ids.retain(|registered| *registered != id),
-            Unregister::Name(text) => names.retain(|name| !name.eq_ignore_ascii_case(text)),
-        }
-        calls.push(format!("{call:?}"));
-        true
-    });
-    assert!(ids.is_empty(), "still registered: {ids:?}");
-    assert!(names.is_empty(), "names left defined: {names:?}");
+    assert_eq!(excel.listed().len(), registrations.len());
+    let left = registrations.unregister(|call| excel.call(call));
+    assert!(left.is_empty());
+    assert!(excel.registered.is_empty(), "{:?}", excel.registered);
+    assert!(excel.listed().is_empty(), "listed: {:?}", excel.listed());
     assert_eq!(
-        calls[..4],
+        excel.calls[..6],
         [
+            "Hide(\"CALCVBA.RUN\")",
             "Id(1.0)",
             "Name(\"CALCVBA.RUN\")",
+            "Hide(\"CALCVBA.STATUS\")",
             "Id(2.0)",
             "Name(\"CALCVBA.STATUS\")"
         ]
     );
-    assert_eq!(calls[4..6], ["Id(3.0)", "Name(\"Twice\")"]);
 }
 
 /// cvr1 12:19 finding 14 (dc-5450l): `xlfUnregister` and `xlfSetName` answer TRUE when they
 /// take a registration back and FALSE (or `#VALUE!`) when they do not (Microsoft, xlfUnregister
 /// (Form 1) and xlfSetName return values). The registrations Excel did not take back are what
-/// the unload has left, to report and to try again.
+/// the unload has left, to report and to try again; one Excel would not hide is taken back all
+/// the same.
 #[test]
 fn unloading_keeps_the_registrations_excel_did_not_take_back() {
     let mut registrations = Registrations::default();
@@ -414,13 +452,15 @@ fn unloading_keeps_the_registrations_excel_did_not_take_back() {
     let mut calls = Vec::new();
     let left = registrations.unregister(|call| {
         calls.push(format!("{call:?}"));
-        // Excel refuses to delete one name and to unregister another id.
+        // Excel refuses to hide one name, to delete another and to unregister another id.
         !matches!(
             call,
-            Unregister::Name("CALCVBA.STATUS") | Unregister::Id(3.0)
+            Unregister::Hide("CALCVBA.RUN")
+                | Unregister::Name("CALCVBA.STATUS")
+                | Unregister::Id(3.0)
         )
     });
-    assert_eq!(calls.len(), 6, "every call is still made: {calls:?}");
+    assert_eq!(calls.len(), 9, "every call is still made: {calls:?}");
     assert_eq!(
         left.names().collect::<Vec<_>>(),
         ["CALCVBA.STATUS", "Twice"]
@@ -429,38 +469,67 @@ fn unloading_keeps_the_registrations_excel_did_not_take_back() {
     assert!(all_taken.is_empty());
 }
 
-/// cvr1 12:19 finding 14: the width probe Excel registered and did not take back is reported,
+/// cvr1 12:19 finding 14, rvf6 W3: registered as `CALCVBA.PROBE`, the width probe left that
+/// name defined and in the Function Wizard, though Excel answered TRUE to its deletion.
+/// Registered with no function text it defines no name (Microsoft, xlfRegister (Form 1):
+/// without one "the function is not available in the Function Wizard"), and unregistering its
+/// id takes it back.
+#[test]
+fn the_width_probe_leaves_no_name() {
+    let mut excel = Excel::default();
+    let shared = std::cell::RefCell::new(&mut excel);
+    let (registrar, left) = Registrar::negotiate_with_probe(
+        |types| (types.len() <= 255).then(|| shared.borrow_mut().register(None, false)),
+        |call| shared.borrow_mut().call(call),
+    );
+    assert_eq!(registrar.arguments(), 254);
+    assert!(left.is_empty());
+    assert_eq!(excel.calls, ["Id(1.0)"]);
+    assert!(excel.registered.is_empty());
+    assert!(excel.names.is_empty());
+}
+
+/// cvr1 12:19 finding 14: a width probe Excel registered and did not take back is reported,
 /// not taken as a clean negotiation: the probes left over are returned with the width, for the
 /// status text and for the unload to try again. The width Excel took still counts.
 #[test]
 fn a_probe_excel_did_not_take_back_is_left_over_with_the_width() {
-    let mut next = 0.0;
-    let mut calls = Vec::new();
-    let (registrar, left) = Registrar::negotiate_with_probe(
-        "CALCVBA.PROBE",
-        |types| {
-            (types.len() <= 255).then(|| {
-                next += 1.0;
-                next
-            })
-        },
-        |call| {
-            calls.push(format!("{call:?}"));
-            // The first probe's name is not deleted.
-            call != Unregister::Name("CALCVBA.PROBE") || calls.len() > 2
-        },
-    );
+    let (registrar, mut left) =
+        Registrar::negotiate_with_probe(|types| (types.len() <= 255).then_some(7.0), |_| false);
     assert_eq!(registrar.arguments(), 254);
-    assert_eq!(calls, ["Id(1.0)", "Name(\"CALCVBA.PROBE\")"]);
-    assert_eq!(left.names().collect::<Vec<_>>(), ["CALCVBA.PROBE"]);
     assert_eq!(left.len(), 1);
-    let (registrar, left) = Registrar::negotiate_with_probe(
-        "CALCVBA.PROBE",
-        |types| (types.len() <= 17).then_some(7.0),
-        |_| true,
-    );
+    assert_eq!(left.names().count(), 0);
+    let mut calls = Vec::new();
+    left = left.unregister(|call| {
+        calls.push(format!("{call:?}"));
+        true
+    });
+    assert_eq!(calls, ["Id(7.0)"], "the unload tries again");
+    assert!(left.is_empty());
+    let (registrar, left) =
+        Registrar::negotiate_with_probe(|types| (types.len() <= 17).then_some(7.0), |_| true);
     assert_eq!(registrar.arguments(), 16);
     assert!(left.is_empty());
+}
+
+/// The probe has no function text, and Excel may refuse a width with one that it takes without:
+/// a function refused at 255 arguments (a type text of 256 characters, which Excel 16.0.20625
+/// refused, X6) is tried with 254, and so is every later one once that is taken.
+#[test]
+fn a_function_refused_at_the_probes_width_is_tried_with_254_arguments() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    let (mut registrar, _) = Registrar::negotiate_with_probe(|_| Some(1.0), |_| true);
+    assert_eq!(registrar.arguments(), 255);
+    let mut tried = Vec::new();
+    for function in host.functions() {
+        let registered = registrar.register(function, |types| {
+            tried.push(types.len() - 1);
+            (types.len() <= 255).then_some(2.0)
+        });
+        assert_eq!(registered, Some((2.0, 254)), "{}", function.name);
+    }
+    assert_eq!(tried[..3], [255, 254, 254]);
+    assert_eq!(registrar.arguments(), 254);
 }
 
 /// A function `xlfRegister` refuses at the negotiated width (not for its arguments: vbe2 X6's
@@ -476,7 +545,7 @@ fn a_function_excel_refuses_is_not_registered_and_leaves_the_others_alone() {
         None
     });
     assert_eq!(refused, None);
-    assert_eq!(widths, [255]);
+    assert_eq!(widths, [255, 254]);
     assert_eq!(registrar.arguments(), 255);
     let greet = registrar.register(&host.functions()[1], |types| {
         (types.len() <= 256).then_some(2.0)

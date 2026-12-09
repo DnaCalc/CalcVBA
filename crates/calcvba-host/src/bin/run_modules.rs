@@ -1,18 +1,18 @@
-//! Run one public function of a source project on VM3 in windows-faithful mode, on this host's
+//! Run one public function of a source project in windows-faithful mode, on this host's
 //! own services (Linux, macOS or Windows natively; WASI's preopened directories when built for
 //! `wasm32-wasip1`), and print its result as text.
 //!
 //! ```text
-//! calcvba-run-modules [--drive C=<dir>] [--locale en-ZA|en-US] [--two-digit-year-max <year>]
+//! calcvba-run-modules [--backend vm3|jit] [--drive C=<dir>] [--locale en-ZA|en-US] [--two-digit-year-max <year>]
 //!                     <Module.Function> <file.bas|file.cls>...
 //! ```
 //!
-//! Each file is a module named by its stem; a `.cls` file is a class module. `--drive` maps a
-//! Windows drive letter to a directory (a preopened one under WASI). `--locale` and
-//! `--two-digit-year-max` give the regional settings the Excel answers were captured under
-//! (without them the host's settings apply). `scripts/host-probes.py`
-//! runs the spec-pass and vba-library probes through this binary under Wasmtime and natively
-//! and compares each line with Excel's answer.
+//! `--backend` is `vm3` unless given. Each file is a module named by its stem; a `.cls` file is a
+//! class module. `--drive` maps a Windows drive letter to a directory (a preopened one under
+//! WASI). `--locale` and `--two-digit-year-max` give the regional settings the Excel answers were
+//! captured under (without them the host's settings apply). `scripts/host-probes.py` runs the
+//! spec-pass and vba-library probes through this binary, natively and under a WASI runtime, and
+//! compares each line with Excel's answer.
 
 use calcvba_hal::{
     adapters::builder::HostBuilder,
@@ -36,12 +36,13 @@ fn main() {
 }
 
 fn run(mut args: Vec<String>) -> Result<String, String> {
-    const USAGE: &str = "usage: calcvba-run-modules [--drive C=<dir>] [--locale en-ZA|en-US] \
+    const USAGE: &str = "usage: calcvba-run-modules [--backend vm3|jit] [--drive C=<dir>] [--locale en-ZA|en-US] \
                          [--two-digit-year-max <year>] <Module.Function> <file.bas|file.cls>...";
     let mut policy = HostPolicy::native();
     policy.windows_faithful = true;
     let mut settings: Option<RegionalSettings> = None;
     let mut year_max: Option<i64> = None;
+    let mut backend = Backend::Interpreter;
     while let Some(flag) = args.first().filter(|arg| arg.starts_with("--")).cloned() {
         let value = args.get(1).ok_or(USAGE)?.clone();
         match flag.as_str() {
@@ -52,6 +53,8 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
                     .ok_or(USAGE)?;
                 policy = policy.with_windows_drive_root(drive.chars().next().ok_or(USAGE)?, root);
             }
+            "--backend" if value == "vm3" => backend = Backend::Interpreter,
+            "--backend" if value == "jit" => backend = Backend::Jit,
             "--locale" if value.eq_ignore_ascii_case("en-ZA") => {
                 settings = Some(RegionalSettings::en_za());
             }
@@ -108,7 +111,7 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
     };
     regional::with_settings(settings, || {
         let session = provider
-            .load(&project, Backend::Interpreter, HOST_API_ABI)
+            .load(&project, backend, HOST_API_ABI)
             .map_err(|error| error.to_string())?;
         let handle = session
             .bind(module, function, ProcedureKind::Function)

@@ -1,7 +1,9 @@
 //! Scripting.FileSystemObject path text helpers and file copy/move/delete.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::path::Path;
 
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
@@ -156,7 +158,7 @@ pub(super) fn entries(
             entry.extend(name.encode_utf16());
             BuiltinObject::Entry {
                 folder: folders,
-                path: entry,
+                path: entry.into(),
             }
             .retain(host)
         })
@@ -306,7 +308,7 @@ pub(super) fn entry(
     }
     BuiltinObject::Entry {
         folder,
-        path: shown,
+        path: shown.into(),
     }
     .retain(host)
     .map(Some)
@@ -326,12 +328,188 @@ fn special_folder(host: &StandardHostServices, args: &[DynamicCallArg]) -> HalRe
                 .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
             BuiltinObject::Entry {
                 folder: true,
-                path: path.encode_utf16().collect(),
+                path: path.encode_utf16().collect::<Vec<_>>().into(),
             }
             .retain(host)
         }
         _ => Err(fault(host, 5)),
     }
+}
+
+/// The separator paths are shown with: `\` in the Windows persona, `/` natively.
+fn separator(host: &StandardHostServices) -> u16 {
+    if host.uses_windows_paths() {
+        BACKSLASH
+    } else {
+        SLASH
+    }
+}
+
+fn positional(value: Variant) -> DynamicCallArg {
+    DynamicCallArg {
+        value: Some(value.into()),
+        name: None,
+        by_ref: None,
+    }
+}
+
+/// The path shown for `path` after it changed: the disk's spelling in the Windows persona.
+fn shown_path(host: &StandardHostServices, path: &Path, fallback: Vec<u16>) -> Vec<u16> {
+    if host.uses_windows_paths()
+        && let Some(disk) = host.windows_path_for_host(path)
+    {
+        return disk.encode_utf16().collect();
+    }
+    fallback
+}
+
+/// `File.Copy`, `File.Move`, `Folder.Move` and `Delete` on either: the FileSystemObject's
+/// CopyFile, MoveFile and DeleteFile/DeleteFolder on the object's own path. A moved object
+/// follows its file.
+pub(super) fn entry_method(
+    host: &StandardHostServices,
+    folder: bool,
+    path: &RefCell<Vec<u16>>,
+    member: &str,
+    args: &[DynamicCallArg],
+) -> HalResult<Option<Variant>> {
+    let current = Variant::from_utf16_units(&path.borrow());
+    match member {
+        "delete" => {
+            let [force] = ordered_arguments(host, args, ["force"])?;
+            let mut delegated = vec![positional(current)];
+            delegated.extend(force.cloned().map(positional));
+            let operation = if folder { "deletefolder" } else { "deletefile" };
+            file_operation(host, operation, &delegated)
+        }
+        "copy" if !folder => {
+            let [destination, overwrite] =
+                ordered_arguments(host, args, ["destination", "overwrite"])?;
+            let destination = destination.ok_or_else(|| fault(host, 449))?;
+            let mut delegated = vec![positional(current), positional(destination.clone())];
+            delegated.extend(overwrite.cloned().map(positional));
+            file_operation(host, "copyfile", &delegated)
+        }
+        "move" => {
+            let [destination] = ordered_arguments(host, args, ["destination"])?;
+            let destination = destination.ok_or_else(|| fault(host, 449))?;
+            let op = if folder {
+                "fso_move_folder"
+            } else {
+                "fso_move_file"
+            };
+            let from = com_file_path(host, Some(&current), op, true)?;
+            let mut to = com_file_path(host, Some(destination), op, true)?;
+            let mut shown = text(host, Some(destination))?;
+            let into = shown.last().copied().is_some_and(is_separator) || to.is_dir();
+            let name = windows_file_name(&path.borrow()).to_vec();
+            if into {
+                to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
+                if !shown.last().copied().is_some_and(is_separator) {
+                    shown.push(separator(host));
+                }
+                shown.extend(name);
+            }
+            if folder {
+                if !from.is_dir() {
+                    return Err(com_file_error(
+                        host,
+                        op,
+                        &from,
+                        io::ErrorKind::NotFound.into(),
+                    ));
+                }
+                if to.exists() {
+                    return Err(com_file_error(
+                        host,
+                        op,
+                        &to,
+                        io::ErrorKind::AlreadyExists.into(),
+                    ));
+                }
+                fs::rename(&from, &to).map_err(|error| com_file_error(host, op, &to, error))?;
+            } else {
+                file_operation(
+                    host,
+                    "movefile",
+                    &[positional(current), positional(destination.clone())],
+                )?;
+            }
+            *path.borrow_mut() = shown_path(host, &to, shown);
+            Ok(Some(Variant::empty()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `File.Name = ...` and `Folder.Name = ...`: renames within the parent folder; the object
+/// follows its file.
+pub(super) fn rename_entry(
+    host: &StandardHostServices,
+    folder: bool,
+    path: &RefCell<Vec<u16>>,
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    let op = if folder {
+        "fso_rename_folder"
+    } else {
+        "fso_rename_file"
+    };
+    let name = args
+        .last()
+        .and_then(|arg| arg.value.as_ref())
+        .map(|value| value.variant().clone())
+        .ok_or_else(|| fault(host, 449))?;
+    let name = text(host, Some(&name))?;
+    if name.is_empty() || name.iter().copied().any(is_separator) {
+        return Err(fault(host, 5));
+    }
+    let current = path.borrow().clone();
+    let mut shown = parent_folder_name(&current);
+    if !shown.last().copied().is_some_and(is_separator) {
+        shown.push(separator(host));
+    }
+    shown.extend(&name);
+    let from = com_file_path(host, Some(&Variant::from_utf16_units(&current)), op, true)?;
+    let to = com_file_path(host, Some(&Variant::from_utf16_units(&shown)), op, true)?;
+    let same = matches!(
+        (fs::canonicalize(&from), fs::canonicalize(&to)),
+        (Ok(from), Ok(to)) if from == to
+    );
+    if to.exists() && !same {
+        return Err(com_file_error(
+            host,
+            op,
+            &to,
+            io::ErrorKind::AlreadyExists.into(),
+        ));
+    }
+    let mut renamed = to.clone();
+    renamed.set_file_name(String::from_utf16_lossy(&name));
+    fs::rename(&from, &renamed).map_err(|error| com_file_error(host, op, &renamed, error))?;
+    *path.borrow_mut() = shown_path(host, &renamed, shown);
+    Ok(Variant::empty())
+}
+
+/// `Folders.Add(name)`: creates the subfolder, as CreateFolder does, and returns it.
+pub(super) fn add_folder(
+    host: &StandardHostServices,
+    path: &[u16],
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    let [name] = ordered_arguments(host, args, ["name"])?;
+    let name = text(host, name)?;
+    let mut folder = path.to_vec();
+    if !folder.last().copied().is_some_and(is_separator) {
+        folder.push(separator(host));
+    }
+    folder.extend(name);
+    entry(
+        host,
+        "createfolder",
+        &[positional(Variant::from_utf16_units(&folder))],
+    )?
+    .ok_or_else(|| fault(host, 5))
 }
 
 pub(super) fn entry_property(
@@ -370,7 +548,7 @@ pub(super) fn entry_property(
             }
             return BuiltinObject::Entry {
                 folder: true,
-                path: parent,
+                path: parent.into(),
             }
             .retain(host)
             .map(Some);

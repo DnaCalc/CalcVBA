@@ -25,7 +25,8 @@ pub(super) enum BuiltinObject {
     FileSystem,
     Entry {
         folder: bool,
-        path: Vec<u16>,
+        /// The path as shown; a rename or move changes it.
+        path: RefCell<Vec<u16>>,
     },
     /// A folder's `Files` or `SubFolders` collection.
     Entries {
@@ -143,11 +144,26 @@ impl BuiltinObject {
                 return Ok(value);
             }
         }
-        if let Self::Entry { folder, path } = self
+        if let Self::Entry { folder, path } = self {
+            if put && member == "name" {
+                return fso::rename_entry(host, *folder, path, args);
+            }
+            if !put && let Some(value) = fso::entry_method(host, *folder, path, member, args)? {
+                return Ok(value);
+            }
+            let shown = path.borrow().clone();
+            if !put && let Some(value) = fso::entry_property(host, *folder, &shown, member, args)? {
+                return Ok(value);
+            }
+        }
+        if let Self::Entries {
+            folders: true,
+            path,
+        } = self
             && !put
-            && let Some(value) = fso::entry_property(host, *folder, path, member, args)?
+            && member == "add"
         {
-            return Ok(value);
+            return fso::add_folder(host, path, args);
         }
         if let Self::Entries { folders, path } = self
             && !put

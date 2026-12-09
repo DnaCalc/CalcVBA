@@ -212,6 +212,19 @@ fn faithful_mode_get_special_folder_answers_the_temporary_folder() {
 }
 
 #[test]
+fn faithful_mode_file_and_folder_objects_copy_move_rename_and_delete() {
+    // File.Copy/Move/Delete, Folder.Move/Delete, Name writes and Folders.Add act like the
+    // FileSystemObject's CopyFile, MoveFile, DeleteFile, DeleteFolder and CreateFolder, and the
+    // object follows its file (dc-8svfs.8).
+    assert_probe(
+        "fso-entry-methods",
+        include_str!("../fixtures/portable-fso-entry-methods.bas"),
+        "5|True|Three.txt:C:\\Data\\Three.txt:False|C:\\Data\\Box:True\
+         |C:\\Data\\Box\\Three.txt:True|C:\\Data\\Crate:True|False:False",
+    );
+}
+
+#[test]
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",

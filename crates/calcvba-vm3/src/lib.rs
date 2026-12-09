@@ -4003,7 +4003,12 @@ impl<'h> Vm3<'h> {
         let mut heap_buf: Vec<Variant> = Vec::new();
         let mut any_object = false;
         let argc = call.args.len();
-        let argv: &mut [Variant] = if argc <= 8 {
+        // The copies are not strings VBA built (`Err.LastDllError` asks): `Len(t)` answers as
+        // the borrowing fast path above does, and as the JIT.
+        let copied = calcvba_runtime::bstr::copying_arguments(|| -> Result<(), Vm3Error> {
+            if argc > 8 {
+                heap_buf.reserve_exact(argc);
+            }
             for arg in &call.args {
                 let v = match *arg {
                     FastArg::ByVal(op) => self.eval_packed_op(top, cur_prog, code, op)?,
@@ -4013,22 +4018,18 @@ impl<'h> Vm3<'h> {
                 if v.raw_vt() == 9 || v.raw_vt() == 13 {
                     any_object = true;
                 }
-                stack_buf.push(v);
+                if argc <= 8 {
+                    stack_buf.push(v);
+                } else {
+                    heap_buf.push(v);
+                }
             }
+            Ok(())
+        });
+        copied?;
+        let argv: &mut [Variant] = if argc <= 8 {
             stack_buf.as_mut_slice()
         } else {
-            heap_buf.reserve_exact(argc);
-            for arg in &call.args {
-                let v = match *arg {
-                    FastArg::ByVal(op) => self.eval_packed_op(top, cur_prog, code, op)?,
-                    FastArg::ByRef(place) => self.eval_packed_place(top, cur_prog, place)?,
-                    FastArg::Omitted => Variant::empty(),
-                };
-                if v.raw_vt() == 9 || v.raw_vt() == 13 {
-                    any_object = true;
-                }
-                heap_buf.push(v);
-            }
             heap_buf.as_mut_slice()
         };
 
@@ -4813,7 +4814,9 @@ impl<'h> Vm3<'h> {
             // contextual `calcvba-lib` dispatcher; `Declare Lib` marshalling is M3.
             CalcInst::CallNative { dst, callee, args } => match callee {
                 CalcNativeCallee::Builtin(id) => {
-                    let mut argv = self.native_args(args)?;
+                    // The copies are not strings VBA built (`Err.LastDllError` asks).
+                    let mut argv =
+                        calcvba_runtime::bstr::copying_arguments(|| self.native_args(args))?;
                     let result = match self.vba_object_len(*id, &argv)? {
                         Some(value) => value,
                         None => {
@@ -6044,7 +6047,8 @@ impl<'h> Vm3<'h> {
         }
         let (id, string_typed_alias) = self.resolve_library_import(import)?;
         let args = calcvba_rt_abi::library::public_arguments(id, args);
-        let mut argv = self.extern_args(&args)?;
+        // The copies are not strings VBA built (`Err.LastDllError` asks).
+        let mut argv = calcvba_runtime::bstr::copying_arguments(|| self.extern_args(&args))?;
         let result = match self.vba_object_len(id, &argv)? {
             Some(value) => value,
             None => {

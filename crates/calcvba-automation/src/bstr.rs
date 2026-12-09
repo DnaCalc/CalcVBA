@@ -33,6 +33,23 @@ pub fn take_built_on_thread() -> bool {
     }
 }
 
+/// Runs `copy`, which copies values VBA already holds (a library call's arguments), and forgets
+/// the strings it allocated: they are not strings VBA built, so [`take_built_on_thread`]
+/// answers after it as it would have before.
+pub fn copying_arguments<T>(copy: impl FnOnce() -> T) -> T {
+    #[cfg(any(not(target_os = "windows"), miri))]
+    {
+        let built = BUILT_ON_THREAD.get();
+        let copied = copy();
+        BUILT_ON_THREAD.set(built);
+        copied
+    }
+    #[cfg(all(target_os = "windows", not(miri)))]
+    {
+        copy()
+    }
+}
+
 #[repr(transparent)]
 pub struct BStr {
     raw: Option<NonNull<u16>>,

@@ -10521,18 +10521,20 @@ pub(crate) unsafe extern "C" fn rt_jit_lib_invoke_to_slot(
             // a stack slot that stays live for this helper call.
             unsafe { std::slice::from_raw_parts(operands, argc) }
         };
-        let argv = {
+        // The copies are not strings VBA built (`Err.LastDllError` asks), as on VM3.
+        let argv = calcvba_runtime::bstr::copying_arguments(|| {
             // SAFETY: this operand-read borrow is visibly bounded before library/host entry.
             let run_ref = unsafe { &*run };
             let mut argv = Vec::with_capacity(argc);
             for operand in operands {
-                let Some(value) = variant_operand_value_from_compiled_desc!(run_ref, *operand)
-                else {
-                    return ST_FAULT;
-                };
-                argv.push(value);
+                argv.push(variant_operand_value_from_compiled_desc!(
+                    run_ref, *operand
+                )?);
             }
-            argv
+            Some(argv)
+        });
+        let Some(argv) = argv else {
+            return ST_FAULT;
         };
         // A library function reads an object argument's default member, except those that
         // take the object itself; `VarType` keeps an object without one (vbObject), as VM3.

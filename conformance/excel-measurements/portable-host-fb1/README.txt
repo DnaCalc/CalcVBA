@@ -89,6 +89,7 @@ spaced key, follow a comment, meet a last line without a line break, and name an
 search, with a trailing separator on a folder that is not there, and below a file
 (createdDuring= to findInFile=); GetTempPathA with a size and a null buffer is NOT called (it
 ends Excel: temp1). It writes only below a scratch folder it makes under Environ("TEMP") and
-removes again. CalcVBA's VM3 and JIT lines differ in one field, len= (5 and 0): CalcVBA reads
-"VBA built a string" off its own string allocations, and the JIT copies the string Len is given.
-Excel's answer to none= to doEvents= is what both will be built to.
+removes again. CalcVBA's VM3 and JIT lines are the same. CalcVBA reads "VBA built a string" off
+its own string allocations, leaving out the copies a backend makes of a library call's arguments
+(so Len, InStr, Asc and their siblings leave the last error alone on both); Excel's answers to
+none= to doEvents= are what both will be built to.

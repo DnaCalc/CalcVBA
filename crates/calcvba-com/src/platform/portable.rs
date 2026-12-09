@@ -22,6 +22,81 @@ pub enum BuiltinProgId {
     /// MSXML 3.0's DOMDocument.
     XmlDocument,
     XmlDocument60,
+    DotNet(DotNetClass),
+}
+
+/// The .NET Framework classes with a portable implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DotNetClass {
+    ArrayList,
+    StringBuilder,
+    AsciiEncoding,
+    UnicodeEncoding,
+    Utf8Encoding,
+    Md5CryptoServiceProvider,
+    Sha1CryptoServiceProvider,
+    Sha1Managed,
+    Sha256Managed,
+    Sha384Managed,
+    Sha512Managed,
+    HmacMd5,
+    HmacSha1,
+    HmacSha256,
+    HmacSha384,
+    HmacSha512,
+}
+
+impl DotNetClass {
+    const ALL: [Self; 16] = [
+        Self::ArrayList,
+        Self::StringBuilder,
+        Self::AsciiEncoding,
+        Self::UnicodeEncoding,
+        Self::Utf8Encoding,
+        Self::Md5CryptoServiceProvider,
+        Self::Sha1CryptoServiceProvider,
+        Self::Sha1Managed,
+        Self::Sha256Managed,
+        Self::Sha384Managed,
+        Self::Sha512Managed,
+        Self::HmacMd5,
+        Self::HmacSha1,
+        Self::HmacSha256,
+        Self::HmacSha384,
+        Self::HmacSha512,
+    ];
+
+    /// The class's full name, which is its ProgID.
+    pub fn full_name(self) -> &'static str {
+        match self {
+            Self::ArrayList => "System.Collections.ArrayList",
+            Self::StringBuilder => "System.Text.StringBuilder",
+            Self::AsciiEncoding => "System.Text.ASCIIEncoding",
+            Self::UnicodeEncoding => "System.Text.UnicodeEncoding",
+            Self::Utf8Encoding => "System.Text.UTF8Encoding",
+            Self::Md5CryptoServiceProvider => {
+                "System.Security.Cryptography.MD5CryptoServiceProvider"
+            }
+            Self::Sha1CryptoServiceProvider => {
+                "System.Security.Cryptography.SHA1CryptoServiceProvider"
+            }
+            Self::Sha1Managed => "System.Security.Cryptography.SHA1Managed",
+            Self::Sha256Managed => "System.Security.Cryptography.SHA256Managed",
+            Self::Sha384Managed => "System.Security.Cryptography.SHA384Managed",
+            Self::Sha512Managed => "System.Security.Cryptography.SHA512Managed",
+            Self::HmacMd5 => "System.Security.Cryptography.HMACMD5",
+            Self::HmacSha1 => "System.Security.Cryptography.HMACSHA1",
+            Self::HmacSha256 => "System.Security.Cryptography.HMACSHA256",
+            Self::HmacSha384 => "System.Security.Cryptography.HMACSHA384",
+            Self::HmacSha512 => "System.Security.Cryptography.HMACSHA512",
+        }
+    }
+
+    /// The name without its namespace, which TypeName gives.
+    pub fn name(self) -> &'static str {
+        let full = self.full_name();
+        full.rsplit_once('.').map_or(full, |(_, name)| name)
+    }
 }
 
 impl BuiltinProgId {
@@ -39,7 +114,12 @@ impl BuiltinProgId {
             | "msxml.domdocument"
             | "microsoft.xmldom" => Self::XmlDocument,
             "msxml2.domdocument.6.0" => Self::XmlDocument60,
-            _ => return None,
+            name => {
+                let class = DotNetClass::ALL
+                    .into_iter()
+                    .find(|class| class.full_name().eq_ignore_ascii_case(name))?;
+                Self::DotNet(class)
+            }
         })
     }
 }

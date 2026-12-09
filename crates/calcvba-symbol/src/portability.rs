@@ -316,7 +316,8 @@ fn is_portable_prog_id(prog_id: &str, is_get_object: bool, host: Host) -> bool {
             | BuiltinProgId::WshNetwork
             | BuiltinProgId::ScriptletTypeLib
             | BuiltinProgId::XmlDocument
-            | BuiltinProgId::XmlDocument60,
+            | BuiltinProgId::XmlDocument60
+            | BuiltinProgId::DotNet(_),
         ) => host != Host::Browser,
         None => false,
     }

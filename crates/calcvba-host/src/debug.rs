@@ -164,6 +164,42 @@ impl FrameCompiler<'_> {
     }
 }
 
+impl FrameCompiler<'_> {
+    /// Compile `input` for no procedure in the session's project (linked unit `unit`, program
+    /// `program`), for `Vm3::debug_execute_idle` while no VBA runs: the VBE's Immediate window
+    /// and Watches in design mode (`calcvba_bind::frame_code::compile_in_project`).
+    pub fn compile_in_project(
+        &self,
+        unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        if unit != self.unit {
+            return Err(FrameCompileError::Unsupported(
+                "a referenced project has no source here".into(),
+            ));
+        }
+        // As in `compile_in_frame`: compare with the program as the compiler built it.
+        let mut compiled;
+        let program = if program.entry == self.source.entry {
+            program
+        } else {
+            compiled = program.clone();
+            compiled.entry = self.source.entry;
+            &compiled
+        };
+        calcvba_bind::frame_code::compile_in_project(
+            self.manifest(),
+            &*self.source.typelibs,
+            program,
+            input,
+            &ElaborateOptions {
+                byref_references: false,
+            },
+        )
+    }
+}
+
 /// What a host installs into a session's VM.
 pub struct DebugInstall<'a> {
     /// The VM's in-place debug host (the agent).

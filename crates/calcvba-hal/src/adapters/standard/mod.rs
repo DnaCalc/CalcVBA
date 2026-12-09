@@ -18,6 +18,8 @@ macro_rules! hal_contract_assert {
     };
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod base64;
 #[cfg(not(windows))]
 mod builtin_com;
 mod com;

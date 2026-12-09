@@ -128,6 +128,25 @@ impl DebugCompiler for Manifests {
         )
     }
 
+    fn project_unit(&self) -> usize {
+        self.0.len() - 1
+    }
+
+    fn compile_in_project(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        calcvba_bind::frame_code::compile_in_project(
+            &self.0[unit],
+            &NullTypeLibs,
+            program,
+            input,
+            &ElaborateOptions::default(),
+        )
+    }
+
     fn compile_edit(
         &mut self,
         unit: usize,
@@ -908,6 +927,107 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
             "Breakpoint at line 23",
             "VBAProject.DbgLocals.LocalsInner, [<Non-Basic Code>], VBAProject.DbgLocals.Main, \
              [<Non-Basic Code>]",
+        ]
+    );
+}
+
+/// Q7 after Reset and Q7f (design mode): while no VBA runs, an Immediate line runs with no
+/// procedure, seeing what the project makes public (`? hits` is an implicit Empty), and a watch
+/// reads a Public variable; a procedure the line calls stops at its breakpoint with
+/// `[<Debug Window>]` below it (Q2c typed `Recurse 2` there). Hovers are break mode's only.
+#[test]
+fn the_immediate_window_and_watches_run_while_no_vba_runs() {
+    let modules: Modules = &[
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgStep", ModuleKind::Procedural, DBG_STEP_TWICE),
+    ];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let evaluate = |adapter: &mut Adapter, expression: &str, context| {
+            let reply = adapter.call(Command::Evaluate {
+                expression: expression.into(),
+                frame: None,
+                context,
+            });
+            match reply {
+                Ok(Reply::Evaluate { value }) => {
+                    format!("{expression}: {} {}", value.value, value.type_name)
+                }
+                Err(error) => format!("{expression}: {:?} {}", error.code, error.message),
+                other => format!("{expression}: {other:?}"),
+            }
+        };
+        for (expression, context) in [
+            ("Twice(2)", EvaluateContext::Watch),
+            ("? hits", EvaluateContext::Repl),
+            ("modObj Is Nothing", EvaluateContext::Watch),
+            ("hits", EvaluateContext::Watch),
+            (
+                "Set modObj = New Collection: modObj.Add 5",
+                EvaluateContext::Repl,
+            ),
+            ("modObj.Count", EvaluateContext::Watch),
+            ("modObj", EvaluateContext::Hover),
+        ] {
+            log.push(evaluate(adapter, expression, context));
+        }
+        let Ok(Reply::Breakpoints { breakpoints: set }) =
+            adapter.call(breakpoints(2, &[3], revision_text(DBG_STEP_TWICE)))
+        else {
+            panic!("breakpoints")
+        };
+        assert!(set[0].verified);
+        let line = adapter.send(Command::Evaluate {
+            expression: "? Twice(3)".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped in Twice")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        log.push(
+            frames
+                .iter()
+                .map(|frame| frame.name.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        log.push(evaluate(adapter, "v * 10", EvaluateContext::Watch));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log.push(format!("{:?}", adapter.response(line).map(|_| ())));
+        assert_eq!(
+            adapter.call(breakpoints(2, &[], revision_text(DBG_STEP_TWICE))),
+            Ok(Reply::Breakpoints {
+                breakpoints: Vec::new()
+            })
+        );
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Twice(2): 4 Long",
+            "? hits:  ",
+            "modObj Is Nothing: True Boolean",
+            "hits: Evaluation <Expression not defined in context>",
+            "Set modObj = New Collection: modObj.Add 5:  ",
+            "modObj.Count: 1 Long",
+            "modObj: NotPaused data tips show values in break mode only",
+            "Breakpoint at line 3",
+            "VBAProject.DbgStep.Twice, [<Debug Window>]",
+            "v * 10: 30 Long",
+            "Ok(())",
         ]
     );
 }

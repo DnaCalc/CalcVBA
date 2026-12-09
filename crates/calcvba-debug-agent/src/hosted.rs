@@ -104,6 +104,19 @@ impl DebugCompiler for Compiler<'_> {
         self.frame.compile_in_frame(unit, program, map, func, input)
     }
 
+    fn project_unit(&self) -> usize {
+        self.frame.unit()
+    }
+
+    fn compile_in_project(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        self.frame.compile_in_project(unit, program, input)
+    }
+
     fn compile_edit(
         &mut self,
         unit: usize,

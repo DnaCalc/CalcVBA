@@ -134,10 +134,11 @@ pub fn run(
     if debug.stop_on_entry {
         session.borrow_mut().stop_on_entry();
     }
+    // What VBA prints goes to the IDE, Immediate lines run before the run included.
+    let tap = install_thread_output_tap(session.borrow().output_tap());
     session.borrow_mut().configure(&mut vm);
     vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
         .map_err(|error| io::Error::other(format!("debug host: {error}")))?;
-    let tap = install_thread_output_tap(session.borrow().output_tap());
     let result = match debug.entry {
         None => vm.run_entry(),
         Some(func) => vm.invoke_function_values(func, Vec::new()).map(|_| ()),

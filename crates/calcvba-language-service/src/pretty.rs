@@ -753,6 +753,8 @@ fn list_lines(lines: &str, spell: &Speller<'_>) -> Vec<(TextRange, String)> {
     // A line break, comment or continuation since the last token: the
     // whitespace before the next stays as written.
     let mut verbatim = true;
+    // The space after a dropped `Global`, already listed.
+    let mut skip_space = false;
 
     let advance = |column: &mut usize, text: &str| match text.rfind('\n') {
         Some(i) => *column = text[i + 1..].chars().count(),
@@ -762,6 +764,37 @@ fn list_lines(lines: &str, spell: &Speller<'_>) -> Vec<(TextRange, String)> {
     for (index, &(kind, text)) in tokens.iter().enumerate() {
         let start = offset;
         offset += text.len();
+        if std::mem::take(&mut skip_space) {
+            continue;
+        }
+        // Excel's VBE drops `Global` before a Type, an Enum, a procedure or a Declare as the
+        // line is entered (dc-64fro, vbe2): `Global Sub GS()` lists as `Sub GS()`.
+        if statement_start
+            && kind == SyntaxKind::Ident
+            && text.eq_ignore_ascii_case("global")
+            && let Some(&(SyntaxKind::Whitespace, space)) = tokens.get(index + 1)
+            && tokens.get(index + 2).is_some_and(|(next, _)| {
+                matches!(
+                    next,
+                    SyntaxKind::KwType
+                        | SyntaxKind::KwEnum
+                        | SyntaxKind::KwSub
+                        | SyntaxKind::KwFunction
+                        | SyntaxKind::KwProperty
+                        | SyntaxKind::KwDeclare
+                )
+            })
+        {
+            let end = offset + space.len();
+            // The indentation before `Global` stays before the keyword after it.
+            let (from, kept) = pending.take().unwrap_or((start, ""));
+            push(from, end, &lines[from..end], kept.to_string());
+            advance(&mut out_column, kept);
+            advance(&mut column, text);
+            advance(&mut column, space);
+            skip_space = true;
+            continue;
+        }
         match kind {
             SyntaxKind::Whitespace => {
                 pending = Some((start, text));

@@ -355,3 +355,25 @@ mod type_library_names {
         ws.module_text(module).unwrap().to_string()
     }
 }
+
+/// dc-64fro: Excel's VBE (vbe2, 16.0.20625, jzl2 step 2) keeps `Global` on a variable and a
+/// constant and drops it from a Type, an Enum, a Sub, a Function and a Declare, both from
+/// `CodeModule.AddFromString` text (read back with `CodeModule.Lines`) and from typed lines.
+#[test]
+fn global_stays_on_variables_and_constants_and_leaves_other_declarations() {
+    let given = "Global g1 As Long\r\nGlobal Const G2 = 2\r\nGlobal Type GT\r\n    a As Long\r\nEnd Type\r\nGlobal Enum GE\r\n    ge1\r\nEnd Enum\r\nGlobal Sub GS()\r\nEnd Sub\r\nGlobal Function GF() As Long\r\nEnd Function";
+    let listed = "Global g1 As Long\r\nGlobal Const G2 = 2\r\nType GT\r\n    a As Long\r\nEnd Type\r\nEnum GE\r\n    ge1\r\nEnd Enum\r\nSub GS()\r\nEnd Sub\r\nFunction GF() As Long\r\nEnd Function";
+    let (mut ws, project) = workspace(&[]);
+    let module = add_from_string(&mut ws, project, "Module1", given);
+    assert_eq!(text(&ws, module), listed);
+    insert_line(
+        &mut ws,
+        module,
+        1,
+        "Global Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long",
+    );
+    assert_eq!(
+        text(&ws, module).lines().next(),
+        Some("Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long")
+    );
+}

@@ -86,8 +86,11 @@ pub(crate) fn offset_of(
             Ok(offset)
         }
         Encoding::Utf8 => {
+            if column > range.end - range.start {
+                return Err(PositionError::OutOfRange);
+            }
             let offset = range.start + column;
-            if offset > range.end || !text.is_char_boundary(offset as usize) {
+            if !text.is_char_boundary(offset as usize) {
                 return Err(PositionError::OutOfRange);
             }
             Ok(offset)

@@ -955,3 +955,57 @@ fn an_ide_on_the_shared_service_and_vbacli_read_one_workspace() {
     assert_eq!(info["transport"]["mode"], json!("service"), "{info}");
     assert!(Router::new(Ok(config), "cli").stop_service());
 }
+
+// cvr1 0249 finding 8: a project stays open while an IDE that opened it is
+// connected. When the last one leaves, the project closes, so its unsaved
+// text does not outlive the IDE: vbacli reads the files again.
+#[test]
+fn an_ides_projects_close_when_the_last_ide_that_opened_them_leaves() {
+    let config = config("ide-leaves");
+    let project = shared_project("ide-leaves-project");
+    let edited = format!(
+        "{SHARED_MODULE1}Public Function Added() As Long\r\n    Added = Base() + 1\r\nEnd Function\r\n"
+    );
+    let mut first = Ide::start(&config.endpoint);
+    first.call("initialize", json!({}));
+    first.call("workspace.open", json!({"path": project}));
+    first.call(
+        "module.set_text",
+        json!({"module": "Module1", "text": edited}),
+    );
+    let mut second = Ide::start(&config.endpoint);
+    second.call("initialize", json!({}));
+    second.call("workspace.open", json!({"path": project}));
+    let find = || {
+        Router::new(Ok(config.clone()), "cli").run(
+            "nav.find_symbol",
+            &json!({"workspace_path": project, "symbol": "Module1.Added"}),
+        )
+    };
+
+    first.call("shutdown", json!({}));
+    assert!(first.exit().success());
+    let found = find();
+    assert_eq!(found["ok"], json!(true), "{found}");
+    assert_eq!(found["transport"]["workspace"], json!("shared"), "{found}");
+
+    second.call("shutdown", json!({}));
+    assert!(second.exit().success());
+    // The service sees the connection end on a thread of its own.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let gone = loop {
+        let found = find();
+        if found["transport"]["workspace"] != json!("shared") || Instant::now() > deadline {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(gone["ok"], json!(false), "{gone}");
+    assert_eq!(
+        gone["errors"][0]["code"],
+        json!("symbol_not_found"),
+        "{gone}"
+    );
+    assert_eq!(gone["transport"]["mode"], json!("service"), "{gone}");
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}

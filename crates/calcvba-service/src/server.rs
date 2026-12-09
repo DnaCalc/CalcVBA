@@ -68,6 +68,10 @@ pub struct Client {
     /// Each project's last published diagnostics, by folded project name:
     /// the name as written and the diagnostics' JSON text.
     published: BTreeMap<String, (String, String)>,
+    /// The projects this client opened (`workspace.open`,
+    /// `workspace.open_inline`): with `--listen` they stay open while a
+    /// client that opened them is connected ([`Server::release`]).
+    opened: Vec<ProjectId>,
 }
 
 impl Default for Server {
@@ -214,6 +218,37 @@ impl Server {
         }
         self.client.published = current;
         lines
+    }
+
+    /// Note that the current client holds `projects` open.
+    fn hold(&mut self, projects: &[ProjectId]) {
+        for project in projects {
+            if !self.client.opened.contains(project) {
+                self.client.opened.push(*project);
+            }
+        }
+    }
+
+    /// A client that has gone lets go of the projects it opened: each that
+    /// none of the clients still connected (`others`) opened is closed, as
+    /// by `workspace.close`, so an IDE's unsaved text goes with the IDE
+    /// (cvr1 0249 finding 8). Whether the workspace changed.
+    pub fn release<'a>(
+        &mut self,
+        gone: &Client,
+        others: impl IntoIterator<Item = &'a Client>,
+    ) -> bool {
+        let held: Vec<ProjectId> = others
+            .into_iter()
+            .flat_map(|client| client.opened.iter().copied())
+            .collect();
+        let mut changed = false;
+        for project in &gone.opened {
+            if !held.contains(project) && self.ws.projects().contains(project) {
+                changed |= self.ws.close_project(*project).is_ok();
+            }
+        }
+        changed
     }
 
     fn invalid(&self, received: Instant, message: &str) -> Reply {
@@ -401,6 +436,7 @@ impl Server {
         } else {
             self.ws.load_project_file(path).map_err(workspace_failure)?
         };
+        self.hold(&ids);
         Ok(json!({"projects": self.project_infos(&ids)}))
     }
 
@@ -453,6 +489,7 @@ impl Server {
             codepage: None,
         };
         let id = self.ws.add_project(manifest).map_err(workspace_failure)?;
+        self.hold(&[id]);
         Ok(json!({"projects": self.project_infos(&[id])}))
     }
 

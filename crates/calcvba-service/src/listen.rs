@@ -141,7 +141,9 @@ pub fn listen_until_idle(
                 continue;
             }
             Message::Closed(id) => {
-                connections.remove(&id);
+                if let Some(connection) = connections.remove(&id) {
+                    leave(&mut server, &mut connections, connection.client);
+                }
                 if bound.is_none() && connections.is_empty() {
                     return Ok(());
                 }
@@ -168,9 +170,18 @@ pub fn listen_until_idle(
         }
         if !sent && let Some(connection) = connections.remove(&id) {
             connection.output.retire();
+            leave(&mut server, &mut connections, connection.client);
         }
+        publish(&mut server, &mut connections);
+    }
+}
+
+/// Send every connection the events it asked for; retire those that have
+/// stopped reading.
+fn publish(server: &mut Server, connections: &mut BTreeMap<u64, Connection>) {
+    loop {
         let mut gone = Vec::new();
-        for (id, connection) in &mut connections {
+        for (id, connection) in connections.iter_mut() {
             server.swap_client(&mut connection.client);
             let events = server.events();
             server.swap_client(&mut connection.client);
@@ -178,11 +189,25 @@ pub fn listen_until_idle(
                 gone.push(*id);
             }
         }
+        let mut changed = false;
         for id in gone {
             if let Some(connection) = connections.remove(&id) {
                 connection.output.retire();
+                changed |=
+                    server.release(&connection.client, connections.values().map(|c| &c.client));
             }
         }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// A connection has gone: the projects only it held open close, and the
+/// others hear of it.
+fn leave(server: &mut Server, connections: &mut BTreeMap<u64, Connection>, gone: Client) {
+    if server.release(&gone, connections.values().map(|c| &c.client)) {
+        publish(server, connections);
     }
 }
 

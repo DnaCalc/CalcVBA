@@ -35,7 +35,10 @@ section "Not yet implemented" lists what it does not serve yet.
   Every connection is a session over the same workspace with its own
   `initialize` settings (position encoding, events); each must `initialize`
   first. An edit on one connection is an event on every connection that
-  asked for events.
+  asked for events. A project stays open while a connection that opened it
+  (`workspace.open`, `workspace.open_inline`) is connected: when the last
+  of them closes, the project closes as by `workspace.close` (with its
+  `diagnostics` events), so an IDE's unsaved text does not outlive it.
 - `calcvba-service --shared` is an IDE's way into the service vbacli uses
   (cvr1 0249 finding 8): started on stdio as `--stdio` is, it finds this
   user's service the way vbacli does (the endpoint named after this

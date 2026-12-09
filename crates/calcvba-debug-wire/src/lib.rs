@@ -168,8 +168,8 @@ pub enum Command {
     /// The value the Watches window shows for `expression` in `context`, the Watch dialog's,
     /// named as [`BreakWatch::procedure`] names it: a procedure's newest activation, or what
     /// the module sees wherever VBA is stopped (All Procedures). With no context (All
-    /// Modules) it is what [`Command::Evaluate`] shows in the procedure VBA is stopped in.
-    /// Also while no VBA runs, the VBE's design mode.
+    /// Modules) it sees what the host's project makes public, and nothing else. Also while no
+    /// VBA runs, the VBE's design mode.
     EvaluateWatch {
         context: String,
         expression: String,
@@ -221,8 +221,8 @@ pub enum Command {
 #[serde(rename_all = "camelCase")]
 pub struct BreakWatch {
     /// The watch's context: `Module.Procedure`, `Module` for the Watch dialog's Module context
-    /// (All Procedures), or empty for (All Modules); with a module context it breaks whatever
-    /// procedure runs.
+    /// (All Procedures), or empty for (All Modules), which sees the project's Public names
+    /// only; with either it breaks whatever procedure runs.
     pub procedure: String,
     pub expression: String,
     pub kind: WatchKind,

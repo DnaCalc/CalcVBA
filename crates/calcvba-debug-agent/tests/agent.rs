@@ -892,6 +892,50 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
     );
 }
 
+/// Q6d: a watch whose names are not all in scope in its procedure reads `<Expression not
+/// defined in context>`; one that is reads its value.
+#[test]
+fn a_watch_with_a_name_out_of_scope_is_not_defined_in_context() {
+    let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let log: Vec<String> = ["arr(1) + n", "n + 1"]
+            .into_iter()
+            .map(|expression| {
+                let value = adapter.call(Command::Evaluate {
+                    expression: expression.into(),
+                    frame: None,
+                    context: EvaluateContext::Watch,
+                });
+                match value {
+                    Ok(Reply::Evaluate { value }) => format!("{expression} = {}", value.value),
+                    Err(error) => format!("{expression}: {}", error.message),
+                    Ok(other) => panic!("unexpected {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "arr(1) + n: <Expression not defined in context>",
+            "n + 1 = 6"
+        ]
+    );
+}
+
 /// Q7b: `End` typed in the Immediate window ends the run at once.
 #[test]
 fn end_in_the_immediate_window_ends_the_run() {

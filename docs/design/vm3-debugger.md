@@ -186,7 +186,10 @@ local, another module's `Private`) is an implicit Empty; a `Dim` or
 `Debug.Assert` is the compile error "Invalid in Immediate pane"; a failed line
 prints nothing and leaves its error in `Err`, which the paused procedure then
 sees; `End` ends the run (`Vm3Error::Halted`; the agent answers the stop with
-Terminate and asks the host for the Reset). Watches keep `Option Explicit`.
+Terminate and asks the host for the Reset). Watches keep `Option Explicit`: a
+watch that names what its procedure or module does not define (or that compiles
+a name as an implicit variable) reads `<Expression not defined in context>`
+(Q6d, Q7f).
 
 An Immediate line that calls a procedure with a breakpoint breaks there (Q7c),
 nested in the stop it was typed at: `Vm3::debug_execute_nested` installs the

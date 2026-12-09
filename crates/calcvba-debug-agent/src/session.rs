@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use calcvba_bind::BindError;
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
 use calcvba_debug_wire::{
     BreakWatch, BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping,
@@ -1837,7 +1838,13 @@ impl<'p> Session<'p> {
                 compiled => compiled,
             }
         } else {
-            self.compile_input(&frame, FrameInput::Watch(text))
+            let code = self
+                .compile_input(&frame, FrameInput::Watch(text))
+                .map_err(watch_compile_error)?;
+            if declares_names(&self.programs[frame.at.unit], frame.at.func, &code) {
+                return Err((ErrorCode::Evaluation, NOT_DEFINED.into()));
+            }
+            Ok(code)
         }
         .map_err(compile_error)?;
         let ran = if context == EvaluateContext::Repl {
@@ -2020,10 +2027,10 @@ impl<'p> Session<'p> {
                 func,
                 FrameInput::Watch(watch.expression.trim()),
             )
-            .map_err(|error| match error {
-                FrameCompileError::Compile(error) => format!("Compile error: {error}"),
-                FrameCompileError::Unsupported(what) => what,
-            })?;
+            .map_err(|error| watch_compile_error(error).1)?;
+        if declares_names(&program, func, &code) {
+            return Err(NOT_DEFINED.into());
+        }
         let kind = match watch.kind {
             WatchKind::WhenTrue => WatchBreak::WhenTrue,
             WatchKind::WhenChanged => WatchBreak::WhenChanged,
@@ -2076,25 +2083,9 @@ impl<'p> Session<'p> {
             .ok_or("this host compiles no watches")?;
         let code = compiler
             .compile_in_frame(unit, &program, &map, func, FrameInput::Watch(expression))
-            .map_err(|error| match error {
-                FrameCompileError::Compile(error) => format!("Compile error: {error}"),
-                FrameCompileError::Unsupported(what) => what,
-            })?;
-        // A name the module does not declare compiled as an implicit variable of the
-        // procedure: not defined in the module's context.
-        let declared = &program.funcs[func.0].locals;
-        let implicit = code.program.funcs[code.func.0]
-            .locals
-            .iter()
-            .enumerate()
-            .any(|(index, local)| {
-                Some(index) != code.value
-                    && !declared
-                        .iter()
-                        .any(|other| other.name.eq_ignore_ascii_case(&local.name))
-            });
-        if implicit {
-            return Err("<Expression not defined in context>".into());
+            .map_err(|error| watch_compile_error(error).1)?;
+        if declares_names(&program, func, &code) {
+            return Err(NOT_DEFINED.into());
         }
         let kind = match watch.kind {
             WatchKind::WhenTrue => WatchBreak::WhenTrue,
@@ -2275,6 +2266,43 @@ fn names_any(text: &str, names: &[String]) -> bool {
         }
     }
     false
+}
+
+/// The Watch window's value for an expression that names what its context does not have
+/// (RUN-ON-WINDOWS Q6d, Q7f).
+const NOT_DEFINED: &str = "<Expression not defined in context>";
+
+/// A watch's compile error: a name its context does not define is [`NOT_DEFINED`].
+fn watch_compile_error(error: FrameCompileError) -> (ErrorCode, String) {
+    match &error {
+        FrameCompileError::Compile(compile)
+            if matches!(
+                compile.error.error,
+                BindError::VariableNotDefined { .. } | BindError::SubOrFunctionNotDefined { .. }
+            ) =>
+        {
+            (ErrorCode::Evaluation, NOT_DEFINED.into())
+        }
+        _ => compile_error(error),
+    }
+}
+
+/// Whether watch `code`, compiled in procedure `func` of `program`, declared a variable the
+/// procedure does not have: a name it uses compiled as an implicit variable.
+fn declares_names(program: &CalcProgram, func: FuncId, code: &FrameCode) -> bool {
+    let Some(declared) = program.funcs.get(func.0).map(|func| &func.locals) else {
+        return false;
+    };
+    code.program.funcs[code.func.0]
+        .locals
+        .iter()
+        .enumerate()
+        .any(|(index, local)| {
+            Some(index) != code.value
+                && !declared
+                    .iter()
+                    .any(|other| other.name.eq_ignore_ascii_case(&local.name))
+        })
 }
 
 fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {

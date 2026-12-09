@@ -1745,6 +1745,13 @@ impl<'h> Vm3<'h> {
         Ok(id)
     }
 
+    /// Whether break watch `id` is set: an edit removes the watches of the units it replaces.
+    pub fn has_break_watch(&self, id: u64) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.watches.iter().any(|watch| watch.id == id))
+    }
+
     /// Remove every break watch (a front end detaching takes its watches with it).
     pub fn clear_break_watches(&mut self) {
         if let Some(debugger) = self.debugger.as_mut() {

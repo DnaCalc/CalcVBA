@@ -6,11 +6,13 @@
 //! request line and returns one response line, so tests drive it directly
 //! and the binary only moves lines.
 
+mod bridge;
 mod convert;
 mod listen;
 pub mod protocol;
 mod run;
 mod server;
 
+pub use bridge::bridge;
 pub use listen::{listen, listen_until_idle};
 pub use server::{Client, Reply, Server};

@@ -810,3 +810,148 @@ fn vbacli_works_on_the_snapshot_of_an_office_file_the_service_has_open() {
         "{text}"
     );
 }
+
+/// `Shared/Shared.basproj` with Module1 and Module2; the project file.
+fn shared_project(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    std::fs::write(dir.join("Module1.bas"), SHARED_MODULE1).unwrap();
+    std::fs::write(dir.join("Module2.bas"), SHARED_MODULE2).unwrap();
+    let project = dir.join("Shared.basproj");
+    std::fs::write(
+        &project,
+        "<Project><PropertyGroup><ProjectName>Shared</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"Module1.bas\"/><Module Include=\"Module2.bas\"/>\
+         </ItemGroup></Project>",
+    )
+    .unwrap();
+    project
+}
+
+/// An IDE's client of `calcvba-service --shared` on stdio, as DNA Kode
+/// starts its service process. A thread reads its lines, so a bridge that
+/// stops answering fails the test instead of hanging it.
+struct Ide {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    next: u64,
+}
+
+impl Ide {
+    fn start(endpoint: &str) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
+            .arg("--shared")
+            .env("CALCVBA_SERVICE_ENDPOINT", endpoint)
+            .env("CALCVBA_SERVICE_IDLE_SECONDS", "60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start calcvba-service --shared");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+            next: 0,
+        }
+    }
+
+    fn line(&mut self) -> Value {
+        let line = self
+            .lines
+            .recv_timeout(Duration::from_secs(30))
+            .expect("a line from calcvba-service --shared within 30 s");
+        serde_json::from_str(&line).expect("a JSON line")
+    }
+
+    /// The response to `command`; the events before it are skipped.
+    fn call(&mut self, command: &str, args: Value) -> Value {
+        use std::io::Write;
+        self.next += 1;
+        let request = json!({"id": self.next, "command": command, "args": args});
+        writeln!(self.stdin, "{request}").unwrap();
+        self.stdin.flush().unwrap();
+        loop {
+            let line = self.line();
+            if line.get("event").is_none() {
+                assert_eq!(line["id"], json!(self.next), "{line}");
+                assert_eq!(line["ok"], json!(true), "{command}: {line}");
+                return line;
+            }
+        }
+    }
+
+    /// The process's exit, within 20 s.
+    fn exit(mut self) -> std::process::ExitStatus {
+        drop(self.stdin);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                panic!("calcvba-service --shared did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+// cvr1 0249 finding 8: DNA Kode starts `calcvba-service --shared` on stdio,
+// which finds this user's service as vbacli does (or starts it); so the
+// IDE's unsaved edit is what vbacli reads, and the IDE's `shutdown` ends only
+// its own connection.
+#[test]
+fn an_ide_on_the_shared_service_and_vbacli_read_one_workspace() {
+    let config = config("ide-agent");
+    let project = shared_project("ide-agent-project");
+    let mut ide = Ide::start(&config.endpoint);
+    let hello = ide.call(
+        "initialize",
+        json!({"protocol": "1.2", "client": {"name": "dnakode", "version": "test"}, "events": ["diagnostics"]}),
+    );
+    assert_eq!(hello["data"]["server"]["name"], json!("calcvba-service"));
+    ide.call("workspace.open", json!({"path": project}));
+    let edited = format!(
+        "{SHARED_MODULE1}Public Function Added() As Long\r\n    Added = Base() + 1\r\nEnd Function\r\n"
+    );
+    ide.call(
+        "module.set_text",
+        json!({"module": "Module1", "text": edited}),
+    );
+
+    // vbacli's client, as a vbacli process runs it.
+    let input = json!({"workspace_path": project, "symbol": "Module1.Added"});
+    let found = Router::new(Ok(config.clone()), "cli").run("nav.find_symbol", &input);
+    assert_eq!(found["ok"], json!(true), "{found}");
+    assert_eq!(found["transport"]["mode"], json!("service"), "{found}");
+    assert_eq!(found["transport"]["workspace"], json!("shared"), "{found}");
+
+    // The IDE's own work goes on through the bridge.
+    let text = ide.call("module.text", json!({"module": "Module1"}));
+    assert_eq!(text["data"]["text"], json!(edited));
+
+    // DNA Kode's dispose sends `shutdown`: the bridge answers it and exits,
+    // and the service goes on for vbacli.
+    let bye = ide.call("shutdown", json!({}));
+    assert_eq!(bye["command"], json!("shutdown"), "{bye}");
+    assert!(ide.exit().success());
+    let info = Router::new(Ok(config.clone()), "cli")
+        .run("workspace.info", &json!({"workspace_path": project}));
+    assert_eq!(info["ok"], json!(true), "{info}");
+    assert_eq!(info["transport"]["mode"], json!("service"), "{info}");
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}

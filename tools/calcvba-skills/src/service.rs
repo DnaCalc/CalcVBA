@@ -58,6 +58,15 @@ impl ServiceConfig {
     /// The service for this user and this vbacli, from the environment; the
     /// error is why commands run in process instead.
     pub fn from_env() -> Result<ServiceConfig, String> {
+        let me =
+            std::env::current_exe().map_err(|e| format!("cannot find vbacli's own path: {e}"))?;
+        Self::from_env_for(&me)
+    }
+
+    /// [`Self::from_env`] for the program at `me`: vbacli, or the
+    /// calcvba-service beside it (`calcvba-service --shared`, an IDE's
+    /// bridge), which so find the same service.
+    pub fn from_env_for(me: &Path) -> Result<ServiceConfig, String> {
         let exe = match std::env::var("CALCVBA_SERVICE") {
             Ok(value)
                 if matches!(
@@ -68,11 +77,7 @@ impl ServiceConfig {
                 return Err("CALCVBA_SERVICE is off".to_string());
             }
             Ok(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
-            _ => {
-                let me = std::env::current_exe()
-                    .map_err(|e| format!("cannot find vbacli's own path: {e}"))?;
-                me.with_file_name(format!("calcvba-service{}", std::env::consts::EXE_SUFFIX))
-            }
+            _ => me.with_file_name(format!("calcvba-service{}", std::env::consts::EXE_SUFFIX)),
         };
         let identity = identity(&exe)?;
         let dir = platform::private_dir()?;
@@ -365,19 +370,37 @@ fn initialize(mut connection: Connection) -> Result<Connection, String> {
 
 /// A connection to the running service, starting it when none answers.
 fn open(config: &ServiceConfig) -> Result<Connection, String> {
+    initialize(reach(config, &connect)?)
+}
+
+/// Connect to the service at `config.endpoint` with `connect`, starting the
+/// service there when none answers. An IDE's bridge (`calcvba-service
+/// --shared`) reaches the service this way too, with a connection of its own
+/// kind, so the IDE and vbacli share one workspace.
+pub fn reach<T>(
+    config: &ServiceConfig,
+    connect: &dyn Fn(&str) -> io::Result<T>,
+) -> Result<T, String> {
     match connect(&config.endpoint) {
-        Ok(connection) => initialize(connection),
+        Ok(connection) => Ok(connection),
         // A pipe another user serves, or will not let this user open: no
         // service of this user's can start under that name either.
         Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
             Err(e.to_string())
         }
-        Err(_) => initialize(start(config)?),
+        Err(_) => start(config, connect),
     }
 }
 
+/// Whether the process serving the pipe `pipe` runs as this user (a pipe
+/// name is open to every login on the machine).
+#[cfg(windows)]
+pub fn served_by_this_user(pipe: &File) -> io::Result<bool> {
+    platform::served_by_this_user(pipe)
+}
+
 /// Start the service at the endpoint and connect to it.
-fn start(config: &ServiceConfig) -> Result<Connection, String> {
+fn start<T>(config: &ServiceConfig, connect: &dyn Fn(&str) -> io::Result<T>) -> Result<T, String> {
     let exe = &config.exe;
     if !exe.is_file() {
         return Err(format!(
@@ -555,6 +578,10 @@ mod platform {
         }
     }
 
+    pub(super) fn served_by_this_user(pipe: &std::fs::File) -> io::Result<bool> {
+        server::is_this_user(pipe)
+    }
+
     /// The lock and log folder, in this user's temporary folder.
     pub(super) fn private_dir() -> Result<PathBuf, String> {
         let dir = std::env::temp_dir().join("calcvba");
@@ -673,5 +700,27 @@ mod platform {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// cvr1 0249 finding 8: vbacli and the calcvba-service beside it (an
+    /// IDE's `calcvba-service --shared`) find one service.
+    #[test]
+    fn vbacli_and_the_service_beside_it_find_one_endpoint() {
+        let dir = std::env::temp_dir().join(format!("vbacli-unit-{}-endpoint", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = dir.join(format!("calcvba-service{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&service, "a calcvba-service").unwrap();
+        let vbacli = dir.join(format!("vbacli{}", std::env::consts::EXE_SUFFIX));
+        let from_vbacli = ServiceConfig::from_env_for(&vbacli).unwrap();
+        let from_service = ServiceConfig::from_env_for(&service).unwrap();
+        assert_eq!(from_vbacli.endpoint, from_service.endpoint);
+        assert_eq!(from_vbacli.lock, from_service.lock);
+        assert_eq!(from_vbacli.exe, from_service.exe);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

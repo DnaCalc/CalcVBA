@@ -349,9 +349,14 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    /// The DAP id of the current host's breakpoint `agent`.
+    /// The DAP id of the current host's breakpoint or break watch `agent` (the agent numbers
+    /// both together).
     fn breakpoint_id(&self, agent: u64) -> u64 {
-        self.breakpoint_ids.get(&agent).copied().unwrap_or(agent)
+        self.breakpoint_ids
+            .get(&agent)
+            .or_else(|| self.watch_ids.get(&agent))
+            .copied()
+            .unwrap_or(agent)
     }
 
     /// A source's identity across hosts: its path, else its source reference, else its name.

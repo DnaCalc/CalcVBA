@@ -1,6 +1,7 @@
 //! calcvba-service: JSON Lines over stdio (`--stdio`, the default) or local
 //! connections (`--listen <endpoint>`, with `--idle-exit <seconds>` to exit
-//! after that long without a connection or a request).
+//! after that long without a connection or a request). `--shared` is an
+//! IDE's stdio into this user's service, the one vbacli uses.
 //! See docs/design/calcvba-service-protocol.md.
 
 use std::io::{BufRead, Write};
@@ -9,13 +10,15 @@ use std::process::ExitCode;
 use calcvba_service::Server;
 
 fn main() -> ExitCode {
-    const USAGE: &str = "usage: calcvba-service [--stdio | --listen <endpoint> [--idle-exit <seconds>]] [--version]";
+    const USAGE: &str = "usage: calcvba-service [--stdio | --shared | --listen <endpoint> [--idle-exit <seconds>]] [--version]";
     let mut listen = None;
     let mut idle = None;
+    let mut shared = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stdio" => {}
+            "--shared" => shared = true,
             "--version" => {
                 println!(
                     "calcvba-service {} (protocol {})",
@@ -55,6 +58,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if shared {
+        match calcvba_service::bridge() {
+            Ok(code) => return code,
+            Err(reason) => {
+                eprintln!("calcvba-service --shared: {reason}; serving this client alone on stdio")
+            }
+        }
     }
     let mut server = Server::new();
     let stdin = std::io::stdin();

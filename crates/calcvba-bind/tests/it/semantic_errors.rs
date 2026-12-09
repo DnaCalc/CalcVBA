@@ -596,6 +596,33 @@ fn creating_a_userform_still_requires_a_forms_host() {
 }
 
 #[test]
+fn syntax_recovery_keeps_an_unrelated_unsupported_construct_in_the_same_module() {
+    let source = "Option Explicit\r\n\
+                  Sub Broken()\r\n\
+                      Dim value As Long\r\n\
+                      value = (1 + 2\r\n\
+                  End Sub\r\n\
+                  Sub OpenPanel()\r\n\
+                      Dim panel As Object\r\n\
+                      Set panel = New ProbePanel\r\n\
+                  End Sub\r\n";
+    let mut manifest = manifest(&[("ProbePanel", "Option Explicit\r\n"), ("Module1", source)]);
+    manifest.modules[0].module_kind = ModuleKind::Form;
+
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    let codes: Vec<_> = model
+        .errors
+        .iter()
+        .map(|error| error.to_diagnostic().code.to_string())
+        .collect();
+    assert_eq!(codes, ["SYN-E-PARSE", "BIND-E-UNSUPPORTED-CONSTRUCT"]);
+    let site = model.errors[1].site.as_ref().unwrap();
+    assert_eq!(site.module, "Module1");
+    let marked = &source[site.span.start as usize..site.span.end as usize];
+    assert!(marked.contains("New ProbePanel"), "{marked:?}");
+}
+
+#[test]
 fn missing_withevents_source_types_are_located_and_do_not_stop_analysis() {
     let source = "Option Explicit\r\n\
                   Private WithEvents firstSource As Missing.Zed\r\n\

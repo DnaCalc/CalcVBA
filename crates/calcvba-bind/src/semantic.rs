@@ -239,9 +239,10 @@ impl SemanticModel {
 /// stopping at the first, and record what every name binds to.
 ///
 /// A module that does not parse binds as far as its tree recovered: each
-/// line that does not parse is reported once, and no other error is
-/// reported on it, nor a construct the binder cannot read in that module. A declaration the compiler rejects (a duplicate, a
-/// misplaced `WithEvents`) is reported at the declaration and left out.
+/// line that does not parse is reported once. Binding errors on that line
+/// and malformed recovered trees are omitted. A declaration the compiler
+/// rejects (a duplicate, a misplaced `WithEvents`) is reported at the
+/// declaration and left out.
 /// Errors come in the order the compiler meets them: each module's parse
 /// and declaration errors, in project order, then the binder's.
 pub fn analyze_program(
@@ -365,9 +366,8 @@ impl UnparsedLines {
         Self(lines)
     }
 
-    /// Whether `error` comes of a module's parse errors: it is on a line
-    /// with a parse error, or it is a tree the binder cannot read (the
-    /// shape a recovered tree has) in a module with one.
+    /// Whether `error` is on a line with a parse error or reports a malformed
+    /// tree in a module with parse errors.
     fn caused(&self, error: &LocatedBindError) -> bool {
         let Some(site) = &error.site else {
             return false;
@@ -375,10 +375,7 @@ impl UnparsedLines {
         let Some((text, offsets)) = self.0.get(&fold_identifier(&site.module)) else {
             return false;
         };
-        if matches!(
-            error.error,
-            BindError::Malformed(_) | BindError::Unsupported(_)
-        ) {
+        if matches!(error.error, BindError::Malformed(_)) {
             return true;
         }
         let (start, end) = (site.span.start as usize, site.span.end as usize);

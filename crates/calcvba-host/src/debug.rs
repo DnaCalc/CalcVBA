@@ -96,6 +96,16 @@ pub struct DebugInstall<'a> {
     /// The host's idle handler: [`OwnedSession::debug_idle`] runs it with the VM while no VBA
     /// runs, so the agent answers requests that arrive between calls.
     pub idle: Box<dyn FnMut(&mut Vm3<'a>) + 'a>,
+    /// Whether the IDE asked for the VBE's Reset since it was last asked (the agent's
+    /// `take_reset`). The session asks once a call has returned and after the idle handler, and
+    /// then resets ([`OwnedSession::reset`]), keeping the debugger.
+    pub take_reset: Box<dyn FnMut() -> bool + 'a>,
+}
+
+/// What the session keeps of an installed agent.
+pub(crate) struct DebugHooks<'a> {
+    idle: Box<dyn FnMut(&mut Vm3<'a>) + 'a>,
+    take_reset: Box<dyn FnMut() -> bool + 'a>,
 }
 
 /// Builds the agent for a session's VM. The agent borrows the session's programs and maps, so
@@ -143,7 +153,10 @@ impl<'a> Session<'a> {
             },
         });
         vm.set_debug_host(Some(install.host)).map_err(vm_error)?;
-        *self.debug_idle.borrow_mut() = Some(install.idle);
+        *self.debugger.borrow_mut() = Some(DebugHooks {
+            idle: install.idle,
+            take_reset: install.take_reset,
+        });
         Ok(())
     }
 
@@ -156,7 +169,7 @@ impl<'a> Session<'a> {
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
         let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-        if self.debug_idle.borrow_mut().take().is_some() {
+        if self.debugger.borrow_mut().take().is_some() {
             vm.clear_breakpoints();
             vm.set_debug_host(None).map_err(vm_error)?;
         }
@@ -164,7 +177,20 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) fn debugger_attached(&self) -> bool {
-        self.debug_idle.borrow().is_some()
+        self.debugger.borrow().is_some()
+    }
+
+    /// Reset the project if the IDE asked for the VBE's Reset, once no VBA of this session runs.
+    pub(crate) fn reset_if_the_debugger_asked(&self) -> Result<(), Error> {
+        if self.suspended.get() != 0 || self.executing.try_borrow_mut().is_err() {
+            // Still running: the outermost call asks when it returns.
+            return Ok(());
+        }
+        let asked = self
+            .debugger
+            .try_borrow_mut()
+            .is_ok_and(|mut hooks| hooks.as_mut().is_some_and(|hooks| (hooks.take_reset)()));
+        if asked { self.reset() } else { Ok(()) }
     }
 
     pub(crate) fn debug_idle(&self) -> Result<(), Error> {
@@ -174,23 +200,23 @@ impl<'a> Session<'a> {
         if self.suspended.get() != 0 {
             return Err(Error::Reentry);
         }
-        let _executing = self
-            .executing
-            .try_borrow_mut()
-            .map_err(|_| Error::Reentry)?;
-        let mut idle = self
-            .debug_idle
-            .try_borrow_mut()
-            .map_err(|_| Error::Reentry)?;
-        let Some(idle) = idle.as_mut() else {
-            return Ok(());
-        };
-        let _codepage =
-            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
-        let _object_scope = self.object_owner.borrow().enter();
-        let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-        idle(&mut vm);
-        Ok(())
+        {
+            let _executing = self
+                .executing
+                .try_borrow_mut()
+                .map_err(|_| Error::Reentry)?;
+            let mut hooks = self.debugger.try_borrow_mut().map_err(|_| Error::Reentry)?;
+            let Some(hooks) = hooks.as_mut() else {
+                return Ok(());
+            };
+            let _codepage =
+                calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+            let _object_scope = self.object_owner.borrow().enter();
+            let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
+            (hooks.idle)(&mut vm);
+        }
+        // A Reset the IDE asked for while no VBA ran.
+        self.reset_if_the_debugger_asked()
     }
 }
 

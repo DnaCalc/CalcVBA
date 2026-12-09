@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use calcvba_com::{
@@ -82,10 +83,11 @@ fn skills_call_runs_vbacli_commands_and_keeps_the_workspace_warm() {
 
 #[test]
 fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
-    struct HostCatalog;
+    struct HostCatalog(AtomicUsize);
 
     impl TypeLibResolver for HostCatalog {
         fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             if !matches!(request.reference_name.as_str(), "Inventory" | "Excel") {
                 return None;
             }
@@ -133,7 +135,8 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
         "Attribute VB_Name = \"Stock\"\nOption Explicit\nPublic Function ReadLimit() As Long\n    ReadLimit = stockLimit\nEnd Function\n",
     )
     .unwrap();
-    let mut server = Server::with_workspace(Workspace::with_type_libraries(Arc::new(HostCatalog)));
+    let catalog = Arc::new(HostCatalog(AtomicUsize::new(0)));
+    let mut server = Server::with_workspace(Workspace::with_type_libraries(catalog.clone()));
     let response = server.handle(r#"{"id": 0, "command": "initialize", "args": {}}"#);
     assert!(response.line.contains(r#""ok":true"#), "{}", response.line);
 
@@ -148,9 +151,31 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
             .get("unavailable_libraries")
             .is_none()
     );
-    let symbol = skills_call(
+    let diagnostics = skills_call(
         &mut server,
         2,
+        json!({"command_id": "diag.get_diagnostics", "input": {"workspace_path": project, "all": true}}),
+    );
+    assert_eq!(diagnostics["data"]["error_count"], 0, "{diagnostics:#}");
+    let resolves = catalog.0.load(Ordering::Relaxed);
+    let references = skills_call(
+        &mut server,
+        3,
+        json!({
+            "command_id": "nav.find_references",
+            "input": {"workspace_path": project, "symbol": "Stock.ReadLimit"},
+        }),
+    );
+    assert_eq!(references["ok"], true, "{references:#}");
+    assert_eq!(references["transport"]["workspace"], "warm");
+    assert_eq!(
+        catalog.0.load(Ordering::Relaxed),
+        resolves,
+        "navigation must reuse the semantic model built for editor diagnostics"
+    );
+    let symbol = skills_call(
+        &mut server,
+        4,
         json!({
             "command_id": "nav.find_symbol",
             "input": {"workspace_path": project, "file_path": "Stock.bas", "line": 4, "column": 18},
@@ -164,7 +189,7 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
         .join("../calcvba-office/tests/formats/FormsWorkbook.xlsm");
     let office_info = skills_call(
         &mut server,
-        3,
+        5,
         json!({"command_id": "workspace.info", "input": {"workspace_path": workbook}}),
     );
     let unavailable = office_info["data"]["projects"][0]["unavailable_libraries"]
@@ -494,6 +519,61 @@ fn vbacli_works_on_the_snapshot_of_a_project_the_service_has_open() {
     );
     assert_eq!(again["ok"], json!(true), "{again}");
     assert_eq!(again["transport"]["workspace"], json!("shared"), "{again}");
+}
+
+// cvr1 finding 24: a rename through vbacli renames the uses in an open
+// project that references the target, as the service's rename does.
+#[test]
+fn a_shared_rename_also_renames_the_uses_in_projects_that_reference_the_target() {
+    let dir = scratch("shared-referrer");
+    std::fs::create_dir_all(dir.join("Lib")).unwrap();
+    std::fs::create_dir_all(dir.join("App")).unwrap();
+    let lib_code = "Attribute VB_Name = \"LibCode\"\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = 2 * x\r\nEnd Function\r\n";
+    let app_code =
+        "Attribute VB_Name = \"AppCode\"\r\nSub Main()\r\n    Debug.Print Twice(3)\r\nEnd Sub\r\n";
+    std::fs::write(dir.join("Lib/LibCode.bas"), lib_code).unwrap();
+    std::fs::write(dir.join("App/AppCode.bas"), app_code).unwrap();
+    let lib = dir.join("Lib/Lib.basproj");
+    std::fs::write(
+        &lib,
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"LibCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let app = dir.join("App/App.basproj");
+    std::fs::write(
+        &app,
+        "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"AppCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+
+    let renamed = skills_call(
+        &mut server,
+        2,
+        json!({"command_id": "edit.rename_symbol", "input": {"workspace_path": lib,
+            "symbol": "LibCode.Twice", "new_name": "Double2", "apply": true}}),
+    );
+    assert_eq!(renamed["ok"], json!(true), "{renamed}");
+    assert_eq!(
+        renamed["transport"]["workspace"],
+        json!("shared"),
+        "{renamed}"
+    );
+    let app_written = app_code.replace("Twice(3)", "Double2(3)");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Lib/LibCode.bas")).unwrap(),
+        lib_code.replace("Twice", "Double2")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("App/AppCode.bas")).unwrap(),
+        app_written
+    );
+    let text = request(&mut server, 3, "module.text", json!({"module": "AppCode"}));
+    assert_eq!(text["data"]["text"], json!(app_written));
 }
 
 // cvr1 finding 24: the same for an Office file the service has open.

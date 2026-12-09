@@ -730,6 +730,8 @@ pub(crate) fn error(value: crate::Error) -> api::Error {
         crate::Error::BackendUnavailable => api::Error::BackendUnavailable,
         crate::Error::UnsupportedBackend(v) => api::Error::UnsupportedBackend(v),
         crate::Error::Backend(v) => api::Error::Backend(v),
+        // The host API has no variant for a run the debugger ended; its caller sees the reason.
+        crate::Error::Ended => api::Error::Backend(crate::Error::Ended.to_string()),
         crate::Error::Runtime {
             number,
             description,

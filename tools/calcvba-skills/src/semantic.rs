@@ -3,9 +3,8 @@
 //! a symbol with a stable key. References, call hierarchies and rename read
 //! uses from here, so they agree with what the compiler compiles.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use calcvba_bind::{SemanticModel, SemanticSymbol, SemanticSymbolKind, SourceLocation};
 use calcvba_language_service::{Location, ModuleId, ProjectId, TextRange};
@@ -14,31 +13,11 @@ use calcvba_symbol::signature::VarTypeRef;
 
 use crate::session::Session;
 
-/// Each project's model, made when first asked for and dropped when a module
-/// text changes.
-#[derive(Default)]
-pub struct ModelCache(RefCell<BTreeMap<ProjectId, Rc<SemanticModel>>>);
-
-impl ModelCache {
-    pub fn clear(&self) {
-        self.0.borrow_mut().clear();
-    }
-}
-
 impl Session {
-    /// The binder's model of `project` as its modules are now.
-    pub(crate) fn model(&self, project: ProjectId) -> Rc<SemanticModel> {
-        if let Some(model) = self.models.0.borrow().get(&project) {
-            return model.clone();
-        }
-        let typelibs = self.ws.type_libraries();
-        let model = Rc::new(calcvba_bind::analyze_program(
-            &self.ws.compiler_manifest(project),
-            typelibs.as_ref(),
-            self.ws.portability_mode(project),
-        ));
-        self.models.0.borrow_mut().insert(project, model.clone());
-        model
+    /// The binder's model of `project` as its modules are now: the language
+    /// service's model of the workspace snapshot, made once per snapshot.
+    pub(crate) fn model(&self, project: ProjectId) -> Arc<SemanticModel> {
+        self.ws.semantic_model(project)
     }
 }
 

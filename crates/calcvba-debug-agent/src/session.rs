@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use calcvba_bind::BindError;
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+use calcvba_bundle::ProcedureKind;
 use calcvba_debug_wire::{
     BreakWatch, BreakpointState, Command, ErrorCode, ErrorInfo, ErrorTrapping as WireTrapping,
     EvaluateContext, Event, Frame, ModuleEdit, ModuleInfo, OutputCategory, Range, Reply, Request,
@@ -1323,6 +1324,23 @@ impl<'p> Session<'p> {
         }
     }
 
+    /// [`Self::function_name`] as the Watch dialog spells a context: a property's procedures
+    /// are `Size(Get)` and `Size(Let)` there (rvf7 Q3), though `Size` in the Call Stack.
+    fn watch_name(&self, unit: usize, func: FuncId) -> String {
+        let name = self.function_name(unit, func);
+        let procedure = self
+            .programs
+            .get(unit)
+            .and_then(|program| program.funcs.get(func.0));
+        let kind = match procedure.map(|procedure| procedure.kind) {
+            Some(ProcedureKind::PropertyGet) => "Get",
+            Some(ProcedureKind::PropertyLet) => "Let",
+            Some(ProcedureKind::PropertySet) => "Set",
+            _ => return name,
+        };
+        format!("{name}({kind})")
+    }
+
     fn stack_trace(&mut self, vm: &Vm3<'_>) -> Reply {
         let frames = vm.debug_frames();
         let mut out = Vec::with_capacity(frames.len());
@@ -2452,7 +2470,8 @@ impl<'p> Session<'p> {
 
     /// The module or procedure a watch's context names: `Project.Module.Procedure` (as
     /// [`Self::watch_target`] gives it), `Module.Procedure`, `Project.Module` or `Module`
-    /// (All Procedures); a property's procedures have one name. Linked projects can have
+    /// (All Procedures). `Module.Size(Get)` is one of a property's procedures, and
+    /// `Module.Size`, their name in the Call Stack, all of them. Linked projects can have
     /// modules and procedures of the same name: one named without its project binds only when
     /// one project has it (cvr1 12:19 finding 5). At least one.
     fn watch_contexts(&self, context: &str) -> Result<Vec<WatchContext>, String> {
@@ -2484,10 +2503,11 @@ impl<'p> Session<'p> {
                     if map.func(func).is_none() {
                         continue;
                     }
-                    let name = self.function_name(unit, func);
-                    if name.eq_ignore_ascii_case(context)
-                        || format!("{project}.{name}").eq_ignore_ascii_case(context)
-                    {
+                    let names = [self.watch_name(unit, func), self.function_name(unit, func)];
+                    if names.iter().any(|name| {
+                        name.eq_ignore_ascii_case(context)
+                            || format!("{project}.{name}").eq_ignore_ascii_case(context)
+                    }) {
                         found.push((unit, WatchContext::Procedure(unit, func)));
                     }
                 }
@@ -2626,7 +2646,7 @@ impl<'p> Session<'p> {
         Ok(Reply::WatchTarget {
             procedure: format!(
                 "{project}.{}",
-                self.function_name(frame.at.unit, frame.at.func)
+                self.watch_name(frame.at.unit, frame.at.func)
             ),
             expression,
         })

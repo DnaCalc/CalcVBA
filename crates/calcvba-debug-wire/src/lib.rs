@@ -220,7 +220,8 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreakWatch {
-    /// The watch's context: `Module.Procedure`, `Module` for the Watch dialog's Module context
+    /// The watch's context: `Module.Procedure` (a property's: `Module.Size(Get)`,
+    /// `Module.Size(Let)`), `Module` for the Watch dialog's Module context
     /// (All Procedures), or empty for (All Modules), which sees the project's Public names
     /// only; with either it breaks whatever procedure runs.
     pub procedure: String,

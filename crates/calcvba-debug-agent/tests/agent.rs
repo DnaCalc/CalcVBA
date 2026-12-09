@@ -1165,6 +1165,15 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
                 };
                 log.push(format!("line {}", stopped.location.unwrap().line));
             }
+            if name == "d" {
+                // The run goes on without the variable the edit declared.
+                let typed = adapter.call(Command::Evaluate {
+                    expression: "? VarType(extra)".into(),
+                    frame: None,
+                    context: EvaluateContext::Repl,
+                });
+                log.push(format!("{:?}", typed.map_err(|error| error.message)));
+            }
             for expression in ["LocalsInner", "t", "hits"] {
                 let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
                     expression: expression.into(),
@@ -1188,7 +1197,10 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
             format!("a; {edited}; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1"),
             format!("b; {edited}; line 24; LocalsInner = 106; t = \"abc!\"; hits = 1"),
             format!("c; {edited}; line 24; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
-            format!("d; {edited}; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            format!(
+                "d; {edited}; line 25; Err(\"Compile error: Variable not yet created in this \
+                 context\"); LocalsInner = 6; t = \"abc!\"; hits = 1"
+            ),
             "f; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
             format!("j; {edited}; line 23; LocalsInner = 6; t = \"abc!\"; hits = 1"),
             "k; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),

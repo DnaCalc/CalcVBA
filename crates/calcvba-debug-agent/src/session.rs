@@ -1717,6 +1717,21 @@ impl<'p> Session<'p> {
         text: &str,
         context: EvaluateContext,
     ) -> Result<Variable, (ErrorCode, String)> {
+        let uncreated = vm.debug_uncreated(&frame);
+        let uncreated: Vec<String> = self
+            .frame_variables(&frame)
+            .into_iter()
+            .filter(|variable| {
+                matches!(variable.slot, SourceSlot::Local(local) if uncreated.contains(&local))
+            })
+            .map(|variable| variable.name)
+            .collect();
+        if names_any(text, &uncreated) {
+            return Err((
+                ErrorCode::Evaluation,
+                "Compile error: Variable not yet created in this context".into(),
+            ));
+        }
         if context == EvaluateContext::Hover {
             return self.data_tip(vm, frame, text).ok_or((
                 ErrorCode::Evaluation,
@@ -2034,6 +2049,48 @@ impl<'p> Session<'p> {
     }
 }
 
+/// Whether `text` uses one of `names` as a variable: an identifier outside string literals and
+/// comments, not after a `.`.
+fn names_any(text: &str, names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let mut chars = text.char_indices().peekable();
+    let mut after_dot = false;
+    while let Some((start, c)) = chars.next() {
+        match c {
+            '"' => {
+                for (_, c) in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                }
+                after_dot = false;
+            }
+            '\'' => return false,
+            '.' => after_dot = true,
+            c if c.is_alphabetic() || c == '_' => {
+                let mut end = start + c.len_utf8();
+                while let Some(&(at, next)) = chars.peek() {
+                    if !(next.is_alphanumeric() || next == '_') {
+                        break;
+                    }
+                    end = at + next.len_utf8();
+                    chars.next();
+                }
+                let word = &text[start..end];
+                if !after_dot && names.iter().any(|name| name.eq_ignore_ascii_case(word)) {
+                    return true;
+                }
+                after_dot = false;
+            }
+            c if c.is_whitespace() => {}
+            _ => after_dot = false,
+        }
+    }
+    false
+}
+
 fn compile_error(error: FrameCompileError) -> (ErrorCode, String) {
     match error {
         FrameCompileError::Compile(error) => {
@@ -2253,7 +2310,18 @@ fn follow_line(old: &str, new: &str, line: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::follow_line;
+    use super::{follow_line, names_any};
+
+    #[test]
+    fn a_variable_is_found_by_name_outside_strings_comments_and_members() {
+        let names = ["Extra".to_string()];
+        assert!(names_any("? VarType(extra)", &names));
+        assert!(names_any("extra = 1: x = 2", &names));
+        assert!(!names_any("? \"extra\"", &names));
+        assert!(!names_any("? c.Extra", &names));
+        assert!(!names_any("? extras + x ' extra", &names));
+        assert!(!names_any("? extra", &[]));
+    }
 
     #[test]
     fn a_line_is_followed_through_an_edit() {

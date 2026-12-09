@@ -346,6 +346,9 @@ pub(crate) struct Debugger<'h> {
     terminated: bool,
     /// An `End` ended the run at the outermost dispatch loop since the last take.
     ended: bool,
+    /// Locals an edit declared in a running activation: `(activation, local)`. The run goes
+    /// on without them (the VBE: "Variable not yet created in this context").
+    uncreated: Vec<(u64, usize)>,
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
@@ -609,6 +612,7 @@ impl<'h> Vm3<'h> {
             next_pause: 0,
             terminated: false,
             ended: false,
+            uncreated: Vec::new(),
             drain_ended: false,
             back_edge_armed: false,
             trapping: ErrorTrapping::Off,
@@ -648,6 +652,20 @@ impl<'h> Vm3<'h> {
             .ok_or_else(|| malformed("debugging is not enabled"))?;
         debugger.trapping = trapping;
         Ok(())
+    }
+
+    /// The locals of `frame` an edit declared while it ran (RUN-ON-WINDOWS Q8d): the VBE's
+    /// Immediate window says "Variable not yet created in this context" for them.
+    pub fn debug_uncreated(&self, frame: &DebugFrame) -> Vec<usize> {
+        let Some(debugger) = self.debugger.as_ref() else {
+            return Vec::new();
+        };
+        debugger
+            .uncreated
+            .iter()
+            .filter(|(activation, _)| *activation == frame.activation)
+            .map(|&(_, local)| local)
+            .collect()
     }
 
     /// The run-time error an error stop is parked at.
@@ -1666,6 +1684,33 @@ impl<'h> Vm3<'h> {
         frame.num_locals = code.num_locals;
         frame.temp_hwm = code.num_locals;
         frame.return_local = remap.return_local;
+        let activation = frame.activation;
+        let live: HashSet<u64> = self.frames.iter().map(|frame| frame.activation).collect();
+        let debugger = self.debugger.as_mut().expect("an edit has a debugger");
+        let new_index = |old: usize| {
+            remap
+                .locals
+                .iter()
+                .find(|&&(from, _)| from == old)
+                .map(|&(_, new)| new)
+        };
+        let still: Vec<usize> = debugger
+            .uncreated
+            .iter()
+            .filter(|(owner, _)| *owner == activation)
+            .filter_map(|&(_, old)| new_index(old))
+            .collect();
+        debugger
+            .uncreated
+            .retain(|(owner, _)| live.contains(owner) && *owner != activation);
+        debugger.uncreated.extend(
+            (0..code.num_locals)
+                .filter(|local| {
+                    still.contains(local) || !remap.locals.iter().any(|&(_, new)| new == *local)
+                })
+                .map(|local| (activation, local)),
+        );
+        let frame = &mut self.frames[top];
         let moved = |local: usize| {
             remap
                 .locals

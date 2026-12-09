@@ -224,7 +224,9 @@ Also refused, until the VBE answers (RUN-ON-WINDOWS J10): the stop inside a
 `For`, `For Each` or `With`, whose state the frame holds in compiler
 temporaries (`SourceStatement::held`); a `GoSub` return or an `On Error GoTo`
 handler in the frame; a new array, record, fixed-length string or `As New`
-variable. A refused edit leaves the run resumable.
+variable. A refused edit leaves the run resumable. The run goes on without the
+variables an edit declares in the stopped procedure: Immediate and watch input
+that names one gets "Variable not yet created in this context" (Q8d).
 
 Set Next Statement (`SetNextStatement`, Q8m) moves the stop to a statement of
 the stopped procedure, as a `GoTo` there would; the next step runs it, again if
@@ -506,9 +508,7 @@ pipes and loopback TCP.
   spaces, `;` adjacent, `,` print zones; today items are joined by tabs) (`dc-jz14k.3`, jzs1
   Windows Q7).
 - Edits the VBE continues after that the VM still refuses: a `Dim` in a paused caller (Q8e), a
-  new module-level variable (Q8g); the Immediate's "Variable not yet created in this context"
-  for a variable an edit declared (Q8d); offering the reset when an edit needs one
-  (`dc-jz14k.4`).
+  new module-level variable (Q8g); offering the reset when an edit needs one (`dc-jz14k.4`).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
   Reset the host calls `calcvba_host::Session::reset`, which links a fresh VM and, while an IDE
   is attached, hands it the debugger (`dc-jz14k.16`).

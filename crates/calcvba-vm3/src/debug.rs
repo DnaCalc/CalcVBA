@@ -1528,16 +1528,7 @@ impl<'h> Vm3<'h> {
             )));
         }
         let sites = unit_sites(&program, Some(map));
-        let program = Box::new(program);
-        // SAFETY: the box is kept in `debug_programs` for the VM's whole life, so the reference
-        // stays valid as long as any part of the VM can hold it; the heap contents never move.
-        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
-        self.debug_programs.push(program);
-        self.exec.programs[unit].program = swapped;
-        for func in &changed {
-            self.cache.compiled[unit][func.0] = None;
-            self.cache.typed_entries[unit][func.0] = None;
-        }
+        self.swap_program(unit, Arc::new(program), &changed);
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.funcs[unit] = sites;
         debugger
@@ -1546,5 +1537,117 @@ impl<'h> Vm3<'h> {
         // A watch's code holds a copy of the old program: add it again from the new one.
         debugger.watches.retain(|watch| watch.unit != unit);
         Ok(changed)
+    }
+
+    /// Link `program` as unit `unit` in place of the one there, whose functions `changed`
+    /// differ from it and lose their compiled code.
+    fn swap_program(&mut self, unit: usize, program: Arc<CalcProgram>, changed: &[FuncId]) {
+        // SAFETY: the Arc is kept in `debug_programs` for the VM's whole life, so the reference
+        // stays valid as long as any part of the VM can hold it; the heap contents never move.
+        let swapped: &'h CalcProgram = unsafe { &*Arc::as_ptr(&program) };
+        self.debug_programs.push(program);
+        self.exec.programs[unit].program = swapped;
+        for func in changed {
+            self.cache.compiled[unit][func.0] = None;
+            self.cache.typed_entries[unit][func.0] = None;
+        }
+    }
+
+    /// Hand the debugger to `next`, a VM linked from the same programs, so a host can reset the
+    /// way the VBE's Reset does (module-level and Static state start again) by linking a fresh
+    /// VM while an IDE stays attached. `next` takes the breakpoints, break watches, Error
+    /// Trapping option, front end ([`Vm3::set_debug_host`]), the pause flag behind every
+    /// [`DebugPauseHandle`] given out, and the edits the run continued with
+    /// ([`Vm3::debug_replace_program`]): the code stays edited. As after
+    /// [`Vm3::enable_debugging`], `next` runs every procedure in frames. `self` is left without
+    /// a debugger.
+    ///
+    /// Refused while `self` runs VBA or a debug invocation or the front end is active, when
+    /// `next` runs VBA or already has a debugger, and when `next` links other programs.
+    pub fn debug_hand_over(&mut self, next: &mut Vm3<'h>) -> Result<(), Vm3Error> {
+        let Some(debugger) = self.debugger.as_ref() else {
+            return Err(malformed("debugging is not enabled"));
+        };
+        if debugger.invocation.is_some()
+            || debugger.in_host
+            || !self.frames.is_empty()
+            || self.run_depth != 0
+        {
+            return Err(malformed("a run is in progress"));
+        }
+        if next.debugger.is_some() {
+            return Err(malformed("the next VM already has a debugger"));
+        }
+        if !next.frames.is_empty() || next.run_depth != 0 {
+            return Err(malformed("the next VM is running"));
+        }
+        if next.exec.programs.len() != self.exec.programs.len() {
+            return Err(malformed("the next VM links another number of programs"));
+        }
+        // Each unit links the same program, or the one an edit swapped in over it.
+        let mut edits = Vec::new();
+        for (unit, (mine, theirs)) in self
+            .exec
+            .programs
+            .iter()
+            .zip(&next.exec.programs)
+            .enumerate()
+        {
+            let (mine, theirs) = (mine.program, theirs.program);
+            if std::ptr::eq(mine, theirs) || mine == theirs {
+                continue;
+            }
+            let edit = self
+                .debug_programs
+                .iter()
+                .find(|program| std::ptr::eq(Arc::as_ptr(program), mine))
+                .filter(|program| {
+                    program.funcs.len() == theirs.funcs.len()
+                        && changed_table(theirs, program).is_none()
+                        && program.imports[theirs.imports.len()..]
+                            .iter()
+                            .all(|import| {
+                                import.unit.eq_ignore_ascii_case("VBA")
+                                    || next.program_index_by_unit(&import.unit).is_some()
+                            })
+                });
+            let Some(program) = edit else {
+                return Err(Vm3Error::Malformed(format!(
+                    "unit {unit} of the next VM links another compilation"
+                )));
+            };
+            let changed: Vec<FuncId> = (0..theirs.funcs.len())
+                .filter(|&index| theirs.funcs[index] != program.funcs[index])
+                .map(FuncId)
+                .collect();
+            edits.push((unit, Arc::clone(program), changed));
+        }
+        for (unit, program, changed) in edits {
+            next.swap_program(unit, program, &changed);
+        }
+        for unit in &mut next.cache.typed_entries {
+            for entry in unit.iter_mut() {
+                *entry = None;
+            }
+        }
+        next.has_typed_entries = false;
+        let mut debugger = self.debugger.take().expect("checked above");
+        // What belonged to `self`'s runs and activations stays behind.
+        debugger.mode = Mode::Run;
+        debugger.current = None;
+        debugger.reason = None;
+        debugger.terminated = false;
+        debugger.drain_ended = false;
+        debugger.back_edge_armed = false;
+        debugger.error = None;
+        debugger.skip = None;
+        debugger.fault_leaving = false;
+        debugger.watch_hit = None;
+        debugger.stop_watch = None;
+        for watch in &mut debugger.watches {
+            watch.last = None;
+        }
+        next.debugger = Some(debugger);
+        Ok(())
     }
 }

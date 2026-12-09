@@ -1204,6 +1204,121 @@ fn an_edit_can_call_a_library_function_the_program_did_not_use() {
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 23));
 }
 
+const RESET_PROGRAM: &str = "Public calls As Long\r\nFunction Count() As Long\r\n    calls = calls + 1\r\n    Count = calls\r\nEnd Function\r\nFunction Handled() As Long\r\n    On Error Resume Next\r\n    Handled = 1 / 0\r\n    Handled = 7\r\nEnd Function\r\n";
+
+/// A host that resets the way the VBE's Reset does (module-level and Static state cleared) by
+/// linking a fresh VM hands its debugger over: the attached IDE keeps its breakpoints, watches,
+/// Error Trapping option and pause handle, and the fresh VM starts from clean module state.
+#[test]
+fn a_reset_by_linking_a_fresh_vm_keeps_the_debugger() {
+    use calcvba_vm3::debug::WatchBreak;
+    let compiled = module(RESET_PROGRAM);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let count = compiled.func("Count");
+    let handled = compiled.func("Handled");
+    let at = compiled.breakpoint("Count", "calls = calls + 1");
+    assert!(vm.set_breakpoint(at));
+    vm.set_error_trapping(ErrorTrapping::BreakOnAllErrors)
+        .unwrap();
+    let code = calcvba_bind::frame_code::compile_in_frame(
+        &compiled.manifest,
+        &NullTypeLibs,
+        &compiled.program,
+        &compiled.map,
+        count,
+        calcvba_bind::frame_code::FrameInput::Watch("calls > 100"),
+        &ElaborateOptions::default(),
+    )
+    .unwrap();
+    let watch = vm
+        .add_break_watch(0, count, code, WatchBreak::WhenTrue)
+        .unwrap();
+    for expected in [1, 2] {
+        let stop = stopped(
+            vm.debug_call(0, count, Vec::new(), DebugStep::Continue)
+                .unwrap(),
+        );
+        assert_eq!(stop.at, at);
+        let value = finished(vm.debug_resume(DebugStep::Continue).unwrap());
+        assert_eq!(value.as_i32(), Some(expected));
+    }
+
+    let mut next = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.debug_hand_over(&mut next).unwrap();
+    // The old VM has no debugger left.
+    assert!(!vm.set_breakpoint(at));
+    assert!(
+        vm.debug_call(0, count, Vec::new(), DebugStep::Continue)
+            .is_err()
+    );
+    drop(vm);
+
+    // The breakpoint stops in the fresh VM, whose module variable starts again.
+    let stop = stopped(
+        next.debug_call(0, count, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.at, at);
+    let value = finished(next.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(value.as_i32(), Some(1));
+    // The same pause handle stops the fresh VM; Break on All Errors stops at the handled error.
+    pause.request();
+    let stop = stopped(
+        next.debug_call(0, handled, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.reason, StopReason::Pause);
+    let stop = stopped(next.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(stop.reason, StopReason::Error);
+    let value = finished(next.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(value.as_i32(), Some(7));
+    assert!(next.remove_break_watch(watch));
+}
+
+/// A hand-over waits until no run is stopped, takes an edit the run continued with along (the
+/// code stays edited after a reset), and refuses a VM linked from another compilation.
+#[test]
+fn a_debugger_hand_over_keeps_edits_and_waits_for_the_run_to_end() {
+    let compiled = module(EDIT_PROGRAM);
+    let other = module(&EDIT_PROGRAM.replace("Public total As Long", "Public total As Double"));
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let main = compiled.func("Main");
+    let at = compiled.breakpoint("Main", "total = total + Twice(10)");
+    assert!(vm.set_breakpoint(at));
+    stopped(
+        vm.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+
+    let mut next = Vm3::link(&[&compiled.program], &services).unwrap();
+    assert!(vm.debug_hand_over(&mut next).is_err(), "a run is stopped");
+    let edited = module(&EDIT_PROGRAM.replace("v * 2", "v * 3"));
+    vm.debug_replace_program(0, edited.program.clone(), &edited.map)
+        .unwrap();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 30));
+
+    let mut elsewhere = Vm3::link(&[&other.program], &services).unwrap();
+    assert!(
+        vm.debug_hand_over(&mut elsewhere).is_err(),
+        "another compilation"
+    );
+
+    vm.debug_hand_over(&mut next).unwrap();
+    drop(vm);
+    let stop = stopped(
+        next.debug_call(0, main, Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    assert_eq!(stop.at, at);
+    finished(next.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(next.slot(0).and_then(|v| v.as_i32()), Some(3 + 30));
+}
+
 const WATCH_PROGRAM: &str = "Public total As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    total = total * 2\r\nEnd Sub\r\nSub Main2()\r\n    total = 0\r\n    Bump\r\n    total = total + 1\r\nEnd Sub\r\nSub Bump()\r\n    total = total + 100\r\n    total = total + 100\r\nEnd Sub\r\n";
 
 /// Run `func` with break watch `expression` (in `func`'s context) until it finishes; each

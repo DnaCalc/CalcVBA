@@ -534,7 +534,9 @@ impl<'p> Session<'p> {
     /// Whether the adapter asked for the VBE's Reset (`terminate`) since the last call. The run
     /// it ended has returned as after `End`; a host that stays loaded now resets the project's
     /// module-level variables and Static locals, as `End` does (`calcvba_host::Session::reset`;
-    /// End's own reset in the VM is dc-gp951). A reset while no VBA ran ends no run.
+    /// End's own reset in the VM is dc-gp951). A host that resets by linking a fresh VM moves
+    /// the debugger to it with `Vm3::debug_hand_over`, so the IDE stays attached with its
+    /// breakpoints. A reset while no VBA ran ends no run.
     pub fn take_reset(&mut self) -> bool {
         std::mem::take(&mut self.reset)
     }

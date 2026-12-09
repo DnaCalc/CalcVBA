@@ -1505,7 +1505,7 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
                 reset: true
             }
         );
-        // Still attached, breakpoints kept.
+        // Still attached, breakpoints kept, in the VM the reset linked.
         tasks.send(Task::Run).unwrap();
         assert_eq!(ide.event("stopped")["reason"], "breakpoint");
         ide.request("continue", json!({"threadId": 1}));
@@ -1527,6 +1527,17 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
             .position(|func| func.name.eq_ignore_ascii_case("Main"))
             .unwrap(),
     );
+    // The host resets as `calcvba_host::Session::reset` does: a fresh VM from the same programs,
+    // which takes the debugger over (breakpoints, front end, the waker's pause flag).
+    fn reset<'h>(
+        mut old: Vm3<'h>,
+        program: &'h CalcProgram,
+        services: &'h NullHostServices,
+    ) -> Vm3<'h> {
+        let mut next = Vm3::link(&[program], services).unwrap();
+        old.debug_hand_over(&mut next).unwrap();
+        next
+    }
     loop {
         let task = match queue.recv_timeout(Duration::from_millis(100)) {
             Ok(task) => task,
@@ -1537,14 +1548,23 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
             Task::Attention => {
                 session.borrow_mut().attention(&mut vm);
                 if session.borrow_mut().take_reset() {
+                    vm = reset(vm, &program, &services);
                     seen_tx.send(Seen::IdleReset).unwrap();
                 }
             }
             Task::Run => {
                 let _ = vm.invoke_function_values(main, Vec::new());
                 let terminated = vm.debug_take_terminated();
-                let reset = session.borrow_mut().take_reset();
-                seen_tx.send(Seen::Ran { terminated, reset }).unwrap();
+                let reset_asked = session.borrow_mut().take_reset();
+                if reset_asked {
+                    vm = reset(vm, &program, &services);
+                }
+                seen_tx
+                    .send(Seen::Ran {
+                        terminated,
+                        reset: reset_asked,
+                    })
+                    .unwrap();
             }
             Task::Quit => break,
         }

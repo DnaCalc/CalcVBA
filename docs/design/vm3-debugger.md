@@ -394,7 +394,7 @@ control.
 | `evaluate {context}` | `watch`: an expression compiled in the frame (`compile_in_frame`, then `debug_execute`); `repl`: an Immediate line (a statement, or `?` and a print list), or an expression when it is no statement; `hover`: the VBE's Auto Data Tips, a variable or a field/element path read from storage, no VBA run. Object and record results expand |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
 | `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. An edit to a procedure on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
-| `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state. A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
+| `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state; a host that links a fresh VM for that hands the debugger over (`Vm3::debug_hand_over`: breakpoints, watches, Error Trapping, front end, pause flag and edits move). A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
 | `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project |
@@ -456,7 +456,8 @@ pipes and loopback TCP.
 - Which edits the VBE continues after beyond idle procedure bodies, and offering a reset when an
   edit needs one (`dc-jz14k.4`).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
-  Reset the host calls `calcvba_host::Session::reset`.
+  Reset the host calls `calcvba_host::Session::reset`, which links a fresh VM and, while an IDE
+  is attached, hands it the debugger (`dc-jz14k.16`).
 - The DNA Kode DAP client (`dc-jz14k.13`); DNA Calc's host (`dc-jz14k.16`); the LSP adapter over
   `calcvba-service` (`dc-jz14k.6`, later). The Excel XLL host has no bead
   yet.

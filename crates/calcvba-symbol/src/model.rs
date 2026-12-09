@@ -256,6 +256,11 @@ pub enum SymbolModelError {
     },
     #[error("public {member} `{name}` is not valid in object modules")]
     PublicObjectModuleDataMemberNotValid { name: String, member: &'static str },
+    /// `Global` declares a variable or constant in an object module: Excel's VBE compile error.
+    #[error(
+        "Constants, fixed-length strings, arrays, user-defined types and Declare statements not allowed as Public members of object modules"
+    )]
+    GlobalNotValidInObjectModule,
     #[error("invalid fixed-length string length for `{name}`: {length}")]
     InvalidFixedStringLength { name: String, length: String },
     #[error(
@@ -474,6 +479,14 @@ impl SymbolModelError {
                 )
                 .with_help("Use Private storage or expose the value through Property procedures.")
             }
+            SymbolModelError::GlobalNotValidInObjectModule => Diagnostic::error(
+                "SYM-E-GLOBAL-NOT-VALID-IN-OBJECT-MODULE",
+                DiagnosticPhase::Symbol,
+                self.to_string(),
+            )
+            .with_help(
+                "In an object module declare a variable Public and a constant Private, or move the declaration to a standard module.",
+            ),
             SymbolModelError::InvalidFixedStringLength { name, length } => Diagnostic::error(
                 "SYM-E-INVALID-FIXED-STRING-LENGTH",
                 DiagnosticPhase::Symbol,

@@ -682,3 +682,52 @@ fn global_declarations_are_public() {
         .collect();
     assert_eq!(found, [("Uses", "oculto", "Variable not defined: oculto")]);
 }
+
+/// dc-64fro: in a standard module `Global` may lead a Type, an Enum, a Sub, a Function and a
+/// Declare as well as a variable or constant. Excel's VBE (vbe2, 16.0.20625, jzl2 step 2)
+/// compiles the module and another module using the names under Option Explicit. (The
+/// Declare is called in its own module: a Declare called from another module does not bind
+/// here with or without `Global`.)
+#[test]
+fn global_types_enums_and_procedures_are_the_projects() {
+    let declared = "Global g1 As Long\r\nGlobal Const G2 = 2\r\nGlobal Type GT\r\n    a As Long\r\nEnd Type\r\nGlobal Enum GE\r\n    ge1\r\nEnd Enum\r\nGlobal Sub GS()\r\nEnd Sub\r\nGlobal Function GF() As Long\r\nEnd Function\r\nGlobal Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long\r\nSub Ticks()\r\n    Debug.Print GetTickCount()\r\nEnd Sub\r\n";
+    let user = "Option Explicit\r\nSub U()\r\n    Dim x As GT\r\n    x.a = ge1\r\n    GS\r\n    Debug.Print GF(), g1, G2, x.a\r\nEnd Sub\r\n";
+    let found = errors(&[("Module1", declared), ("Module2", user)]);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// dc-64fro: a class module has no `Global` declaration ([MS-VBAL] has none in a class
+/// module). Excel's VBE (vbe2, 16.0.20625, jzl2 step 2) refuses `Global c1 As Long` and
+/// `Global Const C2 = 1` there with this compile error, the `Global` token selected.
+#[test]
+fn global_in_a_class_module_is_a_compile_error() {
+    for line in ["Global c1 As Long", "Global Const C2 = 1"] {
+        let source = format!("{line}\r\nPublic Sub M()\r\nEnd Sub\r\n");
+        let mut manifest = manifest(&[("Class1", source.as_str())]);
+        manifest.modules[0].module_kind = ModuleKind::Class;
+        let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+        assert_eq!(model.errors.len(), 1, "{line}: {:?}", model.errors);
+        let error = &model.errors[0];
+        assert!(
+            matches!(
+                &error.error,
+                calcvba_bind::BindError::Symbol(
+                    calcvba_symbol::SymbolModelError::GlobalNotValidInObjectModule
+                )
+            ),
+            "{line}: {:?}",
+            error.error
+        );
+        assert_eq!(
+            error.to_diagnostic().message,
+            "Constants, fixed-length strings, arrays, user-defined types and Declare statements not allowed as Public members of object modules",
+            "{line}"
+        );
+        let site = error.site.as_ref().expect("the declaration's site");
+        assert_eq!(site.module, "Class1");
+        assert!(
+            source[site.span.start as usize..site.span.end as usize].starts_with("Global"),
+            "{line}"
+        );
+    }
+}

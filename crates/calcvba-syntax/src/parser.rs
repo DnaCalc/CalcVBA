@@ -175,6 +175,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consume the current token as `kind` (a contextual keyword the lexer leaves an
+    /// identifier).
+    fn bump_as(&mut self, kind: SyntaxKind) {
+        if self.pos < self.tokens.len() {
+            let (_, text) = self.tokens[self.pos];
+            self.builder.token(kind, text);
+            self.offset += text.len() as u32;
+            self.pos += 1;
+        }
+    }
+
     fn eat(&mut self, kind: SyntaxKind) -> bool {
         if self.at(kind) {
             self.bump();
@@ -960,7 +971,9 @@ impl<'a> Parser<'a> {
     /// Whether the module-level item here starts with `Global` (it lexes as an identifier), the
     /// public modifier of a standard module's variables and constants ([MS-VBAL] 5.2.3.1
     /// global-variable-declaration, 5.2.3.2 public-const-declaration): `Global` then a name or
-    /// `Const`.
+    /// `Const`. It may also lead a `Type`, `Enum`, `Sub`, `Function`, `Property` or `Declare`
+    /// ([MS-VBAL] 5.2.3.3, 5.2.3.4, 5.3.1): Excel's VBE compiles those and drops the `Global`
+    /// as the line is entered (dc-64fro), so they are the bare declarations.
     fn at_global_modifier(&self) -> bool {
         let mut j = self.pos;
         while j < self.tokens.len() && self.tokens[j].0.is_trivia() {
@@ -988,7 +1001,15 @@ impl<'a> Parser<'a> {
         self.tokens.get(j).is_some_and(|(k, _)| {
             matches!(
                 k,
-                SyntaxKind::Ident | SyntaxKind::BracketedIdent | SyntaxKind::KwConst
+                SyntaxKind::Ident
+                    | SyntaxKind::BracketedIdent
+                    | SyntaxKind::KwConst
+                    | SyntaxKind::KwType
+                    | SyntaxKind::KwEnum
+                    | SyntaxKind::KwSub
+                    | SyntaxKind::KwFunction
+                    | SyntaxKind::KwProperty
+                    | SyntaxKind::KwDeclare
             ) || k.is_contextual_name_keyword()
         })
     }
@@ -997,7 +1018,7 @@ impl<'a> Parser<'a> {
     fn eat_global_modifier(&mut self) {
         if self.at_global_modifier() {
             self.eat_trivia();
-            self.bump();
+            self.bump_as(SyntaxKind::KwGlobal);
             self.eat_whitespace();
         }
     }
@@ -1175,6 +1196,7 @@ impl<'a> Parser<'a> {
     fn parse_sub_decl(&mut self) {
         self.start_node(SyntaxKind::SubDecl);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Consume modifiers: Public/Private/Friend/Static
         while self.at_any(&[
@@ -1225,6 +1247,7 @@ impl<'a> Parser<'a> {
     fn parse_function_decl(&mut self) {
         self.start_node(SyntaxKind::FunctionDecl);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Modifiers
         while self.at_any(&[
@@ -1292,6 +1315,7 @@ impl<'a> Parser<'a> {
     fn parse_property_decl(&mut self) {
         self.start_node(SyntaxKind::PropertyDecl);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Modifiers
         while self.at_any(&[
@@ -1353,6 +1377,7 @@ impl<'a> Parser<'a> {
     fn parse_declare_stmt(&mut self) {
         self.start_node(SyntaxKind::DeclareStmt);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Modifiers
         while self.at_any(&[SyntaxKind::KwPublic, SyntaxKind::KwPrivate]) {
@@ -1520,6 +1545,7 @@ impl<'a> Parser<'a> {
     fn parse_type_block(&mut self) {
         self.start_node(SyntaxKind::TypeBlock);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Modifiers
         while self.at_any(&[SyntaxKind::KwPublic, SyntaxKind::KwPrivate]) {
@@ -1595,6 +1621,7 @@ impl<'a> Parser<'a> {
     fn parse_enum_block(&mut self) {
         self.start_node(SyntaxKind::EnumBlock);
         self.eat_trivia();
+        self.eat_global_modifier();
 
         // Modifiers
         while self.at_any(&[SyntaxKind::KwPublic, SyntaxKind::KwPrivate]) {
@@ -4244,6 +4271,75 @@ End Property
         );
         assert_eq!(collect_nodes(&p.syntax(), SyntaxKind::ConstStmt).len(), 1);
         assert!(collect_nodes(&p.syntax(), SyntaxKind::CallStmt).is_empty());
+    }
+
+    /// dc-64fro: `Global` before `Type`, `Enum`, `Sub`, `Function`, `Property` and `Declare`
+    /// ([MS-VBAL] 5.2.3.3, 5.2.3.4, 5.3.1). Excel's VBE (vbe2, 16.0.20625) compiles each and
+    /// drops the `Global` when the line is entered, so the declaration is the bare one: its
+    /// name is the name after the keyword, and `Global` is a modifier token, not a name.
+    #[test]
+    fn global_leads_types_enums_procedures_and_declares() {
+        for (src, kind, name) in [
+            (
+                "Global Type GT\n    a As Long\nEnd Type\n",
+                SyntaxKind::TypeBlock,
+                "GT",
+            ),
+            (
+                "Global Enum GE\n    ge1\nEnd Enum\n",
+                SyntaxKind::EnumBlock,
+                "GE",
+            ),
+            ("Global Sub GS()\nEnd Sub\n", SyntaxKind::SubDecl, "GS"),
+            (
+                "Global Function GF() As Long\nEnd Function\n",
+                SyntaxKind::FunctionDecl,
+                "GF",
+            ),
+            (
+                "Global Property Get GP() As Long\nEnd Property\n",
+                SyntaxKind::PropertyDecl,
+                "GP",
+            ),
+            (
+                "Global Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long\n",
+                SyntaxKind::DeclareStmt,
+                "GetTickCount",
+            ),
+        ] {
+            let p = parse(src);
+            assert_eq!(p.syntax().text(), src);
+            assert!(p.errors().is_empty(), "{src}: {:?}", p.errors());
+            assert_eq!(collect_nodes(&p.syntax(), kind).len(), 1, "{src}");
+            let root = p.syntax();
+            let node = root
+                .child_nodes()
+                .into_iter()
+                .find(|n| n.kind() == kind)
+                .expect("a module-level declaration");
+            let tokens = node.child_tokens();
+            assert_eq!(tokens[0].kind, SyntaxKind::KwGlobal, "{src}");
+            assert_eq!(
+                tokens
+                    .iter()
+                    .filter(|t| t.kind == SyntaxKind::Ident)
+                    .map(|t| t.text)
+                    .find(|t| *t != "PtrSafe"),
+                Some(name),
+                "{src}"
+            );
+        }
+        // `Global` stays a name elsewhere: `RegExp.Global`, a variable called Global.
+        let src = "Sub T()\n    re.Global = True\n    Global = 1\nEnd Sub\n";
+        let p = parse(src);
+        assert!(p.errors().is_empty(), "{:?}", p.errors());
+        fn has_global(node: &crate::red::SyntaxNode<'_>) -> bool {
+            node.child_tokens()
+                .iter()
+                .any(|t| t.kind == SyntaxKind::KwGlobal)
+                || node.child_nodes().iter().any(has_global)
+        }
+        assert!(!has_global(&p.syntax()));
     }
 
     /// dc-f9ua5: the macro recorder splits `Sheets(..) _` / `.Select Replace:=False`; the

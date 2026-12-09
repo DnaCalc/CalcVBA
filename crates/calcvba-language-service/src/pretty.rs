@@ -520,6 +520,7 @@ fn keyword_spelling(kind: SyntaxKind) -> Option<&'static str> {
         KwPrivate => "Private",
         KwStatic => "Static",
         KwFriend => "Friend",
+        KwGlobal => "Global",
         KwSet => "Set",
         KwLet => "Let",
         KwLSet => "LSet",

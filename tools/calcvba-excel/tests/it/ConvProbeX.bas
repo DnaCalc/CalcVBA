@@ -67,3 +67,34 @@ Public Function X_Return(ByVal which As Long) As Variant
         Case 15: X_Return = CLng(7)
     End Select
 End Function
+
+Public Function X_Int(ByVal n As Integer) As Integer
+    X_Int = n
+End Function
+
+Public Function X_Byte(ByVal n As Byte) As Byte
+    X_Byte = n
+End Function
+
+Public Function X_Single(ByVal x As Single) As Single
+    X_Single = x
+End Function
+
+Public Function X_Cur(ByVal c As Currency) As Currency
+    X_Cur = c
+End Function
+
+Public Function X_Date(ByVal d As Date) As Date
+    X_Date = d
+End Function
+
+' An array result whose second element is k's kind.
+Public Function X_Return2(ByVal which As Long) As Variant
+    Select Case which
+        Case 1: X_Return2 = Array(1, Null)
+        Case 2: X_Return2 = Array(1, Nothing)
+        Case 3: X_Return2 = Array(1, CVErr(5))
+        Case 4: X_Return2 = Array(1, String(40000, "x"))
+        Case 5: X_Return2 = Array(1, Empty)
+    End Select
+End Function

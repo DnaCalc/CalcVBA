@@ -59,15 +59,19 @@ fn main() -> ExitCode {
             }
         };
     }
+    let mut server = Server::new();
     if shared {
         match calcvba_service::bridge() {
             Ok(code) => return code,
             Err(reason) => {
-                eprintln!("calcvba-service --shared: {reason}; serving this client alone on stdio")
+                eprintln!("calcvba-service --shared: {reason}; serving this client alone on stdio");
+                // The client hears it from `initialize` too (cvr1 06:00 finding 8).
+                server.serve_alone_because(format!(
+                    "--shared could not reach this user's service ({reason}): this workspace is this client's alone, and vbacli does not see its unsaved text"
+                ));
             }
         }
     }
-    let mut server = Server::new();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {

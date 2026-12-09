@@ -999,10 +999,20 @@ struct Ide {
 
 impl Ide {
     fn start(endpoint: &str) -> Self {
+        Self::spawn(
+            "--shared",
+            &[
+                ("CALCVBA_SERVICE_ENDPOINT", endpoint),
+                ("CALCVBA_SERVICE_IDLE_SECONDS", "60"),
+            ],
+        )
+    }
+
+    /// `calcvba-service <mode>` on stdio with `env` set.
+    fn spawn(mode: &str, env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
-            .arg("--shared")
-            .env("CALCVBA_SERVICE_ENDPOINT", endpoint)
-            .env("CALCVBA_SERVICE_IDLE_SECONDS", "60")
+            .arg(mode)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -1116,6 +1126,38 @@ fn an_ide_on_the_shared_service_and_vbacli_read_one_workspace() {
     assert_eq!(info["ok"], json!(true), "{info}");
     assert_eq!(info["transport"]["mode"], json!("service"), "{info}");
     assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 06:00 finding 8: an IDE learns from `initialize` whether its edits are
+// in the workspace vbacli and the other clients use: `shared` through
+// `--shared`; `private` on `--stdio`, and when `--shared` cannot reach the
+// service, with `workspace_note` saying why. So an IDE never takes a private
+// workspace for the shared one.
+#[test]
+fn initialize_says_whether_the_ide_shares_the_workspace() {
+    let config = config("ide-workspace");
+    let mut ide = Ide::start(&config.endpoint);
+    let hello = ide.call("initialize", json!({}));
+    assert_eq!(hello["data"]["workspace"], json!("shared"), "{hello}");
+    assert!(hello["data"].get("workspace_note").is_none(), "{hello}");
+    ide.call("shutdown", json!({}));
+    assert!(ide.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+
+    let mut alone = Ide::spawn("--shared", &[("CALCVBA_SERVICE", "off")]);
+    let hello = alone.call("initialize", json!({}));
+    assert_eq!(hello["data"]["workspace"], json!("private"), "{hello}");
+    let note = hello["data"]["workspace_note"].as_str().unwrap_or_default();
+    assert!(note.contains("CALCVBA_SERVICE is off"), "{hello}");
+    alone.call("shutdown", json!({}));
+    assert!(alone.exit().success());
+
+    let mut stdio = Ide::spawn("--stdio", &[]);
+    let hello = stdio.call("initialize", json!({}));
+    assert_eq!(hello["data"]["workspace"], json!("private"), "{hello}");
+    assert!(hello["data"].get("workspace_note").is_none(), "{hello}");
+    stdio.call("shutdown", json!({}));
+    assert!(stdio.exit().success());
 }
 
 // cvr1 0249 finding 8: a project stays open while an IDE that opened it is

@@ -1,4 +1,4 @@
-Probes for Excel from lane shm1 (dc-8svfs, 2026-12-08), not yet run. Each case is a
+Probes for Excel from lane shm1 (dc-8svfs, 2026-12-08). Each case is a
 Public Function Main() As String: compile with the visible VBE's Debug > Compile, run with
 Application.Run, record the returned line in excel-answers.tsv (case, compile result, line) with
 the Excel build and the PC's time zone (tzutil /g).
@@ -204,3 +204,7 @@ SetEnvironmentVariableW yet; the answers decide what it does to Environ$.
 cmp1 -> dc-8svfs.7: StrCmpLogicalW over 34 pairs (digit runs, leading zeros, case, accents, ß,
 punctuation, spaces, empty strings, a 20-digit number, a full-width digit). The reference says the
 order can change between Windows releases, so CalcVBA waits for these answers.
+
+Excel's answers (excel-answers.json): fso2, fso3, fso4, fso5, fsoargs, tstream, wshnet, adocopy,
+xml1, xml2, xml3 and xmlerr, from Excel 16.0.20625 (lane vbe2, 2026-12-09). CalcVBA's
+calcvba-cli tests portable_com_excel run each probe off Windows and compare every field.

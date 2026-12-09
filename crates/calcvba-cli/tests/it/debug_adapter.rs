@@ -1939,11 +1939,11 @@ fn data_breakpoints_are_the_vbe_break_watches() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-const COUNTING: &str = "Attribute VB_Name = \"Counting\"\r\nPrivate counter As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        Bump\r\n    Next i\r\n    Debug.Print counter\r\nEnd Sub\r\nPrivate Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n";
+const COUNTING: &str = "Attribute VB_Name = \"Counting\"\r\nPublic counter As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        Bump\r\n    Next i\r\n    Debug.Print counter\r\nEnd Sub\r\nPrivate Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n";
 
 /// cvr1 06:00 finding 10: the Watch dialog's (All Procedures) context, a module with no
 /// procedure, is the data id `true:Module:expression` (and `changes:Module:expression`); the
-/// empty context is (All Modules). A module-level counter that reaches the Break When True
+/// empty context is (All Modules), which sees Public names only. A module-level counter that reaches the Break When True
 /// threshold stops the run in the procedure that changed it, and Break When Value Changes on
 /// the module stops at each change.
 #[test]

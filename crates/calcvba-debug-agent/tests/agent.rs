@@ -3,8 +3,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput, compile_in_frame};
 use calcvba_bind::{bind_program_with_source_map_keeping_imports, bind_projects_with_source_map};
@@ -778,9 +780,19 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
             ));
             tree(adapter, scopes[0].reference, 0, &mut log);
         }
+        // This system's short date.
+        let Ok(Reply::Evaluate { value: date }) = adapter.call(Command::Evaluate {
+            expression: "CStr(dt)".into(),
+            frame: Some(frames[2].id),
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
         assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
-        log
+        (log, date.value.trim_matches('"').to_string())
     });
+    let (log, date) = log;
+    let date = format!("dt | #{date}# | Date");
     assert_eq!(outcome, RunOutcome::Completed);
     let module = [
         "DbgLocals |  | DbgLocals/DbgLocals +",
@@ -821,7 +833,7 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
         "  Item 2 | \"two\" | Variant/String",
         "e | Empty | Variant/Empty",
         // The VBE writes a date in the PC's short-date order, as `Debug.Print` does.
-        "dt | #1/2/2003# | Date",
+        date.as_str(),
         "cur | 1.2345 | Currency",
         "b | True | Boolean",
         "o | Nothing | Object",
@@ -1998,7 +2010,8 @@ const CONTEXTS: Modules = &[
 /// A watch in the Watch dialog's context (cvr1 15:29 finding 10; the VBE: jzs1 Q6d, Q7e-f,
 /// jzs2 J9, J12d). A module's, (All Procedures), shows what the module sees wherever VBA is
 /// stopped and in design mode, its Private variables too; a procedure's shows while that
-/// procedure is anywhere on the call stack and is out of context otherwise.
+/// procedure is anywhere on the call stack and is out of context otherwise. (All Modules)
+/// shows what the project makes public.
 #[test]
 fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
     let projects: Projects = Box::leak(Box::new([("VBAProject", CONTEXTS)]));
@@ -2045,7 +2058,8 @@ fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
             ("vbaproject.dbgwatch.main", "i + total"),
             ("DbgWatch.Never", "total"),
             ("Bag", "n"),
-            ("", "n + total"),
+            ("", "total + 1"),
+            ("", "n"),
         ] {
             log.push(watch(adapter, context, expression));
         }
@@ -2072,58 +2086,85 @@ fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
             "vbaproject.dbgwatch.main i + total: 121 Long",
             "DbgWatch.Never total: OutOfContext",
             "Bag n: 7 Long",
-            " n + total: 122 Long",
+            " total + 1: 116 Long",
+            " n: NotDefinedInContext",
         ]
     );
 }
 
-/// A property's procedures share their name, so a watch with that name as its context shows
-/// the newest of them on the call stack, and is out of context when none is there.
+const ALL_MODULES: Modules = &[
+    (
+        "Module1",
+        ModuleKind::Procedural,
+        "Public n As Long\r\nPrivate held As Long\r\nSub Main()\r\n    Dim n As Long, b As New Bag\r\n    n = 5\r\n    Module1.n = 9\r\n    Stop\r\n    b.Take\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+    (
+        "Bag",
+        ModuleKind::Class,
+        "Private n As Long\r\nPublic Sub Take()\r\n    n = 7\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+];
+
+/// A watch with the (All Modules) context sees the project's public names wherever VBA is
+/// stopped, never the stopped procedure's variables nor a module's Private ones (the VBE:
+/// rvf7 Q1 w4 and its extra rows).
 #[test]
-fn a_watch_context_names_all_of_a_propertys_procedures() {
-    let source = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Stop\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    Stop\r\n    held = Size\r\nEnd Property\r\nSub Main()\r\n    Stop\r\n    Size = 3\r\nEnd Sub\r\n";
-    let modules: Modules = Box::leak(Box::new([("Mod1", ModuleKind::Procedural, source)]));
-    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+fn an_all_modules_watch_sees_the_projects_public_names() {
+    let projects: Projects = Box::leak(Box::new([("VBAProject", ALL_MODULES)]));
     let (log, outcome) = debug_closure(projects, |adapter| {
         let mut log = Vec::new();
+        let rows = |adapter: &mut Adapter| {
+            ["n", "n + 0", "Module1.n", "b", "held", "Me"]
+                .map(|expression| {
+                    let reply = adapter.call(Command::EvaluateWatch {
+                        context: String::new(),
+                        expression: expression.into(),
+                    });
+                    match reply {
+                        Ok(Reply::Evaluate { value }) => value.value,
+                        Err(error) => error.message,
+                        other => format!("{other:?}"),
+                    }
+                })
+                .join(", ")
+        };
+        log.push(rows(adapter));
         assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
         for _ in 0..3 {
             let Event::Stopped(_) = adapter.event() else {
                 panic!("stopped")
             };
-            for context in ["Mod1.Size", "VBAProject.Mod1.Size"] {
-                let reply = adapter.call(Command::EvaluateWatch {
-                    context: context.into(),
-                    expression: "n".into(),
-                });
-                log.push(match reply {
-                    Ok(Reply::Evaluate { value }) => value.value,
-                    Err(error) => format!("{:?}", error.code),
-                    other => format!("{other:?}"),
-                });
-            }
+            log.push(rows(adapter));
             assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
         }
         log
     });
     assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(log, ["OutOfContext", "OutOfContext", "3", "3", "10", "10"]);
+    let undefined = "<Expression not defined in context>, <Expression not defined in context>, <Variable not yet created in this context>";
+    assert_eq!(
+        log,
+        [0, 9, 9, 9].map(|n| format!("{n}, {n}, {n}, {undefined}"))
+    );
 }
 
-const PROPERTY_WATCH: &str = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    held = n\r\n    value = 0\r\n    held = held + 1\r\nEnd Property\r\nSub Main()\r\n    Size = 3\r\n    Debug.Print Size\r\nEnd Sub\r\n";
-
-/// A break watch whose context is a property breaks in each of its procedures that has the
-/// names the watch uses.
+/// A break watch with the (All Modules) context breaks where the project's public variable
+/// changes, not where a local or a Private variable of the same name does.
 #[test]
-fn a_break_watch_in_a_property_breaks_in_each_of_its_procedures() {
-    let (log, outcome) = debug(PROPERTY_WATCH, |adapter| {
+fn an_all_modules_break_watch_breaks_on_the_projects_public_names() {
+    let modules: Modules = &[(
+        "Module1",
+        ModuleKind::Procedural,
+        "Public n As Long\r\nPrivate held As Long\r\nSub Main()\r\n    Dim n As Long, b As Long\r\n    n = 5\r\n    Module1.n = 9\r\n    n = 7\r\n    held = 1\r\nEnd Sub\r\n",
+    )];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
         let watch = |expression: &str| calcvba_debug_wire::BreakWatch {
-            procedure: "Mod1.Size".into(),
+            procedure: String::new(),
             expression: expression.into(),
             kind: calcvba_debug_wire::WatchKind::WhenChanged,
         };
         let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
-            watches: vec![watch("n"), watch("value"), watch("missing")],
+            watches: vec![watch("n"), watch("held"), watch("b")],
         }) else {
             panic!("watches")
         };
@@ -2135,12 +2176,11 @@ fn a_break_watch_in_a_property_breaks_in_each_of_its_procedures() {
         loop {
             match adapter.event() {
                 Event::Stopped(stopped) => {
-                    let watch = breakpoints
-                        .iter()
-                        .position(|placed| Some(placed.id) == stopped.watch);
                     log.push(format!(
-                        "line {}: watch {watch:?}",
-                        stopped.location.unwrap().line
+                        "{:?} {} {:?}",
+                        stopped.reason,
+                        stopped.location.unwrap().line,
+                        stopped.watch == Some(breakpoints[0].id)
                     ));
                     assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
                 }
@@ -2158,13 +2198,127 @@ fn a_break_watch_in_a_property_breaks_in_each_of_its_procedures() {
         log,
         [
             "true None",
-            "true None",
             "false Some(\"<Expression not defined in context>\")",
-            "line 10: watch Some(0)",
-            "line 12: watch Some(1)",
-            "line 5: watch Some(0)",
+            "false Some(\"<Expression not defined in context>\")",
+            "Breakpoint 7 true",
         ]
     );
+}
+
+/// The Watch dialog spells a property's procedures `Size(Get)` and `Size(Let)`, each a context
+/// of its own: the Let's shows the Let's variable while the Get it called is stopped (the VBE:
+/// rvf7 Q3). `Size`, their name in the Call Stack, is whichever runs.
+#[test]
+fn a_watch_context_names_one_of_a_propertys_procedures() {
+    let source = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Stop\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    Stop\r\n    held = Size\r\nEnd Property\r\nSub Main()\r\n    Stop\r\n    Size = 3\r\nEnd Sub\r\n";
+    let modules: Modules = Box::leak(Box::new([("Mod1", ModuleKind::Procedural, source)]));
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        for _ in 0..3 {
+            let Event::Stopped(_) = adapter.event() else {
+                panic!("stopped")
+            };
+            for context in ["Mod1.Size", "VBAProject.Mod1.Size(Get)", "mod1.size(let)"] {
+                let reply = adapter.call(Command::EvaluateWatch {
+                    context: context.into(),
+                    expression: "n".into(),
+                });
+                log.push(match reply {
+                    Ok(Reply::Evaluate { value }) => value.value,
+                    Err(error) => format!("{:?}", error.code),
+                    other => format!("{other:?}"),
+                });
+            }
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let out = "OutOfContext";
+    assert_eq!(log, [out, out, out, "3", out, "3", "10", "10", "3"]);
+}
+
+const PROPERTY_WATCH: &str = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    held = n\r\n    value = 0\r\n    held = held + 1\r\nEnd Property\r\nSub Main()\r\n    Size = 3\r\n    Debug.Print Size\r\nEnd Sub\r\n";
+
+/// A break watch in one of a property's procedures breaks there alone; one whose context is
+/// the property's name breaks in each of its procedures that has the names the watch uses. A
+/// watch made from a frame names its frame's procedure.
+#[test]
+fn a_break_watch_in_a_property_breaks_in_its_context() {
+    for (context, expected) in [
+        (
+            "Mod1.Size",
+            [
+                "true true false",
+                "line 10: n",
+                "line 12: value",
+                "line 5: n",
+            ]
+            .as_slice(),
+        ),
+        (
+            "Mod1.Size(Let)",
+            &["true true false", "line 10: n", "line 12: value"],
+        ),
+        ("Proj.Mod1.Size(Get)", &["true false false", "line 5: n"]),
+    ] {
+        let (log, outcome) = debug(PROPERTY_WATCH, move |adapter| {
+            let names = ["n", "value", "missing"];
+            let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+                watches: names
+                    .map(|expression| calcvba_debug_wire::BreakWatch {
+                        procedure: context.into(),
+                        expression: expression.into(),
+                        kind: calcvba_debug_wire::WatchKind::WhenChanged,
+                    })
+                    .into(),
+            }) else {
+                panic!("watches")
+            };
+            let verified: Vec<String> = breakpoints
+                .iter()
+                .map(|placed| placed.verified.to_string())
+                .collect();
+            let mut log = vec![verified.join(" ")];
+            assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+            loop {
+                match adapter.event() {
+                    Event::Stopped(stopped) => {
+                        let line = stopped.location.unwrap().line;
+                        let watch = breakpoints
+                            .iter()
+                            .position(|placed| Some(placed.id) == stopped.watch)
+                            .unwrap();
+                        log.push(format!("line {line}: {}", names[watch]));
+                        let target = adapter.call(Command::WatchTarget {
+                            reference: None,
+                            variable: "n".into(),
+                            frame: None,
+                        });
+                        let kind = if line == 5 { "Get" } else { "Let" };
+                        assert_eq!(
+                            target,
+                            Ok(Reply::WatchTarget {
+                                procedure: format!("Proj.Mod1.Size({kind})"),
+                                expression: "n".into(),
+                            })
+                        );
+                        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                    }
+                    Event::Exited { outcome } => {
+                        adapter.events.insert(0, Event::Exited { outcome });
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            log
+        });
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(log, expected, "{context}");
+    }
 }
 
 const SIDE_EFFECT: &str = "Private hits As Long\r\nFunction Bump() As Boolean\r\n    hits = hits + 1\r\nEnd Function\r\nFunction Seen() As Long\r\n    Seen = hits\r\nEnd Function\r\nSub Main()\r\n    Dim i As Long\r\n    i = 1\r\n    i = 2\r\nEnd Sub\r\n";
@@ -2620,16 +2774,24 @@ fn an_unhandled_error_stops_at_its_statement_when_error_trapping_asks() {
     assert_eq!(outcome, RunOutcome::Terminated);
 }
 
+/// Stay stopped until the host's pump has run a few times: how often it runs in a given time
+/// depends on the system's timer.
+fn wait_for_pumps(pumped: &AtomicU32) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while pumped.load(Ordering::Relaxed) < 5 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
-    use std::cell::Cell;
     let modules: Modules = &[("Mod1", ModuleKind::Procedural, LOOP)];
     let (program, map) = compile(modules);
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&[&program], &services).unwrap();
     let pause = vm.enable_debugging(&[Some(&map)]).unwrap();
     let (links, incoming) = std::sync::mpsc::channel();
-    let pumped = Rc::new(Cell::new(0u32));
+    let pumped = Arc::new(AtomicU32::new(0));
     let mut session = Session::new(
         None,
         vec![&program],
@@ -2639,13 +2801,16 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
     );
     session.adopt_from(incoming);
     {
-        let pumped = Rc::clone(&pumped);
+        let pumped = Arc::clone(&pumped);
         session.set_pump(
-            Box::new(move || pumped.set(pumped.get() + 1)),
+            Box::new(move || {
+                pumped.fetch_add(1, Ordering::Relaxed);
+            }),
             Duration::from_millis(2),
         );
     }
     let session = Rc::new(RefCell::new(session));
+    let stopped_pumps = Arc::clone(&pumped);
     let driver = std::thread::spawn(move || {
         // The loop runs with no adapter; then one attaches, as the listener thread would.
         std::thread::sleep(Duration::from_millis(20));
@@ -2664,8 +2829,7 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
             panic!("stopped")
         };
         assert_eq!(stopped.reason, StopReason::Pause);
-        // Stay stopped long enough for the host's pump to run.
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_pumps(&stopped_pumps);
         let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
             expression: "i".into(),
             frame: None,
@@ -2688,7 +2852,8 @@ fn an_adapter_attaches_to_a_running_loop_and_the_host_pumps_while_stopped() {
     let _ = vm.invoke_function_values(main, Vec::new());
     assert!(vm.debug_take_terminated());
     driver.join().unwrap();
-    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+    let pumped = pumped.load(Ordering::Relaxed);
+    assert!(pumped >= 5, "pumped {pumped} times");
 }
 
 #[test]
@@ -2859,8 +3024,6 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     use calcvba_debug_agent::{AttachPoint, Waker, module_infos};
     use calcvba_debug_wire::{Hello, PROTOCOL, RunState, rendezvous_path};
     use serde_json::json;
-    use std::cell::Cell;
-    use std::sync::Arc;
 
     enum Task {
         Attention,
@@ -2903,11 +3066,13 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     assert!(rendezvous_path(std::process::id()).exists());
     let mut session = Session::new(None, vec![&program], vec![Some(&map)], sources, pause);
     session.adopt_from(incoming);
-    let pumped = Rc::new(Cell::new(0u32));
+    let pumped = Arc::new(AtomicU32::new(0));
     {
-        let pumped = Rc::clone(&pumped);
+        let pumped = Arc::clone(&pumped);
         session.set_pump(
-            Box::new(move || pumped.set(pumped.get() + 1)),
+            Box::new(move || {
+                pumped.fetch_add(1, Ordering::Relaxed);
+            }),
             Duration::from_millis(2),
         );
     }
@@ -2915,6 +3080,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
         .unwrap();
     let (ran, runs) = std::sync::mpsc::channel::<()>();
+    let stopped_pumps = Arc::clone(&pumped);
     let ide = std::thread::spawn(move || {
         let mut ide = Ide::start();
         let capabilities = ide.request("initialize", json!({"adapterID": "calcvba"}));
@@ -2948,7 +3114,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         );
         let text = ide.request("source", json!({"sourceReference": 1}));
         assert_eq!(text["content"], CALLS);
-        std::thread::sleep(Duration::from_millis(30));
+        wait_for_pumps(&stopped_pumps);
         ide.request("continue", json!({"threadId": 1}));
         runs.recv_timeout(Duration::from_secs(20)).unwrap();
         // Detached, the next call runs through without stopping.
@@ -2986,7 +3152,8 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
     }
     ide.join().unwrap();
     assert_eq!(runs_done, 2);
-    assert!(pumped.get() >= 5, "pumped {} times", pumped.get());
+    let pumped = pumped.load(Ordering::Relaxed);
+    assert!(pumped >= 5, "pumped {pumped} times");
     drop(point);
     assert!(!rendezvous_path(std::process::id()).exists());
 }
@@ -3141,7 +3308,6 @@ fn terminate_resets_a_host_that_stays_loaded_and_the_session_goes_on() {
     use calcvba_debug_agent::{Listener, Waker, module_infos};
     use calcvba_debug_wire::{Hello, PROTOCOL, RunState};
     use serde_json::json;
-    use std::sync::Arc;
 
     enum Task {
         Attention,

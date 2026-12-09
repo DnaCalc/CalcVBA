@@ -12,6 +12,7 @@ mod portability;
 mod portability_effects;
 mod portability_modes;
 mod portable_com;
+mod portable_com_excel;
 mod settings;
 mod text_ansi;
 mod windows_paths;

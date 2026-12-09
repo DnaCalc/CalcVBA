@@ -295,7 +295,7 @@ def main_module(module):
 
 
 def spec(runner, pool):
-    test = (TESTS / "spec_pass_excel.rs").read_text()
+    test = (TESTS / "it/spec_pass_excel.rs").read_text()
     modules = rust_list(test, "const CASES: &[(&str, &str, &str)] = cases!(", ");")
     file_keys = set(rust_list(test, "const FILE_KEYS: &[&str] = &["))
     speck = (SPEC / "SpecK.cls").read_text(encoding="utf-8")

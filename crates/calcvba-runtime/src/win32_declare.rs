@@ -212,6 +212,13 @@ impl Win32Declare {
                 _ => None,
             };
         }
+        if library.eq_ignore_ascii_case("winmm") || library.eq_ignore_ascii_case("winmm.dll") {
+            // timeGetTime: milliseconds since the system started, the clock GetTickCount reads.
+            return match (entry, params, result) {
+                ("timeGetTime", [], Some("Long")) => Some(Self::GetTickCount),
+                _ => None,
+            };
+        }
         if library.eq_ignore_ascii_case("ole32") || library.eq_ignore_ascii_case("ole32.dll") {
             return match (entry, params, result) {
                 ("CoCreateGuid", [("Any" | "Byte", true) | ("LongPtr", false)], Some("Long")) => {

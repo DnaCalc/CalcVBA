@@ -20,6 +20,7 @@ mod source;
 mod stmt;
 mod types;
 
+pub use call::com_member_return_type;
 pub use error::{BindError, BindErrorSite, LocatedBindError};
 pub use semantic::{
     ExpressionType, SemanticModel, SemanticSymbol, SemanticSymbolKind, SourceLocation, SymbolKey,

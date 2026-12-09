@@ -4330,7 +4330,9 @@ pub(crate) fn tlb_param_to_vartype(p: &TypeLibParamType) -> VarTypeRef {
     }
 }
 
-pub(crate) fn com_member_return_type(member: &TypeLibMemberMetadata) -> VarTypeRef {
+/// The type a type-library member's call gives: its returned interface, else
+/// its Automation type.
+pub fn com_member_return_type(member: &TypeLibMemberMetadata) -> VarTypeRef {
     if let Some(TypeLibWireType::InterfacePointer { name }) = &member.return_wire_type
         && !name.is_empty()
     {

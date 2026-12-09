@@ -21,8 +21,8 @@ pub struct Hover {
     /// The name the hover is for.
     pub range: TextRange,
     pub kind: NameKind,
-    /// The declaration as written (its first logical line), or the library
-    /// member's name.
+    /// The declaration as written (its first logical line), a type-library
+    /// member's declaration from its descriptor, or a library member's name.
     pub text: String,
 }
 
@@ -59,6 +59,13 @@ impl Solution {
 
     /// The kind and declaration of the name at `offset`.
     pub fn hover(&self, module: ModuleId, offset: u32) -> Option<Hover> {
+        if let Some((range, text)) = self.library_member_at(module, offset) {
+            return Some(Hover {
+                range,
+                kind: NameKind::LibraryFunction,
+                text,
+            });
+        }
         let bound = self.bound_at(module, offset)?;
         let written = || {
             let text = self.module_text(module)?;

@@ -90,6 +90,10 @@ pub(super) fn path_text(
             let [path] = ordered_arguments(host, args, ["path"])?;
             parent_folder_name(&text(host, path)?)
         }
+        "getabsolutepathname" => {
+            let [path] = ordered_arguments(host, args, ["pathspec"])?;
+            absolute_path_name(host, &text(host, path)?)?
+        }
         "getdrivename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
@@ -102,6 +106,84 @@ pub(super) fn path_text(
         _ => return Ok(None),
     };
     Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+/// `GetAbsolutePathName`, as the VBA reference's table has it: a path without a drive or root
+/// starts at the current directory, a drive-relative one (`C:..`) at that drive's current
+/// directory; `.` and `..` resolve without passing the root, wildcards stay, and only a root
+/// keeps its trailing separator. Nothing is checked on disk.
+fn absolute_path_name(host: &StandardHostServices, spec: &[u16]) -> HalResult<Vec<u16>> {
+    let windows = host.uses_windows_paths();
+    let current = |drive: Option<u16>| -> HalResult<Vec<u16>> {
+        let drive = drive.map_or_else(Variant::empty, |letter| {
+            Variant::from_utf16_units(&[letter])
+        });
+        let dir = host.cur_dir_variant(drive)?;
+        Ok(variant_to_vba_string(&dir)
+            .map_err(|_| fault(host, 13))?
+            .payload_units()
+            .to_vec())
+    };
+    // (root, rest): the root is `C:`, `\\server\share` or empty (a Unix `/`).
+    let split_root = |path: &[u16]| -> (Vec<u16>, Vec<u16>) {
+        if windows && has_drive(path) {
+            (path[..2].to_vec(), path[2..].to_vec())
+        } else if windows && path.len() > 1 && is_separator(path[0]) && is_separator(path[1]) {
+            let mut parts = 0;
+            let end = path
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|&(_, &unit)| {
+                    parts += usize::from(is_separator(unit));
+                    parts == 2
+                })
+                .map_or(path.len(), |(index, _)| index);
+            (path[..end].to_vec(), path[end..].to_vec())
+        } else {
+            (Vec::new(), path.to_vec())
+        }
+    };
+    let (root, rest) = split_root(spec);
+    let rooted = rest.first().copied().is_some_and(is_separator) || root.len() > 2;
+    let (root, base) = if rooted && (!root.is_empty() || !windows) {
+        (root, Vec::new())
+    } else if !windows && root.is_empty() {
+        (Vec::new(), current(None)?)
+    } else {
+        // A path from the current directory: of the named drive, or of the current drive.
+        let named = root.first().copied().filter(|_| root.len() == 2);
+        let dir = current(named)?;
+        let (dir_root, dir_rest) = split_root(&dir);
+        if rooted {
+            (dir_root, Vec::new())
+        } else {
+            (dir_root, dir_rest)
+        }
+    };
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in base
+        .split(|&unit| is_separator(unit))
+        .chain(rest.split(|&unit| is_separator(unit)))
+    {
+        match part {
+            [] | [DOT] => {}
+            [DOT, DOT] => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let separator = separator(host);
+    let mut result = root;
+    if parts.is_empty() {
+        result.push(separator);
+    }
+    for part in parts {
+        result.push(separator);
+        result.extend_from_slice(part);
+    }
+    Ok(result)
 }
 
 /// `GetParentFolderName`: `C:\Data\` gives `C:\` (ww33 fso1 GP2).

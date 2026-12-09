@@ -45,6 +45,9 @@ pub enum Win32Declare {
     GetPrivateProfileStringWide,
     WritePrivateProfileStringAnsi,
     WritePrivateProfileStringWide,
+    MoveFileExWide,
+    CreateDirectoryWide,
+    GetFileAttributesWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -355,6 +358,19 @@ impl Win32Declare {
             }
             ("DeleteFileA", [("String", false)], Some("Long")) => Some(Self::DeleteFileAnsi),
             ("DeleteFileW", [("LongPtr", false)], Some("Long")) => Some(Self::DeleteFileWide),
+            (
+                "MoveFileExW",
+                [("LongPtr", false), ("LongPtr", false), ("Long", false)],
+                Some("Long"),
+            ) => Some(Self::MoveFileExWide),
+            (
+                "CreateDirectoryW",
+                [("LongPtr", false), ("LongPtr" | "Any", false)],
+                Some("Long"),
+            ) => Some(Self::CreateDirectoryWide),
+            ("GetFileAttributesW", [("LongPtr", false)], Some("Long")) => {
+                Some(Self::GetFileAttributesWide)
+            }
             ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryWide)
             }

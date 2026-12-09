@@ -595,3 +595,72 @@ End Sub
         );
     }
 }
+
+#[test]
+fn faithful_declare_move_create_and_attribute_entries_use_the_path_map() {
+    // Win32 reference: MoveFileExW renames a file or folder on its volume and, with
+    // MOVEFILE_REPLACE_EXISTING, replaces an existing file; CreateDirectoryW fails with
+    // ERROR_ALREADY_EXISTS (183) or ERROR_PATH_NOT_FOUND (3, a missing intermediate folder);
+    // GetFileAttributesW gives the FILE_ATTRIBUTE_* bits (NORMAL, 0x80, alone) or
+    // INVALID_FILE_ATTRIBUTES. A move onto an existing name without the flag, a missing source
+    // and other flags are refused until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-movefile-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function MoveFileExW Lib "kernel32" (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CreateDirectoryW Lib "kernel32" (ByVal lpPathName As LongPtr, ByVal lpSecurityAttributes As LongPtr) As Long
+Private Declare PtrSafe Function GetFileAttributesW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal dwErrCode As Long)
+
+Sub Main()
+    Dim r As Long
+    Open "C:\Data\a.txt" For Output As #1
+    Print #1, "a"
+    Close #1
+    Open "C:\Data\b.txt" For Output As #1
+    Print #1, "bb"
+    Close #1
+    r = MoveFileExW(StrPtr("C:\Data\a.txt"), StrPtr("C:\Data\c.txt"), 0)
+    Debug.Print r <> 0, Dir$("C:\Data\a.txt") = "", FileLen("C:\Data\c.txt")
+    r = MoveFileExW(StrPtr("C:\Data\c.txt"), StrPtr("C:\Data\b.txt"), 1)
+    Debug.Print r <> 0, Dir$("C:\Data\c.txt") = "", FileLen("C:\Data\b.txt")
+    SetLastError 5
+    r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
+    Debug.Print r <> 0, GetAttr("C:\Data\Sub") And vbDirectory, Err.LastDllError
+    r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
+    Debug.Print r, Err.LastDllError
+    r = CreateDirectoryW(StrPtr("C:\Data\No\Deeper"), 0)
+    Debug.Print r, Err.LastDllError
+    r = MoveFileExW(StrPtr("C:\Data\Sub"), StrPtr("C:\Data\Moved"), 0)
+    Debug.Print r <> 0, Dir$("C:\Data\Moved", vbDirectory)
+    SetAttr "C:\Data\b.txt", vbReadOnly
+    Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt"))), Hex$(GetFileAttributesW(StrPtr("C:\Data\Moved")))
+    SetAttr "C:\Data\b.txt", vbNormal
+    Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt")))
+    SetLastError 5
+    Debug.Print GetFileAttributesW(StrPtr("C:\Data\none.txt")), Err.LastDllError
+    On Error Resume Next
+    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 0)
+    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                "True", "True", "3", "True", "True", "3", "True", "16", "5", "0", "183", "0", "3",
+                "True", "Moved", "1", "10", "80", "-1", "2", "True", "True"
+            ],
+            "{backend}"
+        );
+    }
+}

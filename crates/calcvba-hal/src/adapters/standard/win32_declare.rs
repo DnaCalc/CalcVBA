@@ -34,6 +34,9 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetPrivateProfileStringWide
             | Win32Declare::WritePrivateProfileStringAnsi
             | Win32Declare::WritePrivateProfileStringWide
+            | Win32Declare::MoveFileExWide
+            | Win32Declare::CreateDirectoryWide
+            | Win32Declare::GetFileAttributesWide
     )
 }
 
@@ -90,6 +93,9 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::WritePrivateProfileStringWide => {
             write_private_profile_string_wide as *const ()
         }
+        Win32Declare::MoveFileExWide => move_file_ex_wide as *const (),
+        Win32Declare::CreateDirectoryWide => create_directory_wide as *const (),
+        Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -797,6 +803,81 @@ unsafe extern "C" fn write_private_profile_string_wide(
         )
     };
     write_private_profile(host, section, key, value, file, false)
+}
+
+/// MoveFileExW: nonzero on success; refused where the Win32 reference gives no error.
+unsafe extern "C" fn move_file_ex_wide(
+    host: *const StandardHostServices,
+    from: *const u16,
+    to: *const u16,
+    flags: u32,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or NUL-terminated UTF-16 strings.
+    let (from, to) = unsafe { (wide_argument(from), wide_argument(to)) };
+    match host.declare_move_file(from.as_deref(), to.as_deref(), flags) {
+        Ok(()) => 1,
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
+}
+
+/// CreateDirectoryW: nonzero on success, 0 with ERROR_ALREADY_EXISTS or ERROR_PATH_NOT_FOUND.
+/// Security attributes are refused.
+unsafe extern "C" fn create_directory_wide(
+    host: *const StandardHostServices,
+    path: *const u16,
+    security: *const std::ffi::c_void,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    let text = unsafe { wide_argument(path) };
+    let result = if security.is_null() {
+        host.declare_create_directory(text.as_deref())
+    } else {
+        Err(host.unsupported(
+            crate::model::CapabilityId::FileSystemIo,
+            "declare_create_directory",
+        ))
+    };
+    match result {
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
+}
+
+/// GetFileAttributesW: the attribute bits, or INVALID_FILE_ATTRIBUTES with ERROR_FILE_NOT_FOUND
+/// for a missing file in an existing folder.
+unsafe extern "C" fn get_file_attributes_wide(
+    host: *const StandardHostServices,
+    path: *const u16,
+) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    let text = unsafe { wide_argument(path) };
+    match host.declare_file_attributes(text.as_deref()) {
+        Ok(Ok(bits)) => bits,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            u32::MAX
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            u32::MAX
+        }
+    }
 }
 
 /// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is

@@ -953,6 +953,171 @@ impl StandardHostServices {
         Ok(Ok(()))
     }
 
+    /// A full path (`X:\\...`) a path Declare names, mapped; `None` for anything else (relative,
+    /// UNC, wildcards, a trailing separator), which the shims refuse.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_full_path(
+        &self,
+        text: Option<&str>,
+        operation: &'static str,
+        write: bool,
+    ) -> Option<(char, PathBuf)> {
+        let text = text?;
+        let bytes = text.as_bytes();
+        let full = bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !text.contains(['*', '?', '/'])
+            && !text.ends_with('\\');
+        if !full {
+            return None;
+        }
+        let path = self
+            .map_path(text, CapabilityId::FileSystemIo, operation, write)
+            .ok()?;
+        Some((char::from(bytes[0].to_ascii_uppercase()), path))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_path_ready(&self, operation: &'static str, write: bool) -> HalResult<()> {
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, operation));
+        }
+        if write && !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, operation));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn open_by_handle(&self, path: &Path, operation: &'static str) -> HalResult<bool> {
+        Ok(self
+            .borrow_fs(CapabilityId::FileSystemIo, operation)?
+            .handles
+            .values()
+            .any(|entry| {
+                entry
+                    .host_path
+                    .as_deref()
+                    .is_some_and(|open| same_host_path(&self.files, open, path))
+            }))
+    }
+
+    /// MoveFileExW through the Windows path map (Win32 reference): a file or folder renamed on
+    /// its drive, or with MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2)
+    /// and WRITE_THROUGH (8) change nothing on one drive. Every other case is refused: the
+    /// reference does not give its error.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_move_file(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        flags: u32,
+    ) -> HalResult<()> {
+        const OPERATION: &str = "declare_move_file";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        if flags & !(1 | 2 | 8) != 0 {
+            return Err(refused());
+        }
+        let (from_drive, source) = self
+            .declare_full_path(from, OPERATION, true)
+            .ok_or_else(refused)?;
+        let (to_drive, target) = self
+            .declare_full_path(to, OPERATION, true)
+            .ok_or_else(refused)?;
+        if from_drive != to_drive
+            || !self.files.entry_exists(&source)
+            || same_host_path(&self.files, &source, &target)
+            || target.starts_with(&source)
+            || !target
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent))
+            || self.open_by_handle(&source, OPERATION)?
+        {
+            return Err(refused());
+        }
+        if self.files.entry_exists(&target) {
+            let replace = flags & 1 != 0
+                && self.files.is_file(&source)
+                && self.files.is_file(&target)
+                && !self
+                    .file_attributes(&target)
+                    .is_ok_and(|bits| bits & VB_READONLY != 0)
+                && !self.open_by_handle(&target, OPERATION)?;
+            if !replace {
+                return Err(refused());
+            }
+            self.files.remove_file(&target).map_err(|_| refused())?;
+        }
+        self.files.rename(&source, &target).map_err(|_| refused())
+    }
+
+    /// CreateDirectoryW through the Windows path map: `Ok(Err(183))` when the folder exists,
+    /// `Ok(Err(3))` when its parent does not (the Win32 reference's two errors).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_create_directory(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<(), i32>> {
+        const OPERATION: &str = "declare_create_directory";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let (_, path) = self
+            .declare_full_path(text, OPERATION, true)
+            .ok_or_else(refused)?;
+        if self.files.entry_exists(&path) {
+            return if self.files.is_dir(&path) {
+                Ok(Err(183))
+            } else {
+                Err(refused())
+            };
+        }
+        let Some(parent) = path.parent() else {
+            return Err(refused());
+        };
+        if !self.files.entry_exists(parent) {
+            return Ok(Err(3));
+        }
+        if !self.files.is_dir(parent) {
+            return Err(refused());
+        }
+        self.files
+            .mkdir(&path, self.file_time())
+            .map(Ok)
+            .map_err(|_| refused())
+    }
+
+    /// GetFileAttributesW through the Windows path map: the FILE_ATTRIBUTE_* bits (GetAttr's,
+    /// or FILE_ATTRIBUTE_NORMAL alone), or `Ok(Err(2))` for a missing file in an existing folder.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_file_attributes(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<u32, i32>> {
+        const OPERATION: &str = "declare_file_attributes";
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        self.declare_path_ready(OPERATION, false)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let (_, path) = self
+            .declare_full_path(text, OPERATION, false)
+            .ok_or_else(refused)?;
+        if !self.files.entry_exists(&path) {
+            let folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            return if folder { Ok(Err(2)) } else { Err(refused()) };
+        }
+        let bits = self.file_attributes(&path).map_err(|_| refused())? as u32;
+        Ok(Ok(if bits == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            bits
+        }))
+    }
+
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
     /// through the Windows path map. A name without a drive is refused: the Win32 reference
     /// sends it to the Windows directory.

@@ -19,12 +19,20 @@ fn demo_file(tag: &str) -> PathBuf {
     module_file(tag, DEMO)
 }
 
-fn module_file(tag: &str, text: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-{tag}-{}-{:?}",
+/// A new folder's path; the time in it is a number, as Windows allows no `:` in a name.
+fn temp_folder(tag: &str) -> PathBuf {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    std::env::temp_dir().join(format!(
+        "calcvba-dap-{tag}-{}-{}",
         std::process::id(),
-        Instant::now()
-    ));
+        now.as_nanos()
+    ))
+}
+
+fn module_file(tag: &str, text: &str) -> PathBuf {
+    let folder = temp_folder(tag);
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("Demo.bas");
     std::fs::write(&path, text).unwrap();
@@ -498,11 +506,7 @@ const APP_COUNTER: &str = "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\
 /// `App/App.basproj` (constant FLAVOR = 2, a class file with its export header) referencing
 /// `Lib/Lib.basproj`; returns the folder.
 fn app_and_lib_projects(tag: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-{tag}-{}-{:?}",
-        std::process::id(),
-        Instant::now()
-    ));
+    let folder = temp_folder(tag);
     for (name, text) in [
         (
             "Lib/LibCode.bas",
@@ -608,11 +612,7 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
 /// shown as the project's own procedure, though another module has a `Main` of its own.
 #[test]
 fn an_executable_project_starts_in_its_own_startup_procedure() {
-    let folder = std::env::temp_dir().join(format!(
-        "calcvba-dap-exe-{}-{:?}",
-        std::process::id(),
-        Instant::now()
-    ));
+    let folder = temp_folder("exe");
     std::fs::create_dir_all(&folder).unwrap();
     let folder = folder.canonicalize().unwrap();
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
@@ -1935,11 +1935,11 @@ fn data_breakpoints_are_the_vbe_break_watches() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-const COUNTING: &str = "Attribute VB_Name = \"Counting\"\r\nPrivate counter As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        Bump\r\n    Next i\r\n    Debug.Print counter\r\nEnd Sub\r\nPrivate Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n";
+const COUNTING: &str = "Attribute VB_Name = \"Counting\"\r\nPublic counter As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        Bump\r\n    Next i\r\n    Debug.Print counter\r\nEnd Sub\r\nPrivate Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n";
 
 /// cvr1 06:00 finding 10: the Watch dialog's (All Procedures) context, a module with no
 /// procedure, is the data id `true:Module:expression` (and `changes:Module:expression`); the
-/// empty context is (All Modules). A module-level counter that reaches the Break When True
+/// empty context is (All Modules), which sees Public names only. A module-level counter that reaches the Break When True
 /// threshold stops the run in the procedure that changed it, and Break When Value Changes on
 /// the module stops at each change.
 #[test]

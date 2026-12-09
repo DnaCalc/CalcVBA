@@ -10,6 +10,7 @@ description = "The in-process CalcVBA debug agent: drives the VM3 debug runtime 
 [dependencies]
 calcvba-debug-wire.workspace = true
 calcvba-vm3.workspace = true
+calcvba-bundle.workspace = true
 calcvba-ir.workspace = true
 calcvba-runtime.workspace = true
 calcvba-hal.workspace = true

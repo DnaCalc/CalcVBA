@@ -4586,6 +4586,24 @@ pub fn mac_script(args: &[Variant]) -> LibResult<Variant> {
     Err(LibError::invalid_call("MacScript is unavailable"))
 }
 
+/// VBA for Mac's `AppleScriptTask`, which runs a script the user has installed for Excel: there
+/// is none.
+pub fn apple_script_task(args: &[Variant]) -> LibResult<Variant> {
+    for index in 0..3 {
+        as_str(need(args, index)?)?;
+    }
+    Err(LibError::invalid_call("AppleScriptTask is unavailable"))
+}
+
+/// VBA for Mac's `GrantAccessToMultipleFiles`, which asks the user to let sandboxed Excel use an
+/// array of files: nothing here is sandboxed, so it is granted.
+pub fn grant_access_to_multiple_files(args: &[Variant]) -> LibResult<Variant> {
+    if need(args, 0)?.safearray_bounds_len().is_none() {
+        return Err(LibError::type_mismatch("Type mismatch"));
+    }
+    Ok(Variant::from_bool(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

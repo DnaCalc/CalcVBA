@@ -228,6 +228,63 @@ pub(super) fn file_operation(
             };
             done.map_err(|error| com_file_error(host, op, &to, error))?;
         }
+        "copyfolder" | "movefolder" => {
+            let copy = member == "copyfolder";
+            let op = if copy {
+                "fso_copy_folder"
+            } else {
+                "fso_move_folder"
+            };
+            let [source, destination, overwrite] =
+                ordered_arguments(host, args, ["source", "destination", "overwrite_or_unused"])?;
+            let overwrite = match overwrite {
+                Some(value) if copy => coerce_to(value, VarType::Boolean)
+                    .map_err(|_| fault(host, 13))?
+                    .as_bool()
+                    .unwrap_or(true),
+                _ => true,
+            };
+            let from = com_file_path(host, source, op, !copy)?;
+            let mut to = com_file_path(host, destination, op, true)?;
+            // A destination ending in a separator is the folder that receives the source by
+            // name; otherwise it names the copy (VBA reference, CopyFolder and MoveFolder).
+            if text(host, destination)?
+                .last()
+                .copied()
+                .is_some_and(is_separator)
+            {
+                to.push(from.file_name().ok_or_else(|| fault(host, 76))?);
+            }
+            if !from.is_dir() {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &from,
+                    io::ErrorKind::NotADirectory.into(),
+                ));
+            }
+            // A file of the destination's name stops either; an existing folder stops a move
+            // and receives a copy's contents.
+            if to.is_file() || (!copy && to.exists()) {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &to,
+                    io::ErrorKind::AlreadyExists.into(),
+                ));
+            }
+            if copy {
+                if matches!(
+                    (fs::canonicalize(&from), fs::canonicalize(&to)),
+                    (Ok(from), Ok(to)) if to.starts_with(&from)
+                ) {
+                    return Err(fault(host, 5));
+                }
+                copy_tree(host, op, &from, &to, overwrite)?;
+            } else {
+                fs::rename(&from, &to).map_err(|error| com_file_error(host, op, &to, error))?;
+            }
+        }
         "deletefile" | "deletefolder" => {
             let file = member == "deletefile";
             let op = if file {
@@ -259,6 +316,49 @@ pub(super) fn file_operation(
         _ => return Ok(None),
     }
     Ok(Some(Variant::empty()))
+}
+
+/// CopyFolder's copy of `from` as `to`: creates `to` when missing and copies every file and
+/// subfolder into it, stopping at the first error with what was copied left in place.
+fn copy_tree(
+    host: &StandardHostServices,
+    op: &'static str,
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+) -> HalResult<()> {
+    if !to.is_dir() {
+        fs::create_dir(to).map_err(|error| com_file_error(host, op, to, error))?;
+    }
+    let mut listing = fs::read_dir(from)
+        .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+        .map_err(|error| com_file_error(host, op, from, error))?;
+    listing.sort_by_key(fs::DirEntry::file_name);
+    for item in listing {
+        let source = item.path();
+        let target = to.join(item.file_name());
+        if source.is_dir() {
+            if target.is_file() {
+                return Err(com_file_error(
+                    host,
+                    op,
+                    &target,
+                    io::ErrorKind::AlreadyExists.into(),
+                ));
+            }
+            copy_tree(host, op, &source, &target, overwrite)?;
+        } else if target.is_dir() || (target.exists() && !overwrite) {
+            return Err(com_file_error(
+                host,
+                op,
+                &target,
+                io::ErrorKind::AlreadyExists.into(),
+            ));
+        } else {
+            fs::copy(&source, &target).map_err(|error| com_file_error(host, op, &target, error))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn entry(
@@ -382,13 +482,14 @@ pub(super) fn entry_method(
             let operation = if folder { "deletefolder" } else { "deletefile" };
             file_operation(host, operation, &delegated)
         }
-        "copy" if !folder => {
+        "copy" => {
             let [destination, overwrite] =
                 ordered_arguments(host, args, ["destination", "overwrite"])?;
             let destination = destination.ok_or_else(|| fault(host, 449))?;
             let mut delegated = vec![positional(current), positional(destination.clone())];
             delegated.extend(overwrite.cloned().map(positional));
-            file_operation(host, "copyfile", &delegated)
+            let operation = if folder { "copyfolder" } else { "copyfile" };
+            file_operation(host, operation, &delegated)
         }
         "move" => {
             let [destination] = ordered_arguments(host, args, ["destination"])?;
@@ -401,7 +502,9 @@ pub(super) fn entry_method(
             let from = com_file_path(host, Some(&current), op, true)?;
             let mut to = com_file_path(host, Some(destination), op, true)?;
             let mut shown = text(host, Some(destination))?;
-            let into = shown.last().copied().is_some_and(is_separator) || to.is_dir();
+            // A folder moves into an existing folder only when named with a trailing
+            // separator (MoveFolder); a file also moves into an existing folder (MoveFile).
+            let into = shown.last().copied().is_some_and(is_separator) || (!folder && to.is_dir());
             let name = windows_file_name(&path.borrow()).to_vec();
             if into {
                 to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
@@ -410,31 +513,12 @@ pub(super) fn entry_method(
                 }
                 shown.extend(name);
             }
-            if folder {
-                if !from.is_dir() {
-                    return Err(com_file_error(
-                        host,
-                        op,
-                        &from,
-                        io::ErrorKind::NotFound.into(),
-                    ));
-                }
-                if to.exists() {
-                    return Err(com_file_error(
-                        host,
-                        op,
-                        &to,
-                        io::ErrorKind::AlreadyExists.into(),
-                    ));
-                }
-                fs::rename(&from, &to).map_err(|error| com_file_error(host, op, &to, error))?;
-            } else {
-                file_operation(
-                    host,
-                    "movefile",
-                    &[positional(current), positional(destination.clone())],
-                )?;
-            }
+            let operation = if folder { "movefolder" } else { "movefile" };
+            file_operation(
+                host,
+                operation,
+                &[positional(current), positional(destination.clone())],
+            )?;
             *path.borrow_mut() = shown_path(host, &to, shown);
             Ok(Some(Variant::empty()))
         }

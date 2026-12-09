@@ -281,11 +281,22 @@ fn debug_closure<T: Send + 'static>(
     projects: Projects,
     script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
 ) -> (T, RunOutcome) {
+    debug_closure_with_budget(projects, None, script)
+}
+
+fn debug_closure_with_budget<T: Send + 'static>(
+    projects: Projects,
+    steps: Option<u64>,
+    script: impl FnOnce(&mut Adapter) -> T + Send + 'static,
+) -> (T, RunOutcome) {
     let units = compile_closure(projects);
     let programs: Vec<&CalcProgram> = units.iter().map(|(_, program, _)| program).collect();
     let maps: Vec<Option<&SourceMap>> = units.iter().map(|(_, _, map)| Some(map)).collect();
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&programs, &services).unwrap();
+    if let Some(steps) = steps {
+        vm.set_execution_budget(steps);
+    }
     let pause = vm.enable_debugging(&maps).unwrap();
     let (link, requests, replies) = Link::in_memory();
     let mut adapter = Adapter {
@@ -1133,6 +1144,98 @@ fn the_immediate_window_and_watches_run_while_no_vba_runs() {
             "Ok(())",
         ]
     );
+}
+
+#[test]
+fn design_mode_immediate_refuses_a_bare_private_sub() {
+    let modules: Modules = &[
+        (
+            "Module1",
+            ModuleKind::Procedural,
+            "Sub Main()\r\nEnd Sub\r\n",
+        ),
+        (
+            "Helpers",
+            ModuleKind::Procedural,
+            "Private Sub HiddenProbe()\r\nEnd Sub\r\n",
+        ),
+    ];
+    let (reply, outcome) = debug_project(modules, |adapter| {
+        let reply = adapter.call(Command::Evaluate {
+            expression: "HiddenProbe".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        reply
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let error = reply.expect_err("the private procedure is out of context");
+    assert_eq!(error.code, ErrorCode::Evaluation);
+    assert!(
+        error.message.contains("Sub or Function not defined"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn design_mode_immediate_loop_stays_active_until_break_or_reset() {
+    const MODULES: Modules = &[(
+        "Module1",
+        ModuleKind::Procedural,
+        "Sub Main()\r\nEnd Sub\r\nPublic Sub Spin()\r\n    Do\r\n    Loop\r\nEnd Sub\r\n\
+        Public Function LongProbe() As Long\r\n    Dim n As Long\r\n    For n = 1 To 200\r\n        LongProbe = n\r\n    Next\r\nEnd Function\r\n",
+    )];
+    let projects: Projects = &[("Design", MODULES)];
+    let (_, outcome) = debug_closure_with_budget(projects, Some(40), |adapter| {
+        for break_first in [true, false] {
+            let line = adapter.send(Command::Evaluate {
+                expression: "Spin".into(),
+                frame: None,
+                context: EvaluateContext::Repl,
+            });
+            let pending = adapter.replies.recv_timeout(Duration::from_millis(100));
+            assert!(
+                matches!(pending, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+                "{pending:?}"
+            );
+            if break_first {
+                assert_eq!(adapter.call(Command::Pause), Ok(Reply::Done));
+                let Event::Stopped(stop) = adapter.event() else {
+                    panic!("expected a Pause stop")
+                };
+                assert_eq!(stop.reason, StopReason::Pause);
+                let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+                    panic!("expected the loop frame")
+                };
+                assert_eq!(frames[0].name, "Design.Module1.Spin");
+                let error = adapter
+                    .call(Command::Evaluate {
+                        expression: "LongProbe()".into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    })
+                    .expect_err("watches stay budgeted even at an Immediate stop");
+                assert!(
+                    error.message.contains("execution budget exhausted"),
+                    "{error:?}"
+                );
+            }
+            assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
+            assert!(matches!(adapter.response(line), Ok(Reply::Evaluate { .. })));
+        }
+        let result = adapter.call(Command::Evaluate {
+            expression: "42".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        });
+        let Ok(Reply::Evaluate { value }) = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(value.value, "42");
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
 }
 
 /// A host that stays loaded between calls (DNA Calc between recalculations) is in the VBE's

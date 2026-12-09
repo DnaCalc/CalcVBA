@@ -2251,13 +2251,14 @@ impl<'p> Session<'p> {
             let Some(compiler) = self.compiler.as_mut() else {
                 return Err((ErrorCode::Unsupported, NO_WATCHES.into()));
             };
-            match compiler.compile_in_project(unit, &program, FrameInput::Immediate(text)) {
-                Err(FrameCompileError::Compile(error)) if !prints(text) => compiler
-                    .compile_in_project(unit, &program, FrameInput::Watch(text))
-                    .map_err(|_| FrameCompileError::Compile(error)),
-                compiled => compiled,
+            let immediate =
+                compiler.compile_in_project(unit, &program, FrameInput::Immediate(text));
+            match immediate {
+                Err(FrameCompileError::Compile(error)) if !prints(text) => self
+                    .compile_project_watch(unit, text, &program)
+                    .map_err(|_| compile_error(FrameCompileError::Compile(error)))?,
+                compiled => compiled.map_err(compile_error)?,
             }
-            .map_err(compile_error)?
         } else {
             self.compile_project_watch(unit, text, &program)?
         };

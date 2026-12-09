@@ -409,6 +409,9 @@ pub(crate) struct Debugger<'h> {
     /// Immediate lines that may break are running ([`Vm3::debug_execute_nested`]): their
     /// units link a copy of the program with the line appended.
     immediate: usize,
+    /// The paused execution budget while a design-mode Immediate line runs.
+    /// Watches at stops in the line still get a bounded evaluation.
+    idle_input_budget: Option<u64>,
     /// Each running dispatch loop's base frame, outermost first, since the debugger was
     /// attached. The frame below a nested loop's base goes on in the loop outside it, from
     /// that loop's copy of its code.
@@ -840,6 +843,7 @@ impl<'h> Vm3<'h> {
             uncreated: Vec::new(),
             added: Vec::new(),
             immediate: 0,
+            idle_input_budget: None,
             loop_bases: Vec::new(),
             drain_ended: false,
             back_edge_armed: false,
@@ -1632,7 +1636,8 @@ impl<'h> Vm3<'h> {
     /// stop in a procedure the input calls stops there (the VBE ran Q2c's `Recurse 2` from the
     /// Immediate window this way) and `host` handles it; the stack shows the input's own frame,
     /// whose function is not in the unit's source map, below the procedure. Without a host
-    /// nothing stops. Input that runs `End` gives [`Vm3Error::Halted`].
+    /// nothing stops. Interactive input can run until the user breaks or resets it.
+    /// Input that runs `End` gives [`Vm3Error::Halted`].
     pub fn debug_execute_idle(
         &mut self,
         unit: usize,
@@ -1676,11 +1681,19 @@ impl<'h> Vm3<'h> {
         let program = Box::new(program);
         // SAFETY: as in `run_input`.
         let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        if host.is_some()
+            && let Some(debugger) = self.debugger.as_mut()
+        {
+            debugger.idle_input_budget = self.exec.remaining_steps.take();
+        }
         let outcome = self.run_in_frame(None, unit, swapped, func, entry, &[], value, host);
         drop(program);
         // A Reset at a stop in it ended the input only: no host call is there to report to.
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.terminated = terminated;
+            if let Some(steps) = debugger.idle_input_budget.take() {
+                self.exec.remaining_steps = Some(steps);
+            }
         }
         outcome
     }
@@ -1802,6 +1815,16 @@ impl<'h> Vm3<'h> {
         value: Option<usize>,
         nested: Option<Box<dyn DebugHost<'h> + 'h>>,
     ) -> Result<Option<Variant>, Vm3Error> {
+        let watch_budget = if nested.is_none() && self.exec.remaining_steps.is_none() {
+            self.debugger
+                .as_ref()
+                .and_then(|debugger| debugger.idle_input_budget)
+        } else {
+            None
+        };
+        if let Some(steps) = watch_budget {
+            self.exec.remaining_steps = Some(steps);
+        }
         let original = self.exec.programs[unit].program;
         let count = original.funcs.len();
         self.exec.programs[unit].program = program;
@@ -1843,6 +1866,9 @@ impl<'h> Vm3<'h> {
         self.exec.programs[unit].program = original;
         self.cache.compiled[unit].truncate(count);
         self.cache.typed_entries[unit].truncate(count);
+        if watch_budget.is_some() {
+            self.exec.remaining_steps = None;
+        }
         outcome
     }
 

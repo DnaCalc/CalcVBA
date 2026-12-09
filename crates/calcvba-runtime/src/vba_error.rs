@@ -25,16 +25,20 @@ pub fn default_error_message(code: i32) -> &'static str {
         20 => "Resume without error",
         28 => "Out of stack space",
         35 => "Sub or Function not defined",
+        47 => "Too many DLL application clients",
         48 => "Error in loading DLL",
         49 => "Bad DLL calling convention",
+        51 => "Internal error",
         52 => "Bad file name or number",
         53 => "File not found",
         54 => "Bad file mode",
         55 => "File already open",
         57 => "Device I/O error",
         58 => "File already exists",
+        59 => "Bad record length",
         61 => "Disk full",
         62 => "Input past end of file",
+        63 => "Bad record number",
         67 => "Too many files",
         68 => "Device unavailable",
         70 => "Permission denied",
@@ -46,10 +50,16 @@ pub fn default_error_message(code: i32) -> &'static str {
         92 => "For loop not initialized",
         93 => "Invalid pattern string",
         94 => "Invalid use of Null",
+        96 => {
+            "Unable to sink events of object because the object is already firing events to the maximum number of event receivers that it supports"
+        }
         97 => "Can not call friend function on object which is not an instance of defining class",
         98 => {
             "A property or method call cannot include a reference to a private object, either as an argument or as a return value"
         }
+        321 => "Invalid file format",
+        322 => "Can't create necessary temporary file",
+        325 => "Invalid format in resource file",
         380 => "Invalid property value",
         381 => "Invalid property array index",
         382 => "Set not supported at runtime",
@@ -96,5 +106,30 @@ pub fn default_error_message(code: i32) -> &'static str {
         744 => "Search text not found",
         746 => "Replacements too long",
         _ => "Application-defined or object-defined error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Excel VBA's Error(n) (vra1's atlas run, conv-edges.3972 to .4250; dc-759hh.4).
+    #[test]
+    fn messages_excel_vba_gives_for_file_dll_and_event_errors() {
+        for (code, message) in [
+            (47, "Too many DLL application clients"),
+            (51, "Internal error"),
+            (59, "Bad record length"),
+            (63, "Bad record number"),
+            (
+                96,
+                "Unable to sink events of object because the object is already firing events to the maximum number of event receivers that it supports",
+            ),
+            (321, "Invalid file format"),
+            (322, "Can't create necessary temporary file"),
+            (325, "Invalid format in resource file"),
+        ] {
+            assert_eq!(default_error_message(code), message, "{code}");
+        }
     }
 }

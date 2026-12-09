@@ -303,3 +303,14 @@ fn b64_base64_conversions_answer_as_excel() {
 fn ini1v_profile_strings_answer_as_excel() {
     assert_matches_excel("ini1v", &[], &[]);
 }
+
+/// FindFirstFile, FindNextFile and FindClose (A, W and Ex): `.` and `..` come first and the
+/// rest in NTFS order; `*.*` lists every name and `*.` those with no period; `*.htm` finds
+/// page.html through its 8.3 name, which cAlternateFileName gives; a name ending in a
+/// separator is -1 with 2, a missing folder or empty name -1 with 3; a drive's root has no `.`
+/// or `..`. Dir lists the same names. Open: `createdDuring`, where Excel listed one of two files
+/// made after FindFirstFile and reported error 53.
+#[test]
+fn find1v_file_searches_answer_as_excel() {
+    assert_matches_excel("find1v", &[], &["createdDuring"]);
+}

@@ -3447,14 +3447,87 @@ pub(super) fn dir_listing(
         && pattern.parent().is_some_and(|folder| files.is_dir(folder))
     {
         let last = last.to_string_lossy();
+        // A drive's root has neither (Excel 16.0.20625, find1v.bas).
+        let root = case_insensitive
+            && raw.as_bytes().get(1) == Some(&b':')
+            && raw.rfind(['\\', '/']) == Some(2);
         for dots in [".", ".."] {
-            if wildcard_match(&last, dots, case_insensitive) {
+            let listed = if case_insensitive {
+                !root && windows_wildcard_match(&last, dots)
+            } else {
+                wildcard_match(&last, dots, case_insensitive)
+            };
+            if listed {
                 names.push(dots.to_string());
             }
         }
     }
-    names.sort_by_cached_key(|name| ntfs_name_key(name));
+    // `.` and `..` come first, whatever sorts before a period (Excel 16.0.20625, find1v.bas).
+    names.sort_by_cached_key(|name| (!matches!(name.as_str(), "." | ".."), ntfs_name_key(name)));
     Ok(names)
+}
+
+/// Whether a name is in a Win32 search pattern as FindFirstFile, and so Dir, matches it: the
+/// pattern becomes a file-system expression (`?` is DOS_QM, a period before a wildcard DOS_DOT,
+/// a final `*.` DOS_STAR; .NET documents the translation under MatchType.Win32) that is matched
+/// as [MS-FSA] 2.1.4.4 defines. So `*.*` takes every name, `*.` the names with no period, and
+/// `?` also the end of a name part (Excel 16.0.20625, find1v.bas). Letter case is not compared.
+pub(super) fn windows_wildcard_match(pattern: &str, name: &str) -> bool {
+    fn at(e: &[char], n: &[char], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+        let key = i * (n.len() + 1) + j;
+        if let Some(known) = seen[key] {
+            return known;
+        }
+        let answer = match e.get(i) {
+            None => j == n.len(),
+            Some('*') => (j..=n.len()).any(|next| at(e, n, i + 1, next, seen)),
+            // DOS_STAR: characters up to and including the name's last period.
+            Some('<') => {
+                let limit = n[j..]
+                    .iter()
+                    .rposition(|&c| c == '.')
+                    .map_or(n.len(), |dot| j + dot + 1);
+                (j..=limit).any(|next| at(e, n, i + 1, next, seen))
+            }
+            // DOS_QM: one character, or nothing at a period or the end of the name.
+            Some('>') => {
+                if j < n.len() && n[j] != '.' {
+                    at(e, n, i + 1, j + 1, seen)
+                } else {
+                    let run = e[i..].iter().take_while(|&&c| c == '>').count();
+                    at(e, n, i + run, j, seen)
+                }
+            }
+            // DOS_DOT: a period, or nothing at the end of the name.
+            Some('"') => {
+                if j == n.len() {
+                    at(e, n, i + 1, j, seen)
+                } else {
+                    n[j] == '.' && at(e, n, i + 1, j + 1, seen)
+                }
+            }
+            Some(&c) => j < n.len() && n[j] == c && at(e, n, i + 1, j + 1, seen),
+        };
+        seen[key] = Some(answer);
+        answer
+    }
+    let fold = |text: &str| text.to_lowercase().chars().collect::<Vec<char>>();
+    let (pattern, name) = (fold(pattern), fold(name));
+    let mut expression = Vec::with_capacity(pattern.len());
+    for (index, &c) in pattern.iter().enumerate() {
+        let next = pattern.get(index + 1);
+        match c {
+            '.' if next.is_none() && expression.last() == Some(&'*') => {
+                expression.pop();
+                expression.push('<');
+            }
+            '.' if matches!(next, Some('*' | '?')) => expression.push('"'),
+            '?' => expression.push('>'),
+            c => expression.push(c),
+        }
+    }
+    let mut seen = vec![None; (expression.len() + 1) * (name.len() + 1)];
+    at(&expression, &name, 0, 0, &mut seen)
 }
 
 /// The order NTFS lists names in, which Dir and the FileSystemObject's collections give: by
@@ -3600,9 +3673,23 @@ fn expand_host_wildcard_components(
                     base.clone()
                 };
                 let mut names = BTreeMap::new();
-                for entry_name in files.names(&dir)? {
-                    let entry_path = dir.join(&entry_name);
-                    if !wildcard_match(&text, &entry_name.to_string_lossy(), case_insensitive) {
+                let all = files.names(&dir)?;
+                for entry_name in &all {
+                    let entry_path = dir.join(entry_name);
+                    let name = entry_name.to_string_lossy();
+                    // A Windows search matches an entry's 8.3 name too: `*.htm` finds
+                    // page.html, whose 8.3 name is PAGE~1.HTM (Excel 16.0.20625, find1v.bas).
+                    let matched = if case_insensitive {
+                        use super::windows_paths::{ShortName, generated_short_name, short_name};
+                        windows_wildcard_match(&text, &name)
+                            || generated_short_name(&name).flatten().is_some_and(|short| {
+                                windows_wildcard_match(&text, &short)
+                                    && short_name(&name, &all) != ShortName::Unknown
+                            })
+                    } else {
+                        wildcard_match(&text, &name, case_insensitive)
+                    };
+                    if !matched {
                         continue;
                     }
                     if case_insensitive

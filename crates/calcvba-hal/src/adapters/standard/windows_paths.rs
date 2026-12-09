@@ -268,7 +268,7 @@ pub(super) enum ShortName {
 /// `Some(None)` for a name that is an 8.3 name as it stands. `None` where the published rules
 /// stop: a character outside ASCII or one a short name cannot hold, a leading period, a
 /// trailing period or space, a base under three characters.
-fn generated_short_name(name: &str) -> Option<Option<String>> {
+pub(super) fn generated_short_name(name: &str) -> Option<Option<String>> {
     const PUNCTUATION: &str = "!#$%&'()-@^_`{}~";
     let known =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.') || PUNCTUATION.contains(c);

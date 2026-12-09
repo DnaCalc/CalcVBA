@@ -372,3 +372,199 @@ fn the_skill_flow_edits_through_the_service() {
     assert_eq!(diagnostics["diagnostics"], json!([]), "{diagnostics}");
     assert!(Router::new(Ok(config), "cli").stop_service());
 }
+
+const SHARED_MODULE1: &str = "Attribute VB_Name = \"Module1\"\r
+Option Explicit\r
+Public Function Base() As Long\r
+    Base = 1\r
+End Function\r
+";
+
+const SHARED_MODULE2: &str = "Attribute VB_Name = \"Module2\"\r
+Option Explicit\r
+Private Function Helper() As Long\r
+    Helper = 2\r
+End Function\r
+Public Function UseHelper() As Long\r
+    UseHelper = Helper() + Base()\r
+End Function\r
+";
+
+fn request(server: &mut Server, id: u64, command: &str, args: Value) -> Value {
+    let request = json!({"id": id, "command": command, "args": args});
+    let response: Value = serde_json::from_str(&server.handle(&request.to_string()).line).unwrap();
+    assert_eq!(response["ok"], json!(true), "{command}: {response}");
+    response
+}
+
+// cvr1 finding 24: a vbacli call on a project the service has open works on
+// the service's snapshot, the IDE's unsaved text included; it writes only
+// modules whose text is saved, and the service then holds what it wrote.
+#[test]
+fn vbacli_works_on_the_snapshot_of_a_project_the_service_has_open() {
+    let dir = scratch("shared");
+    std::fs::write(dir.join("Module1.bas"), SHARED_MODULE1).unwrap();
+    std::fs::write(dir.join("Module2.bas"), SHARED_MODULE2).unwrap();
+    let project = dir.join("Shared.basproj");
+    std::fs::write(
+        &project,
+        "<Project><PropertyGroup><ProjectName>Shared</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"Module1.bas\"/><Module Include=\"Module2.bas\"/>\
+         </ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": project}));
+    // The IDE's unsaved edit: a new function, and an undeclared name.
+    let edited = format!(
+        "{SHARED_MODULE1}Public Function Added() As Long\r\n    Added = Base() + missing\r\nEnd Function\r\n"
+    );
+    request(
+        &mut server,
+        2,
+        "module.set_text",
+        json!({"module": "Module1", "text": edited}),
+    );
+
+    let found = skills_call(
+        &mut server,
+        3,
+        json!({"command_id": "nav.find_symbol", "input": {"workspace_path": project, "symbol": "Module1.Added"}}),
+    );
+    assert_eq!(found["ok"], json!(true), "{found}");
+    assert_eq!(found["transport"]["workspace"], json!("shared"), "{found}");
+    let diagnostics = skills_call(
+        &mut server,
+        4,
+        json!({"command_id": "diag.get_diagnostics", "input": {"workspace_path": project}}),
+    );
+    let first = &diagnostics["data"]["diagnostics"][0];
+    assert_eq!(first["module"], json!("Module1"), "{diagnostics}");
+    assert_eq!(first["line"], json!(7), "{diagnostics}");
+
+    // A write to a module with unsaved changes is refused; nothing changes.
+    let refused = skills_call(
+        &mut server,
+        5,
+        json!({"command_id": "edit.rename_symbol", "input": {"workspace_path": project,
+            "symbol": "Module1.Base", "new_name": "Root", "apply": true}}),
+    );
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"],
+        json!("unsaved_changes"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Module1.bas")).unwrap(),
+        SHARED_MODULE1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Module2.bas")).unwrap(),
+        SHARED_MODULE2
+    );
+
+    // A saved module is written, and the service holds the written text;
+    // the IDE's unsaved text stays.
+    let before = request(&mut server, 6, "ping", json!({}))["snapshot"].clone();
+    let renamed = skills_call(
+        &mut server,
+        7,
+        json!({"command_id": "edit.rename_symbol", "input": {"workspace_path": project,
+            "symbol": "Module2.Helper", "new_name": "Assist", "apply": true}}),
+    );
+    assert_eq!(renamed["ok"], json!(true), "{renamed}");
+    let written = std::fs::read_to_string(dir.join("Module2.bas")).unwrap();
+    assert_eq!(
+        written,
+        SHARED_MODULE2
+            .replace("Function Helper()", "Function Assist()")
+            .replace("Helper = 2", "Assist = 2")
+            .replace("Helper() +", "Assist() +")
+    );
+    let text = request(&mut server, 8, "module.text", json!({"module": "Module2"}));
+    assert_eq!(text["data"]["text"], json!(written));
+    assert_ne!(text["snapshot"], before);
+    let text = request(&mut server, 9, "module.text", json!({"module": "Module1"}));
+    assert_eq!(text["data"]["text"], json!(edited));
+    let again = skills_call(
+        &mut server,
+        10,
+        json!({"command_id": "nav.find_symbol", "input": {"workspace_path": project, "symbol": "Module2.Assist"}}),
+    );
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert_eq!(again["transport"]["workspace"], json!("shared"), "{again}");
+}
+
+// cvr1 finding 24: the same for an Office file the service has open.
+#[test]
+fn vbacli_works_on_the_snapshot_of_an_office_file_the_service_has_open() {
+    let dir = scratch("shared-office");
+    let book = dir.join("FormsWorkbook.xlsm");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../calcvba-office/tests/formats/FormsWorkbook.xlsm"),
+        &book,
+    )
+    .unwrap();
+    let before = std::fs::read(&book).unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": book}));
+    let saved = request(
+        &mut server,
+        2,
+        "module.text",
+        json!({"module": "ExampleForm"}),
+    )["data"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(saved.contains("Answer = 42"), "{saved}");
+    request(
+        &mut server,
+        3,
+        "module.set_text",
+        json!({"module": "ExampleForm", "text": saved.replace("Answer = 42", "Answer = 44")}),
+    );
+    let form = book.join("ExampleForm.frm");
+    let replace = |old: &str, new: &str| {
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": book, "apply": true,
+            "operations": [{"kind": "replace_text", "file_path": form, "old_text": old, "new_text": new}]}})
+    };
+    let refused = skills_call(&mut server, 4, replace("Answer = 44", "Answer = 45"));
+    assert_eq!(
+        refused["transport"]["workspace"],
+        json!("shared"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["errors"][0]["code"],
+        json!("unsaved_changes"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&book).unwrap(), before);
+
+    // Back to the saved text, the module is written into the workbook.
+    request(
+        &mut server,
+        5,
+        "module.set_text",
+        json!({"module": "ExampleForm", "text": saved}),
+    );
+    let written = skills_call(&mut server, 6, replace("Answer = 42", "Answer = 43"));
+    assert_eq!(written["ok"], json!(true), "{written}");
+    assert_ne!(std::fs::read(&book).unwrap(), before);
+    let text = request(
+        &mut server,
+        7,
+        "module.text",
+        json!({"module": "ExampleForm"}),
+    );
+    assert!(
+        text["data"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Answer = 43"),
+        "{text}"
+    );
+}

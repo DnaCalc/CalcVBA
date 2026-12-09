@@ -58,7 +58,10 @@ compile errors the compiler reports.
 - Edit through `edit.transaction` with the `sha256` that `ctx.member_source`
   or `ctx.read_window` returned (the whole file's hash); a `hash_mismatch`
   means re-read. Text is matched exactly; LF in your text matches a CRLF
-  file. `ctx.read_window` prefixes lines with `N: ` (pass
+  file. With the project open in an IDE (DNA Kode) through calcvba-service,
+  `transport.workspace` is `shared`: you read the IDE's text, unsaved edits
+  included, and `unsaved_changes` means the user has edits in that module
+  they have not saved; ask them to save, then re-read. `ctx.read_window` prefixes lines with `N: ` (pass
   `--include-line-numbers false` to copy text); `ctx.member_source` does not.
 - After an edit or rename, `new_errors` lists the compile errors the change
   added (empty: it broke nothing, even if the project had errors before).

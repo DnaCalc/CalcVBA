@@ -13,8 +13,8 @@ What it copies from RoslynSkills:
 - One flat envelope: `ok`, `command_id`, `version`, `data`,
   `errors[{code, message, details?}]`, `timings` (`load_ms`, `execute_ms`,
   `total_ms`) and `transport` (`service`, `cli` or `mcp`, with `fallback`
-  saying why a call did not run in the service; workspace `cold`, `warm` or
-  `reloaded`). Error codes shared with calcvba-service are spelled as
+  saying why a call did not run in the service; workspace `cold`, `warm`,
+  `reloaded` or `shared`). Error codes shared with calcvba-service are spelled as
   [its protocol](../../docs/design/calcvba-service-protocol.md) spells them.
 - `--symbol Module.Member` addressing (also `Project.Module.Member`,
   `Module.Type.Field`, `Module.Proc.Local`, unique bare names and
@@ -57,7 +57,11 @@ a named pipe on Windows), named after the `calcvba-service` executable next
 to vbacli, or starts it there, and sends the command as `skills.call` with
 the caller's folder, so relative paths read and show as in process. The
 service keeps each workspace loaded between calls and reloads it when a
-file changes on disk, and exits after 15 minutes without a call
+file changes on disk. A project an IDE has open in the service (through
+`workspace.open`) is read from the service's snapshot, the IDE's unsaved
+text included (workspace `shared`); an edit writes only modules whose text
+their files hold (else `unsaved_changes`, nothing written), and the service
+then holds what it wrote. The service exits after 15 minutes without a call
 (`CALCVBA_SERVICE_IDLE_SECONDS`). When it cannot start (no executable,
 `CALCVBA_SERVICE=off`) the command runs in process and `transport.fallback`
 says why; a lost connection during an edit is an `io_error`, not a second

@@ -59,3 +59,10 @@ section, comment and instruction as children; a DOCTYPE; a padded text node's no
 with preserveWhiteSpace False; the document's text; parentNode and ownerDocument after the
 DOMDocument variable is released. In memory only. CalcVBA's portable_com
 portable_dom_walks_the_node_tree asserts the plain cases.
+
+xmlerr -> dc-8svfs.8: MSXML parseError after failed loads, once per ProgID as xml1: errorCode
+(Long and hex), reason, line/linepos/filepos, srcText and url for nine kinds of bad input
+(empty, unclosed, mismatched end tag, plain text, two roots, unquoted attribute, second-line
+error, undefined entity, bare "<"); identity of parseError across reads; an object held across a
+later good load; a missing file. In memory only, plus one load of a missing file. CalcVBA's
+portable_com portable_dom_parse_error_is_clear_after_a_good_load asserts the clear state.

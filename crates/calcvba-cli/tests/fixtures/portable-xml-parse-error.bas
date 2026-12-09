@@ -5,7 +5,7 @@ Sub Main()
     doc.async = False
     out = doc.parseError.errorCode & ":[" & doc.parseError.reason & "]"
     out = out & "|" & doc.loadXML("<ok/>") & ":" & doc.parseError.errorCode & ":[" & doc.parseError.reason & "]"
-    out = out & ":" & doc.parseError.Line & ":" & doc.parseError.linepos & ":" & doc.parseError.filepos & ":[" & doc.parseError.srcText & "]"
+    out = out & ":" & doc.parseError.Line & ":" & doc.parseError.linepos & ":" & doc.parseError.filepos & ":[" & doc.parseError.srcText & "]:[" & doc.parseError.url & "]"
     out = out & "|" & (doc.parseError Is Nothing)
     Debug.Print out
 End Sub

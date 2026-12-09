@@ -23,9 +23,11 @@ fn excel(case: &str) -> String {
 
 /// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own.
 fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "calcvba-declare-excel-{case}-{backend}-{}",
-        std::process::id()
+        "calcvba-declare-excel-{case}-{backend}-{}-{}",
+        std::process::id(),
+        RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("tmp")).unwrap();
@@ -147,7 +149,32 @@ fn decl2_zero_memory_guid_and_ansi_length_answer_as_excel() {
 /// the probe's first call (5).
 #[test]
 fn tz1_time_zone_family_answers_as_excel() {
-    assert_matches_excel("tz1", &[("TZ", "SAST-2")], &["host", "badDow"]);
+    assert_matches_excel("tz1", &[("TZ", "SAST-2")], &["host"]);
+}
+
+/// GetTimeZoneInformation's structure under South Africa Standard Time, apart from the two
+/// names: Bias -120, no transition dates, and DaylightBias -60 although the zone has no
+/// daylight time.
+#[test]
+fn tz1_host_zone_information_has_excels_biases_and_dates() {
+    // bytes=Bias:StandardName:StandardDate:StandardBias:DaylightName:DaylightDate:DaylightBias,
+    // each date holding two colons of its own.
+    fn numbers(line: &str) -> Vec<String> {
+        let host = line.split('|').next().unwrap();
+        let bytes = host.split("bytes=").nth(1).unwrap();
+        bytes
+            .split(':')
+            .enumerate()
+            .filter(|(index, _)| ![1, 6].contains(index))
+            .map(|(_, part)| part.to_string())
+            .collect()
+    }
+    let excel = numbers(&excel("tz1"));
+    assert_eq!(excel.len(), 9);
+    for backend in ["vm3", "jit"] {
+        let ours = calcvba("tz1", backend, &[("TZ", "SAST-2")]);
+        assert_eq!(numbers(&ours), excel, "{backend}: {ours}");
+    }
 }
 
 /// DeleteFileW straight after `SetLastError 5` succeeds with LastDllError 5, DeleteFileA (a

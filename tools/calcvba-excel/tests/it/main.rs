@@ -2,5 +2,7 @@
 
 mod conversions;
 mod ide;
+#[cfg(target_arch = "x86_64")]
+mod slots;
 mod udf_calls;
 mod udf_debug;

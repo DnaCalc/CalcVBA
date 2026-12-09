@@ -1472,20 +1472,29 @@ impl<'p> Session<'p> {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
         };
-        // A module variable that a local of the same name hides has no name in the frame.
+        // A module variable that a local of the same name hides is named through its module:
+        // the VBE compiles `Shapes.n` there and reaches the module's own, Private or not
+        // (dap1 RUN-ON-WINDOWS P2).
         let hidden: Vec<String> = self
             .frame_variables(&frame)
             .into_iter()
             .map(|variable| variable.name)
             .collect();
+        let module = self.module_name(&frame);
         Ok(Reply::Variables {
             variables: list
                 .iter()
                 .map(|variable| {
-                    let expression = (!hidden
+                    let expression = if hidden
                         .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&variable.name)))
-                    .then(|| variable.name.clone());
+                        .any(|name| name.eq_ignore_ascii_case(&variable.name))
+                    {
+                        module
+                            .as_ref()
+                            .map(|module| format!("{module}.{}", variable.name))
+                    } else {
+                        Some(variable.name.clone())
+                    };
                     self.read(vm, &frame, variable, expression)
                 })
                 .collect(),
@@ -1511,19 +1520,19 @@ impl<'p> Session<'p> {
         rows
     }
 
+    /// The name of `frame`'s module when it is a standard module.
+    fn module_name(&self, frame: &DebugFrame) -> Option<String> {
+        let map = self.map(frame.at.unit)?;
+        let module = map
+            .modules
+            .get(map.func(frame.at.func)?.module() as usize)?;
+        (!module.class_module).then(|| module.name.clone())
+    }
+
     /// The Locals window's row for the variables of `frame`'s module when it is a standard
     /// module: `DbgLocals | | DbgLocals/DbgLocals`.
     fn module_row(&mut self, frame: &DebugFrame) -> Option<Variable> {
-        let name = {
-            let map = self.map(frame.at.unit)?;
-            let module = map
-                .modules
-                .get(map.func(frame.at.func)?.module() as usize)?;
-            if module.class_module {
-                return None;
-            }
-            module.name.clone()
-        };
+        let name = self.module_name(frame)?;
         let reference = if self.module_variables(frame).is_empty() {
             0
         } else {

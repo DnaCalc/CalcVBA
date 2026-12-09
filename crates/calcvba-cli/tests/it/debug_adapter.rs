@@ -740,9 +740,14 @@ fn variables_open_to_elements_and_fields_and_name_themselves() {
         "variables",
         json!({"variablesReference": locals["variables"][0]["variablesReference"]}),
     );
-    // A local of the same name hides the module's variable: no expression in the frame names
-    // it (whether `Shapes.n` reaches a private one is RUN-ON-WINDOWS P2).
-    assert_eq!(shown(&module), ["n = 2 As Long [-]"]);
+    // A local of the same name hides the module's variable: the module's name qualifies it
+    // (the VBE compiles `Shapes.n` there and reaches the module's variable, dap1 P2).
+    assert_eq!(shown(&module), ["n = 2 As Long [Shapes.n]"]);
+    let named = client.request(
+        "evaluate",
+        json!({"expression": "Shapes.n * 10 + n", "context": "watch", "frameId": frame}),
+    );
+    assert_eq!(named["result"], "21");
     let open = |client: &mut Client, index: usize, extra: Value| {
         let mut arguments =
             json!({"variablesReference": locals["variables"][index]["variablesReference"]});

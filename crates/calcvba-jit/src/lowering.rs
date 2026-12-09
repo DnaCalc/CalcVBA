@@ -1586,6 +1586,20 @@ impl<'a> LowerFunc<'a> {
                     }
                     let lhs_lane = self.compare_i64_lane(lhs)?;
                     let rhs_lane = self.compare_i64_lane(rhs)?;
+                    // Currency against an integer operand (`c > 0`, `c = l`) compares as the
+                    // Variant compare does, the integer converted to Currency.
+                    if lhs_lane != rhs_lane
+                        && (lhs_lane == Some(I64CompareLane::Currency)
+                            || rhs_lane == Some(I64CompareLane::Currency))
+                    {
+                        return self.emit_variant_compare_slot_call(
+                            builder,
+                            module,
+                            *dst,
+                            (*op, *mode, *coercion),
+                            BinaryVariantOperands { lhs, rhs },
+                        );
+                    }
                     let cmp = if lhs_float_lane.is_some() || rhs_float_lane.is_some() {
                         match (lhs_float_lane, rhs_float_lane) {
                             (Some(FloatCompareLane::Single), Some(FloatCompareLane::Single)) => {
@@ -1624,17 +1638,8 @@ impl<'a> LowerFunc<'a> {
                                 ));
                             }
                         }
-                    } else if matches!(
-                        (lhs_lane, rhs_lane),
-                        (Some(I64CompareLane::Currency), _) | (_, Some(I64CompareLane::Currency))
-                    ) {
-                        if lhs_lane != Some(I64CompareLane::Currency)
-                            || rhs_lane != Some(I64CompareLane::Currency)
-                        {
-                            return Err(JitError::unsupported(
-                                "M4-4 Currency compare lowering requires both operands in the Currency lane",
-                            ));
-                        }
+                    } else if lhs_lane == Some(I64CompareLane::Currency) {
+                        // Both Currency (mixed lanes took the Variant compare above).
                         let lhs = self.lower_operand_currency_i64(builder, module, lhs)?;
                         let rhs = self.lower_operand_currency_i64(builder, module, rhs)?;
                         builder.ins().icmp(int_compare_cc(*op), lhs, rhs)

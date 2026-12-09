@@ -94,3 +94,18 @@ fn declared_number_comparison_keeps_nonnumeric_variant_order() {
         &canon(&Variant::from_bool(true)),
     );
 }
+
+#[test]
+fn currency_compares_with_integer_operands_on_both_engines() {
+    // A Currency variable against an Integer, Long or Byte variable or an integer literal
+    // (`If c > 0 Then`): the JIT declined the whole module when only one side was Currency.
+    assert_first(
+        "    Dim c As Currency, l As Long, i As Integer, y As Byte\n\
+         \x20   c = 2.5: l = 3: i = 2: y = 2\n\
+         \x20   r = (c < 3) & (c = l) & (c > i) & (3 = c) & (c >= y) & (c <> 2) & (c * 2 = 5)\n\
+         \x20   If c > 0 Then r = r & \"+\"\n",
+        &canon(&Variant::from_string(
+            "TrueFalseTrueFalseTrueTrueTrue+".to_string(),
+        )),
+    );
+}

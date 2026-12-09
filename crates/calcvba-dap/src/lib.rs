@@ -92,6 +92,8 @@ struct Adapter<W: Write> {
     frames: Vec<u64>,
     /// DAP variables reference `i + 1` is the agent's reference `references[i]`.
     references: Vec<u64>,
+    /// DAP goto target `i + 1` is the statement `(module, line, column)`; valid for one stop.
+    goto_targets: Vec<(u64, u32, u32)>,
     exited: bool,
     terminated: bool,
     agent_connected: bool,
@@ -121,6 +123,23 @@ struct Adapter<W: Write> {
     open_pipes: usize,
     /// When the launched host was seen to have exited, its exit not yet reported.
     child_ended: Option<Instant>,
+}
+
+/// Line `line` (1-based) of `text`, trimmed, when it has any text; lines break at CR, LF and
+/// CRLF.
+fn line_text(text: &str, line: u32) -> Option<&str> {
+    let mut rest = text;
+    for _ in 1..line {
+        let end = rest.find(['\r', '\n'])?;
+        let skip = if rest[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        rest = &rest[end + skip..];
+    }
+    let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+    Some(rest[..end].trim_matches([' ', '\t'])).filter(|l| !l.is_empty())
 }
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
@@ -176,6 +195,7 @@ impl<W: Write> Adapter<W> {
             pending: HashMap::new(),
             frames: Vec::new(),
             references: Vec::new(),
+            goto_targets: Vec::new(),
             exited: false,
             terminated: false,
             agent_connected: false,
@@ -592,6 +612,7 @@ impl<W: Write> Adapter<W> {
     fn resumed(&mut self) {
         self.frames.clear();
         self.references.clear();
+        self.goto_targets.clear();
         self.error = None;
         self.paused = false;
     }
@@ -775,6 +796,7 @@ impl<W: Write> Adapter<W> {
                         "supportsRestartRequest": true,
                         "supportsStepBack": false,
                         "supportsExceptionInfoRequest": true,
+                        "supportsGotoTargetsRequest": true,
                         // The VBE's Error Trapping options (Tools > Options > General), worded
                         // as the Options dialog's documentation words them. They are one
                         // choice: with several filters set, the widest applies.
@@ -843,6 +865,48 @@ impl<W: Write> Adapter<W> {
                         self.forward(seq, &command, arguments, wire)?;
                     }
                     Err(_) => self.respond(seq, &command, json!({"breakpoints": []}))?,
+                }
+            }
+            // The VBE's Set Next Statement: a line's target is the statement that starts on it
+            // (as a breakpoint binds), in the text the module was compiled from; `goto` asks
+            // the agent, which refuses a line outside the stopped procedure with the VBE's
+            // message.
+            "gotoTargets" => {
+                let source = arguments.get("source").cloned().unwrap_or(json!({}));
+                let line = arguments
+                    .get("line")
+                    .and_then(Value::as_u64)
+                    .and_then(|line| u32::try_from(line).ok())
+                    .unwrap_or(1);
+                match self.module_of(&source) {
+                    Ok((module, revision)) => {
+                        let wire = Command::BreakpointLocations {
+                            module,
+                            revision,
+                            line,
+                            end_line: None,
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
+                    }
+                    Err(why) => self.fail(seq, &command, &why)?,
+                }
+            }
+            "goto" => {
+                let target = arguments
+                    .get("targetId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.goto_targets.get((id as usize).checked_sub(1)?))
+                    .copied();
+                match target {
+                    Some((module, line, column)) => {
+                        let wire = Command::SetNextStatement {
+                            module,
+                            line,
+                            column: Some(column),
+                        };
+                        self.forward(seq, &command, arguments, wire)?;
+                    }
+                    None => self.fail(seq, &command, "unknown goto target")?,
                 }
             }
             "setExceptionBreakpoints" => {
@@ -1476,6 +1540,25 @@ impl<W: Write> Adapter<W> {
                     ids,
                 });
                 json!({"breakpoints": list})
+            }
+            Reply::Locations { ranges } if command == "gotoTargets" => {
+                let text = arguments
+                    .get("source")
+                    .and_then(|source| str_arg(source, "path"))
+                    .and_then(|path| std::fs::read_to_string(path).ok());
+                let mut targets = Vec::new();
+                for range in ranges {
+                    self.goto_targets
+                        .push((range.module, range.line, range.column));
+                    let label = text
+                        .as_deref()
+                        .and_then(|text| line_text(text, range.line))
+                        .map_or_else(|| format!("Line {}", range.line), str::to_string);
+                    targets.push(json!({"id": self.goto_targets.len(), "label": label,
+                        "line": range.line, "column": range.column,
+                        "endLine": range.end_line, "endColumn": range.end_column}));
+                }
+                json!({"targets": targets})
             }
             Reply::Locations { ranges } => {
                 let list: Vec<Value> = ranges

@@ -474,6 +474,84 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// The VBE's Set Next Statement through DAP's gotoTargets and goto (dk3; RUN-ON-WINDOWS Q8m):
+/// a line of the stopped procedure is where it goes on, run again if it had run; a line of
+/// another procedure is refused with the VBE's message and the stop stays.
+#[test]
+fn goto_is_the_vbe_set_next_statement() {
+    let path = demo_file("goto");
+    let source = json!({"path": path.to_str().unwrap()});
+    let mut client = Client::start();
+    let capabilities = client.request("initialize", json!({"adapterID": "calcvba"}));
+    assert_eq!(capabilities["supportsGotoTargetsRequest"], true);
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "entry");
+    for _ in 0..2 {
+        client.request("next", json!({"threadId": 1}));
+        assert_eq!(client.event("stopped")["reason"], "step");
+    }
+    let line = |client: &mut Client| {
+        client.request("stackTrace", json!({"threadId": 1}))["stackFrames"][0]["line"].clone()
+    };
+    let r = |client: &mut Client| {
+        let frame =
+            client.request("stackTrace", json!({"threadId": 1}))["stackFrames"][0]["id"].clone();
+        client.request(
+            "evaluate",
+            json!({"expression": "r", "context": "watch", "frameId": frame}),
+        )["result"]
+            .clone()
+    };
+    assert_eq!(line(&mut client), 9);
+    client.request("next", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "step");
+    assert_eq!(
+        (line(&mut client), r(&mut client)),
+        (json!(10), json!("42"))
+    );
+
+    // Back to `r = 20`: the next step runs it again.
+    let targets = client.request("gotoTargets", json!({"source": source, "line": 8}));
+    let target = &targets["targets"][0];
+    assert_eq!(target["line"], 8, "{targets}");
+    assert_eq!(target["label"], "r = 20", "{targets}");
+    client.request("goto", json!({"threadId": 1, "targetId": target["id"]}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "goto");
+    assert_eq!(line(&mut client), 8);
+    client.request("next", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "step");
+    assert_eq!((line(&mut client), r(&mut client)), (json!(9), json!("20")));
+
+    // A line of another procedure: the VBE's message, and the stop stays.
+    let targets = client.request("gotoTargets", json!({"source": source, "line": 3}));
+    let refused = client.response(
+        "goto",
+        json!({"threadId": 1, "targetId": targets["targets"][0]["id"]}),
+    );
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "Set Next Statement can only apply to executable lines within current procedure."
+    );
+    assert_eq!(line(&mut client), 9);
+    // A line with no statement has no target.
+    let none = client.request("gotoTargets", json!({"source": source, "line": 7}));
+    assert_eq!(none["targets"], json!([]), "{none}");
+
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn a_compile_error_fails_the_launch_with_the_hosts_message() {
     let path = demo_file("broken");

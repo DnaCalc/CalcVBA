@@ -267,8 +267,8 @@ Set Next Statement (`SetNextStatement`, Q8m) moves the stop to a statement of
 the stopped procedure, as a `GoTo` there would; the next step runs it, again if
 it had run. A line elsewhere gets the VBE's message "Set Next Statement can only
 apply to executable lines within current procedure." and the stop stays. The
-agent replies, then sends a `Stopped` event with reason `Goto`; the DAP
-`gotoTargets`/`goto` requests that reach it are the adapter's to add.
+agent replies, then sends a `Stopped` event with reason `Goto`. The adapter
+serves it as DAP's `gotoTargets` and `goto` (see the table below).
 
 ## DNA Calc and Formula Explorer
 
@@ -491,6 +491,7 @@ control.
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello; the rendezvous file names the port and token |
 | `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's. A source names its module by its `adapterData` (`{project, module}`, as the adapter's sources carry it), else by its path, `origin` naming the project when several linked projects include the file (a path they share names no module without it), else by its reference or name. Breakpoints are kept per module |
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |
+| `gotoTargets {source, line}`, `goto {targetId}` | The VBE's Set Next Statement (dk3): a line's target is the statement that starts on it, as `breakpointLocations` finds it in the compiled text (none on a line without one; label the line's text); `goto` is `setNextStatement {module id, line, column}`, refused with the VBE's message outside the stopped procedure; a `stopped` event with reason `goto` follows. Targets are valid for one stop |
 | `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off; with several, the widest |
 | `exceptionInfo` | The adapter's copy of the stop's error: number, description, the VBE dialog's message |
 | `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches. dataId `changes:<context>:expression` (Break When Value Changes) or `true:<context>:expression` (Break When Value Is True); the context is the Watch dialog's: `Module.Procedure`, `Module` for (All Procedures), empty for (All Modules) (`true::x > 3`), each optionally after its project (`Project.Module.Procedure`, `Project.Module`, as `dataBreakpointInfo` gives it from a frame); a context without its project that more than one linked project has is refused |
@@ -505,7 +506,7 @@ control.
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
 | `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project, and `adapterData`, its module (`{project, module}`); `applyEdits`, `source` and `breakpointLocations` find a source's module as `setBreakpoints` does |
-| Events | `stopped` (entry, breakpoint, data breakpoint, step, pause, Stop statement, Debug.Assert, exception); `output` (`Debug.Print`); `continued`; `breakpoint` (changed, after a restart); `loadedSource`; `exited`/`terminated` from the host process or the closed connection |
+| Events | `stopped` (entry, breakpoint, data breakpoint, step, pause, Stop statement, Debug.Assert, exception, goto); `output` (`Debug.Print`); `continued`; `breakpoint` (changed, after a restart); `loadedSource`; `exited`/`terminated` from the host process or the closed connection |
 
 The wire tolerates peers of other revisions (DNA Calc pins CalcVBA by revision): a request an
 agent does not know is refused as unsupported, and a reply or event an adapter does not know
@@ -527,6 +528,7 @@ test in `crates/calcvba-cli/tests/it/debug_adapter.rs` or, for hosts that stay l
 | `supportsBreakpointLocationsRequest` | true | Line granularity, from the source map |
 | `supportsLoadedSourcesRequest` | true | Every compiled module; `loadedSource` changed after edits |
 | `supportsExceptionInfoRequest` | true | The stop's run-time error |
+| `supportsGotoTargetsRequest` | true | Set Next Statement (`gotoTargets`, `goto`) |
 | `supportsDataBreakpoints` | true | Break watches in one procedure's context |
 | `exceptionBreakpointFilters` | `all`, `classModule`, `unhandled` (default) | The three Error Trapping options, with the Options dialog's documented wording |
 | `supportsConditionalBreakpoints`, `supportsHitConditionalBreakpoints` | false | The VBE has neither; its break watches are the data breakpoints |
@@ -534,8 +536,7 @@ test in `crates/calcvba-cli/tests/it/debug_adapter.rs` or, for hosts that stay l
 | Variable paging | `indexedVariables` + `start`/`count` | Arrays; at most 1000 elements a request |
 | `evaluateName` | on variables and children | `a(2)`, `p.x`; none for a module variable a local hides |
 
-Not offered: `goto`/Set Next Statement (`dc-jz14k.4` asks the VBE which moves it allows),
-`stepInTargets`, `completions` (the language service, `calcvba-service`, has them),
+Not offered: `stepInTargets`, `completions` (the language service, `calcvba-service`, has them),
 `modules`, `readMemory`, `disassemble`, `cancel`, function breakpoints.
 
 ### Measured

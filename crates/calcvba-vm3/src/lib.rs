@@ -408,11 +408,9 @@ pub struct Vm3<'h> {
     debugger: Option<Box<debug::Debugger<'h>>>,
     /// Programs an edit swapped in ([`Vm3::debug_replace_program`]). They live as long as the
     /// VM: an outer dispatch loop may still hold a reference to a program an edit replaced.
-    #[expect(
-        clippy::vec_box,
-        reason = "linked units point into these programs; a Vec<CalcProgram> would move them"
-    )]
-    debug_programs: Vec<Box<CalcProgram>>,
+    /// Shared, because a debugger hand-over ([`Vm3::debug_hand_over`]) links them into the
+    /// next VM too.
+    debug_programs: Vec<std::sync::Arc<CalcProgram>>,
 }
 
 impl<'h> Vm3<'h> {

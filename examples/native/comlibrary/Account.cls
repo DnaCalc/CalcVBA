@@ -28,6 +28,10 @@ Public Function Exchange(ByRef value As Long) As Long
     value = balance
     balance = balance + 1
 End Function
+Public Sub Adjust(ByRef value As Long, ByVal amount As Long)
+    value = value + amount + 1
+    If amount = 0 Then Err.Raise 513, "Ledger", "after changing value"
+End Sub
 Public Property Get Value() As Long
     Value = balance
 End Property

@@ -690,7 +690,8 @@ unsafe fn run(
     let mut output = Cell::ZERO;
     let mut status = 0i64;
     let mut failure = None;
-    if prepared.is_ok() {
+    let called = prepared.is_ok();
+    if called {
         let mut pointers: Vec<*mut c_void> = cells.iter_mut().map(Cell::address).collect();
         let mut out_pointer = Cell::pointer(output.address());
         if entry.result.is_some() {
@@ -713,20 +714,22 @@ unsafe fn run(
             let Some((cell, vt)) = reference else {
                 continue;
             };
-            let value = read_typed(cell.0.as_ptr(), *vt);
-            clear_typed(cell.0.as_mut_ptr(), *vt);
-            if let Ok(value) = value {
+            // Report writes made by the member even if it raised a run-time error.
+            if called && let Ok(value) = read_typed(cell.0.as_ptr(), *vt) {
                 arguments[parameter] = value;
             }
+            clear_typed(cell.0.as_mut_ptr(), *vt);
         }
-        for parameter in 0..count {
-            let first = aliases.get(parameter).copied().unwrap_or(parameter);
-            if first < parameter
-                && references[parameter].is_none()
-                && references[first].is_some()
-                && let Ok(value) = arguments[first].try_clone()
-            {
-                arguments[parameter] = value;
+        if called {
+            for parameter in 0..count {
+                let first = aliases.get(parameter).copied().unwrap_or(parameter);
+                if first < parameter
+                    && references[parameter].is_none()
+                    && references[first].is_some()
+                    && let Ok(value) = arguments[first].try_clone()
+                {
+                    arguments[parameter] = value;
+                }
             }
         }
         for (mut cell, vt) in borrowed {

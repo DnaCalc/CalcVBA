@@ -538,6 +538,39 @@ fn live_class_factories_keep_the_image_loaded() {
 }
 
 #[test]
+fn rejected_automation_arguments_leave_byref_values_unchanged() {
+    let directory = Directory::new("rejected_arguments");
+    let server = build(&directory);
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let mut value = Variant::from_f64(1.5);
+    let refused = server
+        .invoke(
+            account,
+            "Adjust",
+            METHOD,
+            vec![Arg::by_ref(VT_VARIANT, &mut value), string("invalid")],
+            &[],
+        )
+        .unwrap_err();
+    let after_refusal = value.clone();
+    let raised = server
+        .invoke(
+            account,
+            "Adjust",
+            METHOD,
+            vec![Arg::by_ref(VT_VARIANT, &mut value), long(0)],
+            &[],
+        )
+        .unwrap_err();
+    // SAFETY: the test owns one live Account reference.
+    unsafe { assert_eq!(release(account), 0) };
+    assert_eq!(refused.scode, 0x800A_000Du32 as i32);
+    assert_eq!(after_refusal, Variant::from_f64(1.5));
+    assert_eq!(raised.scode, 0x800A_0201u32 as i32);
+    assert_eq!(value, Variant::from_i32(3));
+}
+
+#[test]
 fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
     let directory = Directory::new("server");
     let server = build(&directory);

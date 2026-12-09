@@ -644,26 +644,99 @@ mod platform {
         }
     }
 
-    /// One past the highest descriptor [`close_each_on_exec`] looks at: this
-    /// process's limit on them, up to Linux's own default ceiling (a limit
-    /// can be "unlimited").
+    /// One past the highest descriptor the fallback must look at. The soft
+    /// limit covers descriptors opened before the fork. The descriptor list
+    /// also covers ones opened before a limit was lowered.
     fn descriptor_limit() -> i32 {
-        const CEILING: i32 = 1 << 20;
+        const DEFAULT_BOUND: i32 = 1 << 20;
+        let opened = ["/proc/self/fd", "/dev/fd"]
+            .into_iter()
+            .find_map(|directory| {
+                std::fs::read_dir(directory)
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+                    .max()
+                    .map(|highest| highest.saturating_add(1))
+            });
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
         };
         // SAFETY: `limit` is a valid place for the limit.
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-            return CEILING;
-        }
-        i32::try_from(limit.rlim_cur).map_or(CEILING, |limit| limit.min(CEILING))
+        let allowed = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+            let bound = if opened.is_some() {
+                limit.rlim_cur
+            } else {
+                limit.rlim_max
+            };
+            i32::try_from(bound).unwrap_or(DEFAULT_BOUND)
+        } else {
+            DEFAULT_BOUND
+        };
+        allowed.max(opened.unwrap_or(3))
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
         use std::os::fd::AsRawFd;
+
+        #[test]
+        fn fallback_marks_a_descriptor_above_the_soft_limit() {
+            use std::os::fd::{FromRawFd, OwnedFd};
+
+            const CHILD_FD: &str = "CALCVBA_TEST_FALLBACK_DESCRIPTOR";
+            if let Ok(fd) = std::env::var(CHILD_FD) {
+                let fd: i32 = fd.parse().unwrap();
+                let limit = libc::rlimit {
+                    rlim_cur: 32,
+                    rlim_max: 32,
+                };
+                // SAFETY: this test is running in its own process with a live descriptor.
+                // The reduced limit leaves room for the shell command's descriptors.
+                unsafe {
+                    assert_eq!(libc::fcntl(fd, libc::F_GETFD), 0);
+                    assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+                }
+                assert!(fd >= 32);
+                let bound = descriptor_limit();
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", &format!("[ ! -e /dev/fd/{fd} ]")]);
+                // SAFETY: as in start_detached. Always take the fallback for this test.
+                unsafe {
+                    command.pre_exec(move || {
+                        close_each_on_exec(bound);
+                        Ok(())
+                    });
+                }
+                assert!(
+                    command.status().unwrap().success(),
+                    "descriptor {fd} was inherited"
+                );
+                // SAFETY: fd is still open in this process.
+                assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, 0);
+                return;
+            }
+
+            let (_reader, writer) = io::pipe().unwrap();
+            // SAFETY: the live writer is duplicated to an inheritable descriptor.
+            let fd = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, 128) };
+            assert!(fd >= 128, "{}", io::Error::last_os_error());
+            // SAFETY: the successful duplication transferred ownership to this process.
+            let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+            let name = "service::platform::tests::fallback_marks_a_descriptor_above_the_soft_limit";
+            let test = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD_FD, inherited.as_raw_fd().to_string())
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&test.stdout);
+            assert!(
+                output.contains("running 1 test") && test.status.success(),
+                "{output}"
+            );
+        }
 
         /// Either way of marking them, a descriptor the caller lets its
         /// children inherit is not in the one that marks it, and exec's

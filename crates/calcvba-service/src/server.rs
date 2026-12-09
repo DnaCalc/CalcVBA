@@ -63,6 +63,12 @@ pub struct Client {
     encoding: Encoding,
     /// Whether the client asked for diagnostics events.
     diagnostics_events: bool,
+    /// Whether the client asked for `module_text` events.
+    text_events: bool,
+    /// The solution whose module texts the client has: as of its own last
+    /// request (whose edits it made itself) or the last `module_text`
+    /// events it was sent.
+    texts_seen: Option<Solution>,
     /// The snapshot the last events were for.
     published_snapshot: Option<u64>,
     /// Each project's last published diagnostics, by folded project name:
@@ -140,6 +146,11 @@ impl Server {
                     if self.client.initialized && snapshot.is_none() {
                         snapshot = Some(self.ws.snapshot());
                     }
+                    // The client has the texts it gave; what a vbacli
+                    // command wrote it hears of as other clients do.
+                    if self.client.text_events && command != "skills.call" {
+                        self.client.texts_seen = Some(self.ws.current_solution());
+                    }
                     outcome
                 }
             }
@@ -177,10 +188,78 @@ impl Server {
         }
     }
 
-    /// The event lines to write after the last response: with diagnostics
-    /// events on and the snapshot moved, a `diagnostics` event for each
-    /// project whose diagnostics changed (empty for a closed project).
+    /// The event lines to write after the last response: the client's
+    /// `module_text` events, then its `diagnostics` events.
     pub fn events(&mut self) -> Vec<String> {
+        let mut lines = self.text_events();
+        lines.extend(self.diagnostics_events());
+        lines
+    }
+
+    /// With `module_text` events on, one for each module whose text is not
+    /// the text the client has (another client's edit, or a file a vbacli
+    /// command wrote), and one with `removed` for each module it had that
+    /// is gone.
+    fn text_events(&mut self) -> Vec<String> {
+        if !self.client.text_events {
+            return Vec::new();
+        }
+        let current = self.ws.current_solution();
+        let Some(seen) = self.client.texts_seen.replace(current.clone()) else {
+            return Vec::new();
+        };
+        if seen.snapshot() == current.snapshot() {
+            return Vec::new();
+        }
+        let same = |a: &str, b: &str| (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || a == b;
+        let event = |data: Value| {
+            json!({
+                "event": "module_text",
+                "protocol": PROTOCOL_VERSION,
+                "snapshot": current.snapshot(),
+                "data": data,
+            })
+            .to_string()
+        };
+        let mut lines = Vec::new();
+        for project in current.projects() {
+            for module in current.modules(project) {
+                let Some(text) = current.module_text(module) else {
+                    continue;
+                };
+                if seen
+                    .module_text(module)
+                    .is_some_and(|before| same(before, text))
+                {
+                    continue;
+                }
+                lines.push(event(json!({
+                    "project": current.project_name(project),
+                    "module": current.module_name(module),
+                    "text": text,
+                    "version": current.module_version(module),
+                })));
+            }
+        }
+        for project in seen.projects() {
+            for module in seen.modules(project) {
+                if current.module_text(module).is_none() {
+                    lines.push(event(json!({
+                        "project": seen.project_name(project),
+                        "module": seen.module_name(module),
+                        "text": Value::Null,
+                        "removed": true,
+                    })));
+                }
+            }
+        }
+        lines
+    }
+
+    /// With diagnostics events on and the snapshot moved, a `diagnostics`
+    /// event for each project whose diagnostics changed (empty for a closed
+    /// project).
+    fn diagnostics_events(&mut self) -> Vec<String> {
         let snapshot = self.ws.snapshot();
         if !self.client.diagnostics_events || self.client.published_snapshot == Some(snapshot) {
             return Vec::new();
@@ -351,10 +430,14 @@ impl Server {
                 for name in names {
                     match name.as_str() {
                         Some("diagnostics") => events.push("diagnostics"),
+                        Some("module_text") => events.push("module_text"),
                         _ => {
+                            let name = name.as_str().map_or(name.to_string(), str::to_string);
                             return Err(fail(
                                 codes::INVALID_ARGS,
-                                format!("no event `{name}`: the events are `diagnostics`"),
+                                format!(
+                                    "no event `{name}`: the events are `diagnostics` and `module_text`"
+                                ),
                             ));
                         }
                     }
@@ -365,6 +448,8 @@ impl Server {
         self.client.encoding = encoding;
         self.client.initialized = true;
         self.client.diagnostics_events = events.contains(&"diagnostics");
+        self.client.text_events = events.contains(&"module_text");
+        self.client.texts_seen = Some(self.ws.current_solution());
         self.client.published_snapshot = None;
         self.client.published.clear();
         Ok(json!({

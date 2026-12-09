@@ -1,7 +1,7 @@
 //! Protocol constants: version, error codes, the command catalogue.
 
 /// The protocol version this service speaks (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.2";
+pub const PROTOCOL_VERSION: &str = "1.3";
 
 /// The service's name in the handshake.
 pub const SERVER_NAME: &str = "calcvba-service";

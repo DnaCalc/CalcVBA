@@ -89,7 +89,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.2",
+  "protocol": "1.3",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -122,11 +122,26 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.2", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.3", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
 that snapshot. A query makes no event.
+
+A client that asks for `module_text` events (1.3) gets one, before any
+`diagnostics` events, for each module whose text is not the text the client
+has: a change another connection made, or a file a `skills.call` command
+wrote (vbacli on the shared service, cvr1 0249 finding 8), with the
+module's whole text and version; a module the client had that is gone
+(removed, or its project closed) has `text: null` and `removed: true`. A
+client's own edits (`module.set_text`, `module.change`, `module.add`, and
+the listing changes their responses carry) make no `module_text` event for
+it. An IDE on the shared service uses it to replace the text of a document
+another client changed:
+
+```json
+{"event": "module_text", "protocol": "1.3", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+```
 
 ### Error codes
 
@@ -154,14 +169,14 @@ that snapshot. A query makes no event.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.2", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.3", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.2",
+  "protocol": "1.3",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -172,11 +187,12 @@ The response data:
 - `protocol` is `major.minor`. A client asking for another major version
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
-  the module commands).
+  the module commands, 1.3 the `module_text` event).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
-- `events` lists the events the client wants (`diagnostics`, see Events);
-  none by default. An unknown event is `invalid_args`.
+- `events` lists the events the client wants (`diagnostics`,
+  `module_text`, see Events); none by default. An unknown event is
+  `invalid_args`.
 
 ## Positions and names
 

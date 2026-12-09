@@ -273,6 +273,9 @@ pub unsafe extern "C" fn cvb_drain_terminations(context: *mut Context) -> i32 {
                                 object.raw_iunknown(),
                                 result.as_mut_ptr().cast(),
                             );
+                            // End in a Class_Terminate ends that handler only, as on VM3 and
+                            // the JIT: later objects still run theirs.
+                            (*state).ending = false;
                         }
                         drop(object);
                     }

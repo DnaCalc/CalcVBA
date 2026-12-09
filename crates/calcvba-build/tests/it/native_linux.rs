@@ -506,6 +506,93 @@ End Sub\n",
     );
 }
 
+#[derive(Default)]
+struct Printed(std::sync::Mutex<Vec<String>>);
+
+impl calcvba_hal::callbacks::HostCallbacks for Printed {
+    fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
+        style.max(1)
+    }
+    fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+        default.to_string()
+    }
+    fn on_status_bar(&self, _text: &str) {}
+    fn on_debug_print(&self, text: &str) {
+        self.0.lock().unwrap().push(text.trim_end().to_string());
+    }
+}
+
+/// dc-p55vb: End inside a Class_Terminate behaves in a native executable as on VM3 and the JIT:
+/// it ends that handler, and later objects still run their Class_Terminate. (Whether Excel ends
+/// the whole run there is rtb1 RUN-ON-WINDOWS W3.)
+#[test]
+fn linux_native_end_in_class_terminate_matches_vm3_and_jit() {
+    let directory = Directory::new("end-in-terminate");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+    Debug.Print \"start\"\n\
+    Caller\n\
+    Debug.Print \"after Caller\"\n\
+    Dim k As Tracer\n\
+    Set k = New Tracer\n\
+    Set k = Nothing\n\
+    Debug.Print \"second released\"\n\
+End Sub\n\
+Private Sub Caller()\n\
+    On Error GoTo Handler\n\
+    Dim t As Tracer\n\
+    Set t = New Tracer\n\
+    Set t = Nothing\n\
+    Debug.Print \"released\"\n\
+    Exit Sub\n\
+Handler:\n\
+    Debug.Print \"handler\"\n\
+End Sub\n",
+            ),
+            (
+                "Tracer.cls",
+                "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n\
+Attribute VB_Name = \"Tracer\"\n\
+Private Sub Class_Terminate()\n\
+    Debug.Print \"terminate\"\n\
+    End\n\
+    Debug.Print \"after End\"\n\
+End Sub\n",
+            ),
+        ],
+    );
+    let closure = calcvba_project::load_project_closure(&options.project_path).unwrap();
+    let mut expected = None;
+    for config in [
+        calcvba_engine::HostConfig::vm3(),
+        calcvba_engine::HostConfig::jit(),
+    ] {
+        let printed = std::sync::Arc::new(Printed::default());
+        let mut engine = calcvba_engine::Engine::new(config);
+        engine.set_host_callbacks(Some(printed.clone()));
+        let _ = engine.execute_project_closure_with_variant_snapshot(&closure);
+        drop(engine);
+        let lines = printed.0.lock().unwrap().clone();
+        assert_eq!(*expected.get_or_insert_with(|| lines.clone()), lines);
+    }
+    let output = build_native_executable(&options).unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        expected.unwrap()
+    );
+}
+
 /// dc-p55vb: End in a native export ends the call and resets the project, as `Session::call_bound`
 /// does for a hosted run: the caller gets 0x800A9C68 (Excel's `Application.Run` error for a
 /// procedure that ran End) and no value, and the next call sees module-level and Static

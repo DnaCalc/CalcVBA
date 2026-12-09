@@ -36,6 +36,21 @@ fn assert_probe(case: &str, source: &str, expected: &str) {
 
 /// `assert_probe` for a project that references the Scripting runtime (early-bound code).
 fn assert_scripting_project_probe(case: &str, source: &str, expected: &str) {
+    assert_project_probe(
+        case,
+        ("Scripting", "420B2830-E718-11CF-893D-00A0C9054228", 1),
+        source,
+        expected,
+    );
+}
+
+/// `assert_probe` for a project that references a type library: its name, id and major version.
+fn assert_project_probe(
+    case: &str,
+    (library, id, major): (&str, &str, u16),
+    source: &str,
+    expected: &str,
+) {
     let root = std::env::temp_dir().join(format!("calcvba-{case}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let dir = root.join("Data");
@@ -45,11 +60,13 @@ fn assert_scripting_project_probe(case: &str, source: &str, expected: &str) {
     let project = root.join("Probe.basproj");
     fs::write(
         &project,
-        "<Project><PropertyGroup><ProjectName>Probe</ProjectName><OutputType>Exe</OutputType>\
-         </PropertyGroup><ItemGroup><Module Include=\"Probe.bas\"/>\
-         <COMReference Include=\"Scripting\"><Guid>{420B2830-E718-11CF-893D-00A0C9054228}</Guid>\
-         <VersionMajor>1</VersionMajor><VersionMinor>0</VersionMinor><Lcid>0</Lcid></COMReference>\
-         </ItemGroup></Project>",
+        format!(
+            "<Project><PropertyGroup><ProjectName>Probe</ProjectName><OutputType>Exe</OutputType>\
+             </PropertyGroup><ItemGroup><Module Include=\"Probe.bas\"/>\
+             <COMReference Include=\"{library}\"><Guid>{{{id}}}</Guid>\
+             <VersionMajor>{major}</VersionMajor><VersionMinor>0</VersionMinor><Lcid>0</Lcid>\
+             </COMReference></ItemGroup></Project>"
+        ),
     )
     .unwrap();
 
@@ -101,12 +118,131 @@ fn early_bound_scripting_code_has_the_type_library_s_enums_and_default_members()
     );
 }
 
+/// MSXML, ADO and the Windows Script Host, whose classes early-bound code names through the
+/// reference (dc-8svfs.8). Members and default members are the type libraries'.
+const MSXML: &str = "F5078F18-C551-11D3-89B9-0000F81FE221";
+const ADO: &str = "B691E011-1797-432E-907A-4D8C69339129";
+const WSH: &str = "F935DC20-1CF0-11D0-ADB9-00C04FD58A0B";
+
+#[test]
+fn early_bound_msxml_code_runs_on_the_portable_document() {
+    assert_project_probe(
+        "msxml-early",
+        ("MSXML2", MSXML, 6),
+        include_str!("../fixtures/portable-msxml-early-bound.bas"),
+        "7|0|element:i,comment:b,element:i,|2|c|text:a|True|<j>d</j>|True|True|False|True|13",
+    );
+}
+
+#[test]
+fn early_bound_ado_stream_code_runs_on_the_portable_stream() {
+    assert_project_probe(
+        "ado-early",
+        ("ADODB", ADO, 6),
+        include_str!("../fixtures/portable-ado-stream-early-bound.bas"),
+        "caf\u{e9}|False|1|11|10|True",
+    );
+}
+
+#[test]
+fn early_bound_script_host_code_runs_on_the_portable_shell() {
+    assert_project_probe(
+        "wsh-early",
+        ("IWshRuntimeLibrary", WSH, 1),
+        include_str!("../fixtures/portable-wsh-early-bound.bas"),
+        "C:\\Data|True|True|portable",
+    );
+}
+
+/// The classes of a library that the engine does not serve are unavailable, as all of the
+/// library is when the engine serves none of it.
+#[test]
+fn an_early_bound_class_the_engine_does_not_serve_is_unavailable() {
+    assert_project_probe(
+        "ado-unserved",
+        ("ADODB", ADO, 6),
+        "Sub Main()\nOn Error Resume Next\nConnect\nDebug.Print Err.Number & \"|\" & adTypeText\n\
+         End Sub\nSub Connect()\nDim c As ADODB.Connection\nEnd Sub\n",
+        "429|2",
+    );
+}
+
+/// A variable of one of the library's types takes only an object that is one.
+#[test]
+fn setting_a_portable_object_to_a_variable_of_another_class_is_a_type_mismatch() {
+    assert_scripting_project_probe(
+        "fso-set",
+        "Sub Main()\nDim fso As New Scripting.FileSystemObject, f As Scripting.File\n\
+         Dim v As Variant, o As Object\nOn Error Resume Next\n\
+         Set f = fso.GetFolder(\"C:\\Data\")\nv = Err.Number: Err.Clear\n\
+         Set f = fso.GetFile(\"C:\\Data\\Note.txt\")\nv = v & \"|\" & Err.Number & \"|\" & f.Name\n\
+         Set o = f: Set f = Nothing: Set f = o\nDebug.Print v & \"|\" & Err.Number\nEnd Sub\n",
+        "13|0|Note.txt|0",
+    );
+}
+
 #[test]
 fn faithful_mode_uses_the_portable_regexp() {
     assert_probe(
         "regexp",
         include_str!("../fixtures/portable-regexp.bas"),
         "True|False",
+    );
+}
+
+/// MSForms's DataObject (dc-8svfs.8), by the class moniker code without a reference uses and
+/// through the reference. With no clipboard of the host's, one is kept for the run.
+#[test]
+fn data_object_is_portable_by_moniker_and_early_bound() {
+    assert_probe(
+        "data-object",
+        include_str!("../fixtures/portable-data-object.bas"),
+        "DataObject|caf\u{e9}|TrueFalse|False|caf\u{e9}|custom|False|-2147221404|\
+         DataObject:GetText Invalid FORMATETC structure",
+    );
+    assert_project_probe(
+        "data-object-early",
+        ("MSForms", "0D452EE1-E08F-101A-852E-02608C4D0BB4", 2),
+        "Sub Main()\nDim d As New MSForms.DataObject\nd.SetText \"a\"\nd.PutInClipboard\n\
+         d.SetText \"b\"\nd.GetFromClipboard\nDebug.Print d.GetText\nEnd Sub\n",
+        "a",
+    );
+}
+
+/// The .NET Framework's hash, text and list classes (dc-8svfs.8): RFC 1321, RFC 2202, RFC 4231
+/// and FIPS 180-4 test values, and the members VBA code names.
+#[test]
+fn dotnet_hash_text_and_list_classes_are_portable() {
+    assert_probe(
+        "dotnet",
+        include_str!("../fixtures/portable-dotnet.bas"),
+        &[
+            "900150983cd24fb0d6963f7d28e17f72",
+            "a9993e364706816aba3e25717850c26c9cd0d89d",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+             2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            "750c783e6ab0b503eaa86e310a5db738",
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            "SHA384Managed|384|cb00753f45a35e8bb5a03d699ac65007272c32ab0eded163\
+             1a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            "636166c3a9|True|5|-1",
+            "6100|613f",
+            r">1 two!\|9|StringBuilder",
+            ">1|1",
+            "0123|4",
+            "apple,Apple,fig,pear,",
+            "pear,fig,Apple,apple,|pear|apple",
+            "kiwi,Apple,apple,|TrueFalse|0",
+            "0|0:2|kiwi|Variant()",
+            "1,2,3,3,|2-1",
+            "ArrayList|True",
+            "-2146233079|mscorlib|Failed to compare two elements in the array.",
+            "-2146233086|mscorlib|Index was out of range. Must be non-negative and less than the \
+             size of the collection.\\Parameter name: index",
+        ]
+        .join("\n"),
     );
 }
 
@@ -404,6 +540,26 @@ fn portable_dom_selects_node_lists_and_reads_attributes() {
         "xml-select-nodes",
         include_str!("../fixtures/portable-xml-select-nodes.bas"),
         "3:first:c:True:a:b:c|True:String|2:second|a:2|0:3|4:2",
+    );
+}
+
+#[test]
+fn portable_dom_queries_namespaces_moves_nodes_and_saves() {
+    // XPath 1.0 and XML namespaces as their recommendations have them, the members and default
+    // members of MSXML's type library, and from Excel (portable-host-shm1 xml1 and xml3) that
+    // XSLPattern counts from 0, that a node moves between documents and keeps its document
+    // alive, and that an error's text ends in CR LF. A parse error Excel has not been asked
+    // about has no number here (dc-8svfs.8).
+    assert_probe(
+        "dom",
+        include_str!("../fixtures/portable-dom.bas"),
+        "0|a=1;p:a=2;|u\np|a|<p:a xmlns:p=\"v\">2</p:a>\n\
+         <r xmlns=\"u\" xmlns:p=\"v\"><a>1</a><p:a>2</p:a><b xmlns=\"\"/><c/></r>\n\
+         i=y;i=z;|i=y;|i=x;i=z;|i=x;i=z;|i=y;|k=2;|#text=y;#text=z;|r=xyz;j=z;\n1|y|1\n\
+         i=x;i=z;i=y;i=x;i=y;|i=x;\ny|z|True\nb1|DOMDocument\ntop|top\n\
+         <old><kid/></old>|True|<new/>\n<new><old><kid/></old></new>|True\n\
+         <old><kid/></old>\n<new/>\nTrue|True|True\n2|two\n25|old|2\n\
+         -2147467259|True\nFalse|True|5",
     );
 }
 

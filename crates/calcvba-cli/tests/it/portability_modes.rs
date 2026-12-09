@@ -872,11 +872,12 @@ fn faithful_declare_time_zone_family_converts_with_the_supplied_and_host_rules()
         "bad\t0:87\t0:87",
     ];
     let mut zones = vec![
-        // ww33 (Excel 16.0.20625, South Africa Standard Time) read r=0 and Bias -120.
+        // ww33 (Excel 16.0.20625, South Africa Standard Time) read r=0 and Bias -120; vbe2 the
+        // whole structure: no transition dates, and DaylightBias -60 all the same.
         (
             "SAST-2",
             "0",
-            "-120\t0\t0\t0/0/0/0/0/0/0/0\t0/0/0/0/0/0/0/0",
+            "-120\t0\t-60\t0/0/0/0/0/0/0/0\t0/0/0/0/0/0/0/0",
         ),
         (
             "CET-1CEST,M3.5.0,M10.5.0/3",

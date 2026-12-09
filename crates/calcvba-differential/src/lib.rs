@@ -22665,7 +22665,10 @@ End Sub
                     if !p.ends_with("vba-library") {
                         stack.push(p);
                     }
-                } else if p.extension().is_some_and(|e| e == "bas") {
+                } else if p.extension().is_some_and(|e| e == "bas")
+                    // About 1.5 million conversions, more than the snapshot's time for one program.
+                    && !p.ends_with("portable-host-fb1/cp1.bas")
+                {
                     out.push(p);
                 }
             }

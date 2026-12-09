@@ -6690,7 +6690,12 @@ pub(crate) unsafe fn validate_jit_project_set_compatibility(
     } else {
         None
     };
+    // SAFETY: the compiled run owns the unique state; no callback is made.
+    let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+        return ST_FAULT;
+    };
     if calcvba_rt_abi::object_types::set_type_mismatch(
+        exec.host,
         &object,
         target_type_name,
         source,

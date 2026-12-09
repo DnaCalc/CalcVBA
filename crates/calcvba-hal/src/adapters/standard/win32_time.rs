@@ -220,7 +220,10 @@ impl ZoneInformation {
                 days_from_civil(year, month, day) * MS_PER_DAY + date.time_of_day_ms(),
             ));
         }
-        if !(1..=5).contains(&date.day) || date.day_of_week > 6 {
+        // Excel 16.0.20625 (vbe2, tz1 badDow): a rule whose wDayOfWeek is 7 converts (a July time
+        // under the US rule is daylight time as before), where a wDay of 6, a month of 13 or an
+        // hour of 24 fail with 87. The weekday is taken modulo seven here.
+        if !(1..=5).contains(&date.day) {
             return Err(());
         }
         let first = days_from_civil(year, month, 1);
@@ -410,6 +413,9 @@ impl PosixZone {
             ..ZoneInformation::default()
         };
         let Some(daylight) = self.daylight else {
+            // Excel 16.0.20625 on South Africa Standard Time (vbe2, tz1 host): no transition
+            // dates and DaylightBias -60 all the same.
+            information.daylight_bias = -60;
             return information;
         };
         // RFC 8536 3.3.1: daylight time all year is a start on January 1 at 00:00 and an end

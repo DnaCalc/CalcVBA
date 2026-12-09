@@ -30,6 +30,10 @@ pub(super) struct DynLinkBindingState {
     /// FindFirstFile searches a built-in shim holds open.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) find_searches: super::win32_find::FindSearches,
+    /// What SetEnvironmentVariableW set (a value) or removed (`None`), by folded name: the
+    /// process environment GetEnvironmentVariableW reads, which `Environ` does not see.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) declared_environment: BTreeMap<String, Option<Vec<u16>>>,
 }
 
 impl DynLinkBindingState {

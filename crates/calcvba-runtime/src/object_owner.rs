@@ -96,9 +96,26 @@ pub struct ObjectOwnerScope {
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
+    static PARKED_TERMINATION_HOOK: core::cell::Cell<Option<fn()>> =
+        const { core::cell::Cell::new(None) };
     static AMBIENT_CHANNEL: Arc<OwnerTerminationChannel> = OwnerTerminationChannel::new();
     static AMBIENT_INVOKER: RefCell<Option<WeakMemberInvoker>> = const { RefCell::new(None) };
     static CURRENT_OWNER: RefCell<Option<RuntimeObjectOwner>> = const { RefCell::new(None) };
+}
+
+/// Set what this thread runs right after a final `Release` on it parked one of its objects
+/// for `Class_Terminate`. An executor with statement boundaries drains the queue there and
+/// needs none; a compiled in-process server has no statement between its clients' calls, so
+/// it drains here when no VBA is running, and the last `Release` runs `Class_Terminate`.
+pub fn set_parked_termination_hook(hook: Option<fn()>) {
+    PARKED_TERMINATION_HOOK.with(|slot| slot.set(hook));
+}
+
+pub(crate) fn parked_termination_hook() -> Option<fn()> {
+    PARKED_TERMINATION_HOOK
+        .try_with(core::cell::Cell::get)
+        .ok()
+        .flatten()
 }
 
 impl RuntimeObjectOwner {

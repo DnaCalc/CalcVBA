@@ -1,12 +1,15 @@
 //! Ordinary compiler-generated VBA shims give COM the existing native ABI.
-//! The server template owns only factories, Automation type information and
-//! its STA message loop. It cannot load or interpret an OxImage.
-use crate::{BuildError, ComInvokeKind, ComParamType, ComServerDescriptor};
+//! The ComExe template owns only factories, Automation type information and
+//! its STA message loop; a ComLibrary's instances are the project objects themselves,
+//! whose dual vtables take the shims as their member entries. Neither can load or
+//! interpret an OxImage.
+use crate::{BuildError, ComInvokeKind, ComMemberDescriptor, ComParamType, ComServerDescriptor};
 use calcvba_project::{
     CallingConvention, ErrorPolicy, LoadedProject, NativeExportDescriptor, StringEncoding,
 };
 use calcvba_rt_abi::native_export::{
-    NativeComClass, NativeComLibrary, NativeComLibraryClass, NativeComMember, NativeComServer,
+    NativeComClass, NativeComInterface, NativeComLibrary, NativeComLibraryClass, NativeComMember,
+    NativeComServer,
 };
 use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit, SymbolProjectManifest};
 use std::{collections::HashSet, path::Path};
@@ -15,9 +18,21 @@ const MODULE: &str = "__CalcVbaComEntries";
 pub(super) struct Prepared {
     descriptor: ComServerDescriptor,
     server: NativeComServer,
+    /// Entries whose first argument holds the instance in its second word: every ComExe
+    /// entry (the server's Automation wrapper of the instance) and a ComLibrary's entries
+    /// of an implemented interface (the interface pointer). A ComLibrary entry of the
+    /// class's own interface takes the instance itself.
     pub receiver_exports: HashSet<String>,
-    /// Each class's members as its compiled entries take them, in `server.classes` order.
-    members: Vec<Vec<NativeComMember>>,
+    /// A ComLibrary's public classes, creatable or not.
+    library: Vec<LibraryClass>,
+}
+struct LibraryClass {
+    name: String,
+    clsid: String,
+    iid: String,
+    constructor: Option<String>,
+    members: Vec<NativeComMember>,
+    interfaces: Vec<NativeComInterface>,
 }
 /// The generated helpers every ComExe entry relies on. `CvbComIsMissing` reads the
 /// Automation Missing marker through an Optional Variant, so `CVErr(448)` stays a value.
@@ -83,6 +98,198 @@ fn export(name: String) -> NativeExportDescriptor {
         return_type: None,
     }
 }
+/// Append the generated procedure `name`, a compiled entry: it calls `member` on `receiver`,
+/// an expression the statements of `prelude` make from the entry's first parameter
+/// `instance As class`. The returned member has no entry index yet.
+fn append_entry(
+    source: &mut String,
+    target: &str,
+    class: &str,
+    prelude: &str,
+    receiver: &str,
+    name: &str,
+    member: &ComMemberDescriptor,
+) -> Result<NativeComMember, BuildError> {
+    // An omitted Optional Variant arrives as the Automation Missing value (Error 448).
+    // The generated entry tests each one and calls the member without it, so the
+    // member's own IsMissing and default handling decide, exactly as for a VBA caller.
+    let mut optional = Vec::new();
+    for (index, flag) in member.parameter_optional.iter().enumerate() {
+        if !*flag {
+            continue;
+        }
+        if !matches!(
+            member.parameter_types.get(index),
+            Some(ComParamType::Variant)
+        ) {
+            return Err(error(format!(
+                "{target} {class}.{}: Optional parameter {index} is not a Variant; only Optional Variant Automation parameters are implemented",
+                member.name
+            )));
+        }
+        optional.push(index);
+    }
+    if optional.len() > 4 {
+        return Err(error(format!(
+            "{target} {class}.{}: more than four Optional parameters are not implemented",
+            member.name
+        )));
+    }
+    let mut params = format!("ByVal instance As {class}");
+    for (index, ty) in member.parameter_types.iter().enumerate() {
+        let (passing, ty) = declaration(*ty)?;
+        params.push_str(&format!(", {passing} arg{index} As {ty}"));
+    }
+    let function = member.return_type;
+    let object_result = match function {
+        Some(ty) => {
+            let (passing, ty) = declaration(ty)?;
+            if passing != "ByVal" {
+                return Err(error(format!("{target} retval cannot be ByRef")));
+            }
+            ty == "Object"
+        }
+        None => false,
+    };
+    let variant_result = match function {
+        Some(ty) => declaration(ty)?.1 == "Variant",
+        None => false,
+    };
+    // One statement per combination of omitted optional arguments.
+    let statement = |omitted: &[usize]| -> Result<String, BuildError> {
+        let mut args: Vec<String> = (0..member.parameter_types.len())
+            .map(|index| {
+                if omitted.contains(&index) {
+                    String::new()
+                } else {
+                    format!("arg{index}")
+                }
+            })
+            .collect();
+        let callee = format!("{receiver}.{}", member.name);
+        let trim = |args: &mut Vec<String>| {
+            while args.last().is_some_and(String::is_empty) {
+                args.pop();
+            }
+        };
+        let call = match member.invoke_kind {
+            ComInvokeKind::Method | ComInvokeKind::PropertyGet => {
+                trim(&mut args);
+                if args.is_empty() && member.invoke_kind == ComInvokeKind::PropertyGet {
+                    callee
+                } else {
+                    format!("{callee}({})", args.join(", "))
+                }
+            }
+            ComInvokeKind::PropertyPut | ComInvokeKind::PropertyPutRef => {
+                let value = args
+                    .pop()
+                    .ok_or_else(|| error("property put has no value"))?;
+                trim(&mut args);
+                let callee = if args.is_empty() {
+                    callee
+                } else {
+                    format!("{callee}({})", args.join(", "))
+                };
+                let set = if member.invoke_kind == ComInvokeKind::PropertyPutRef {
+                    "Set "
+                } else {
+                    ""
+                };
+                format!("{set}{callee} = {value}")
+            }
+        };
+        Ok(if function.is_some() {
+            // An Object result is assigned with Set; Let into an Object never completes.
+            if variant_result {
+                // A Variant result may hold an Object: Let would extract its default member.
+                format!("CvbComAssign {name}, {call}")
+            } else {
+                let set = if object_result { "Set " } else { "" };
+                format!("{set}{name} = {call}")
+            }
+        } else if member.invoke_kind == ComInvokeKind::Method {
+            format!("Call {call}")
+        } else {
+            call
+        })
+    };
+    let mut body = String::from(prelude);
+    if optional.is_empty() {
+        body.push_str(&statement(&[])?);
+        body.push('\n');
+    } else {
+        for (position, index) in optional.iter().enumerate() {
+            body.push_str(&format!(
+                "Dim missing{position} As Boolean\nmissing{position} = CvbComIsMissing(arg{index})\n"
+            ));
+        }
+        for mask in (0..(1usize << optional.len())).rev() {
+            let omitted: Vec<usize> = optional
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| mask & (1 << position) != 0)
+                .map(|(_, index)| *index)
+                .collect();
+            let condition = if mask == 0 {
+                "True".to_string()
+            } else {
+                optional
+                    .iter()
+                    .enumerate()
+                    .map(|(position, _)| {
+                        if mask & (1 << position) != 0 {
+                            format!("missing{position}")
+                        } else {
+                            format!("Not missing{position}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" And ")
+            };
+            let keyword = if mask == (1 << optional.len()) - 1 {
+                "If"
+            } else if mask == 0 {
+                "Else"
+            } else {
+                "ElseIf"
+            };
+            if keyword == "Else" {
+                body.push_str("Else\n");
+            } else {
+                body.push_str(&format!("{keyword} {condition} Then\n"));
+            }
+            body.push_str(&statement(&omitted)?);
+            body.push('\n');
+        }
+        body.push_str("End If\n");
+    }
+    if let Some(ty) = function {
+        let (_, ty) = declaration(ty)?;
+        source.push_str(&format!(
+            "Public Function {name}({params}) As {ty}\n{body}End Function\n"
+        ));
+    } else {
+        source.push_str(&format!("Public Sub {name}({params})\n{body}End Sub\n"));
+    }
+    Ok(NativeComMember {
+        name: member.name.clone(),
+        dispid: member.dispid,
+        kind: match member.invoke_kind {
+            ComInvokeKind::Method => 1,
+            ComInvokeKind::PropertyGet => 2,
+            ComInvokeKind::PropertyPut => 4,
+            ComInvokeKind::PropertyPutRef => 8,
+        },
+        entry: 0,
+        parameters: member
+            .parameter_types
+            .iter()
+            .map(|ty| vartype(*ty))
+            .collect::<Result<_, _>>()?,
+        result: member.return_type.map(vartype).transpose()?,
+    })
+}
 /// `target` is the output type's name (`ComExe` or `ComLibrary`), for the refusals.
 pub(super) fn prepare(
     loaded: &mut LoadedProject,
@@ -102,13 +309,18 @@ pub(super) fn prepare(
         return Err(error(format!("reserved {target} module {MODULE}")));
     }
     let descriptor = crate::build_com_descriptor(root)?;
+    // A ComLibrary instance is the project object: its own Release ends it, and a class
+    // that is public but not creatable is as callable as a creatable one.
+    let in_process = target == "ComLibrary";
     let mut source = String::from(HELPER_SOURCE);
-    loaded.native_exports.push(export("CvbComRelease".into()));
+    if !in_process {
+        loaded.native_exports.push(export("CvbComRelease".into()));
+    }
     let mut server = NativeComServer {
         classes: Vec::new(),
     };
     let mut receiver_exports = HashSet::new();
-    let mut members = Vec::new();
+    let mut library = Vec::new();
     for (class_index, class) in descriptor.classes.iter().enumerate() {
         if !class.events.is_empty() || !class.implemented_interfaces.is_empty() {
             return Err(error(format!(
@@ -116,211 +328,103 @@ pub(super) fn prepare(
                 class.class_name
             )));
         }
-        if !class.creatable {
+        if !class.creatable && !in_process {
             continue;
         }
         let constructor = format!("CvbComNew{class_index}");
-        source.push_str(&format!(
-            "Public Function {constructor}() As {}\nSet {constructor} = New {}\nEnd Function\n",
-            class.class_name, class.class_name
-        ));
-        loaded.native_exports.push(export(constructor.clone()));
+        if class.creatable {
+            source.push_str(&format!(
+                "Public Function {constructor}() As {}\nSet {constructor} = New {}\nEnd Function\n",
+                class.class_name, class.class_name
+            ));
+            loaded.native_exports.push(export(constructor.clone()));
+        }
         let mut entries = Vec::new();
         let mut class_members = Vec::new();
         for (member_index, member) in class.members.iter().enumerate() {
-            // An omitted Optional Variant arrives as the Automation Missing value (Error 448).
-            // The generated entry tests each one and calls the member without it, so the
-            // member's own IsMissing and default handling decide, exactly as for a VBA caller.
-            let mut optional = Vec::new();
-            for (index, flag) in member.parameter_optional.iter().enumerate() {
-                if !*flag {
-                    continue;
-                }
-                if !matches!(
-                    member.parameter_types.get(index),
-                    Some(ComParamType::Variant)
-                ) {
-                    return Err(error(format!(
-                        "{target} {}.{}: Optional parameter {} is not a Variant; only Optional Variant Automation parameters are implemented",
-                        class.class_name, member.name, index
-                    )));
-                }
-                optional.push(index);
-            }
-            if optional.len() > 4 {
-                return Err(error(format!(
-                    "{target} {}.{}: more than four Optional parameters are not implemented",
-                    class.class_name, member.name
-                )));
-            }
             if member.vtable_slot != Some(7 + member_index as u16) {
                 return Err(error(format!(
                     "{target} requires contiguous dual-interface slots"
                 )));
             }
             let name = format!("CvbComEntry{class_index}_{member_index}");
-            let mut params = format!("ByVal instance As {}", class.class_name);
-            for (index, ty) in member.parameter_types.iter().enumerate() {
-                let (passing, ty) = declaration(*ty)?;
-                params.push_str(&format!(", {passing} arg{index} As {ty}"));
-            }
-            let function = member.return_type;
-            let object_result = match function {
-                Some(ty) => {
-                    let (passing, ty) = declaration(ty)?;
-                    if passing != "ByVal" {
-                        return Err(error(format!("{target} retval cannot be ByRef")));
-                    }
-                    ty == "Object"
-                }
-                None => false,
-            };
-            let variant_result = match function {
-                Some(ty) => declaration(ty)?.1 == "Variant",
-                None => false,
-            };
-            // One statement per combination of omitted optional arguments.
-            let statement = |omitted: &[usize]| -> Result<String, BuildError> {
-                let mut args: Vec<String> = (0..member.parameter_types.len())
-                    .map(|index| {
-                        if omitted.contains(&index) {
-                            String::new()
-                        } else {
-                            format!("arg{index}")
-                        }
-                    })
-                    .collect();
-                let target = format!("instance.{}", member.name);
-                let trim = |args: &mut Vec<String>| {
-                    while args.last().is_some_and(String::is_empty) {
-                        args.pop();
-                    }
-                };
-                let call = match member.invoke_kind {
-                    ComInvokeKind::Method | ComInvokeKind::PropertyGet => {
-                        trim(&mut args);
-                        if args.is_empty() && member.invoke_kind == ComInvokeKind::PropertyGet {
-                            target
-                        } else {
-                            format!("{target}({})", args.join(", "))
-                        }
-                    }
-                    ComInvokeKind::PropertyPut | ComInvokeKind::PropertyPutRef => {
-                        let value = args
-                            .pop()
-                            .ok_or_else(|| error("property put has no value"))?;
-                        trim(&mut args);
-                        let target = if args.is_empty() {
-                            target
-                        } else {
-                            format!("{target}({})", args.join(", "))
-                        };
-                        let set = if member.invoke_kind == ComInvokeKind::PropertyPutRef {
-                            "Set "
-                        } else {
-                            ""
-                        };
-                        format!("{set}{target} = {value}")
-                    }
-                };
-                Ok(if function.is_some() {
-                    // An Object result is assigned with Set; Let into an Object never completes.
-                    if variant_result {
-                        // A Variant result may hold an Object: Let would extract its default member.
-                        format!("CvbComAssign {name}, {call}")
-                    } else {
-                        let set = if object_result { "Set " } else { "" };
-                        format!("{set}{name} = {call}")
-                    }
-                } else if member.invoke_kind == ComInvokeKind::Method {
-                    format!("Call {call}")
-                } else {
-                    call
-                })
-            };
-            let mut body = String::new();
-            if optional.is_empty() {
-                body.push_str(&statement(&[])?);
-                body.push('\n');
-            } else {
-                for (position, index) in optional.iter().enumerate() {
-                    body.push_str(&format!(
-                        "Dim missing{position} As Boolean\nmissing{position} = CvbComIsMissing(arg{index})\n"
-                    ));
-                }
-                for mask in (0..(1usize << optional.len())).rev() {
-                    let omitted: Vec<usize> = optional
-                        .iter()
-                        .enumerate()
-                        .filter(|(position, _)| mask & (1 << position) != 0)
-                        .map(|(_, index)| *index)
-                        .collect();
-                    let condition = if mask == 0 {
-                        "True".to_string()
-                    } else {
-                        optional
-                            .iter()
-                            .enumerate()
-                            .map(|(position, _)| {
-                                if mask & (1 << position) != 0 {
-                                    format!("missing{position}")
-                                } else {
-                                    format!("Not missing{position}")
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" And ")
-                    };
-                    let keyword = if mask == (1 << optional.len()) - 1 {
-                        "If"
-                    } else if mask == 0 {
-                        "Else"
-                    } else {
-                        "ElseIf"
-                    };
-                    if keyword == "Else" {
-                        body.push_str("Else\n");
-                    } else {
-                        body.push_str(&format!("{keyword} {condition} Then\n"));
-                    }
-                    body.push_str(&statement(&omitted)?);
-                    body.push('\n');
-                }
-                body.push_str("End If\n");
-            }
-            if let Some(ty) = function {
-                let (_, ty) = declaration(ty)?;
-                source.push_str(&format!(
-                    "Public Function {name}({params}) As {ty}\n{body}End Function\n"
-                ));
-            } else {
-                source.push_str(&format!("Public Sub {name}({params})\n{body}End Sub\n"));
-            }
+            let mut compiled = append_entry(
+                &mut source,
+                target,
+                &class.class_name,
+                "",
+                "instance",
+                &name,
+                member,
+            )?;
             loaded.native_exports.push(export(name.clone()));
-            receiver_exports.insert(name.clone());
+            if !in_process {
+                receiver_exports.insert(name.clone());
+            }
             entries.push(name);
-            class_members.push(NativeComMember {
-                name: member.name.clone(),
-                dispid: member.dispid,
-                kind: match member.invoke_kind {
-                    ComInvokeKind::Method => 1,
-                    ComInvokeKind::PropertyGet => 2,
-                    ComInvokeKind::PropertyPut => 4,
-                    ComInvokeKind::PropertyPutRef => 8,
-                },
-                // The image's entry table follows `loaded.native_exports`.
-                entry: (loaded.native_exports.len() - 1) as u32,
-                parameters: member
-                    .parameter_types
-                    .iter()
-                    .map(|ty| vartype(*ty))
-                    .collect::<Result<_, _>>()?,
-                parameter_names: member.parameter_names.clone(),
-                optional: member.parameter_optional.clone(),
-                result: member.return_type.map(vartype).transpose()?,
+            // The image's entry table follows `loaded.native_exports`.
+            compiled.entry = (loaded.native_exports.len() - 1) as u32;
+            class_members.push(compiled);
+        }
+        // Each public class this one implements is a further interface of its instances:
+        // an entry reaches the class's Private `Interface_Member` the way VBA does, through
+        // a variable of the interface's type. Its first argument is the interface pointer,
+        // whose second word is the object.
+        let mut interfaces = Vec::new();
+        for (interface_index, implemented) in class.implemented_classes.iter().enumerate() {
+            if !in_process {
+                break;
+            }
+            let Some(interface) = descriptor
+                .classes
+                .iter()
+                .find(|candidate| candidate.class_name == *implemented)
+            else {
+                continue;
+            };
+            let prelude = format!(
+                "Dim face As {}\nSet face = instance\n",
+                interface.class_name
+            );
+            let mut members = Vec::new();
+            for (member_index, member) in interface.members.iter().enumerate() {
+                if member.vtable_slot != Some(7 + member_index as u16) {
+                    return Err(error(format!(
+                        "{target} requires contiguous dual-interface slots"
+                    )));
+                }
+                let name = format!("CvbComFace{class_index}_{interface_index}_{member_index}");
+                let mut compiled = append_entry(
+                    &mut source,
+                    target,
+                    &class.class_name,
+                    &prelude,
+                    "face",
+                    &name,
+                    member,
+                )?;
+                loaded.native_exports.push(export(name.clone()));
+                receiver_exports.insert(name);
+                compiled.entry = (loaded.native_exports.len() - 1) as u32;
+                members.push(compiled);
+            }
+            interfaces.push(NativeComInterface {
+                name: interface.class_name.clone(),
+                iid: interface.default_interface_iid.clone(),
+                members,
             });
         }
-        members.push(class_members);
+        if in_process {
+            library.push(LibraryClass {
+                name: class.class_name.clone(),
+                clsid: class.clsid.clone(),
+                iid: class.default_interface_iid.clone(),
+                constructor: class.creatable.then_some(constructor),
+                members: class_members,
+                interfaces,
+            });
+            continue;
+        }
         let single_use = loaded
             .class_module_metadata
             .get(&class.class_name)
@@ -342,7 +446,7 @@ pub(super) fn prepare(
             single_use,
         });
     }
-    if server.classes.is_empty() {
+    if server.classes.is_empty() && !library.iter().any(|class| class.constructor.is_some()) {
         return Err(error(format!(
             "{target} requires at least one creatable class"
         )));
@@ -369,7 +473,7 @@ pub(super) fn prepare(
         descriptor,
         server,
         receiver_exports,
-        members,
+        library,
     })
 }
 
@@ -416,14 +520,14 @@ impl Prepared {
                 .ok_or_else(|| error(format!("missing compiled COM entry {name}")))
         };
         let mut classes = Vec::new();
-        for (class, members) in self.server.classes.iter().zip(&self.members) {
+        for class in &self.library {
             classes.push(NativeComLibraryClass {
                 name: class.name.clone(),
                 clsid: class.clsid.clone(),
                 iid: class.iid.clone(),
-                constructor: index(&class.constructor)?,
-                release: index(&class.release)?,
-                members: members.clone(),
+                constructor: class.constructor.as_deref().map(index).transpose()?,
+                members: class.members.clone(),
+                interfaces: class.interfaces.clone(),
             });
         }
         Ok(NativeComLibrary { classes })

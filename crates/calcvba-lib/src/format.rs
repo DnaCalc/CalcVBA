@@ -19,7 +19,7 @@ use calcvba_runtime::regional;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{Decimal96, Variant, variant_to_vba_string};
 
-use crate::pure::{day_of_week, serial_to_ymd, week_of_year};
+use crate::pure::{day_of_week, format_week_of_year, serial_to_ymd};
 use calcvba_runtime::calendar::{self, Calendar};
 
 #[cfg(test)]
@@ -1224,7 +1224,7 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
                 calendar.days(p.year, p.month, p.day) - calendar.days(p.year, 1, 1) + 1;
             (day_of_year.to_string(), 1, false, true)
         } else if starts_ci(rest, "ww") {
-            let week = week_of_year(
+            let week = format_week_of_year(
                 p.year,
                 p.month,
                 p.day,

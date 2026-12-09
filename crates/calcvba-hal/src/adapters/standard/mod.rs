@@ -168,6 +168,9 @@ pub(crate) struct StandardHostServices {
     immediate_line: Rc<RefCell<String>>,
     portable_objects: Option<Arc<PortableComProjection>>,
     callbacks: Option<Arc<dyn crate::callbacks::HostCallbacks>>,
+    /// What the engine's own clipboard holds, for a host with none (shared across clones).
+    #[cfg(not(windows))]
+    clipboard: Rc<RefCell<builtin_com::Clipboard>>,
 }
 
 impl Drop for StandardHostServices {
@@ -432,6 +435,8 @@ impl StandardHostServices {
             immediate_line: Rc::new(RefCell::new(String::new())),
             portable_objects: None,
             callbacks: None,
+            #[cfg(not(windows))]
+            clipboard: Rc::default(),
         }
     }
 

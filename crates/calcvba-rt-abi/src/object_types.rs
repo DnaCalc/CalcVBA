@@ -1,5 +1,6 @@
 //! Nominal object checks shared by the interpreters and compiled entries.
 use crate::Fault;
+use calcvba_com::platform::portable;
 use calcvba_runtime::ObjectRef;
 use calcvba_runtime::ObjectRefExt;
 
@@ -85,7 +86,9 @@ pub fn matches_type(
         .object_type_name(object.clone())
         .map_err(Fault::from_hal)?
         .is_some_and(|actual| {
-            actual.eq_ignore_ascii_case(name) || actual.eq_ignore_ascii_case(bare)
+            actual.eq_ignore_ascii_case(name)
+                || actual.eq_ignore_ascii_case(bare)
+                || portable::class_is_type(&actual, bare) == Some(true)
         }))
 }
 
@@ -96,9 +99,11 @@ const COLLECTION_ROUTE_KEY: i32 = i32::MIN;
 /// object cannot be stored there (error 13). An `Object` or `Variant` target, and a type this
 /// check cannot see (a COM interface), takes any object. A project class or interface target
 /// (declared in any of `programs`) takes only an instance of that class or of one implementing
-/// it; a `Collection` target takes only a Collection. `source_program` is the program of the
-/// object's own bundle, which describes a project instance's class.
+/// it; a `Collection` target takes only a Collection; and a portable COM class's type takes only
+/// a class that is one. `source_program` is the program of the object's own bundle, which
+/// describes a project instance's class.
 pub fn set_type_mismatch<'p>(
+    host: &dyn calcvba_hal::HostServices,
     object: &ObjectRef,
     target_type_name: &str,
     source_program: Option<&calcvba_ir::CalcProgram>,
@@ -157,7 +162,14 @@ pub fn set_type_mismatch<'p>(
         };
     }
     // A foreign object is never a project class or a Collection.
-    target_is_project || bare.eq_ignore_ascii_case("Collection")
+    if target_is_project || bare.eq_ignore_ascii_case("Collection") {
+        return true;
+    }
+    // With no type library to ask, a portable object's class says which of its types it is.
+    cfg!(not(windows))
+        && portable::is_class_type(bare)
+        && matches!(host.com().object_type_name(object.clone()), Ok(Some(class))
+            if portable::class_is_type(&class, bare) == Some(false))
 }
 
 /// Resolve local creation of the engine-provided Dictionary class. The public runtime name

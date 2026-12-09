@@ -208,3 +208,12 @@ order can change between Windows releases, so CalcVBA waits for these answers.
 Excel's answers (excel-answers.json): fso2, fso3, fso4, fso5, fsoargs, tstream, wshnet, adocopy,
 xml1, xml2, xml3 and xmlerr, from Excel 16.0.20625 (lane vbe2, 2026-12-09). CalcVBA's
 calcvba-cli tests portable_com_excel run each probe off Windows and compare every field.
+
+excel-answers-declare.tsv (fb1, 2026-12-09): lane vbe2's Excel answers to the dc-8svfs.7 Declare
+cases above (Excel 16.0.20625 64-bit, Windows 11, South Africa Standard Time; columns case,
+compile result, line, job, session), copied from its excel-answers.tsv. ini1 does not compile in
+VBA (For control variable already in use) and find1 and temp1 end Excel (a second FindClose or
+FindNextFile on a closed handle; GetTempPathA with a size and a null buffer): ini1v.bas,
+find1v.bas and temp1v.bas are vbe2's variants without those lines, and their rows are the
+answers. CalcVBA's CLI tests declare_excel::* run each case on VM3 and the JIT and compare every
+field with Excel's, apart from the fields each test lists as still open.

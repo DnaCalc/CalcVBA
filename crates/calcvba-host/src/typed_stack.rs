@@ -1161,7 +1161,7 @@ impl TypedStack {
                     }
                 }
                 CalcInst::SetErrorHandler(handler) => self.err().set_error_handler(handler),
-                CalcInst::ClearErr => self.err().clear_err(),
+                CalcInst::ClearErr => self.err().clear_all(),
                 CalcInst::ClearErrOnExit => self.err().clear_err_on_exit(),
                 CalcInst::SetLineNumber { line } => self.frames.last_mut().ok_or(5)?.line = *line,
                 CalcInst::ErrFieldGet { dst, field } => {

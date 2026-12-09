@@ -4,7 +4,7 @@
 pub mod com;
 pub mod declare;
 pub mod host;
+pub(crate) mod portable_library;
 pub mod project;
-pub mod scripting_library;
 pub mod surface_provider;
 pub mod vba_library;

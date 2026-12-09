@@ -1484,6 +1484,12 @@ pub(crate) unsafe extern "system" fn compat_release(this: *mut c_void) -> u32 {
                         crate::object_owner::SendCompatPtr(owner),
                     );
                     ch.has_pending.store(true, Ordering::Release);
+                    drop(q);
+                    if on_owner_thread
+                        && let Some(hook) = crate::object_owner::parked_termination_hook()
+                    {
+                        hook();
+                    }
                     return remaining;
                 }
                 // SAFETY: owner expired before we locked; undo parking on the still-allocated box
@@ -1882,6 +1888,11 @@ pub trait ObjectRefExt: Sized {
     /// Access local state for a compatible host object on the owning thread.
     fn local_state<T: Any>(&self) -> Option<Rc<T>>;
 
+    /// Give a project instance state its executor owns: it is dropped with the instance, on
+    /// the owning thread. `false` when this is no project instance of this thread or it has
+    /// state already.
+    fn set_local_state<T: Any>(&self, state: Rc<T>) -> bool;
+
     /// Run `f` against this instance's built-in native-`Collection` state, lazily creating an
     /// empty [`crate::collection::CollectionData`] on first use. Returns `None` if this
     /// `ObjectRef` is not one of our compat boxes (a foreign COM object has no native state).
@@ -2270,6 +2281,25 @@ impl ObjectRefExt for ObjectRef {
             NativeObjectState::Local(state) => Rc::clone(state).downcast().ok(),
             NativeObjectState::Collection(_) => None,
         }
+    }
+
+    fn set_local_state<T: Any>(&self, state: Rc<T>) -> bool {
+        if !self.is_project_instance() {
+            return false;
+        }
+        let owner = compat_owner_from_unknown(self.raw_iunknown());
+        // SAFETY: `is_project_instance()` is a vtable-identity check, so `owner` is the live
+        // `CompatObjectBase` this reference retains; its thread ID is immutable.
+        if unsafe { (*owner).owner_thread } != crate::class_dispatch::current_thread_id() {
+            return false;
+        }
+        // SAFETY: the same check keeps owner live, and this is its owning thread.
+        let mut slot = unsafe { (*owner).native_state.borrow_mut() };
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(NativeObjectState::Local(state));
+        true
     }
 
     fn with_native_collection<R>(

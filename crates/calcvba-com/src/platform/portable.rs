@@ -19,10 +19,93 @@ pub enum BuiltinProgId {
     WshShell,
     WshNetwork,
     ScriptletTypeLib,
+    /// MSXML 3.0's DOMDocument.
     XmlDocument,
+    XmlDocument60,
+    DotNet(DotNetClass),
+    /// MSForms's DataObject.
+    DataObject,
+}
+
+/// The class moniker of MSForms's DataObject, which has no ProgID.
+pub const DATA_OBJECT_MONIKER: &str = "new:{1c3b4210-f441-11ce-b9ea-00aa006b1a69}";
+
+/// The .NET Framework classes with a portable implementation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DotNetClass {
+    ArrayList,
+    StringBuilder,
+    AsciiEncoding,
+    UnicodeEncoding,
+    Utf8Encoding,
+    Md5CryptoServiceProvider,
+    Sha1CryptoServiceProvider,
+    Sha1Managed,
+    Sha256Managed,
+    Sha384Managed,
+    Sha512Managed,
+    HmacMd5,
+    HmacSha1,
+    HmacSha256,
+    HmacSha384,
+    HmacSha512,
+}
+
+impl DotNetClass {
+    const ALL: [Self; 16] = [
+        Self::ArrayList,
+        Self::StringBuilder,
+        Self::AsciiEncoding,
+        Self::UnicodeEncoding,
+        Self::Utf8Encoding,
+        Self::Md5CryptoServiceProvider,
+        Self::Sha1CryptoServiceProvider,
+        Self::Sha1Managed,
+        Self::Sha256Managed,
+        Self::Sha384Managed,
+        Self::Sha512Managed,
+        Self::HmacMd5,
+        Self::HmacSha1,
+        Self::HmacSha256,
+        Self::HmacSha384,
+        Self::HmacSha512,
+    ];
+
+    /// The class's full name, which is its ProgID.
+    pub fn full_name(self) -> &'static str {
+        match self {
+            Self::ArrayList => "System.Collections.ArrayList",
+            Self::StringBuilder => "System.Text.StringBuilder",
+            Self::AsciiEncoding => "System.Text.ASCIIEncoding",
+            Self::UnicodeEncoding => "System.Text.UnicodeEncoding",
+            Self::Utf8Encoding => "System.Text.UTF8Encoding",
+            Self::Md5CryptoServiceProvider => {
+                "System.Security.Cryptography.MD5CryptoServiceProvider"
+            }
+            Self::Sha1CryptoServiceProvider => {
+                "System.Security.Cryptography.SHA1CryptoServiceProvider"
+            }
+            Self::Sha1Managed => "System.Security.Cryptography.SHA1Managed",
+            Self::Sha256Managed => "System.Security.Cryptography.SHA256Managed",
+            Self::Sha384Managed => "System.Security.Cryptography.SHA384Managed",
+            Self::Sha512Managed => "System.Security.Cryptography.SHA512Managed",
+            Self::HmacMd5 => "System.Security.Cryptography.HMACMD5",
+            Self::HmacSha1 => "System.Security.Cryptography.HMACSHA1",
+            Self::HmacSha256 => "System.Security.Cryptography.HMACSHA256",
+            Self::HmacSha384 => "System.Security.Cryptography.HMACSHA384",
+            Self::HmacSha512 => "System.Security.Cryptography.HMACSHA512",
+        }
+    }
+
+    /// The name without its namespace, which TypeName gives.
+    pub fn name(self) -> &'static str {
+        let full = self.full_name();
+        full.rsplit_once('.').map_or(full, |(_, name)| name)
+    }
 }
 
 impl BuiltinProgId {
+    /// The class `name`, a ProgID or a class moniker, creates.
     pub fn resolve(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
             "scripting.dictionary" => Self::Dictionary,
@@ -32,12 +115,91 @@ impl BuiltinProgId {
             "wscript.shell" | "wscript.shell.1" => Self::WshShell,
             "wscript.network" | "wscript.network.1" => Self::WshNetwork,
             "scriptlet.typelib" => Self::ScriptletTypeLib,
-            "msxml2.domdocument" | "msxml2.domdocument.3.0" | "msxml2.domdocument.6.0" => {
-                Self::XmlDocument
+            "msxml2.domdocument"
+            | "msxml2.domdocument.3.0"
+            | "msxml.domdocument"
+            | "microsoft.xmldom" => Self::XmlDocument,
+            "msxml2.domdocument.6.0" => Self::XmlDocument60,
+            DATA_OBJECT_MONIKER => Self::DataObject,
+            name => {
+                let class = DotNetClass::ALL
+                    .into_iter()
+                    .find(|class| class.full_name().eq_ignore_ascii_case(name))?;
+                Self::DotNet(class)
             }
-            _ => return None,
         })
     }
+}
+
+/// The portable classes by the name TypeName gives them, and the other types of their libraries
+/// that each one is.
+const CLASS_TYPES: &[(&str, &[&str])] = &[
+    ("FileSystemObject", &["IFileSystem", "IFileSystem3"]),
+    ("TextStream", &["ITextStream"]),
+    ("File", &["IFile"]),
+    ("Folder", &["IFolder"]),
+    ("Drive", &["IDrive"]),
+    ("Files", &["IFileCollection"]),
+    ("Folders", &["IFolderCollection"]),
+    ("Drives", &["IDriveCollection"]),
+    (
+        "DOMDocument",
+        &[
+            "IXMLDOMNode",
+            "IXMLDOMDocument",
+            "IXMLDOMDocument2",
+            "IXMLDOMDocument3",
+            "DOMDocument30",
+        ],
+    ),
+    (
+        "DOMDocument60",
+        &[
+            "IXMLDOMNode",
+            "IXMLDOMDocument",
+            "IXMLDOMDocument2",
+            "IXMLDOMDocument3",
+        ],
+    ),
+    ("IXMLDOMElement", &["IXMLDOMNode"]),
+    ("IXMLDOMAttribute", &["IXMLDOMNode"]),
+    ("IXMLDOMText", &["IXMLDOMNode", "IXMLDOMCharacterData"]),
+    (
+        "IXMLDOMCDATASection",
+        &["IXMLDOMNode", "IXMLDOMCharacterData", "IXMLDOMText"],
+    ),
+    ("IXMLDOMComment", &["IXMLDOMNode", "IXMLDOMCharacterData"]),
+    ("IXMLDOMProcessingInstruction", &["IXMLDOMNode"]),
+    ("IXMLDOMDocumentType", &["IXMLDOMNode"]),
+    ("IXMLDOMDocumentFragment", &["IXMLDOMNode"]),
+    ("IXMLDOMNodeList", &[]),
+    ("IXMLDOMSelection", &["IXMLDOMNodeList"]),
+    ("IXMLDOMNamedNodeMap", &[]),
+    ("IXMLDOMParseError", &[]),
+    ("IXMLDOMParseError2", &["IXMLDOMParseError"]),
+    ("Stream", &["_Stream"]),
+    ("IWshShell3", &["WshShell", "IWshShell", "IWshShell2"]),
+    ("IWshNetwork2", &["WshNetwork", "IWshNetwork"]),
+];
+
+/// Whether `type_name`, without its library, is a type of a portable class.
+pub fn is_class_type(type_name: &str) -> bool {
+    CLASS_TYPES.iter().any(|(class, types)| {
+        class.eq_ignore_ascii_case(type_name)
+            || types.iter().any(|ty| ty.eq_ignore_ascii_case(type_name))
+    })
+}
+
+/// Whether an object whose TypeName is `class` is a `type_name`; `None` when `class` is not a
+/// portable class.
+pub fn class_is_type(class: &str, type_name: &str) -> Option<bool> {
+    let (class, types) = CLASS_TYPES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(class))?;
+    Some(
+        class.eq_ignore_ascii_case(type_name)
+            || types.iter().any(|ty| ty.eq_ignore_ascii_case(type_name)),
+    )
 }
 
 /// Factory for creating portable dispatch objects.

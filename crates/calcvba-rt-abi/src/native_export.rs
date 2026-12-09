@@ -42,9 +42,11 @@ pub struct NativeComClass {
     pub single_use: bool,
 }
 
-/// What a compiled in-process COM server (`OutputType=ComLibrary`) knows about its classes:
-/// identities, member names and Automation signatures, and the position of each compiled
-/// entry in the image's entry table. The image holds this as JSON; it has no VBA instructions.
+/// What a compiled in-process COM server (`OutputType=ComLibrary`) adds to its public
+/// classes' own metadata: their COM identities, and for each member of the dual interface
+/// the position of its compiled entry in the image's entry table and that entry's Automation
+/// signature. Member and parameter names come from the class metadata every native image
+/// has. The image holds this as JSON; it has no VBA instructions.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeComLibrary {
     pub classes: Vec<NativeComLibraryClass>,
@@ -55,11 +57,25 @@ pub struct NativeComLibraryClass {
     pub clsid: String,
     /// The class's default dual interface.
     pub iid: String,
-    /// Entry-table index of the compiled `New` of the class.
-    pub constructor: u32,
-    /// Entry-table index of the compiled release of an instance (runs `Class_Terminate`).
-    pub release: u32,
+    /// Entry-table index of the compiled `New` of the class; `None` for a class that is
+    /// public but not creatable, which has no class object.
+    pub constructor: Option<u32>,
     /// In dual-interface order: member `n` is vtable slot `7 + n`.
+    pub members: Vec<NativeComMember>,
+    /// The public classes this class `Implements`, each a further interface of its instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<NativeComInterface>,
+}
+/// An interface a class `Implements`: the default interface of another public class, with
+/// this class's compiled `Interface_Member` procedures behind it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeComInterface {
+    /// The implemented class.
+    pub name: String,
+    /// That class's default interface.
+    pub iid: String,
+    /// In the interface's order: member `n` is vtable slot `7 + n`. An entry's first
+    /// argument is the interface pointer, whose second word is the object.
     pub members: Vec<NativeComMember>,
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -73,10 +89,6 @@ pub struct NativeComMember {
     pub entry: u32,
     /// Each parameter's `VARTYPE`, with `VT_BYREF` (0x4000) for a ByRef parameter.
     pub parameters: Vec<u16>,
-    /// The parameters' names, for named arguments.
-    pub parameter_names: Vec<String>,
-    /// Which parameters are Optional.
-    pub optional: Vec<bool>,
     /// The result's `VARTYPE`; `None` for a Sub or a property put.
     pub result: Option<u16>,
 }

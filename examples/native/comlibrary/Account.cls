@@ -56,3 +56,26 @@ End Function
 Public Function OpenCount() As Long
     OpenCount = Opened - Closed
 End Function
+Public Function Self() As Account
+    Set Self = Me
+End Function
+Public Function Same(ByVal other As Object) As Boolean
+    Same = other Is Me
+End Function
+Public Function Sum(ByVal other As Account) As Long
+    Sum = balance + other.Value
+End Function
+Public Function Post(ByVal amount As Long) As Entry
+    Dim made As Entry
+    Set made = New Entry
+    made.Record Me, amount
+    balance = balance + amount
+    Set Post = made
+End Function
+Public Function Pick(ByVal own As Boolean) As Variant
+    If own Then
+        Set Pick = Me
+    Else
+        Pick = balance
+    End If
+End Function

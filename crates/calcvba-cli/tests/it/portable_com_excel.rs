@@ -43,7 +43,9 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
     let expected = answers["answers"][case]
         .as_str()
         .unwrap_or_else(|| panic!("no Excel answer for {case}"))
-        .replace("%TEMP%", "C:\\Temp");
+        .replace("%TEMP%", "C:\\Temp")
+        // Debug.Print writes a line feed here for a carriage return and a line feed.
+        .replace("\r\n", "\n");
     // The probes are Windows-1252 text.
     let source: String = fs::read(format!("{folder}/{case}.bas"))
         .map(|bytes| match String::from_utf8(bytes) {
@@ -51,7 +53,7 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
             Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
         })
         .unwrap();
-    let source = if source.contains("Public Sub Main()") {
+    let source = if source.contains("Sub Main()") {
         source
     } else {
         source
@@ -78,7 +80,7 @@ fn assert_matches_excel(case: &str, own: &[&str]) {
             .output()
             .unwrap();
         fs::remove_dir_all(&root).unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{case} {backend}: {stderr}");
         let (ours, excel) = (fields(stderr.trim_end()), fields(&expected));
         let names = |list: &[(String, String)]| -> Vec<String> {
@@ -148,4 +150,24 @@ fn windows_script_host_classes_match_excel() {
 #[test]
 fn ado_stream_matches_excel() {
     assert_matches_excel("adocopy", &[]);
+}
+
+#[test]
+fn xml_queries_match_excel() {
+    assert_matches_excel("xml1", &[]);
+}
+
+#[test]
+fn xml_node_tree_matches_excel() {
+    assert_matches_excel("xml2", &[]);
+}
+
+#[test]
+fn xml_writing_matches_excel() {
+    assert_matches_excel("xml3", &[]);
+}
+
+#[test]
+fn xml_parse_errors_match_excel() {
+    assert_matches_excel("xmlerr", &[]);
 }

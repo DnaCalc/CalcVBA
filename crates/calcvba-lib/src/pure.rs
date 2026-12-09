@@ -11,7 +11,7 @@ use crate::{
     need, opt, vbool, vf64, vi32, vstr, vunit,
 };
 use calcvba_runtime::ObjectRefExt;
-use calcvba_runtime::calendar::Calendar;
+use calcvba_runtime::calendar::{self, Calendar};
 use calcvba_runtime::date_text::{self, DateTextError};
 use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
@@ -1358,6 +1358,14 @@ pub fn str_conv(args: &[Variant]) -> LibResult<Variant> {
         ));
     }
 
+    // A LocaleID "different than the system LocaleID" converts with that locale's ANSI code
+    // page; a locale without one, like no LocaleID, uses the active page.
+    let _locale_page = (!matches!(raw_lcid, 0 | 0x0400 | 0x0800))
+        .then(|| calcvba_runtime::regional::ansi_codepage_for_lcid(effective_lcid))
+        .flatten()
+        .filter(|&page| calcvba_runtime::ansi::is_supported_codepage(page))
+        .map(|page| calcvba_runtime::ansi::enter_codepage(Some(page)));
+
     let units = if mode & VB_UNICODE != 0 {
         // The string's own bytes are read as ANSI text, one wide character per byte.
         if let Some(array) = input.as_safearray() {
@@ -1585,7 +1593,7 @@ fn fixed_format_guard(value: &Variant) -> LibResult<Result<Variant, Variant>> {
             if calcvba_runtime::coerce::parse_vba_numeric_string(&text).is_some() {
                 return Ok(Ok(value.clone()));
             }
-            date_time_text_serial_in(&text, Calendar::Gregorian)
+            date_time_text_serial_in(&text, calendar::current())
                 .map(|serial| Ok(Variant::from_f64(serial)))
                 .map_err(|_| LibError::type_mismatch("expected a numeric value"))
         }
@@ -2196,7 +2204,12 @@ pub fn date_add(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
             // not a roll into March), and re-attach the source time of day. A VBA
             // serial carries the time as the fraction |serial - trunc|, applied away
             // from zero, so negative-date serials subtract it.
-            let clamped_day = d.min(calendar.month_days(ny, nm));
+            // A Hijri date keeps day 30 in a month of 29, the first of the next (Excel,
+            // P_CalendarHijri.25).
+            let clamped_day = match calendar {
+                Calendar::Gregorian => d.min(calendar.month_days(ny, nm)),
+                Calendar::Hijri => d,
+            };
             let (h, mi, s) = serial_to_hms(serial);
             let time_frac = (h * 3600 + mi * 60 + s) as f64 / 86_400.0;
             let date_serial = calendar.serial(ny, nm, clamped_day);
@@ -2399,16 +2412,11 @@ fn weekday_number(year: i32, month: u32, day: u32, first: i32) -> i32 {
 
 pub fn month_name(args: &[Variant]) -> LibResult<Variant> {
     // Month is INT (32-bit) in VBE7's type library: past the Long range it overflows (6).
-    let n = usize::try_from(as_i32(need(args, 0)?)?).unwrap_or(0);
+    let n = i64::from(as_i32(need(args, 0)?)?);
     let abbreviate = abbreviate_name(args)?;
     let region = calcvba_runtime::regional::current();
-    let names = if abbreviate {
-        &region.abbreviated_months
-    } else {
-        &region.months
-    };
-    names
-        .get(n.wrapping_sub(1))
+    region
+        .month_name(n, abbreviate, calendar::current())
         .map(vstr)
         .ok_or_else(|| LibError::invalid_call("MonthName index out of range"))
 }
@@ -2782,7 +2790,7 @@ fn cdate_from_string(s: &str) -> LibResult<Variant> {
 
 /// Date/time recognition does not include CDate's numeric-string fallback (IsDate).
 pub(crate) fn date_time_text_serial(s: &str) -> LibResult<f64> {
-    date_time_text_serial_in(s, Calendar::Gregorian)
+    date_time_text_serial_in(s, calendar::current())
 }
 
 pub(crate) fn date_time_text_serial_in(s: &str, calendar: Calendar) -> LibResult<f64> {

@@ -9,7 +9,9 @@
 //! Navigation, references, hover, rename, symbols and classification all
 //! answer from these models, so they see exactly what the compiler binds.
 
-use calcvba_bind::{SemanticSymbol, SemanticSymbolKind, SourceLocation, SymbolKey};
+use std::sync::Arc;
+
+use calcvba_bind::{SemanticModel, SemanticSymbol, SemanticSymbolKind, SourceLocation, SymbolKey};
 use calcvba_symbol::manifest::ModuleKind;
 use calcvba_symbol::model::{SymbolKind, fold_identifier};
 
@@ -25,6 +27,11 @@ pub(crate) struct Bound {
 }
 
 impl Solution {
+    /// The binder's error-tolerant model shared by queries on this snapshot.
+    pub fn semantic_model(&self, project: ProjectId) -> Arc<SemanticModel> {
+        Arc::clone(self.analysis(project).semantic(self))
+    }
+
     /// The name at `offset` of `module` and the symbol it binds to: a bound
     /// use, or a declaration. A caret at either end of a name is on it; one
     /// between two names is on the one it starts.

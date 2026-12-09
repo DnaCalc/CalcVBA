@@ -94,6 +94,11 @@ pub enum Error {
         description: String,
         vba_source: String,
     },
+    /// The debugger ended the run before it returned (the VBE's Reset at a stop), as `End`
+    /// ends it: the procedure gives no value. A worksheet function ended so shows `#VALUE!` in
+    /// Excel.
+    #[error("the run was ended by the debugger's Reset")]
+    Ended,
 }
 
 #[derive(Clone)]
@@ -461,9 +466,8 @@ pub struct Session<'a> {
     suspended: Cell<u32>,
     object_owner: RefCell<calcvba_runtime::object_owner::RuntimeObjectOwner>,
     automatic: Rc<events::AutomaticEvents>,
-    /// The debug agent's idle handler while one is installed ([`OwnedSession::attach_debugger`]).
-    #[allow(clippy::type_complexity)]
-    debug_idle: RefCell<Option<Box<dyn FnMut(&mut calcvba_vm3::Vm3<'a>) + 'a>>>,
+    /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
+    debugger: RefCell<Option<debug::DebugHooks<'a>>>,
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
@@ -581,20 +585,14 @@ impl<'a> Session<'a> {
             typed_depth: Cell::new(0),
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
-            debug_idle: RefCell::new(None),
+            debugger: RefCell::new(None),
         })
     }
-    /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid.
+    /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a
+    /// debugger stays attached with its breakpoints, as after the VBE's Reset.
     pub fn reset(&self) -> Result<(), Error> {
         if self.suspended.get() != 0 {
             return Err(Error::Reentry);
-        }
-        if self.debugger_attached() {
-            // The agent lives in the VM a reset replaces: the host detaches, resets and
-            // attaches again.
-            return Err(Error::Backend(
-                "reset with a debugger attached: detach it first".into(),
-            ));
         }
         let _executing = self
             .executing
@@ -608,12 +606,21 @@ impl<'a> Session<'a> {
         let _policy = self.host.enter_com_policy();
         match &self.executable {
             Executable::Interpreter(state) => {
-                let next = calcvba_vm3::Vm3::link_with_budget(
+                let mut next = calcvba_vm3::Vm3::link_with_budget(
                     &self.module.programs(),
                     self.host,
                     Some(INITIALIZATION_BUDGET),
                 )
                 .map_err(vm_error)?;
+                // Under the debugger the new VM takes it over: breakpoints, watches, the pause
+                // flag and the agent.
+                if self.debugger_attached() {
+                    state
+                        .try_borrow_mut()
+                        .map_err(|_| Error::Reentry)?
+                        .debug_hand_over(&mut next)
+                        .map_err(vm_error)?;
+                }
                 // Clearing may run handlers, so it happens with the state unborrowed, and only
                 // once the replacement exists: a failed reset leaves the old bindings in place.
                 drop(state.try_borrow_mut().map_err(|_| Error::Reentry)?);
@@ -1309,9 +1316,15 @@ impl<'a> Session<'a> {
             Executable::Interpreter(state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
                 state.set_execution_budget(max_steps);
-                state
+                // An earlier run the debugger ended (an event handler's) is not this call's.
+                state.debug_take_terminated();
+                let value = state
                     .invoke_function_values(handle.id, args.to_vec())
-                    .map_err(vm_error)
+                    .map_err(vm_error);
+                if state.debug_take_terminated() {
+                    return Err(Error::Ended);
+                }
+                value
             }
             #[cfg(feature = "jit")]
             Executable::Jit(image, state) => {

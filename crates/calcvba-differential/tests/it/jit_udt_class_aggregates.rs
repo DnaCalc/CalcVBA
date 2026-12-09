@@ -691,3 +691,29 @@ End Sub
         run_project_closure(Executor::Jit, &[lib_project, app]),
     );
 }
+
+#[test]
+fn jit_negated_udt_fields_of_each_scalar_type_match_vm3() {
+    // `u.l = -u.l` reads the field through a Variant temp: the JIT declined the whole module for
+    // a Long, Integer, Byte, LongLong, Single or Currency field (Double and Date already ran).
+    assert_source_match(
+        "negated scalar UDT fields",
+        "\
+Private Type Fields
+    l As Long
+    i As Integer
+    y As Byte
+    q As LongLong
+    f As Single
+    c As Currency
+End Type
+Public r As Variant
+Sub Main()
+    Dim u As Fields
+    u.l = 3: u.i = 3: u.y = 0: u.q = 3: u.f = 2.5: u.c = 2.5
+    u.l = -u.l: u.i = -u.i: u.y = -u.y: u.q = -u.q: u.f = -u.f: u.c = -u.c
+    r = u.l & \",\" & u.i & \",\" & u.y & \",\" & u.q & \",\" & (u.f * 2) & \",\" & (u.c * 4)
+End Sub
+",
+    );
+}

@@ -105,9 +105,8 @@ pub enum WatchBreak {
 /// The VBE's Error Trapping option (Tools > Options > General), which decides the run-time
 /// errors that stop. `Off`, the default, never stops at an error.
 ///
-/// An error stop happens before the error is raised: `Err` still holds what it held. On
-/// resume, an error an active handler catches goes to that handler; an unhandled one runs
-/// the statement that raised it again.
+/// At an error stop `Err` holds the error and no handler has run. A resume (F5 or F8) runs
+/// the statement that raised it again, as the VBE does, even when a handler would catch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ErrorTrapping {
     #[default]
@@ -289,11 +288,9 @@ struct Current {
     base: usize,
 }
 
-/// An error stop: the fault not yet raised and how the run continues past it.
+/// An error stop: the fault, in `Err` but not routed, and the statement a resume runs again.
 struct ErrorStop {
     fault: Fault,
-    /// An active handler catches it.
-    handled: bool,
     /// The entry of the statement that raised it.
     statement: BlockId,
 }
@@ -751,13 +748,9 @@ impl<'h> Vm3<'h> {
         debugger.current = None;
         debugger.stop_watch = None;
         if let Some(error) = debugger.error.take() {
-            match self.continue_after_error(error) {
-                FaultRoute::Deliver(fault) => self.deliver_fault(fault)?,
-                FaultRoute::Rerun(entry) => {
-                    let top = self.frames.len() - 1;
-                    self.goto(top, entry);
-                }
-            }
+            let entry = self.continue_after_error(error);
+            let top = self.frames.len() - 1;
+            self.goto(top, entry);
         }
         self.debug_run()
     }
@@ -829,6 +822,17 @@ impl<'h> Vm3<'h> {
     pub fn debug_global(&self, unit: usize, global: usize) -> Option<&Variant> {
         self.debug_stopped()?;
         self.exec.programs.get(unit)?.globals.get(global)
+    }
+
+    /// The class name `TypeName` gives the object `value` holds (`None` for Nothing or no
+    /// object), for the class part of a `Collection/Collection` type in the Locals window.
+    /// Runs no VBA.
+    pub fn debug_object_type_name(&self, value: &Variant) -> Option<String> {
+        let object = value.as_object_ref()?;
+        if object.is_nothing_placeholder() {
+            return None;
+        }
+        self.object_type_name(&object)
     }
 
     fn set_debug_mode(&mut self, step: DebugStep) {
@@ -1155,30 +1159,30 @@ impl<'h> Vm3<'h> {
         if !stop {
             return Ok(FaultRoute::Deliver(fault));
         }
+        // The VBE shows the error in `Err` at the stop (Q5d) without routing it anywhere.
+        self.cur = location.unit;
+        self.exec
+            .err_engine
+            .raise(fault.clone(), self.cur_program().unit_name.clone());
+        self.exec.err_engine.pending_fault = None;
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.reason = Some(StopReason::Error);
-        debugger.error = Some(ErrorStop {
-            fault,
-            handled,
-            statement,
-        });
+        debugger.error = Some(ErrorStop { fault, statement });
         match self.debug_stop_in_place() {
             None => Err(Vm3Error::DebugBreak),
             Some(DebugResume::Terminate) => Err(Vm3Error::Halted),
             Some(DebugResume::Step(_)) => {
                 let debugger = self.debugger.as_mut().expect("checked above");
                 let error = debugger.error.take().expect("the stop's error");
-                Ok(self.continue_after_error(error))
+                Ok(FaultRoute::Rerun(self.continue_after_error(error)))
             }
         }
     }
 
-    /// How a run resumed from an error stop goes on: a handled error goes to its handler, an
-    /// unhandled one runs its statement again (without stopping at its entry).
-    fn continue_after_error(&mut self, error: ErrorStop) -> FaultRoute {
-        if error.handled {
-            return FaultRoute::Deliver(error.fault);
-        }
+    /// How a run resumed from an error stop goes on: it runs the statement that raised the
+    /// error again (without stopping at its entry), whether or not a handler would catch it
+    /// (Q5c: the handler does not run).
+    fn continue_after_error(&mut self, error: ErrorStop) -> BlockId {
         let frame = &self.frames[self.frames.len() - 1];
         let at = CodeLocation {
             unit: frame.prog,
@@ -1189,7 +1193,7 @@ impl<'h> Vm3<'h> {
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.skip = Some((activation, at));
         }
-        FaultRoute::Rerun(error.statement)
+        error.statement
     }
 
     /// Run debugger input compiled in a stopped frame's scope (`calcvba_bind::frame_code`)

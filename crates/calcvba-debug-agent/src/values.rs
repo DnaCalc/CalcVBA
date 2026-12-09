@@ -1,7 +1,5 @@
-//! Display text for stored values. Reads only what the cell holds: no default member runs and no
-//! `As New` object is created. The VBE's own Locals-window text for each type is still to be
-//! observed (RUN-ON-WINDOWS); until then strings are quoted, Empty and Nothing are named and
-//! arrays show their bounds.
+//! Display text for stored values, as the VBE's Locals window shows them (RUN-ON-WINDOWS Q6).
+//! Reads only what the cell holds: no default member runs and no `As New` object is created.
 
 use calcvba_ir::{CalcProgram, CalcTy, ObjClass};
 use calcvba_runtime::{ObjectRefExt, VarType, Variant};
@@ -74,12 +72,14 @@ fn bounds_text(value: &Variant) -> String {
     }
 }
 
-/// The value text and the type text of a stored cell. `declared` is the variable's declared
-/// type; a Variant shows the type it holds as `Variant/Long`.
-pub fn describe(value: &Variant, declared: &str) -> (String, String) {
+/// The value text and the type text of a stored cell, as the VBE's Locals window shows them
+/// (RUN-ON-WINDOWS Q6b-c). `declared` is the variable's declared type ("" for an evaluated
+/// value); a Variant shows the type it holds as `Variant/Long`. `class` is the class of the
+/// object the cell holds: a set object variable's type is `Declared/Class`.
+pub fn describe(value: &Variant, declared: &str, class: Option<&str>) -> (String, String) {
     if value.vtype() == VarType::ByRef {
         // Cloning a ByRef cell copies its target.
-        return describe(&value.clone(), declared);
+        return describe(&value.clone(), declared, class);
     }
     if value.holds_array() {
         let element = declared
@@ -95,24 +95,30 @@ pub fn describe(value: &Variant, declared: &str) -> (String, String) {
             let text = calcvba_runtime::print_display_text(value);
             format!("\"{}\"", text.replace('"', "\"\""))
         }
-        VarType::Object => {
+        VarType::Date => format!("#{}#", calcvba_runtime::print_display_text(value)),
+        // A set object shows no value, only its type.
+        VarType::Object
             if value
                 .as_object_ref()
-                .is_none_or(|object| object.is_nothing_placeholder())
-            {
-                "Nothing".to_string()
-            } else {
-                format!("<{declared}>")
-            }
+                .is_none_or(|object| object.is_nothing_placeholder()) =>
+        {
+            "Nothing".to_string()
         }
+        VarType::Object => String::new(),
         _ => calcvba_runtime::print_display_text(value),
     };
     let type_name = if declared.is_empty() {
-        runtime_type_name(value).to_string()
+        match class {
+            Some(class) if value.vtype() == VarType::Object => format!("{class}/{class}"),
+            _ => runtime_type_name(value).to_string(),
+        }
     } else if declared == "Variant" {
         format!("Variant/{}", runtime_type_name(value))
     } else {
-        declared.to_string()
+        match class {
+            Some(class) if value.vtype() == VarType::Object => format!("{declared}/{class}"),
+            _ => declared.to_string(),
+        }
     };
     (text, type_name)
 }

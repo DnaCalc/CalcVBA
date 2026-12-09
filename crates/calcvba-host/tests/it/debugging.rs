@@ -15,7 +15,7 @@ use calcvba_symbol::manifest as sym;
 use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{CodeLocation, DebugHost, DebugResume, DebugStep, DebugStop};
 
-const SOURCE: &str = "Public Function Scale(ByVal x As Double) As Double\n    Dim factor As Double\n    factor = 3\n    Scale = x * factor\nEnd Function\n";
+const SOURCE: &str = "Public Function Scale(ByVal x As Double) As Double\n    Dim factor As Double\n    factor = 3\n    Scale = x * factor\nEnd Function\n\nPublic Function Count() As Long\n    Static calls As Long\n    calls = calls + 1\n    Count = calls\nEnd Function\n";
 
 fn manifest() -> sym::SymbolProjectManifest {
     sym::SymbolProjectManifest {
@@ -54,6 +54,10 @@ struct Seen {
     /// The watch `x * factor` at each stop.
     watches: Vec<Option<f64>>,
     idle: usize,
+    /// The IDE asked for the VBE's Reset (what the agent's `take_reset` reports).
+    reset: bool,
+    /// Answer the next stop with Terminate (the VBE's Reset at a stop).
+    terminate: bool,
 }
 
 struct Host<'a> {
@@ -98,6 +102,9 @@ impl<'a> DebugHost<'a> for Host<'a> {
         let mut seen = self.seen.borrow_mut();
         seen.stops.push((name, locals));
         seen.watches.push(watch);
+        if std::mem::take(&mut seen.terminate) {
+            return DebugResume::Terminate;
+        }
         DebugResume::Step(DebugStep::Continue)
     }
 }
@@ -122,6 +129,7 @@ impl DebugInstaller for Installer {
             block: bound.entry,
         };
         let seen = Rc::clone(&self.seen);
+        let asked = Rc::clone(&self.seen);
         DebugInstall {
             host: Box::new(Host {
                 target,
@@ -131,6 +139,7 @@ impl DebugInstaller for Installer {
                 assert!(vm.set_breakpoint(at));
                 seen.borrow_mut().idle += 1;
             }),
+            take_reset: Box::new(move || std::mem::take(&mut asked.borrow_mut().reset)),
         }
     }
 }
@@ -199,15 +208,68 @@ fn a_session_under_the_debugger_refuses_typed_entries_and_the_jit() {
 }
 
 #[test]
-fn a_reset_waits_for_the_debugger_to_detach() {
+fn a_reset_the_ide_asks_for_starts_static_state_again_and_keeps_the_breakpoints() {
     let session = debug_module().into_session(Backend::Interpreter).unwrap();
+    let count = session
+        .bind("Udfs", "Count", ProcedureKind::Function)
+        .unwrap();
+    let scale = session
+        .bind("Udfs", "Scale", ProcedureKind::Function)
+        .unwrap();
+    let seen = Rc::new(RefCell::new(Seen::default()));
     session
         .attach_debugger(Box::new(Installer {
             line: 4,
-            seen: Rc::default(),
+            seen: Rc::clone(&seen),
         }))
         .unwrap();
-    assert!(matches!(session.reset(), Err(Error::Backend(_))));
+    session.debug_idle().unwrap();
+    let calls = || {
+        session
+            .call_bound(&count, &[], 10_000)
+            .unwrap()
+            .as_i32()
+            .unwrap()
+    };
+    assert_eq!((calls(), calls()), (1, 2));
+    // Asked during a call (DAP terminate at a stop): the call returns, then the project resets.
+    seen.borrow_mut().reset = true;
+    assert_eq!(calls(), 3);
+    assert!(!seen.borrow().reset, "asked once");
+    assert_eq!(calls(), 1, "Static state starts again");
+    // Asked while no VBA runs: the idle handler resets.
+    calls();
+    seen.borrow_mut().reset = true;
+    session.debug_idle().unwrap();
+    assert_eq!(calls(), 1);
+    // A host's own reset keeps the debugger too.
+    session.reset().unwrap();
+    assert!(session.debugger_attached());
+    // The breakpoint set before the resets still stops.
+    let value = session
+        .call_bound(&scale, &[Variant::from_f64(7.0)], 10_000)
+        .unwrap();
+    assert_eq!(value.as_f64(), Some(21.0));
+    assert_eq!(seen.borrow().stops.len(), 1);
+    // Reset at a stop: the call ends with no value of its own, then the project resets.
+    assert_eq!((calls(), calls()), (1, 2));
+    {
+        let mut seen = seen.borrow_mut();
+        seen.terminate = true;
+        seen.reset = true;
+    }
+    assert!(matches!(
+        session.call_bound(&scale, &[Variant::from_f64(7.0)], 10_000),
+        Err(Error::Ended)
+    ));
+    assert_eq!(seen.borrow().stops.len(), 2);
+    assert_eq!(calls(), 1);
+    // The next call stops and returns as before.
+    let value = session
+        .call_bound(&scale, &[Variant::from_f64(8.0)], 10_000)
+        .unwrap();
+    assert_eq!(value.as_f64(), Some(24.0));
+    assert_eq!(seen.borrow().stops.len(), 3);
     session.detach_debugger().unwrap();
     assert!(!session.debugger_attached());
     session.reset().unwrap();

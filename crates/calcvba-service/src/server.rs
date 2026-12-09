@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use calcvba_language_service::pretty::changed_range;
+use calcvba_language_service::pretty::changed_ranges;
 use calcvba_language_service::{
     CompletionItem, Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind,
     Location, ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit,
@@ -355,12 +355,23 @@ impl Server {
             Some(Value::String(cwd)) if Path::new(cwd).is_absolute() => Some(Path::new(cwd)),
             Some(_) => return Err(fail(codes::INVALID_ARGS, "`cwd` is an absolute path")),
         };
+        // A project open here is read from this workspace's snapshot, and
+        // the texts the call writes to their files come back to it.
+        let base = self.ws.snapshot();
+        self.skills.share(self.ws.current_solution());
         let skills = &mut self.skills;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             calcvba_skills::session::in_folder(folder, || {
                 calcvba_skills::run(skills, command, input, "service")
             })
         }));
+        if ran.is_ok()
+            && let Some(written) = self.skills.finish_shared()
+        {
+            self.ws
+                .try_apply(base, written)
+                .map_err(workspace_failure)?;
+        }
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
             // changed: load the workspaces again on the next call.
@@ -463,7 +474,7 @@ impl Server {
             .ws
             .add_module(project, name, kind, text)
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, TextRange::new(0, text.len() as u32))?;
+        let listed = self.list_given(args, module, &[TextRange::new(0, text.len() as u32)])?;
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
@@ -481,7 +492,7 @@ impl Server {
         self.ws
             .set_module_text(module, text, version)
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, changed_range(&before, text))?;
+        let listed = self.list_given(args, module, &changed_ranges(&before, text))?;
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
@@ -494,6 +505,9 @@ impl Server {
         let version = self.next_version(module, args);
         let base = self.ws.snapshot();
         let mut next = self.ws.current_solution();
+        // Where each change's text now is: later changes move or take in
+        // earlier ones.
+        let mut given: Vec<TextRange> = Vec::new();
         for change in changes {
             let range = change
                 .get("range")
@@ -503,23 +517,22 @@ impl Server {
             next = next
                 .with_text_change(module, range, text, version)
                 .map_err(workspace_failure)?;
+            given = given_after(&given, range, text.len() as u32);
         }
-        let before = self.ws.module_text(module).unwrap_or("").to_string();
-        let given = changed_range(&before, next.module_text(module).unwrap_or(""));
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, given)?;
+        let listed = self.list_given(args, module, &given)?;
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
     /// With `pretty_list: true`, pretty-list the lines of `module` that
-    /// `given` (the text a module command gave) touches, as the VBE does
+    /// `given` (the text a module command gave) touch, as the VBE does
     /// text given through `AddFromString`, `InsertLines` or `ReplaceLine`.
     /// Returns the edits, ranges in the text the command left.
     fn list_given(
         &mut self,
         args: &Value,
         module: ModuleId,
-        given: TextRange,
+        given: &[TextRange],
     ) -> Result<Option<Vec<Value>>, Failure> {
         if !args
             .get("pretty_list")
@@ -980,16 +993,33 @@ impl Server {
             self.position_arg(args)?
         };
         let read = self.ws.current_solution();
-        let edits = read
-            .rename(module, offset, new_name)
-            .map_err(|error| match error {
+        let plan = read
+            .rename_plan(module, offset, new_name)
+            .map_err(|error| match &error {
                 RenameError::NotRenamable => rename_refused("not_renamable", &error.to_string()),
                 RenameError::InvalidName(_) => rename_refused("invalid_name", &error.to_string()),
                 RenameError::Conflict(_) => rename_refused("conflict", &error.to_string()),
+                RenameError::BreaksCompile { new_errors, .. } => Failure {
+                    code: codes::RENAME_REFUSED,
+                    message: error.to_string(),
+                    details: Some(json!({
+                        "reason": "breaks_compile",
+                        "new_errors": self.diagnostics_json(new_errors),
+                    })),
+                },
             })?;
+        let edits = plan.edits;
         let changes = self.changes_json(&read, &edits);
         *snapshot = Some(read.snapshot());
         let mut data = json!({"changes": changes});
+        if !plan.late_bound.is_empty() {
+            data["late_bound_uses"] = json!(
+                plan.late_bound
+                    .iter()
+                    .map(|l| self.location_json(*l))
+                    .collect::<Vec<_>>()
+            );
+        }
         if apply {
             let after = read.with_edits(&edits);
             let applied = self
@@ -1012,7 +1042,7 @@ impl Server {
             Some(range) => self.range_in(&read, module, range)?,
             None => TextRange::new(0, read.module_text(module).map_or(0, |t| t.len() as u32)),
         };
-        let edits = read.pretty_list(module, range);
+        let edits = read.pretty_list(module, &[range]);
         let changes = self.changes_json(&read, &edits);
         *snapshot = Some(read.snapshot());
         let mut data = json!({"changes": changes});
@@ -1264,6 +1294,31 @@ impl Server {
             })
             .collect()
     }
+}
+
+/// The ranges `given` after the text at `range` became `len` bytes of new
+/// text, with that text's range; a given range the change touches is taken
+/// into it.
+fn given_after(given: &[TextRange], range: TextRange, len: u32) -> Vec<TextRange> {
+    let shift = |at: u32| at - (range.end - range.start) + len;
+    let mut taken = TextRange::new(range.start, range.start + len);
+    let mut out = Vec::new();
+    for g in given {
+        if g.end < range.start {
+            out.push(*g);
+        } else if g.start > range.end {
+            out.push(TextRange::new(shift(g.start), shift(g.end)));
+        } else {
+            let end = if g.end > range.end {
+                shift(g.end)
+            } else {
+                taken.end
+            };
+            taken = TextRange::new(taken.start.min(g.start), taken.end.max(end));
+        }
+    }
+    out.push(taken);
+    out
 }
 
 fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, Failure> {

@@ -1,16 +1,21 @@
-//! Rename a declaration and every use of it.
+//! Rename a declaration and every use of it, from the binder's semantic
+//! model: the sites are the declaration, every name the compiler binds to it
+//! (a `For` counter and the name after `Next` included) and, for a member of
+//! a module, the `Attribute Name.VB_...` lines that name it. Before the
+//! edits are returned the renamed texts are bound again in a copy of the
+//! snapshot, and the rename is refused when the new name does not parse,
+//! adds a compile error, or changes what any name in the workspace binds to.
 //!
-//! The edits are every reference of the declaration under the caret. Before
-//! returning them, the rename is applied to a copy of the workspace and
-//! checked there: every edited name must still resolve to the renamed
-//! declaration, no other name may start resolving to it, and a project that
-//! compiled must still compile. A rename that fails a check is refused with
-//! the reason.
+//! This is the one rename: calcvba-service's `edit.rename` (an IDE) and
+//! vbacli's `edit.rename_symbol` (agents, which add the file transaction)
+//! both answer from it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use calcvba_bind::{SemanticSymbol, SemanticSymbolKind};
 use calcvba_symbol::model::fold_identifier;
 
+use crate::diagnostics::WorkspaceDiagnostic;
 use crate::navigate::Location;
 use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
@@ -23,16 +28,42 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+/// A checked rename: its edits and what they rename.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenamePlan {
+    /// Every site, in module and text order.
+    pub edits: Vec<TextEdit>,
+    /// The renamed symbol's key (its folded declaration path).
+    pub key: String,
+    pub old_name: String,
+    /// The symbol's key after the rename.
+    pub new_key: String,
+    /// Calls of a member of the old name on an `Object` or `Variant` value,
+    /// made by name at run time: they may mean the renamed member and are
+    /// not renamed.
+    pub late_bound: Vec<Location>,
+}
+
 /// Why a rename was refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RenameError {
     /// No source declaration is under the caret (a library member, a module,
     /// or no name at all).
     NotRenamable,
-    /// The new name is not a valid VBA identifier.
+    /// The new name is not a valid VBA identifier, or does not parse as this
+    /// name (a keyword).
     InvalidName(String),
-    /// The renamed code would mean something else or no longer compile.
+    /// The renamed code would bind a name to something else, or the new
+    /// name is already declared in the scope.
     Conflict(String),
+    /// The renamed projects would have compile errors they do not have now.
+    BreaksCompile {
+        message: String,
+        /// The errors, placed in the renamed texts.
+        new_errors: Vec<WorkspaceDiagnostic>,
+        /// The rename's edits, which make the renamed texts.
+        edits: Vec<TextEdit>,
+    },
 }
 
 impl std::fmt::Display for RenameError {
@@ -41,6 +72,7 @@ impl std::fmt::Display for RenameError {
             RenameError::NotRenamable => f.write_str("this name cannot be renamed"),
             RenameError::InvalidName(reason) => f.write_str(reason),
             RenameError::Conflict(reason) => f.write_str(reason),
+            RenameError::BreaksCompile { message, .. } => f.write_str(message),
         }
     }
 }
@@ -71,148 +103,348 @@ impl Solution {
         offset: u32,
         new_name: &str,
     ) -> Result<Vec<TextEdit>, RenameError> {
-        validate_identifier(new_name)?;
+        self.rename_plan(module, offset, new_name)
+            .map(|plan| plan.edits)
+    }
+
+    /// The checked rename of the name at `offset` to `new_name`.
+    pub fn rename_plan(
+        &self,
+        module: ModuleId,
+        offset: u32,
+        new_name: &str,
+    ) -> Result<RenamePlan, RenameError> {
         let bound = self
             .bound_at(module, offset)
             .ok_or(RenameError::NotRenamable)?;
-        let old_name = bound.symbol.name.clone();
-        let Some(Location {
-            module: decl_module,
-            range: decl_range,
-        }) = self.bound_declaration(&bound.symbol)
-        else {
-            return Err(RenameError::NotRenamable);
-        };
-        if decl_range.is_empty() {
+        self.plan_rename(&bound.symbol, new_name)
+    }
+
+    /// The checked rename of the symbol whose key is `key` to `new_name`.
+    pub fn rename_symbol(&self, key: &str, new_name: &str) -> Result<RenamePlan, RenameError> {
+        let (_, symbol) = self.bound_symbol(key).ok_or(RenameError::NotRenamable)?;
+        self.plan_rename(&symbol, new_name)
+    }
+
+    fn plan_rename(
+        &self,
+        symbol: &SemanticSymbol,
+        new_name: &str,
+    ) -> Result<RenamePlan, RenameError> {
+        validate_identifier(new_name)?;
+        if symbol.kind == SemanticSymbolKind::Project {
             return Err(RenameError::NotRenamable);
         }
-        let locations = self.references(module, offset, true);
-        let mut edits: Vec<TextEdit> = locations
+        // A module (its declaration is the empty range at its start) is
+        // renamed by its file and `Attribute VB_Name`.
+        let declaration = self
+            .bound_declaration(symbol)
+            .filter(|d| !d.range.is_empty())
+            .ok_or(RenameError::NotRenamable)?;
+        let key = symbol.key.as_str().to_string();
+        let mut sites: BTreeSet<Location> =
+            self.bound_references(&symbol.key).into_iter().collect();
+        sites.insert(declaration);
+        let mut ranges: BTreeSet<(ModuleId, TextRange)> = sites
             .iter()
-            .map(|l| TextEdit {
-                module: l.module,
-                range: l.range,
-                new_text: self.spelled_like(l, new_name),
+            .map(|l| (l.module, self.name_part(l)))
+            .collect();
+        // A module-level member: three segments, project.module.member.
+        if key.split('.').count() == 3 {
+            for range in self.attribute_sites(declaration.module, &symbol.name) {
+                ranges.insert((declaration.module, range));
+            }
+        }
+        let edits: Vec<TextEdit> = ranges
+            .into_iter()
+            .map(|(module, range)| TextEdit {
+                module,
+                range,
+                new_text: new_name.to_string(),
             })
             .collect();
-        edits.sort();
-        if fold_identifier(&old_name) == fold_identifier(new_name) {
-            return Ok(edits);
-        }
-        self.check_rename(&edits, decl_module, decl_range, new_name)?;
-        Ok(edits)
-    }
-
-    /// `new_name`, bracketed where the original name was.
-    fn spelled_like(&self, location: &Location, new_name: &str) -> String {
-        let bracketed = self
-            .module_text(location.module)
-            .and_then(|t| t.get(location.range.start as usize..location.range.end as usize))
-            .is_some_and(|t| t.starts_with('['));
-        if bracketed {
-            format!("[{new_name}]")
-        } else {
-            new_name.to_string()
-        }
-    }
-
-    fn check_rename(
-        &self,
-        edits: &[TextEdit],
-        decl_module: ModuleId,
-        decl_range: TextRange,
-        new_name: &str,
-    ) -> Result<(), RenameError> {
-        let fork = self.with_edits(edits);
-        for module in edits.iter().map(|e| e.module) {
-            let parsed = |ws: &Solution| {
-                ws.module_parse(module)
-                    .map(|p| p.parse.errors().first().map(|e| e.message.clone()))
-            };
-            if let (Some(None), Some(Some(message))) = (parsed(self), parsed(&fork)) {
-                return Err(RenameError::Conflict(format!(
-                    "`{new_name}` cannot be used as this name: {message}"
-                )));
+        let new_key = match key.rsplit_once('.') {
+            Some((parent, last)) => {
+                let colon = if last.ends_with(':') { ":" } else { "" };
+                format!("{parent}.{}{colon}", fold_identifier(new_name))
             }
+            None => fold_identifier(new_name),
+        };
+        let plan = RenamePlan {
+            edits,
+            key,
+            old_name: symbol.name.clone(),
+            new_key,
+            late_bound: self.late_bound_uses(&symbol.name),
+        };
+        if plan.new_key == plan.key {
+            // The same name, spelled another way.
+            return Ok(plan);
         }
-        let moved = |module: ModuleId, range: TextRange| -> Location {
-            let mut shift: i64 = 0;
-            for edit in edits.iter().filter(|e| e.module == module) {
-                if edit.range.end <= range.start {
-                    shift += edit.new_text.len() as i64 - edit.range.len() as i64;
+        if let Some((_, existing)) = self.bound_symbol(&plan.new_key) {
+            let at = self
+                .bound_declaration(&existing)
+                .filter(|d| !d.range.is_empty())
+                .map(|d| self.place(d.module, d.range.start))
+                .unwrap_or_else(|| "a library".to_string());
+            return Err(RenameError::Conflict(format!(
+                "`{new_name}` is already declared in this scope ({at})"
+            )));
+        }
+        self.check_rename(&plan, new_name)?;
+        Ok(plan)
+    }
+
+    /// The name within a bound token: past a `[` and before a `]` or a
+    /// type-declaration character.
+    fn name_part(&self, location: &Location) -> TextRange {
+        let text = self.module_text(location.module).unwrap_or("");
+        let token = text
+            .get(location.range.start as usize..location.range.end as usize)
+            .unwrap_or("");
+        let bracketed = token.starts_with('[');
+        let lead = u32::from(bracketed);
+        let rest = &token[lead as usize..];
+        let len = if bracketed {
+            rest.find(']')
+        } else {
+            rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        }
+        .unwrap_or(rest.len()) as u32;
+        TextRange::new(
+            location.range.start + lead,
+            location.range.start + lead + len,
+        )
+    }
+
+    /// The names in `Attribute <name>.VB_...` lines of `module` (they name a
+    /// module-level member inside its procedure or after its declaration).
+    fn attribute_sites(&self, module: ModuleId, name: &str) -> Vec<TextRange> {
+        let text = self.module_text(module).unwrap_or("");
+        let mut out = Vec::new();
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            let lead = line.len() - trimmed.len();
+            let rest = trimmed
+                .get(..9)
+                .filter(|word| word.eq_ignore_ascii_case("Attribute"))
+                .map(|_| &trimmed[9..]);
+            if let Some(rest) = rest {
+                let after = rest.trim_start_matches([' ', '\t']);
+                let at = start + lead + 9 + (rest.len() - after.len());
+                let named = after
+                    .get(..name.len())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name));
+                let suffix = after
+                    .get(name.len()..name.len() + 4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(".VB_"));
+                if rest.len() > after.len() && named && suffix {
+                    out.push(TextRange::new(at as u32, (at + name.len()) as u32));
                 }
             }
-            let start = (range.start as i64 + shift) as u32;
-            let len = edits
-                .iter()
-                .find(|e| e.module == module && e.range == range)
-                .map(|e| e.new_text.len() as u32)
-                .unwrap_or(range.len());
-            Location {
-                module,
-                range: TextRange::new(start, start + len),
-            }
-        };
-        let declaration = moved(decl_module, decl_range);
-        let expected: Vec<Location> = {
-            let mut v: Vec<Location> = edits.iter().map(|e| moved(e.module, e.range)).collect();
-            v.sort();
-            v
-        };
-        let found = fork.references(declaration.module, declaration.range.start, true);
-        if found != expected {
-            let captured = found.iter().find(|l| !expected.contains(l));
-            let lost = expected.iter().find(|l| !found.contains(l));
-            let place = |l: &Location| {
-                let line = fork
-                    .line_index(l.module)
-                    .map(|i| i.position(l.range.start).line + 1)
-                    .unwrap_or(0);
-                format!("{} line {line}", fork.module_name(l.module).unwrap_or("?"))
-            };
-            let reason = match (captured, lost) {
-                (Some(l), _) => format!(
-                    "`{new_name}` at {} would then refer to the renamed declaration",
-                    place(l)
-                ),
-                (None, Some(l)) => format!(
-                    "`{new_name}` at {} would refer to another declaration",
-                    place(l)
-                ),
-                (None, None) => format!("`{new_name}` would change what names refer to"),
-            };
-            return Err(RenameError::Conflict(reason));
+            start += line.len();
         }
-        // No project may gain a compile error.
+        out
+    }
+
+    /// Calls by name at run time (on `Object` or `Variant` values) of a
+    /// member called `name`.
+    fn late_bound_uses(&self, name: &str) -> Vec<Location> {
+        let key = format!("*.{}", fold_identifier(name));
+        let mut out = Vec::new();
         for project in self.projects() {
-            let before: Vec<String> = self
-                .diagnostics(project)
-                .into_iter()
-                .map(|d| d.diagnostic.message)
-                .collect();
-            let after = fork.diagnostics(project);
-            if after.len() > before.len() {
-                let mut known = before;
-                let message = after
-                    .iter()
-                    .map(|d| &d.diagnostic.message)
-                    .find(|m| match known.iter().position(|k| k == *m) {
-                        Some(at) => {
-                            known.remove(at);
-                            false
-                        }
-                        None => true,
+            let model = self.semantic_model(project);
+            for reference in &model.references {
+                if reference.symbol.as_str() == key
+                    && reference
+                        .location
+                        .project
+                        .eq_ignore_ascii_case(self.project_name(project))
+                    && let Some(location) = self.location_of(&reference.location)
+                {
+                    out.push(location);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Every name the binder bound in the workspace's own modules: the
+    /// symbol key at each name's start.
+    fn bound_names(&self) -> BTreeMap<(ModuleId, u32), String> {
+        let mut out = BTreeMap::new();
+        for project in self.projects() {
+            let model = self.semantic_model(project);
+            for reference in &model.references {
+                if reference
+                    .location
+                    .project
+                    .eq_ignore_ascii_case(self.project_name(project))
+                    && let Some(location) = self.location_of(&reference.location)
+                {
+                    out.insert(
+                        (location.module, reference.location.span.start),
+                        reference.symbol.as_str().to_string(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// `Module:line:column` of an offset, 1-based.
+    fn place(&self, module: ModuleId, offset: u32) -> String {
+        let (line, column) = self
+            .line_index(module)
+            .map(|index| index.position(offset))
+            .map_or((0, 0), |p| (p.line + 1, p.character + 1));
+        format!(
+            "{}:{line}:{column}",
+            self.module_name(module).unwrap_or("?")
+        )
+    }
+
+    /// The renamed workspace, bound again: refuse when a name no longer
+    /// parses, a compile error is added or any name binds to something else.
+    fn check_rename(&self, plan: &RenamePlan, new_name: &str) -> Result<(), RenameError> {
+        let edits = &plan.edits;
+        let fork = self.with_edits(edits);
+        let edited: BTreeSet<ModuleId> = edits.iter().map(|e| e.module).collect();
+        for module in &edited {
+            let errors = |ws: &Solution| {
+                ws.module_parse(*module)
+                    .map(|p| {
+                        p.parse
+                            .errors()
+                            .iter()
+                            .map(|e| e.message.clone())
+                            .collect::<Vec<_>>()
                     })
-                    .cloned()
-                    .unwrap_or_default();
-                return Err(RenameError::Conflict(format!(
-                    "project {} would no longer compile: {message}",
-                    self.project_name(project)
+                    .unwrap_or_default()
+            };
+            let after = errors(&fork);
+            if after.len() > errors(self).len() {
+                return Err(RenameError::InvalidName(format!(
+                    "`{new_name}` cannot be used as this name: {}",
+                    after.first().cloned().unwrap_or_default()
                 )));
             }
+        }
+        let all = |ws: &Solution| -> Vec<WorkspaceDiagnostic> {
+            ws.projects()
+                .into_iter()
+                .flat_map(|p| ws.diagnostics(p))
+                .collect()
+        };
+        let added = introduced(&all(self), &all(&fork));
+        if let Some(first) = added.first() {
+            let at = match (first.module, first.range) {
+                (Some(module), Some(range)) => format!(" ({})", fork.place(module, range.start)),
+                (Some(module), None) => format!(" ({})", fork.module_name(module).unwrap_or("?")),
+                _ => String::new(),
+            };
+            return Err(RenameError::BreaksCompile {
+                message: format!(
+                    "the project would no longer compile: {}{at}",
+                    first.diagnostic.message
+                ),
+                new_errors: added,
+                edits: edits.clone(),
+            });
+        }
+        let moved = |module: ModuleId, offset: u32| -> u32 {
+            let mut shift: i64 = 0;
+            for edit in edits.iter().filter(|e| e.module == module) {
+                if edit.range.end <= offset {
+                    shift += edit.new_text.len() as i64 - i64::from(edit.range.len());
+                }
+            }
+            (i64::from(offset) + shift) as u32
+        };
+        let names_after = fork.bound_names();
+        let expected: BTreeMap<(ModuleId, u32), String> = self
+            .bound_names()
+            .into_iter()
+            .map(|((module, offset), key)| {
+                (
+                    (module, moved(module, offset)),
+                    renamed_key(&key, &plan.key, &plan.new_key),
+                )
+            })
+            .collect();
+        for ((module, offset), key) in &expected {
+            match names_after.get(&(*module, *offset)) {
+                Some(found) if found == key => {}
+                found => {
+                    return Err(RenameError::Conflict(format!(
+                        "`{new_name}` at {} would bind to {} instead of {key}",
+                        fork.place(*module, *offset),
+                        found.map_or("nothing", String::as_str)
+                    )));
+                }
+            }
+        }
+        if let Some(((module, offset), key)) = names_after
+            .iter()
+            .find(|(at, _)| !expected.contains_key(at))
+        {
+            return Err(RenameError::Conflict(format!(
+                "a name at {} would start binding to {key}",
+                fork.place(*module, *offset)
+            )));
         }
         Ok(())
     }
+}
+
+/// A key after the rename: the renamed symbol's own key and the keys under
+/// it (its parameters and locals, a property accessor's scope).
+fn renamed_key(key: &str, old: &str, new: &str) -> String {
+    if key == old {
+        return new.to_string();
+    }
+    for separator in ['.', ' '] {
+        if let Some(rest) = key.strip_prefix(old)
+            && rest.starts_with(separator)
+        {
+            return format!("{new}{rest}");
+        }
+    }
+    key.to_string()
+}
+
+/// The compile errors in `after` that `before` did not have, matched by
+/// code and message (positions move with the edit). Both lists are every
+/// error the binder finds, so an error already in the project does not hide
+/// one the edit adds further on.
+fn introduced(
+    before: &[WorkspaceDiagnostic],
+    after: &[WorkspaceDiagnostic],
+) -> Vec<WorkspaceDiagnostic> {
+    use calcvba_diagnostics::DiagnosticSeverity;
+    let key = |d: &WorkspaceDiagnostic| (d.diagnostic.code.clone(), d.diagnostic.message.clone());
+    let mut remaining: Vec<_> = before
+        .iter()
+        .filter(|d| d.diagnostic.severity == DiagnosticSeverity::Error)
+        .map(key)
+        .collect();
+    let mut out = Vec::new();
+    for d in after
+        .iter()
+        .filter(|d| d.diagnostic.severity == DiagnosticSeverity::Error)
+    {
+        let k = key(d);
+        match remaining.iter().position(|r| *r == k) {
+            Some(at) => {
+                remaining.remove(at);
+            }
+            None => out.push(d.clone()),
+        }
+    }
+    out
 }
 
 /// The texts of the modules `edits` change, with the edits applied.

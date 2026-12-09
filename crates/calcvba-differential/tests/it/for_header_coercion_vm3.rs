@@ -50,3 +50,47 @@ fn integer_counter_coerces_fractional_header_once() {
         &canon(&Variant::from_string("2,4,")),
     );
 }
+
+#[test]
+fn double_single_currency_and_byte_counters_run_on_both_engines() {
+    // A Double, Single or Currency counter steps in the runtime's widening arithmetic, and a
+    // Byte counter without Step adds the Integer 1: the JIT declined each whole module.
+    // `r` is the pass count and four times the final counter.
+    let cases = [
+        ("Double", "For k = 0 To 1 Step 0.25", "5:5"),
+        ("Double", "For k = 1 To 3", "3:16"),
+        ("Single", "For k = 0 To 1 Step 0.25", "5:5"),
+        ("Single", "For k = 3 To 1 Step -1", "3:0"),
+        ("Currency", "For k = 0 To 1 Step 0.25", "5:5"),
+        ("Currency", "For k = 1 To 3", "3:16"),
+        ("Byte", "For k = 1 To 3", "3:16"),
+    ];
+    for (ty, header, expected) in cases {
+        let source = format!(
+            "Public r As Variant\nSub Main()\n    Dim k As {ty}, n As Long\n    {header}\n        n = n + 1\n    Next\n    r = n & \":\" & (k * 4)\nEnd Sub\n"
+        );
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let outcome = run(executor, &source);
+            assert!(
+                outcome.unsupported.is_none(),
+                "{executor:?} {ty} {header}: {:?}",
+                outcome.unsupported
+            );
+            let snap = outcome
+                .result
+                .unwrap_or_else(|e| panic!("{executor:?} {ty} {header}: {e}"));
+            assert_eq!(
+                snap.first(),
+                Some(&canon(&Variant::from_string(expected.to_string()))),
+                "{executor:?} {ty} {header}"
+            );
+        }
+    }
+    // A Byte counter that passes 255 overflows at the increment, on both engines.
+    let source = "Public r As Variant\nSub Main()\n    Dim k As Byte\n    For k = 254 To 255\n        r = k\n    Next\nEnd Sub\n";
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(outcome.unsupported.is_none(), "{executor:?}");
+        assert_eq!(outcome.err.number, 6, "{executor:?}");
+    }
+}

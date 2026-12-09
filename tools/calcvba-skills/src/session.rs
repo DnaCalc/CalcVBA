@@ -7,14 +7,14 @@
 //! lines precede its first compiled line; columns are the same on both
 //! sides. A module with no file (the loader's startup shim) is read-only.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use calcvba_language_service::{
-    LineIndex, ModuleId, ModuleKind, Position, ProjectId, SharedTypeLibResolver, TextRange,
-    Workspace,
+    LineIndex, ModuleId, ModuleKind, Position, ProjectId, SharedTypeLibResolver, Solution,
+    TextRange, Workspace,
 };
 use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::{ModuleAttributes, ModuleUnit, ProjectKind, SymbolProjectManifest};
@@ -201,7 +201,6 @@ pub struct Session {
     project_files: Vec<PathBuf>,
     scan_dirs: Vec<PathBuf>,
     fingerprint: Fingerprint,
-    pub(crate) models: crate::semantic::ModelCache,
     /// The Office file an `OfficeFile` workspace was read from, as last read
     /// or written.
     pub(crate) office: Option<calcvba_office::OfficeFile>,
@@ -210,6 +209,13 @@ pub struct Session {
     /// Set when a write found the files changed on disk: the next call
     /// loads them again.
     stale: bool,
+    /// Made from calcvba-service's workspace snapshot ([`Sessions::share`]):
+    /// the module texts are the service's (an IDE's unsaved text included).
+    shared: bool,
+    /// Of a shared session, the modules whose text differs from their file
+    /// on disk: changes an editor has not saved, which this tool does not
+    /// write over.
+    unsaved: BTreeSet<ModuleId>,
 }
 
 impl Session {
@@ -282,10 +288,11 @@ impl Session {
             project_files,
             scan_dirs,
             fingerprint: Vec::new(),
-            models: Default::default(),
             office: office_file,
             office_sha256,
             stale: false,
+            shared: false,
+            unsaved: BTreeSet::new(),
         };
         session.map_files();
         session.map_office_modules();
@@ -293,10 +300,112 @@ impl Session {
         Ok(session)
     }
 
+    /// A session on `solution`, a snapshot of calcvba-service's workspace in
+    /// which `root` (the target's project) is open: the projects are `root`
+    /// and the open projects it references, each module's text is the
+    /// snapshot's and its file (of every open project) is the one the service
+    /// read it from.
+    fn attach(
+        target: Target,
+        solution: Solution,
+        root: ProjectId,
+    ) -> Result<Session, CommandError> {
+        let projects = solution.project_closure(root);
+        let mut session = Session {
+            target,
+            ws: Workspace::from_solution(solution),
+            projects,
+            files: BTreeMap::new(),
+            project_files: Vec::new(),
+            scan_dirs: Vec::new(),
+            fingerprint: Vec::new(),
+            office: None,
+            office_sha256: None,
+            stale: false,
+            shared: true,
+            unsaved: BTreeSet::new(),
+        };
+        if matches!(session.target, Target::OfficeFile(_)) {
+            session.map_office_modules();
+        } else {
+            // Every open project's files: a rename also edits the projects
+            // that reference the target.
+            for project in session.ws.projects() {
+                for module in session.ws.modules(project) {
+                    let (Some(path), Some(text)) = (
+                        session.ws.module_file(module),
+                        session.ws.module_text(module),
+                    ) else {
+                        continue;
+                    };
+                    let file = ModuleFile {
+                        path: path.to_path_buf(),
+                        index: LineIndex::new(text),
+                        text: text.to_string(),
+                        header_lines: 0,
+                    };
+                    session.files.insert(module, file);
+                }
+            }
+        }
+        session.read_saved()?;
+        Ok(session)
+    }
+
+    /// Of a shared session, read the files again for which modules' texts
+    /// they hold (and an Office file's project, which a write starts from).
+    fn read_saved(&mut self) -> Result<(), CommandError> {
+        let mut saved: HashMap<ModuleId, String> = HashMap::new();
+        if let Target::OfficeFile(path) = &self.target {
+            let cannot = |e: &dyn std::fmt::Display| {
+                CommandError::new(
+                    code::LOAD_FAILED,
+                    format!(
+                        "cannot read the VBA project of `{}`: {e}",
+                        display_path(path)
+                    ),
+                )
+            };
+            let bytes = std::fs::read(path).map_err(|e| cannot(&e))?;
+            let file =
+                calcvba_office::OfficeFile::read(&bytes, &calcvba_office::ReadLimits::default())
+                    .map_err(|e| cannot(&e))?;
+            let manifest = file.project.to_manifest().map_err(|e| cannot(&e))?;
+            if let Some(root) = self.projects.last() {
+                for unit in manifest.modules {
+                    if let Some(module) = self.ws.module_by_name(*root, &unit.module_name) {
+                        saved.insert(module, unit.source);
+                    }
+                }
+            }
+            self.office_sha256 = Some(sha256_hex(&bytes));
+            self.office = Some(file);
+        } else {
+            for (module, file) in &self.files {
+                if let Ok(disk) = std::fs::read_to_string(&file.path) {
+                    saved.insert(*module, disk);
+                }
+            }
+        }
+        self.unsaved = self
+            .files
+            .iter()
+            .filter(|(module, file)| saved.get(module) != Some(&file.text))
+            .map(|(module, _)| *module)
+            .collect();
+        Ok(())
+    }
+
+    /// Whether `module` has changes in calcvba-service's workspace (an
+    /// editor's) that its file does not have.
+    pub fn is_unsaved(&self, module: ModuleId) -> bool {
+        self.unsaved.contains(&module)
+    }
+
     /// Whether files changed on disk since the session was loaded or last
     /// wrote them.
     pub fn is_stale(&self) -> bool {
-        self.stale || self.compute_fingerprint() != self.fingerprint
+        self.stale || (!self.shared && self.compute_fingerprint() != self.fingerprint)
     }
 
     /// Load the files again on the next call: a write found them changed
@@ -670,7 +779,6 @@ impl Session {
         file.text = file_text;
         let version = self.ws.module_version(module).unwrap_or(0) + 1;
         let _ = self.ws.set_module_text(module, &module_text, version);
-        self.models.clear();
     }
 }
 
@@ -678,6 +786,11 @@ impl Session {
 pub struct Sessions {
     map: HashMap<Target, Session>,
     typelibs: SharedTypeLibResolver,
+    /// calcvba-service's workspace snapshot for the current call
+    /// ([`Self::share`]).
+    shared: Option<Solution>,
+    /// The shared session the current call acquired.
+    acquired_shared: Option<Target>,
 }
 
 impl Default for Sessions {
@@ -698,12 +811,76 @@ impl Sessions {
         Self {
             map: HashMap::new(),
             typelibs,
+            shared: None,
+            acquired_shared: None,
         }
+    }
+
+    /// Run the next call on `solution`, calcvba-service's current workspace
+    /// snapshot: a target whose project (`.basproj`, `.vbp` or Office file)
+    /// is open there is read from the snapshot, as an IDE editing it sees
+    /// it, not from disk. [`Self::finish_shared`] ends the call.
+    pub fn share(&mut self, solution: Solution) {
+        self.shared = Some(solution);
+        self.acquired_shared = None;
+    }
+
+    /// End a call begun with [`Self::share`]: the snapshot with the module
+    /// texts the call wrote to their files, for the service to make
+    /// current; `None` when it wrote nothing.
+    pub fn finish_shared(&mut self) -> Option<Solution> {
+        let base = self.shared.take()?;
+        let target = self.acquired_shared.take()?;
+        let session = self.map.get_mut(&target)?;
+        let changed = session.ws.projects().into_iter().any(|project| {
+            session
+                .ws
+                .modules(project)
+                .into_iter()
+                .any(|module| session.ws.module_text(module) != base.module_text(module))
+        });
+        if !changed {
+            // A check that put its texts back: the snapshot is the base.
+            if session.ws.snapshot() != base.snapshot() {
+                self.map.remove(&target);
+            }
+            return None;
+        }
+        Some(session.ws.current_solution())
     }
 
     pub fn acquire(&mut self, path: Option<&str>) -> Result<Acquired<'_>, CommandError> {
         let start = Instant::now();
         let target = Target::resolve(path)?;
+        let root = self.shared.as_ref().and_then(|shared| match &target {
+            Target::ProjectFile(path) | Target::OfficeFile(path) => shared.project_by_origin(path),
+            Target::Folder(_) => None,
+        });
+        if let (Some(shared), Some(root)) = (&self.shared, root) {
+            let current = self
+                .map
+                .get(&target)
+                .is_some_and(|s| s.shared && !s.stale && s.ws.snapshot() == shared.snapshot());
+            if current {
+                let session = self.map.get_mut(&target).expect("checked above");
+                session.read_saved()?;
+            } else {
+                let session = Session::attach(target.clone(), shared.clone(), root)?;
+                self.map.insert(target.clone(), session);
+            }
+            self.acquired_shared = Some(target.clone());
+            let load_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let session = self.map.get_mut(&target).expect("inserted above");
+            return Ok(Acquired {
+                session,
+                state: "shared",
+                load_ms,
+            });
+        }
+        if self.map.get(&target).is_some_and(|s| s.shared) {
+            // The service closed the project: read it from disk again.
+            self.map.remove(&target);
+        }
         let state = match self.map.get(&target) {
             Some(session) if !session.is_stale() => "warm",
             Some(_) => {

@@ -1168,12 +1168,20 @@ impl<'a> LowerFunc<'a> {
                             )));
                         }
                     };
+                    // The native helper takes Byte places and integer constants; an Integer or
+                    // Long place (a Byte For counter's default step) converts in the runtime.
+                    let non_byte_place = |operand: &CalcOperand| -> Result<bool, JitError> {
+                        Ok(matches!(operand, CalcOperand::Use(place)
+                            if !matches!(place_ty(self.program, self.func, *place)?, CalcTy::Byte)))
+                    };
                     if self
                         .numeric_coerce_requires_variant_helper(lhs, NumericCoerceTarget::Byte)?
                         || self.numeric_coerce_requires_variant_helper(
                             rhs,
                             NumericCoerceTarget::Byte,
                         )?
+                        || non_byte_place(lhs)?
+                        || non_byte_place(rhs)?
                     {
                         return self.emit_variant_arith_slot_call(
                             builder,
@@ -1242,6 +1250,18 @@ impl<'a> LowerFunc<'a> {
                         (ArithOp::Mul, NumericMode::Checked(NumericCoerceTarget::Currency)) => {
                             self.imports.mul_currency_slot
                         }
+                        // A Currency For counter steps in the widening regime; the runtime
+                        // computes and stores it as VM3 does.
+                        (_, NumericMode::Widening) => {
+                            return self.emit_variant_arith_slot_call(
+                                builder,
+                                module,
+                                *dst,
+                                *op,
+                                *mode,
+                                BinaryVariantOperands { lhs, rhs },
+                            );
+                        }
                         _ => {
                             return Err(JitError::unsupported(format!(
                                 "M4-4 lowers only checked Long/LongLong/Currency add/sub/mul, got {op:?} {mode:?}",
@@ -1269,6 +1289,18 @@ impl<'a> LowerFunc<'a> {
                     self.emit_checked_slot_call(builder, module, *dst, helper, lhs, rhs)
                 }
                 CalcTy::Single => {
+                    // A Single For counter steps in the widening regime; the runtime computes and
+                    // stores it as VM3 does.
+                    if *mode == NumericMode::Widening {
+                        return self.emit_variant_arith_slot_call(
+                            builder,
+                            module,
+                            *dst,
+                            *op,
+                            *mode,
+                            BinaryVariantOperands { lhs, rhs },
+                        );
+                    }
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Single)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Single add/sub/mul, got {op:?} {mode:?}",
@@ -1310,6 +1342,18 @@ impl<'a> LowerFunc<'a> {
                     self.emit_store_f32(builder, module, *dst, value)
                 }
                 CalcTy::Double => {
+                    // A Double For counter steps in the widening regime; the runtime computes and
+                    // stores it as VM3 does.
+                    if *mode == NumericMode::Widening {
+                        return self.emit_variant_arith_slot_call(
+                            builder,
+                            module,
+                            *dst,
+                            *op,
+                            *mode,
+                            BinaryVariantOperands { lhs, rhs },
+                        );
+                    }
                     if !matches!(mode, NumericMode::Checked(NumericCoerceTarget::Double)) {
                         return Err(JitError::unsupported(format!(
                             "M4-4 lowers only checked Double add/sub/mul, got {op:?} {mode:?}",
@@ -1389,6 +1433,24 @@ impl<'a> LowerFunc<'a> {
             CalcInst::Concat { dst, lhs, rhs } => {
                 self.ensure_concat_destination_place(*dst)?;
                 self.emit_variant_concat_slot_call(builder, module, *dst, lhs, rhs)
+            }
+            // A UDT field reaches `-u.l` through a Variant temp; the runtime negates it in the
+            // statement's checked mode and stores it as VM3 does.
+            CalcInst::Neg { dst, src, mode }
+                if matches!(mode, NumericMode::Checked(_))
+                    && matches!(src, CalcOperand::Use(place)
+                        if matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant))
+                    && matches!(
+                        place_ty(self.program, self.func, *dst)?,
+                        CalcTy::Long
+                            | CalcTy::Integer
+                            | CalcTy::Byte
+                            | CalcTy::LongLong
+                            | CalcTy::Currency
+                            | CalcTy::Single
+                    ) =>
+            {
+                self.emit_variant_neg_slot_call(builder, module, *dst, *mode, src)
             }
             CalcInst::Neg { dst, src, mode } => match place_ty(self.program, self.func, *dst)? {
                 CalcTy::Long => {

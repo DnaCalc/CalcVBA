@@ -107,11 +107,12 @@ condition so a break decision can use it. [Statement binding](../../crates/calcv
 Built so far ([debug runtime](../../crates/calcvba-vm3/src/debug.rs)): each
 frame has an activation id, and Over and Out watch a list of live
 activations. A debug compilation binds `Stop` to an effect-free statement
-whose entry is a stop site. It binds `Debug.Assert` with a Boolean condition
-to the condition followed, when it is False, by an assert stop entry inside the
-statement (same span; not a statement for breakpoints), so the run suspends at
-the Assert line and goes on after it. Other arguments are evaluated and never
-stop until the VBE's coercion is observed. A pause also stops at a loop's back
+whose entry is a stop site. It binds `Debug.Assert x` to `If IIf(x, True,
+False) Then Else <assert stop>`: the VBE reads the argument as `IIf` reads its
+condition (Null, Empty, 0 and "False" stop, "abc" is error 13, `Nothing` does
+not compile). The assert stop entry is inside the statement (same span; not a
+statement for breakpoints), so the run suspends at the Assert line and goes on
+after it; an ordinary compilation evaluates the argument and never stops. A pause also stops at a loop's back
 edge when the loop body runs no statement; that stop is in the loop's statement
 but not at its entry. A front end handles stops in one of two ways. An
 in-place `DebugHost` is called at the stop in whatever dispatch loop reached
@@ -120,9 +121,9 @@ it (host entry, event handler, callback, `Class_Initialize`); it answers
 host, a `debug_call` invocation parks: its loop returns and `debug_resume`
 continues it. A pause request first asks the host's `attention`, so the owner
 thread can apply commands without stopping. Error stops follow the VBE's
-documented Error Trapping options and are taken before the raise. On resume,
-a handled error goes to its handler and an unhandled one runs its statement
-again. Typed scalar entries are switched off while debugging, so every call
+documented Error Trapping options. At the stop `Err` holds the error and no
+handler has run; a resume runs the statement again, as the VBE does, even
+when a handler would catch it (Break on All Errors). Typed scalar entries are switched off while debugging, so every call
 runs in frames.
 
 ### Call stack and locals
@@ -262,9 +263,15 @@ on the owner thread until a continue, step or terminate. No native frame
 unwinds and a UDF does not return, so this is the VBE's break mode during a
 recalculation: the calculation that called the UDF waits on the stack below
 the stop. Stack, scopes and variables come from raw frame reads, which never
-run VBA: they run no default members and create no `As New` objects. Arrays
-open to their elements (first dimension fastest, at most 1000 shown), and
-class instances and records open to their fields. Evaluate does run VBA. A
+run VBA: they run no default members and create no `As New` objects. The
+stack and the one Locals scope show the rows of the VBE's Call Stack and
+Locals windows (RUN-ON-WINDOWS Q6): `Project.Module.Procedure` with a
+`[<Non-Basic Code>]` row (frame id 0) below each, and the Statics, a standard
+module's row, the parameters and variables, the function result. Arrays open
+to their elements (`arr(0)`, first dimension fastest, at most 1000 shown),
+`Collection`s to `Item 1`..., class instances and records to their fields; a
+row that opens shows no value and an object's type is `Declared/Class`
+(`Collection/Collection`). Evaluate does run VBA. A
 watch or Immediate line goes to a compiler the host provides
 (`DebugCompiler`; the host holds the project manifests), and `debug_execute`
 runs the result in the stopped frame. The same compiler compiles edits.

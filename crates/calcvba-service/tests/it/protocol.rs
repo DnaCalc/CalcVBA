@@ -553,6 +553,42 @@ fn pretty_listing_of_lines_and_of_given_text() {
     );
 }
 
+/// Changes with lines between them list their own lines, as the VBE lists
+/// each `ReplaceLine` and `InsertLines` it is given; the lines between stay
+/// as written.
+#[test]
+fn given_changes_list_only_their_own_lines() {
+    let mut session = Session::started();
+    session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Probe3", "kind": "standard",
+               "text": "Sub p()\r\nx=1\r\ny=2\r\nz=3\r\nEnd Sub"}),
+    );
+    let pos = |line: u32, column: u32| json!({"line": line, "column": column});
+    session.ok(
+        "module.change",
+        json!({"module": "Probe3", "pretty_list": true, "changes": [
+            {"range": {"start": pos(2, 1), "end": pos(2, 4)}, "text": "x=10"},
+            {"range": {"start": pos(4, 1), "end": pos(4, 4)}, "text": "z=30"},
+            {"range": {"start": pos(3, 1), "end": pos(3, 1)}, "text": "w=5\r\n"}]}),
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe3"}))["text"],
+        json!("Sub p()\r\nx = 10\r\nw = 5\r\ny=2\r\nz = 30\r\nEnd Sub")
+    );
+
+    // A whole text: the lines that differ from the module's are listed.
+    session.ok(
+        "module.set_text",
+        json!({"module": "Probe3", "pretty_list": true,
+               "text": "Sub p()\r\nx = 10\r\nw=6\r\ny=2\r\nz = 30\r\nq=1\r\nEnd Sub"}),
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe3"}))["text"],
+        json!("Sub p()\r\nx = 10\r\nw = 6\r\ny=2\r\nz = 30\r\nq = 1\r\nEnd Sub")
+    );
+}
+
 // cvr1 finding 13: the editor's list has every compile error; `compile`
 // stops at the first, as Debug > Compile does.
 #[test]
@@ -930,4 +966,70 @@ fn take_events(session: &mut Session) -> Vec<Value> {
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+// cvr1 finding 24: the IDE's rename is vbacli's: a member's `Attribute
+// Name.VB_...` line is one of its sites, a type-declaration character
+// stays, a keyword is not a valid name, and two names that would become
+// one are a conflict.
+#[test]
+fn rename_renames_attribute_lines_and_keeps_type_characters() {
+    let shapes = "Option Explicit\r
+Public Function Area(ByVal w As Double) As Double\r
+Attribute Area.VB_Description = \"The area\"\r
+    Area = w * w\r
+End Function\r
+Sub Main()\r
+    Dim s$\r
+    s$ = \"x\"\r
+    Debug.Print s, Area(2)\r
+End Sub\r
+Sub Other()\r
+    Dim a As Long, b As Long\r
+    a = 1\r
+    b = 2\r
+End Sub\r
+";
+    let mut session = Session::new();
+    session.ok("initialize", json!({}));
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [{"name": "Shapes", "text": shapes}]}}),
+    );
+    session.ok(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(shapes, "Area(ByVal", 0), "new_name": "Surface", "apply": true}),
+    );
+    session.ok(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(shapes, "s$\r", 0), "new_name": "t", "apply": true}),
+    );
+    let text = session.ok("module.text", json!({"module": "Shapes"}));
+    let renamed = shapes
+        .replace("Area", "Surface")
+        .replace("Dim s$", "Dim t$")
+        .replace("s$ = ", "t$ = ")
+        .replace("Print s,", "Print t,");
+    assert_eq!(text["text"], json!(renamed));
+    let keyword = session.error(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(&renamed, "w As", 0), "new_name": "Next"}),
+    );
+    assert_eq!(
+        keyword["details"]["reason"],
+        json!("invalid_name"),
+        "{keyword}"
+    );
+    let merged = session.error(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(&renamed, "a = 1", 0), "new_name": "b"}),
+    );
+    assert_eq!(merged["details"]["reason"], json!("conflict"), "{merged}");
+    assert!(
+        merged["message"]
+            .as_str()
+            .unwrap()
+            .contains("already declared"),
+        "{merged}"
+    );
 }

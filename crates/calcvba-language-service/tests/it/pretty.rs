@@ -5,7 +5,7 @@
 //! `ReplaceLine` and `InsertLines`, read back with `CodeModule.Lines`, and
 //! lines typed into a code pane.
 
-use calcvba_language_service::pretty::changed_range;
+use calcvba_language_service::pretty::changed_ranges;
 use calcvba_language_service::{ModuleId, ModuleKind, ProjectId, TextRange, Workspace};
 
 use crate::common::*;
@@ -29,7 +29,7 @@ fn add_from_string(ws: &mut Workspace, project: ProjectId, name: &str, text: &st
 /// Pretty-list the lines `range` touches and make the edits current.
 fn list(ws: &mut Workspace, module: ModuleId, range: TextRange) {
     let base = ws.snapshot();
-    let (next, _) = ws.with_pretty_listing(module, range);
+    let (next, _) = ws.with_pretty_listing(module, &[range]);
     ws.try_apply(base, next).unwrap();
 }
 
@@ -164,13 +164,13 @@ fn only_the_given_lines_are_listed() {
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
     let line2 = find(source, "x=1", 0);
-    let edits = ws.pretty_list(m, line2);
+    let edits = ws.pretty_list(m, &[line2]);
     let shown: Vec<_> = edits
         .iter()
         .map(|e| (e.range.start, e.range.end, e.new_text.as_str()))
         .collect();
     assert_eq!(shown, vec![(10, 10, " "), (11, 11, " ")]);
-    let (next, _) = ws.with_pretty_listing(m, line2);
+    let (next, _) = ws.with_pretty_listing(m, &[line2]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "sub a()\r\nx = 1\r\ny=2\r\nend sub\r\n"
@@ -184,22 +184,44 @@ fn a_continued_line_is_listed_whole() {
     let source = "Sub a()\r\nx=1+ _\r\n    2\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, find(source, "2", 0));
+    let (next, _) = ws.with_pretty_listing(m, &[find(source, "2", 0)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\nx = 1 + _\r\n    2\r\nEnd Sub\r\n"
     );
 }
 
+/// Two changes with a line between them list their own lines; the line
+/// between was not given, so it stays as written.
 #[test]
-fn changed_range_is_the_new_text_between_common_ends() {
+fn only_the_changed_lines_are_listed() {
+    let before = "sub a()\r\nx=1\r\ny=2\r\nz=3\r\nend sub\r\n";
+    let after = "sub a()\r\nx=10\r\ny=2\r\nz=30\r\nend sub\r\n";
+    let (ws, project) = workspace(&[("M", before)]);
+    let m = module_id(&ws, project, "M");
+    let changed = changed_ranges(before, after);
+    let next = ws.with_module_text(m, after, 2).unwrap();
+    let (next, _) = next.with_pretty_listing(m, &changed);
     assert_eq!(
-        changed_range("ab\r\ncd", "ab\r\nXY\r\ncd"),
-        TextRange::new(4, 8)
+        next.module_text(m).unwrap(),
+        "sub a()\r\nx = 10\r\ny=2\r\nz = 30\r\nend sub\r\n"
     );
-    assert_eq!(changed_range("abc", "abc"), TextRange::new(3, 3));
-    assert_eq!(changed_range("aXc", "ac"), TextRange::new(1, 1));
-    assert_eq!(changed_range("aé", "aè"), TextRange::new(1, 3));
+}
+
+#[test]
+fn changed_ranges_are_the_lines_a_line_diff_finds_new() {
+    let r = TextRange::new;
+    assert_eq!(changed_ranges("ab\r\ncd", "ab\r\nXY\r\ncd"), vec![r(4, 6)]);
+    assert_eq!(changed_ranges("abc", "abc"), vec![]);
+    assert_eq!(changed_ranges("aXc", "ac"), vec![r(0, 2)]);
+    assert_eq!(changed_ranges("aé", "aè"), vec![r(0, 3)]);
+    assert_eq!(
+        changed_ranges("a\nb\nc\nd", "a\nB\nc\nD"),
+        vec![r(2, 3), r(6, 7)]
+    );
+    assert_eq!(changed_ranges("a\nb\nc", "a\nc"), vec![]);
+    assert_eq!(changed_ranges("a\nb", "a\nX\nY\nb"), vec![r(2, 5)]);
+    assert_eq!(changed_ranges("x\ny\nx", "y\nx\ny"), vec![r(4, 5)]);
 }
 
 /// What the VBE was not seen to change stays as written: comments, strings,
@@ -210,7 +232,7 @@ fn what_was_not_observed_stays_as_written() {
     let source = "Sub a()\r\n    debug.print -1 ' keep  THIS\r\n\tfoo (1)\r\n    foo a:=1, b := 2\r\n    x = \"dim  y\" & 1.0\r\n    print #1, x\r\n    x = name - 1\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, TextRange::new(0, source.len() as u32));
+    let (next, _) = ws.with_pretty_listing(m, &[TextRange::new(0, source.len() as u32)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\n    Debug.Print -1 ' keep  THIS\r\n\tfoo (1)\r\n    foo a:=1, b := 2\r\n    x = \"dim  y\" & 1.0\r\n    Print #1, x\r\n    x = Name - 1\r\nEnd Sub\r\n"
@@ -223,9 +245,113 @@ fn a_sign_is_not_spaced_like_an_operator() {
     let source = "Sub a()\r\ny=2*-1\r\nfor i=-1 to -3 step -1\r\nnext\r\ny=foo(-1)\r\nEnd Sub\r\n";
     let (ws, project) = workspace(&[("M", source)]);
     let m = module_id(&ws, project, "M");
-    let (next, _) = ws.with_pretty_listing(m, TextRange::new(0, source.len() as u32));
+    let (next, _) = ws.with_pretty_listing(m, &[TextRange::new(0, source.len() as u32)]);
     assert_eq!(
         next.module_text(m).unwrap(),
         "Sub a()\r\ny = 2 * -1\r\nFor i = -1 To -3 Step -1\r\nNext\r\ny = foo(-1)\r\nEnd Sub\r\n"
     );
+}
+
+/// A referenced type library's names are spelled as the library spells them:
+/// its name, its classes and their members.
+mod type_library_names {
+    use super::*;
+    use calcvba_com::{
+        TypeLibMemberInvokeKind as Kind, TypeLibMemberMetadata, TypeLibMetadataBlob,
+        TypeLibResolveRequest, TypeLibResolvedIdentity,
+    };
+    use calcvba_symbol::TypeLibResolver;
+    use calcvba_symbol::manifest::ProjectReference;
+    use std::sync::Arc;
+
+    struct Widgets;
+
+    fn member(name: &str, token: i32, invoke_kind: Kind) -> TypeLibMemberMetadata {
+        TypeLibMemberMetadata {
+            name: name.into(),
+            token,
+            vtable_slot: None,
+            requires_argument: false,
+            invoke_kind,
+            parameter_names: Vec::new(),
+            parameter_optional: Vec::new(),
+            parameter_optional_defaults: Vec::new(),
+            is_default_member: false,
+            parameter_wire_types: Vec::new(),
+            parameter_iids: Vec::new(),
+            parameter_types: Vec::new(),
+            return_type: None,
+            return_wire_type: None,
+            callconv_is_stdcall: false,
+            is_dual: false,
+            interface_iid: None,
+            source_typekind: None,
+            vtable_slot_bound: None,
+        }
+    }
+
+    impl TypeLibResolver for Widgets {
+        fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            if !request.reference_name.eq_ignore_ascii_case("Widgets") {
+                return None;
+            }
+            let members = vec![
+                member("Count", 1, Kind::PropertyGet),
+                member("Caption", 2, Kind::PropertyGet),
+                member("Refresh", 3, Kind::Method),
+            ];
+            Some(TypeLibMetadataBlob {
+                constants: Vec::new(),
+                identity: TypeLibResolvedIdentity {
+                    reference_name: request.reference_name.clone(),
+                    requested_coclass: request.requested_coclass.clone(),
+                    importlib: "descriptor".into(),
+                    libid: request.libid_hint.clone(),
+                    major_version: 1,
+                    minor_version: 0,
+                    lcid: None,
+                    cache_key: "pretty-widgets".into(),
+                },
+                activation_prog_id: Some("Widgets.Widget".into()),
+                member_name_to_token: members.iter().map(|m| (m.name.clone(), m.token)).collect(),
+                members,
+                events: Vec::new(),
+                coclass_names: vec!["Widget".into()],
+                enum_type_names: Vec::new(),
+                coclass_prog_ids: vec![("Widget".into(), "Widgets.Widget".into())],
+                app_objects: Vec::new(),
+                extensible: false,
+            })
+        }
+    }
+
+    #[test]
+    fn a_library_name_takes_the_library_spelling() {
+        let text = "Sub Main(w As widgets.widget)\r\n    debug.print w.count, w.caption\r\n    w.REFRESH\r\nEnd Sub\r\n";
+        let mut manifest = project(
+            "VBAProject",
+            vec![module("Module1", ModuleKind::Procedural, text)],
+            &[],
+        );
+        manifest.references.push(ProjectReference::TypeLibrary {
+            name: "Widgets".into(),
+            guid: Some("{1967BEAC-A012-4000-8000-000000000003}".into()),
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: Some(0),
+            import_lib: None,
+        });
+        let mut ws = Workspace::with_type_libraries(Arc::new(Widgets));
+        let project = ws.add_project(manifest).unwrap();
+        let m1 = module_id(&ws, project, "Module1");
+        list(&mut ws, m1, TextRange::new(0, text.len() as u32));
+        assert_eq!(
+            text_of_module(&ws, m1),
+            "Sub Main(w As Widgets.Widget)\r\n    Debug.Print w.Count, w.Caption\r\n    w.Refresh\r\nEnd Sub\r\n"
+        );
+    }
+
+    fn text_of_module(ws: &Workspace, module: ModuleId) -> String {
+        ws.module_text(module).unwrap().to_string()
+    }
 }

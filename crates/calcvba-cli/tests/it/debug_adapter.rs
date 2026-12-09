@@ -191,14 +191,21 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
     assert_eq!(threads["threads"][0]["id"], 1);
     let stack = client.request("stackTrace", json!({"threadId": 1}));
     let frames = stack["stackFrames"].as_array().unwrap().clone();
-    assert_eq!(frames.len(), 2);
-    assert_eq!(frames[0]["name"], "Demo.Twice");
+    // The VBE's Call Stack has a `[<Non-Basic Code>]` row below each procedure.
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[0]["name"], "VBAProject.Demo.Twice");
     assert_eq!(frames[0]["line"], 3);
     assert_eq!(
         PathBuf::from(frames[0]["source"]["path"].as_str().unwrap()),
         path.canonicalize().unwrap()
     );
-    assert_eq!(frames[1]["name"], "Demo.Main");
+    assert_eq!(frames[1]["name"], "[<Non-Basic Code>]");
+    assert_eq!(frames[1]["presentationHint"], "label");
+    let frames: Vec<Value> = frames
+        .into_iter()
+        .filter(|frame| frame["presentationHint"] != "label")
+        .collect();
+    assert_eq!(frames[1]["name"], "VBAProject.Demo.Main");
     assert_eq!(frames[1]["line"], 9);
 
     let scopes = client.request("scopes", json!({"frameId": frames[0]["id"]}));
@@ -217,7 +224,14 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
             )
         })
         .collect();
-    assert_eq!(shown, ["v = 20 As Long", "Twice = 0 As Long"]);
+    assert_eq!(
+        shown,
+        [
+            "Demo =  As Demo/Demo",
+            "v = 20 As Long",
+            "Twice = 0 As Long"
+        ]
+    );
     let hover = client.request(
         "evaluate",
         json!({"expression": "r", "frameId": frames[1]["id"], "context": "hover"}),
@@ -304,7 +318,7 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
     let stopped = client.event("stopped");
     assert_eq!(stopped["reason"], "entry");
     let stack = client.request("stackTrace", json!({"threadId": 1}));
-    assert_eq!(stack["stackFrames"][0]["name"], "Demo.Main");
+    assert_eq!(stack["stackFrames"][0]["name"], "VBAProject.Demo.Main");
     // The VBE's first stop is the procedure's declaration line.
     assert_eq!(stack["stackFrames"][0]["line"], 6);
     for _ in 0..2 {
@@ -314,7 +328,7 @@ fn the_adapter_launches_a_host_that_stops_on_entry_and_runs_to_its_exit() {
     client.request("stepIn", json!({"threadId": 1}));
     assert_eq!(client.event("stopped")["reason"], "step");
     let stack = client.request("stackTrace", json!({"threadId": 1}));
-    assert_eq!(stack["stackFrames"][0]["name"], "Demo.Twice");
+    assert_eq!(stack["stackFrames"][0]["name"], "VBAProject.Demo.Twice");
     client.request("continue", json!({"threadId": 1}));
     let exited = client.event("exited");
     assert_eq!(exited["exitCode"], 0);
@@ -438,7 +452,7 @@ fn the_adapter_attaches_to_a_host_already_running_vba_and_pauses_it() {
         pauses.push(t.elapsed());
         assert_eq!(stopped["reason"], "pause", "round {round}");
         let stack = client.request("stackTrace", json!({"threadId": 1}));
-        assert_eq!(stack["stackFrames"][0]["name"], "Spin.Main");
+        assert_eq!(stack["stackFrames"][0]["name"], "VBAProject.Spin.Main");
         let line = stack["stackFrames"][0]["line"].as_u64().unwrap();
         assert!((4..=6).contains(&line), "line {line}");
         client.request("continue", json!({"threadId": 1}));
@@ -519,23 +533,18 @@ fn error_stops(filters: Value) -> (Vec<String>, Value) {
 /// The VBE's Error Trapping options as exception filters (Tools > Options > General).
 #[test]
 fn exception_filters_are_the_vbe_error_trapping_options() {
+    // Break on All Errors stops at a handled error too, and continuing runs its line again,
+    // as the VBE does (jzs1 answers Q5c): the handler never gets it.
     let (stops, _) = error_stops(json!(["all"]));
-    assert_eq!(
-        stops,
-        [
-            "Errs.Main:6 always",
-            "Calc.Divide:2 always",
-            "Calc.Divide:2 always"
-        ]
-    );
+    assert_eq!(stops, ["VBAProject.Errs.Main:6 always"; 3]);
     let (stops, _) = error_stops(json!(["classModule"]));
-    assert_eq!(stops, ["Calc.Divide:2 unhandled"; 3]);
+    assert_eq!(stops, ["VBAProject.Calc.Divide:2 unhandled"; 3]);
     // A class's unhandled error stops at the line that called into the class.
     let (stops, _) = error_stops(json!(["unhandled"]));
-    assert_eq!(stops, ["Errs.Main:9 unhandled"; 3]);
+    assert_eq!(stops, ["VBAProject.Errs.Main:9 unhandled"; 3]);
     // Several filters: the widest option.
     let (stops, _) = error_stops(json!(["unhandled", "all"]));
-    assert_eq!(stops[0], "Errs.Main:6 always");
+    assert_eq!(stops[0], "VBAProject.Errs.Main:6 always");
     // No filter: the error ends the run.
     let (stops, exited) = error_stops(json!([]));
     assert!(stops.is_empty());
@@ -641,17 +650,19 @@ fn variables_open_to_elements_and_fields_and_name_themselves() {
     assert_eq!(
         shown(&locals),
         [
-            "a = Long(1 to 3) As Long(1 to 3) [a] 3 elements +",
-            "m = Variant(0 to 1, 1 to 2) As Variant(0 to 1, 1 to 2) [m] 4 elements +",
-            "c = Counter As Counter [c] +",
-            "p = Pt As Pt [p] +",
-            "big = Long(1 to 2000) As Long(1 to 2000) [big] 2000 elements +",
+            // The VBE's Locals window shows the module's variables in a row of their own.
+            "Shapes =  As Shapes/Shapes [-] +",
+            "a =  As Long(1 to 3) [a] 3 elements +",
+            "m =  As Variant(0 to 1, 1 to 2) [m] 4 elements +",
+            "c =  As Counter/Counter [c] +",
+            "p =  As Pt [p] +",
+            "big =  As Long(1 to 2000) [big] 2000 elements +",
             "n = 1 As Long [n]",
         ]
     );
     let module = client.request(
         "variables",
-        json!({"variablesReference": scopes["scopes"][1]["variablesReference"]}),
+        json!({"variablesReference": locals["variables"][0]["variablesReference"]}),
     );
     // A local of the same name hides the module's variable: no expression in the frame names
     // it (whether `Shapes.n` reaches a private one is RUN-ON-WINDOWS P2).
@@ -665,40 +676,40 @@ fn variables_open_to_elements_and_fields_and_name_themselves() {
         shown(&client.request("variables", arguments))
     };
     assert_eq!(
-        open(&mut client, 0, json!({})),
-        [
-            "(1) = 0 As Long [a(1)]",
-            "(2) = 7 As Long [a(2)]",
-            "(3) = 0 As Long [a(3)]"
-        ]
-    );
-    assert_eq!(
         open(&mut client, 1, json!({})),
         [
-            "(0, 1) = Empty As Variant/Empty [m(0, 1)]",
-            "(1, 1) = Empty As Variant/Empty [m(1, 1)]",
-            "(0, 2) = Empty As Variant/Empty [m(0, 2)]",
-            "(1, 2) = \"x\" As Variant/String [m(1, 2)]",
+            "a(1) = 0 As Long [a(1)]",
+            "a(2) = 7 As Long [a(2)]",
+            "a(3) = 0 As Long [a(3)]"
         ]
     );
     assert_eq!(
         open(&mut client, 2, json!({})),
+        [
+            "m(0, 1) = Empty As Variant/Empty [m(0, 1)]",
+            "m(1, 1) = Empty As Variant/Empty [m(1, 1)]",
+            "m(0, 2) = Empty As Variant/Empty [m(0, 2)]",
+            "m(1, 2) = \"x\" As Variant/String [m(1, 2)]",
+        ]
+    );
+    assert_eq!(
+        open(&mut client, 3, json!({})),
         [
             "total = 4 As Long [c.total]",
             "label = \"\" As String [c.label]"
         ]
     );
     assert_eq!(
-        open(&mut client, 3, json!({})),
+        open(&mut client, 4, json!({})),
         ["x = 3 As Long [p.x]", "tag = \"q\" As String [p.tag]"]
     );
     // Without paging the first 1000 elements show; a client that pages asks for any range.
-    assert_eq!(open(&mut client, 4, json!({})).len(), 1000);
+    assert_eq!(open(&mut client, 5, json!({})).len(), 1000);
     assert_eq!(
-        open(&mut client, 4, json!({"start": 1499, "count": 2})),
+        open(&mut client, 5, json!({"start": 1499, "count": 2})),
         [
-            "(1500) = 9 As Long [big(1500)]",
-            "(1501) = 0 As Long [big(1501)]"
+            "big(1500) = 9 As Long [big(1500)]",
+            "big(1501) = 0 As Long [big(1501)]"
         ]
     );
     // An evaluated object opens the same way, named from the expression.

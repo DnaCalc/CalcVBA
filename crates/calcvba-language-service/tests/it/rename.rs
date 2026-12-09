@@ -147,9 +147,10 @@ fn invalid_names_and_library_members_are_refused() {
         ws.rename(m1, find(MODULE1, "total", 0).start, "1st"),
         Err(RenameError::InvalidName(_))
     ));
+    // A keyword does not parse as a name.
     assert!(matches!(
         ws.rename(m1, find(MODULE1, "total", 0).start, "If"),
-        Err(RenameError::Conflict(_))
+        Err(RenameError::InvalidName(_))
     ));
     assert_eq!(
         ws.rename(m1, find(MODULE1, "MsgBox", 0).start, "Box"),

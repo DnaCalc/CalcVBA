@@ -70,6 +70,18 @@ fn agrees(case: &str, declarations: &str, body: &str, expected: &str) {
     );
 }
 
+/// Nothing where an operator or a conversion wants a value: error 13 in arithmetic, 91 in
+/// every other operator and value-reading function, before Null is looked at.
+#[test]
+fn nothing_in_operators_and_conversions() {
+    agrees(
+        "nothing",
+        "",
+        "Dim z As Variant, o As Object, n As Variant, s As String\nSet z = Nothing\nOn Error Resume Next\nn = z + 1: observed = CStr(Err.Number): Err.Clear\nn = 1 - z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z * 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z / 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z \\ 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z Mod 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z ^ 2: observed = observed & \":\" & CStr(Err.Number): Err.Clear\ns = z & \"x\": observed = observed & \"|\" & CStr(Err.Number): Err.Clear\ns = \"x\" & z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = (z < 1): observed = observed & \"|\" & CStr(Err.Number): Err.Clear\nn = (z = \"a\"): observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z And 1: observed = observed & \"|\" & CStr(Err.Number): Err.Clear\nn = z Or 1: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = Not z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = -z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\ns = CStr(z): observed = observed & \"|\" & CStr(Err.Number): Err.Clear\ns = CStr(o): observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = Len(z): observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = Abs(z): observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = z Like \"x\": observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = o + 1: observed = observed & \"|\" & CStr(Err.Number): Err.Clear\nn = z + Null: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = Null + z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nn = Null & z: observed = observed & \":\" & CStr(Err.Number): Err.Clear\nOn Error GoTo 0",
+        "13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91",
+    );
+}
+
 #[test]
 fn for_each_over_a_typed_array() {
     agrees(

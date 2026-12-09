@@ -425,7 +425,11 @@ fn named(value: &Variant, mask: &str, calendar: Calendar) -> Option<String> {
         "yes/no" => Some(bool_word(value, "Yes", "No")),
         "true/false" => Some(bool_word(value, "True", "False")),
         "on/off" => Some(bool_word(value, "On", "Off")),
-        "general date" => format_date_time(value, 0),
+        // Format pads the year as with no mask (Excel: a NaN shows "0000/01/01 ...").
+        "general date" => Some(
+            regional::current()
+                .format_general_date_with(serial_of(value, Calendar::Gregorian), true),
+        ),
         "long date" => format_date_time(value, 1),
         "medium date" => Some(format_date(value, "dd-mmm-yy", Weeks::DEFAULT, calendar)),
         "short date" => format_date_time(value, 2),
@@ -1140,11 +1144,15 @@ struct DateParts {
 }
 
 fn decompose(serial: f64, calendar: Calendar) -> DateParts {
-    let (year, month, day) = serial_to_ymd(serial);
+    let (year, month, day) = if serial.is_nan() {
+        calcvba_runtime::vba_date::NAN_DATE_YMD
+    } else {
+        serial_to_ymd(serial)
+    };
     // The time of day of a negative serial is that of its magnitude's fraction, as Excel formats it
     // (16.0.20625.20142, 2026-12-01): Format(-1.25, "hh:nn") is 06:00 and Format(-0.75, "hh:nn:ss")
     // is 18:00:00, the time CStr and Hour give, where floor() made them 18:00 and 06:00:00.
-    let (hour, minute, second) = calcvba_runtime::vba_date::serial_to_hms(serial);
+    let (_, (hour, minute, second)) = calcvba_runtime::vba_date::display_parts(serial);
     let dow = day_of_week(year as i32, month as u32, day as u32).rem_euclid(7) as usize;
     let (year, month, day) = if calendar == Calendar::Hijri {
         calendar.parts(serial)
@@ -1233,10 +1241,10 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
             (region.abbreviated_months[month].clone(), 3, false, true)
         } else if starts_ci(rest, "mm") {
             let v = if after_hour { p.minute } else { p.month };
-            (format!("{v:02}"), 2, false, true)
+            (field(v, 2), 2, false, true)
         } else if starts_ci(rest, "m") {
             let v = if after_hour { p.minute } else { p.month };
-            (v.to_string(), 1, false, true)
+            (field(v, 1), 1, false, true)
         } else if starts_ci(rest, "dddddd") {
             (
                 region.format_date_pattern(serial, &region.long_date, true),
@@ -1256,26 +1264,21 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
         } else if starts_ci(rest, "ddd") {
             (region.abbreviated_weekdays[p.dow].clone(), 3, false, true)
         } else if starts_ci(rest, "dd") {
-            (format!("{:02}", p.day), 2, false, true)
+            (field(p.day, 2), 2, false, true)
         } else if starts_ci(rest, "d") {
-            (p.day.to_string(), 1, false, true)
+            (field(p.day, 1), 1, false, true)
         } else if starts_ci(rest, "hh") {
-            (
-                format!("{:02}", hour_display(p.hour, use_12h)),
-                2,
-                true,
-                true,
-            )
+            (field(hour_display(p.hour, use_12h), 2), 2, true, true)
         } else if starts_ci(rest, "h") {
-            (hour_display(p.hour, use_12h).to_string(), 1, true, true)
+            (field(hour_display(p.hour, use_12h), 1), 1, true, true)
         } else if starts_ci(rest, "nn") {
-            (format!("{:02}", p.minute), 2, false, true)
+            (field(p.minute, 2), 2, false, true)
         } else if starts_ci(rest, "n") {
-            (p.minute.to_string(), 1, false, true)
+            (field(p.minute, 1), 1, false, true)
         } else if starts_ci(rest, "ss") {
-            (format!("{:02}", p.second), 2, false, true)
+            (field(p.second, 2), 2, false, true)
         } else if starts_ci(rest, "s") {
-            (p.second.to_string(), 1, false, true)
+            (field(p.second, 1), 1, false, true)
         } else if starts_ci(rest, "am/pm") {
             (
                 if p.hour < 12 { "AM" } else { "PM" }.to_string(),
@@ -1300,7 +1303,12 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
                 true,
             )
         } else if starts_ci(rest, "c") {
-            (region.format_general_date(serial), 1, false, true)
+            (
+                region.format_general_date_with(serial, true),
+                1,
+                false,
+                true,
+            )
         } else {
             (chars[i].to_string(), 1, false, false)
         };
@@ -1321,11 +1329,18 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
 
 fn hour_display(hour24: i64, use_12h: bool) -> i64 {
     if use_12h {
-        let h = hour24 % 12;
-        if h == 0 { 12 } else { h }
+        calcvba_runtime::vba_date::hour_of_12(hour24)
     } else {
         hour24
     }
+}
+
+/// A day, month, hour, minute or second field of `width` digits (see
+/// [`calcvba_runtime::vba_date::push_date_field`]).
+fn field(value: i64, width: usize) -> String {
+    let mut out = String::new();
+    calcvba_runtime::vba_date::push_date_field(&mut out, value, width);
+    out
 }
 
 fn starts_ci(rest: &[char], token: &str) -> bool {
@@ -1384,6 +1399,34 @@ mod tests {
         assert_eq!(fmt(0.0, "Yes/No"), "No");
         assert_eq!(fmt(1.0, "True/False"), "True");
         assert_eq!(fmt(42.0, "General Number"), "42");
+    }
+
+    /// Format of a NaN as a date (Excel VBA, vra1's conv-edges 2301-2749, South African
+    /// settings): the date is 0000/01/01 and the time 58837:65522:65528, as the seconds
+    /// -2147483648 split into 16-bit hour, minute and second fields would be; a two-digit field
+    /// past 99 shows '0' + v / 10 and '0' + v % 10 (58837 is U+172B then '7').
+    #[test]
+    fn a_nan_formats_as_a_date_as_excel_vba() {
+        let nan = Variant::from_f64(f64::NAN);
+        regional::with_settings(regional::RegionalSettings::en_za(), || {
+            for (mask, want) in [
+                ("General Date", "0000/01/01 \u{172B}7:\u{19C8}2:\u{19C8}8"),
+                ("Long Date", "1 January 0000"),
+                ("Medium Date", "01-Jan-00"),
+                ("Short Date", "0000/01/01"),
+                ("Long Time", "\u{172B}7:\u{19C8}2:\u{19C8}8"),
+                ("Medium Time", "\u{172A}5:\u{19C8}2 pm"),
+                ("Short Time", "\u{172B}7:\u{19C8}2"),
+                (" Fixed", " Fixe1"),
+                ("Standard ", "\u{19C8}8ta\u{19C8}21ar1 "),
+                ("c", "0000/01/01 \u{172B}7:\u{19C8}2:\u{19C8}8"),
+                ("ttttt", "\u{172B}7:\u{19C8}2:\u{19C8}8"),
+                ("ddddd", "0000/01/01"),
+                ("dddddd", "1 January 0000"),
+            ] {
+                assert_eq!(apply(&nan, mask), want, "{mask}");
+            }
+        });
     }
 
     #[test]

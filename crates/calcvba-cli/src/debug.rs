@@ -19,7 +19,7 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli debug <project.basproj> [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json] --connect 127.0.0.1:port\n       calcvba-cli dap";
+const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json|-] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli debug <project.basproj> [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json|-] --connect 127.0.0.1:port\n       calcvba-cli dap";
 
 struct Args {
     files: Vec<String>,
@@ -27,8 +27,8 @@ struct Args {
     /// No run: the VBE's design mode, for the Immediate window and watches.
     design: bool,
     stop_on_entry: bool,
-    /// A JSON array of `{path, text}`: the editor's text of those files, run in place of what
-    /// the files hold.
+    /// A file (`-`: stdin) holding a JSON array of `{path, text}`: the editor's text of those
+    /// files, run in place of what the files hold.
     texts: Option<String>,
     listen: Option<String>,
     no_wait: bool,
@@ -96,10 +96,13 @@ fn file_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The `--texts` file: each file's text as the editor has it.
+/// The `--texts` file (`-`: stdin): each file's text as the editor has it.
 fn read_texts(file: &str) -> Result<Vec<(PathBuf, String)>, String> {
-    let json =
-        std::fs::read_to_string(file).map_err(|error| format!("cannot read {file}: {error}"))?;
+    let json = match file {
+        "-" => std::io::read_to_string(std::io::stdin()),
+        file => std::fs::read_to_string(file),
+    }
+    .map_err(|error| format!("cannot read {file}: {error}"))?;
     let items: Vec<serde_json::Value> =
         serde_json::from_str(&json).map_err(|error| format!("{file}: {error}"))?;
     items

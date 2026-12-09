@@ -246,12 +246,17 @@ pub(super) fn entries(
         OPERATION,
         false,
     )?;
-    let listing =
-        fs::read_dir(&mapped).map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+    let listing = host
+        .files
+        .names(&mapped)
+        .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
     let mut names: Vec<String> = listing
-        .filter_map(Result::ok)
-        .filter(|entry| fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir() == folders))
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .into_iter()
+        .filter(|name| {
+            let entry = mapped.join(name);
+            host.files.exists(&entry) && host.files.is_dir(&entry) == folders
+        })
+        .map(|name| name.to_string_lossy().into_owned())
         .collect();
     names.sort_by_key(|name| ntfs_name_key(name));
     names
@@ -323,7 +328,7 @@ fn matching(
     for matched in expand_host_wildcard_paths(&host.files, &pattern, host.uses_windows_paths())
         .map_err(|error| com_file_error(host, op, &pattern, error))?
     {
-        if matched.is_dir() != folders {
+        if host.files.is_dir(&matched) != folders {
             continue;
         }
         let Some(name) = matched.file_name() else {
@@ -432,11 +437,11 @@ pub(super) fn file_operation(
             let (paths, _) = matching(host, op, spec, !file, true)?;
             for path in paths {
                 if !file {
-                    if !path.is_dir() {
+                    if !host.files.is_dir(&path) {
                         return Err(fault(host, 76));
                     }
                     delete_folder(host, op, &path, force)?;
-                } else if !path.is_dir() {
+                } else if !host.files.is_dir(&path) {
                     // DeleteFile of a folder deletes nothing and raises nothing (ww33 fso1
                     // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
                     delete_file(host, op, &path, force)?;
@@ -464,7 +469,9 @@ fn delete_file(
     if !force && is_read_only(host, path) {
         return Err(fault(host, 70));
     }
-    fs::remove_file(path).map_err(|error| com_file_error(host, op, path, error))
+    host.files
+        .remove_file(path)
+        .map_err(|error| com_file_error(host, op, path, error))
 }
 
 /// Deletes a folder: what it holds first, then the folder itself. Without `force` a read-only
@@ -478,23 +485,26 @@ fn delete_folder(
 ) -> HalResult<()> {
     let failed = |error| com_file_error(host, op, folder, error);
     let read_only = is_read_only(host, folder);
-    let locked = unlock_folder(folder);
+    let locked = if host.files.is_virtual() {
+        None
+    } else {
+        unlock_folder(folder)
+    };
     let contents = || -> HalResult<()> {
-        let mut listing = fs::read_dir(folder)
-            .and_then(Iterator::collect::<io::Result<Vec<_>>>)
-            .map_err(failed)?;
-        listing.sort_by_cached_key(|item| ntfs_name_key(&item.file_name().to_string_lossy()));
-        for item in listing {
-            if item.file_type().map_err(failed)?.is_dir() {
-                delete_folder(host, op, &item.path(), force)?;
+        let mut listing = host.files.names(folder).map_err(failed)?;
+        listing.sort_by_cached_key(|name| ntfs_name_key(&name.to_string_lossy()));
+        for name in listing {
+            let item = folder.join(name);
+            if host.files.entry_is_dir(&item).map_err(failed)? {
+                delete_folder(host, op, &item, force)?;
             } else {
-                delete_file(host, op, &item.path(), force)?;
+                delete_file(host, op, &item, force)?;
             }
         }
         if read_only && !force {
             return Err(fault(host, 70));
         }
-        fs::remove_dir(folder).map_err(failed)
+        host.files.rmdir(folder).map_err(failed)
     };
     let deleted = contents();
     if deleted.is_err()
@@ -539,10 +549,10 @@ fn transfer_file(
 ) -> HalResult<()> {
     // "If destination is a directory, an error occurs" (VBA reference, CopyFile and
     // MoveFile): 70 for a copy, 58 for a move (Excel, fso4).
-    if to.is_dir() {
+    if host.files.is_dir(to) {
         return Err(fault(host, if copy { 70 } else { 58 }));
     }
-    if !from.is_file() {
+    if !host.files.is_file(from) {
         return Err(com_file_error(
             host,
             op,
@@ -550,7 +560,7 @@ fn transfer_file(
             io::ErrorKind::NotFound.into(),
         ));
     }
-    if !overwrite && to.exists() || (!copy && to.exists()) {
+    if (!overwrite || !copy) && host.files.exists(to) {
         return Err(com_file_error(
             host,
             op,
@@ -562,16 +572,16 @@ fn transfer_file(
     // CopySelf, Size 5 afterwards); fs::copy would empty it first.
     if copy
         && matches!(
-            (fs::canonicalize(from), fs::canonicalize(to)),
+            (host.files.canonicalize(from), host.files.canonicalize(to)),
             (Ok(from), Ok(to)) if from == to
         )
     {
         return Ok(());
     }
     let done = if copy {
-        fs::copy(from, to).map(|_| ())
+        host.files.copy(from, to, host.file_time())
     } else {
-        fs::rename(from, to)
+        host.files.rename(from, to)
     };
     done.map_err(|error| com_file_error(host, op, to, error))
 }
@@ -585,7 +595,7 @@ fn transfer_folder(
     to: &Path,
     overwrite: bool,
 ) -> HalResult<()> {
-    if !from.is_dir() {
+    if !host.files.is_dir(from) {
         return Err(com_file_error(
             host,
             op,
@@ -595,7 +605,7 @@ fn transfer_folder(
     }
     // A file of the destination's name stops either; an existing folder stops a move and
     // receives a copy's contents.
-    if to.is_file() || (!copy && to.exists()) {
+    if host.files.is_file(to) || (!copy && host.files.exists(to)) {
         return Err(com_file_error(
             host,
             op,
@@ -604,14 +614,17 @@ fn transfer_folder(
         ));
     }
     if !copy {
-        return fs::rename(from, to).map_err(|error| com_file_error(host, op, to, error));
+        return host
+            .files
+            .rename(from, to)
+            .map_err(|error| com_file_error(host, op, to, error));
     }
     // A copy into the source's own subfolder would copy itself without end: refused before
     // anything is copied. A new destination is compared through its nearest existing folder.
     let mut known = to.to_path_buf();
     let mut below = Vec::new();
     let canonical_to = loop {
-        if let Ok(found) = fs::canonicalize(&known) {
+        if let Ok(found) = host.files.canonicalize(&known) {
             break Some(found.join(below.iter().rev().collect::<PathBuf>()));
         }
         match (known.file_name().map(ToOwned::to_owned), known.parent()) {
@@ -622,7 +635,7 @@ fn transfer_folder(
             _ => break None,
         }
     };
-    if let (Ok(from), Some(to)) = (fs::canonicalize(from), canonical_to)
+    if let (Ok(from), Some(to)) = (host.files.canonicalize(from), canonical_to)
         && to.starts_with(&from)
     {
         // Onto itself is no error (Excel, fso4).
@@ -636,17 +649,14 @@ fn transfer_folder(
 }
 
 /// The bytes of every file below `folder`; linked folders are not followed.
-fn tree_size(folder: &Path) -> io::Result<u64> {
+fn tree_size(host: &StandardHostServices, folder: &Path) -> io::Result<u64> {
     let mut total = 0;
-    for item in fs::read_dir(folder)? {
-        let item = item?;
-        let kind = item.file_type()?;
-        if kind.is_dir() {
-            total += tree_size(&item.path())?;
-        } else if let Ok(meta) = fs::metadata(item.path())
-            && meta.is_file()
-        {
-            total += meta.len();
+    for name in host.files.names(folder)? {
+        let item = folder.join(name);
+        if host.files.entry_is_dir(&item)? {
+            total += tree_size(host, &item)?;
+        } else if host.files.is_file(&item) {
+            total += host.files.len(&item, true)?;
         }
     }
     Ok(total)
@@ -663,23 +673,24 @@ fn copy_tree(
     to: &Path,
     overwrite: bool,
 ) -> HalResult<()> {
-    if !to.is_dir() {
-        fs::create_dir(to).map_err(|error| com_file_error(host, op, to, error))?;
+    let files = &host.files;
+    if !files.is_dir(to) {
+        files
+            .mkdir(to, host.file_time())
+            .map_err(|error| com_file_error(host, op, to, error))?;
     }
-    let mut listing = fs::read_dir(from)
-        .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+    let mut listing = files
+        .names(from)
         .map_err(|error| com_file_error(host, op, from, error))?;
-    listing.sort_by_key(fs::DirEntry::file_name);
-    for item in listing {
-        let source = item.path();
-        let target = to.join(item.file_name());
-        let linked = item.file_type().is_ok_and(|kind| kind.is_symlink())
-            || fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
-        if linked {
+    listing.sort();
+    for name in listing {
+        let source = from.join(&name);
+        let target = to.join(&name);
+        if files.is_link(&source) || files.is_link(&target) {
             return Err(host.unsupported(CapabilityId::FileSystemIo, "fso_copy_folder_link"));
         }
-        if source.is_dir() {
-            if target.is_file() {
+        if files.is_dir(&source) {
+            if files.is_file(&target) {
                 return Err(com_file_error(
                     host,
                     op,
@@ -688,7 +699,7 @@ fn copy_tree(
                 ));
             }
             copy_tree(host, op, &source, &target, overwrite)?;
-        } else if target.is_dir() || (target.exists() && !overwrite) {
+        } else if files.is_dir(&target) || (files.exists(&target) && !overwrite) {
             return Err(com_file_error(
                 host,
                 op,
@@ -696,7 +707,9 @@ fn copy_tree(
                 io::ErrorKind::AlreadyExists.into(),
             ));
         } else {
-            fs::copy(&source, &target).map_err(|error| com_file_error(host, op, &target, error))?;
+            files
+                .copy(&source, &target, host.file_time())
+                .map_err(|error| com_file_error(host, op, &target, error))?;
         }
     }
     Ok(())
@@ -725,7 +738,7 @@ pub(super) fn entry(
     let folder = member != "getfile";
     match member {
         "createfolder" => {
-            if path.exists() {
+            if host.files.exists(&path) {
                 return Err(com_file_error(
                     host,
                     op,
@@ -733,10 +746,12 @@ pub(super) fn entry(
                     io::ErrorKind::AlreadyExists.into(),
                 ));
             }
-            fs::create_dir(&path).map_err(|error| com_file_error(host, op, &path, error))?;
+            host.files
+                .mkdir(&path, host.file_time())
+                .map_err(|error| com_file_error(host, op, &path, error))?;
         }
-        "getfolder" if !path.is_dir() => return Err(fault(host, 76)),
-        "getfile" if !path.is_file() => return Err(fault(host, 53)),
+        "getfolder" if !host.files.is_dir(&path) => return Err(fault(host, 76)),
+        "getfile" if !host.files.is_file(&path) => return Err(fault(host, 53)),
         _ => {}
     }
     // Path and Name read as the disk spells them (ww33 fso1: GetFile of the lower-cased path
@@ -934,12 +949,14 @@ pub(super) fn rename_entry(
     let from = com_file_path(host, Some(&Variant::from_utf16_units(&current)), op, true)?;
     let to = com_file_path(host, Some(&Variant::from_utf16_units(&shown)), op, true)?;
     // Its own name in another case is taken too (Excel: 58 for "A.TXT" on a.txt, fso3).
-    if to.exists() {
+    if host.files.exists(&to) {
         return Err(fault(host, 58));
     }
     let mut renamed = to.clone();
     renamed.set_file_name(String::from_utf16_lossy(&name));
-    fs::rename(&from, &renamed).map_err(|error| com_file_error(host, op, &renamed, error))?;
+    host.files
+        .rename(&from, &renamed)
+        .map_err(|error| com_file_error(host, op, &renamed, error))?;
     *path.borrow_mut() = shown_path(host, &renamed, shown);
     Ok(Variant::empty())
 }
@@ -1026,9 +1043,9 @@ pub(super) fn entry_property(
             const OPERATION: &str = "fso_size";
             let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
             let length = if folder {
-                tree_size(&mapped)
+                tree_size(host, &mapped)
             } else {
-                fs::metadata(&mapped).map(|meta| meta.len())
+                host.files.len(&mapped, true)
             }
             .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
             i32::try_from(length)
@@ -1041,6 +1058,10 @@ pub(super) fn entry_property(
         "datecreated" | "datelastaccessed" => {
             const OPERATION: &str = "fso_file_times";
             let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            // The virtual tree keeps only the time of the last change.
+            if host.files.is_virtual() {
+                return host.file_date_time_variant(path_value()).map(Some);
+            }
             let meta = fs::metadata(&mapped)
                 .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
             let time = if member == "datecreated" {

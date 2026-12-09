@@ -31,7 +31,7 @@ pub(super) fn read_file(
     };
     let path = Variant::from_string(path.as_str());
     let path = com_file_path(host, Some(&path), OPERATION, false)?;
-    Ok(match std::fs::read(path) {
+    Ok(match host.files.read(&path) {
         Ok(bytes) => decode(&bytes).ok_or_else(|| ParseError {
             unknown: true,
             url: source.to_owned(),
@@ -51,7 +51,8 @@ pub(super) fn read_file(
 pub(super) fn write_file(host: &StandardHostServices, path: &str, bytes: &[u8]) -> HalResult<()> {
     let name = Variant::from_string(path);
     let path = com_file_path(host, Some(&name), "xml_save", true)?;
-    std::fs::write(&path, bytes)
+    host.files
+        .write(&path, bytes, host.file_time())
         .map_err(|error| super::super::com_file_error(host, "xml_save", &path, error))
 }
 

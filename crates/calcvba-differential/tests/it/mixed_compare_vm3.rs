@@ -109,3 +109,18 @@ fn currency_compares_with_integer_operands_on_both_engines() {
         )),
     );
 }
+
+#[test]
+fn like_of_typed_numeric_and_boolean_variables_on_both_engines() {
+    // `Like` over a Long, Double, Boolean, Currency or Byte variable matches its text: the JIT
+    // declined the whole module for any typed operand other than a String.
+    assert_first(
+        "    Dim l As Long, d As Double, b As Boolean, c As Currency, y As Byte, s As String\n\
+         \x20   l = 35: d = 25: b = True: c = 15: y = 7: s = \"3*\"\n\
+         \x20   r = (l Like s) & (l Like \"3?\") & (d Like \"2#\") & (b Like \"True\") & (c Like \"1*\")\n\
+         \x20   r = r & (y Like \"[0-9]\") & (s Like l) & (l Like \"4*\")\n",
+        &canon(&Variant::from_string(
+            "TrueTrueTrueTrueTrueTrueFalseFalse".to_string(),
+        )),
+    );
+}

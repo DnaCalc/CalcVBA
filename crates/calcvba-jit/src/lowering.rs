@@ -7562,9 +7562,26 @@ impl<'a> LowerFunc<'a> {
                             "M4-4 CallNative {shape} subset lowers only Variant operands followed by a compare constant"
                         )));
                     };
-                    if !self.is_supported_variant_extern_operand(operand)? {
+                    // A typed number, Date or Boolean goes to the library as a Variant of its
+                    // type, which matches its text (`l Like "3*"`), as on VM3.
+                    let typed_scalar = match operand {
+                        CalcOperand::Use(place) => matches!(
+                            place_ty(self.program, self.func, *place)?,
+                            CalcTy::Long
+                                | CalcTy::LongLong
+                                | CalcTy::Currency
+                                | CalcTy::Single
+                                | CalcTy::Double
+                                | CalcTy::Date
+                                | CalcTy::Byte
+                                | CalcTy::Integer
+                                | CalcTy::Bool
+                        ),
+                        _ => false,
+                    };
+                    if !typed_scalar && !self.is_supported_variant_extern_operand(operand)? {
                         return Err(JitError::unsupported(format!(
-                            "M4-4 CallNative {shape} subset lowers only supported Variant operands, got {operand:?}"
+                            "M4-4 CallNative {shape} subset lowers only supported Variant, String and typed scalar operands, got {operand:?}"
                         )));
                     }
                 }

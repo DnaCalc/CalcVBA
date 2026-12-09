@@ -1619,6 +1619,21 @@ impl HostServices for StandardHostServices {
         self.policy().allow_com_activation && self.native_com_enabled()
     }
 
+    fn create_offered_object(&self, prog_id: &str) -> HalResult<Option<Variant>> {
+        #[cfg(not(windows))]
+        if self.policy.allow_com_activation
+            && !self.policy.mac_dialect
+            && !self
+                .portable_objects
+                .as_ref()
+                .is_some_and(|projection| projection.has_object(prog_id))
+        {
+            return builtin_com::BuiltinObject::create(self, prog_id);
+        }
+        let _ = prog_id;
+        Ok(None)
+    }
+
     fn console(&self) -> &dyn ConsoleHal {
         self
     }

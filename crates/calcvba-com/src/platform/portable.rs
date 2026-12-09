@@ -180,6 +180,7 @@ const CLASS_TYPES: &[(&str, &[&str])] = &[
     ("Stream", &["_Stream"]),
     ("IWshShell3", &["WshShell", "IWshShell", "IWshShell2"]),
     ("IWshNetwork2", &["WshNetwork", "IWshNetwork"]),
+    ("IWshEnvironment", &["WshEnvironment"]),
     ("ArrayList", &[]),
     ("StringBuilder", &[]),
     ("ASCIIEncoding", &[]),

@@ -6,7 +6,7 @@ use calcvba_runtime::Variant;
 use super::super::com_file_path;
 use super::dom::ParseError;
 use crate::adapters::standard::StandardHostServices;
-use crate::{HalResult, model::CapabilityId};
+use crate::{Capability, HalResult, capability::authorize_host_operation, model::CapabilityId};
 
 const OPERATION: &str = "xml_load";
 
@@ -21,6 +21,7 @@ pub(super) fn read_file(
         .iter()
         .any(|scheme| lower.starts_with(scheme))
     {
+        authorize_host_operation(Capability::Network, OPERATION, source)?;
         return Err(host.unsupported(CapabilityId::ComActivationDispatch, OPERATION));
     }
     let path = if lower.starts_with("file://") {

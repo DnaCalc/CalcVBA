@@ -14,8 +14,9 @@
 //! `SetAttr`/`ChDir`/`ChDrive`, `Dir`/`FileLen`/`GetAttr`/`FileDateTime`/`CurDir`, `Shell`,
 //! `Environ`/`Command`, the four settings functions, every `Declare` call, `SendKeys`/
 //! `AppActivate`, `MsgBox`/`InputBox`, and COM activation through
-//! [`HostServices::authorize_com_activation`]. Handle operations (`Print #`, `Get`, `EOF`),
-//! `Now`/`Timer`, `Debug.Print` and `DoEvents` pass through unlogged. The wrapper checks native
+//! [`HostServices::authorize_com_activation`]. Operations on buffered file handles stay in
+//! memory until `Close` flushes a writable handle. `Now`/`Timer`, `Debug.Print` and
+//! `DoEvents` pass through unlogged. The wrapper checks native
 //! type-library loading and COM member dispatch during compilation and execution.
 
 use std::cell::RefCell;
@@ -51,10 +52,11 @@ pub enum Capability {
     UiFileDialog,
     Clipboard,
     Print,
+    Network,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 12] = [
+    pub const ALL: [Capability; 13] = [
         Capability::FsRead,
         Capability::FsWrite,
         Capability::Process,
@@ -67,6 +69,7 @@ impl Capability {
         Capability::UiFileDialog,
         Capability::Clipboard,
         Capability::Print,
+        Capability::Network,
     ];
 
     /// The stable dotted name used in reports and CLI output.
@@ -84,6 +87,7 @@ impl Capability {
             Capability::UiFileDialog => "ui.filedialog",
             Capability::Clipboard => "clipboard",
             Capability::Print => "print",
+            Capability::Network => "network",
         }
     }
 
@@ -109,7 +113,7 @@ impl Capability {
                 CapabilityId::ProcessEnv
             }
             Capability::Ffi => CapabilityId::DynamicLinking,
-            Capability::ComActivate => CapabilityId::ComActivationDispatch,
+            Capability::ComActivate | Capability::Network => CapabilityId::ComActivationDispatch,
             Capability::UiKeys
             | Capability::UiDialog
             | Capability::UiFileDialog
@@ -377,16 +381,10 @@ fn declare_detail(descriptor: &DynLinkDescriptorView<'_>) -> String {
     format!("{}!{}", descriptor.library, descriptor.alias)
 }
 
-/// `Open` mode codes: 0 is `For Input`; every other mode can write.
-fn open_capability(mode: &Variant) -> Capability {
-    let code = mode
-        .as_i32()
+fn open_mode(mode: &Variant) -> Option<i32> {
+    mode.as_i32()
         .or_else(|| mode.as_i16().map(i32::from))
-        .or_else(|| mode.as_u8().map(i32::from));
-    match code {
-        Some(code) if code & 0xFFFF == 0 => Capability::FsRead,
-        _ => Capability::FsWrite,
-    }
+        .or_else(|| mode.as_u8().map(i32::from))
 }
 
 /// Both policies audit each request. Safe admits the four interactive UI capabilities.
@@ -432,6 +430,83 @@ pub struct PolicyHost {
     inner: Arc<dyn HostServices>,
     deny: CapabilitySet,
     audit: AuditHandle,
+}
+
+#[derive(Clone)]
+struct ActivePolicy {
+    profile: HalProfileId,
+    deny: CapabilitySet,
+    audit: AuditHandle,
+}
+
+thread_local! {
+    static ACTIVE_POLICIES: RefCell<Vec<Rc<ActivePolicy>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps the host policy installed while VBA runs on its owning thread.
+#[must_use]
+pub struct HostPolicyScope {
+    _com: calcvba_com::ComPolicyScope,
+    _projected: Option<ProjectedPolicyScope>,
+    _parent: Option<Box<Self>>,
+}
+
+impl HostPolicyScope {
+    pub(crate) fn native_only(com: calcvba_com::ComPolicyScope) -> Self {
+        Self {
+            _com: com,
+            _projected: None,
+            _parent: None,
+        }
+    }
+}
+
+struct ProjectedPolicyScope(Rc<ActivePolicy>);
+
+impl Drop for ProjectedPolicyScope {
+    fn drop(&mut self) {
+        ACTIVE_POLICIES.with_borrow_mut(|policies| {
+            policies.retain(|policy| !Rc::ptr_eq(policy, &self.0));
+        });
+    }
+}
+
+/// Projected classes and file handles implement external operations inside the adapter.
+/// Check the same policy that wraps the public VBA file, UI and process facets.
+pub(crate) fn authorize_host_operation(
+    capability: Capability,
+    op: &'static str,
+    detail: &str,
+) -> HalResult<()> {
+    ACTIVE_POLICIES.with_borrow(|policies| {
+        for policy in policies {
+            policy.check(capability, op, detail.into())?;
+        }
+        Ok(())
+    })
+}
+
+impl ActivePolicy {
+    fn check(&self, capability: Capability, op: &'static str, detail: String) -> HalResult<()> {
+        let detail = truncate(detail);
+        if self.deny.contains(capability) {
+            let (number, description) = capability.safe_error();
+            self.audit
+                .record(capability, op, detail, Decision::Denied, Some(number));
+            let mut error = HalError::policy_denied(self.profile, capability.hal_capability(), op)
+                .with_host_error_code(number)
+                .with_host_error_info(HostErrorInfo {
+                    description: Some(description.into()),
+                    ..HostErrorInfo::default()
+                });
+            error.message = description.into();
+            Err(error)
+        } else {
+            self.audit
+                .record(capability, op, detail, Decision::Allowed, None);
+            Ok(())
+        }
+    }
 }
 
 impl PolicyHost {
@@ -481,36 +556,41 @@ impl PolicyHost {
         self.deny
     }
 
-    fn denial(&self, capability: Capability, op: &'static str) -> HalError {
-        let (number, description) = capability.safe_error();
-        let mut error =
-            HalError::policy_denied(self.inner.profile(), capability.hal_capability(), op)
-                .with_host_error_code(number)
-                .with_host_error_info(HostErrorInfo {
-                    description: Some(description.into()),
-                    ..HostErrorInfo::default()
-                });
-        // The library path reads `message` for `Err.Description`; keep both paths identical.
-        error.message = description.to_string();
-        error
-    }
-
-    fn check(&self, capability: Capability, op: &'static str, detail: String) -> HalResult<()> {
-        let detail = truncate(detail);
-        if self.deny.contains(capability) {
-            let (number, _) = capability.safe_error();
-            self.audit
-                .record(capability, op, detail, Decision::Denied, Some(number));
-            Err(self.denial(capability, op))
-        } else {
-            self.audit
-                .record(capability, op, detail, Decision::Allowed, None);
-            Ok(())
+    fn active_policy(&self) -> ActivePolicy {
+        ActivePolicy {
+            profile: self.inner.profile(),
+            deny: self.deny,
+            audit: self.audit.clone(),
         }
     }
 
+    fn check(&self, capability: Capability, op: &'static str, detail: String) -> HalResult<()> {
+        self.active_policy().check(capability, op, detail)
+    }
+
     fn check_open(&self, op: &'static str, path: &Variant, mode: &Variant) -> HalResult<()> {
-        self.check(open_capability(mode), op, text(path))
+        let code = open_mode(mode);
+        let mode = code.map(|code| code & 0xF);
+        // FileSystemHal uses 0 for Input, 1 for Output, 2 for Append and 3/4 for
+        // Binary and Random. Only Binary and Random support Access Read here.
+        let read_only = mode == Some(0)
+            || code.is_some_and(|code| matches!(code & 0xF, 3 | 4) && (code >> 4) & 3 == 1);
+        if !read_only {
+            self.check(Capability::FsWrite, op, text(path))?;
+        }
+        if mode != Some(1) {
+            self.check(Capability::FsRead, op, text(path))?;
+        }
+        Ok(())
+    }
+
+    fn native_com_policy(&self) -> calcvba_com::ComPolicyScope {
+        let policy = self.active_policy();
+        calcvba_com::ComPolicyScope::enter(move |op, detail| {
+            policy
+                .check(Capability::ComActivate, op, detail.into())
+                .map_err(|error| format!("{POLICY_DENIED_CODE}: {}", error.message))
+        })
     }
 }
 
@@ -569,30 +649,40 @@ impl HostServices for PolicyHost {
         self.inner.is_host_class(target)
     }
     fn enter_com_policy(&self) -> calcvba_com::ComPolicyScope {
-        let parent = self.inner.enter_com_policy();
-        let denied = self.deny.contains(Capability::ComActivate);
-        let audit = self.audit.clone();
-        calcvba_com::ComPolicyScope::enter(move |op, detail| {
-            audit.record(
-                Capability::ComActivate,
-                op,
-                truncate(detail.to_owned()),
-                if denied {
-                    Decision::Denied
-                } else {
-                    Decision::Allowed
-                },
-                denied.then_some(429),
-            );
-            if denied {
-                Err(format!(
-                    "{POLICY_DENIED_CODE}: ActiveX component can't create object"
-                ))
-            } else {
-                Ok(())
+        self.native_com_policy()
+            .with_parent(self.inner.enter_com_policy())
+    }
+    fn enter_policy(&self) -> HostPolicyScope {
+        let parent = self.inner.enter_policy();
+        let policy = Rc::new(self.active_policy());
+        let projected = ACTIVE_POLICIES.with_borrow_mut(|policies| {
+            if policies.iter().any(|entry| {
+                entry.profile == policy.profile
+                    && entry.deny == policy.deny
+                    && Rc::ptr_eq(&entry.audit.0, &policy.audit.0)
+            }) {
+                return None;
             }
-        })
-        .with_parent(parent)
+            policies.push(policy.clone());
+            Some(ProjectedPolicyScope(policy))
+        });
+        HostPolicyScope {
+            _com: self.native_com_policy(),
+            _projected: projected,
+            _parent: Some(Box::new(parent)),
+        }
+    }
+    fn create_offered_object(&self, prog_id: &str) -> HalResult<Option<Variant>> {
+        self.inner.create_offered_object(prog_id)
+    }
+    fn authorize_capability(
+        &self,
+        capability: Capability,
+        op: &'static str,
+        detail: &str,
+    ) -> HalResult<()> {
+        self.check(capability, op, detail.into())?;
+        self.inner.authorize_capability(capability, op, detail)
     }
     fn portable_automation_enabled(&self) -> bool {
         self.inner.portable_automation_enabled()
@@ -630,6 +720,7 @@ impl FileSystemHal for PolicyHost {
     }
 
     fn close_variant(&self, handle: Variant) -> HalResult<Variant> {
+        let _policy = self.enter_policy();
         self.inner.fs().close_variant(handle)
     }
 
@@ -669,6 +760,7 @@ impl FileSystemHal for PolicyHost {
             "file_copy",
             format!("{} -> {}", text(&source), text(&dest)),
         )?;
+        self.check(Capability::FsRead, "file_copy", text(&source))?;
         self.inner.fs().file_copy_variant(source, dest)
     }
 

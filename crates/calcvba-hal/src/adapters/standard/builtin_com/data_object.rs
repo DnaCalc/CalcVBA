@@ -1,5 +1,6 @@
 //! MSForms's DataObject: text in one or more formats, which the clipboard takes and gives. The
 //! host's clipboard holds text alone; the engine's own, for a host with none, every format.
+use crate::{Capability, capability::authorize_host_operation};
 
 use calcvba_com::DynamicCallArg;
 use calcvba_com::call::ComFault;
@@ -89,6 +90,7 @@ pub(super) fn call(
             Variant::empty()
         }
         "putinclipboard" if args.is_empty() => {
+            authorize_host_operation(Capability::Clipboard, "data_object_put_clipboard", "")?;
             match host.callbacks.as_ref().filter(|host| host.has_clipboard()) {
                 Some(host) => {
                     if let Some(text) = formats.get(&TEXT) {
@@ -100,6 +102,7 @@ pub(super) fn call(
             Variant::empty()
         }
         "getfromclipboard" if args.is_empty() => {
+            authorize_host_operation(Capability::Clipboard, "data_object_get_clipboard", "")?;
             match host.callbacks.as_ref().filter(|host| host.has_clipboard()) {
                 Some(host) => {
                     formats.0.clear();

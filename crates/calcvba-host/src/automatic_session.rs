@@ -384,7 +384,7 @@ impl Session<'_> {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = self.object_owner.borrow().enter();
-        let _policy = self.host.enter_com_policy();
+        let _policy = self.host.enter_policy();
         let owner_id = self.object_owner.borrow().id();
         let values_in = &mut values;
         // The handler's run is a native call of its own: an event the handler's own writes raise

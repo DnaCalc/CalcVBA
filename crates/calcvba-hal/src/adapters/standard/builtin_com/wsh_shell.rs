@@ -6,7 +6,7 @@ use super::{BuiltinObject, argument, fault, ordered_arguments, text_stream::long
 use crate::adapters::standard::{StandardHostServices, process::fold_env_name};
 use crate::model::CapabilityId;
 use crate::traits::UiInteractionHal;
-use crate::{HalError, HalResult};
+use crate::{Capability, HalError, HalResult, capability::authorize_host_operation};
 
 pub(super) fn call(
     host: &StandardHostServices,
@@ -18,18 +18,25 @@ pub(super) fn call(
         ("expandenvironmentstrings", false) => {
             let value = argument(host, args, "Src")?;
             let text = variant_to_vba_string(value).map_err(|_| fault(host, 13))?;
+            authorize_host_operation(
+                Capability::Env,
+                "wscript_expand_environment",
+                &text.as_str(),
+            )?;
             Ok(Variant::from_utf16_units(&expand(
                 host,
                 text.payload_units(),
             )))
         }
         ("currentdirectory", false) if args.is_empty() => {
+            authorize_host_operation(Capability::FsRead, "wscript_current_directory", "")?;
             host.mapped_cur_dir(None).map(Variant::from_string)
         }
         ("currentdirectory", true) => {
             let value =
                 variant_to_vba_string(argument(host, args, "")?).map_err(|_| fault(host, 13))?;
             let path = value.as_str();
+            authorize_host_operation(Capability::FsWrite, "wscript_set_current_directory", &path)?;
             host.mapped_ch_dir(&path)?;
             if let [drive, b':', ..] = path.as_bytes()
                 && drive.is_ascii_alphabetic()
@@ -41,10 +48,11 @@ pub(super) fn call(
         ("specialfolders", false) => {
             let value = argument(host, args, "index")?;
             let folder = variant_to_vba_string(value).map_err(|_| fault(host, 13))?;
+            authorize_host_operation(Capability::Env, "wscript_special_folders", &folder.as_str())?;
             let selected = match folder.as_str().to_ascii_lowercase().as_str() {
                 "appdata" => environment(host, "APPDATA"),
-                "desktop" => profile_folder(host, "Desktop"),
-                "mydocuments" => profile_folder(host, "Documents"),
+                "desktop" => profile_folder(host, "Desktop")?,
+                "mydocuments" => profile_folder(host, "Documents")?,
                 _ => None,
             };
             Ok(Variant::from_string(selected.unwrap_or_default()))
@@ -53,6 +61,7 @@ pub(super) fn call(
             let [prompt, seconds, title, style] =
                 ordered_arguments(host, args, ["Text", "SecondsToWait", "Title", "Type"])?;
             let prompt = prompt.ok_or_else(|| fault(host, 449))?;
+            authorize_host_operation(Capability::UiDialog, "wscript_popup", "")?;
             let title = match title {
                 Some(title) => variant_to_vba_string(title)
                     .map_err(|_| fault(host, 13))?
@@ -80,6 +89,7 @@ pub(super) fn call(
         ("sendkeys", false) => {
             let [keys, wait] = ordered_arguments(host, args, ["Keys", "Wait"])?;
             let keys = keys.ok_or_else(|| fault(host, 449))?;
+            authorize_host_operation(Capability::UiKeys, "wscript_send_keys", "")?;
             host.send_keys_variant(keys.clone(), wait.cloned().unwrap_or_else(Variant::empty))
         }
         // It answers whether there is such a window, where the AppActivate statement raises 5.
@@ -87,6 +97,7 @@ pub(super) fn call(
             let [window, wait] = ordered_arguments(host, args, ["App", "Wait"])?;
             let window = window.ok_or_else(|| fault(host, 449))?;
             let wait = wait.cloned().unwrap_or_else(Variant::empty);
+            authorize_host_operation(Capability::UiKeys, "wscript_app_activate", "")?;
             match host.app_activate_variant(window.clone(), wait) {
                 Ok(_) => Ok(Variant::from_bool(true)),
                 Err(error) if error.host_error_code == Some(5) => Ok(Variant::from_bool(false)),
@@ -137,11 +148,13 @@ pub(super) fn process_environment(
         ("item", false) => {
             let name = variant_to_vba_string(argument(host, args, "Name")?)
                 .map_err(|_| fault(host, 13))?;
+            authorize_host_operation(Capability::Env, "wscript_environment_item", &name.as_str())?;
             Ok(Variant::from_string(
                 environment(host, &fold_env_name(&name.as_str())).unwrap_or_default(),
             ))
         }
         ("count" | "length", false) if args.is_empty() => {
+            authorize_host_operation(Capability::Env, "wscript_environment_size", "")?;
             let count = host.windows_environment().len();
             Ok(Variant::from_i32(
                 i32::try_from(count).map_err(|_| fault(host, 6))?,
@@ -179,6 +192,7 @@ pub(super) fn network(
         }
         _ => return Err(fault(host, 438)),
     };
+    authorize_host_operation(Capability::Env, "wscript_network_identity", name)?;
     environment(host, name)
         .filter(|value| !value.is_empty())
         .map(Variant::from_string)
@@ -242,9 +256,12 @@ pub(super) fn environment(host: &StandardHostServices, key: &str) -> Option<Stri
         .map(|(_, value)| value.to_string_lossy().into_owned())
 }
 
-fn profile_folder(host: &StandardHostServices, name: &str) -> Option<String> {
-    let profile = environment(host, "USERPROFILE")?;
+fn profile_folder(host: &StandardHostServices, name: &str) -> HalResult<Option<String>> {
+    let Some(profile) = environment(host, "USERPROFILE") else {
+        return Ok(None);
+    };
     let path = format!("{}\\{name}", profile.trim_end_matches('\\'));
+    authorize_host_operation(Capability::FsRead, "wscript_special_folders", &path)?;
     let directory = host
         .map_path(
             &path,
@@ -252,6 +269,8 @@ fn profile_folder(host: &StandardHostServices, name: &str) -> Option<String> {
             "wscript_special_folders",
             false,
         )
-        .ok()?;
-    host.files.is_dir(&directory).then_some(path)
+        .ok();
+    Ok(directory
+        .filter(|directory| host.files.is_dir(directory))
+        .map(|_| path))
 }

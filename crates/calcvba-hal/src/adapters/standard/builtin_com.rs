@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::StandardHostServices;
-use crate::{HalError, HalResult, model::CapabilityId};
+use crate::{
+    Capability, HalError, HalResult, capability::authorize_host_operation, model::CapabilityId,
+};
 use ado_stream::AdoStream;
 pub(super) use data_object::Formats as Clipboard;
 use dotnet::DotNet;
@@ -342,6 +344,7 @@ impl BuiltinObject {
                 let name = if file { "filespec" } else { "folderspec" };
                 let value = argument(host, args, name)?;
                 let path = variant_to_vba_string(value).map_err(|_| fault(host, 13))?;
+                authorize_host_operation(Capability::FsRead, "fso_exists", &path.as_str())?;
                 let found = host
                     .map_path(
                         &path.as_str(),
@@ -482,7 +485,14 @@ fn com_file_path(
     }
     let path = path.ok_or_else(|| fault(host, 449))?;
     let path = variant_to_vba_string(path).map_err(|_| fault(host, 13))?;
-    host.map_path(&path.as_str(), capability, operation, write)
+    let path = path.as_str();
+    let reach = if write {
+        Capability::FsWrite
+    } else {
+        Capability::FsRead
+    };
+    authorize_host_operation(reach, operation, &path)?;
+    host.map_path(&path, capability, operation, write)
 }
 
 fn com_file_error(

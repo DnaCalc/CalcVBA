@@ -808,18 +808,28 @@ impl StandardHostServices {
         apply_file_attributes(path, attributes, self.uses_windows_paths())
     }
 
+    fn flush_path<'a>(&self, entry: &'a FileHandleState) -> Option<&'a Path> {
+        entry.host_path.as_deref().filter(|_| {
+            entry.mode != 0 && !entry.read_only && (!self.files.is_virtual() || entry.modified)
+        })
+    }
+
+    fn check_flush(&self, entry: &FileHandleState) -> HalResult<()> {
+        if let Some(path) = self.flush_path(entry) {
+            crate::capability::authorize_host_operation(
+                crate::Capability::FsWrite,
+                "close",
+                &path.to_string_lossy(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn flush_host_file(&self, entry: &FileHandleState) -> HalResult<()> {
-        let Some(path) = entry
-            .host_path
-            .as_ref()
-            .filter(|_| entry.mode != 0 && !entry.read_only)
-        else {
+        let Some(path) = self.flush_path(entry) else {
             return Ok(());
         };
         let flush = || -> std::io::Result<()> {
-            if self.files.is_virtual() && !entry.modified {
-                return Ok(());
-            }
             self.files.write(path, &entry.data, self.file_time())?;
             #[cfg(not(windows))]
             if entry.modified
@@ -1894,6 +1904,9 @@ impl FileSystemHal for StandardHostServices {
         let mut state = self.borrow_fs(capability, "close")?;
         self.assert_fs_invariants(&state, "close-pre");
         if handle == 0 {
+            for entry in state.handles.values() {
+                self.check_flush(entry)?;
+            }
             let drained: Vec<FileHandleState> = state.handles.values().cloned().collect();
             let count = drained.len() as i32;
             state.handles.clear();
@@ -1902,7 +1915,9 @@ impl FileSystemHal for StandardHostServices {
             }
             self.assert_fs_invariants(&state, "close-all-post");
             Ok(Variant::from_i32(count))
-        } else if let Some(entry) = state.handles.remove(&handle) {
+        } else if let Some(entry) = state.handles.get(&handle) {
+            self.check_flush(entry)?;
+            let entry = state.handles.remove(&handle).expect("checked handle");
             self.flush_host_file(&entry)?;
             self.assert_fs_invariants(&state, "close-post");
             Ok(Variant::from_i32(1))

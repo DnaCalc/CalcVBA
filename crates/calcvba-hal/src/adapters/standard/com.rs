@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "windows")]
 use crate::model::ComInvocationStrategy;
+#[cfg(target_os = "windows")]
+use crate::{Capability, capability::authorize_host_operation};
 use crate::{
     error::{HalError, HalResult},
     model::{CapabilityId, HalProfileId},
@@ -376,6 +378,11 @@ impl ComHal for StandardHostServices {
             if !self.policy.allow_com_activation {
                 return Err(self.denied(capability, "invoke_object"));
             }
+            let detail = match member {
+                calcvba_com::call::ComMember::Name(name) => name,
+                calcvba_com::call::ComMember::Id(_) => "DISPID",
+            };
+            authorize_host_operation(Capability::ComActivate, "com.dispatch", detail)?;
             let dispatch = calcvba_com::automation::Dispatch::of(object)
                 .map_err(|fault| self.com_call_fault("invoke_object", fault))?;
             // SAFETY: the VM builds each reference for this call over live storage it does not
@@ -401,14 +408,7 @@ impl ComHal for StandardHostServices {
             if !self.policy.allow_com_activation {
                 return Err(self.denied(CapabilityId::ComActivationDispatch, "invoke_object"));
             }
-            calcvba_com::authorize_native_com("com.invoke", &member.name).map_err(|detail| {
-                HalError::adapter_fault(
-                    self.profile,
-                    CapabilityId::ComActivationDispatch,
-                    "invoke_object",
-                    detail,
-                )
-            })?;
+            authorize_host_operation(Capability::ComActivate, "com.invoke", &member.name)?;
             // SAFETY: the VM builds each reference for this call over live storage it does not
             // borrow across the call.
             let (value, transport) = unsafe {
@@ -436,6 +436,7 @@ impl ComHal for StandardHostServices {
     ) -> HalResult<Box<dyn calcvba_com::call::ComEventConnection>> {
         #[cfg(target_os = "windows")]
         if !source.is_compat_object() {
+            authorize_host_operation(Capability::ComActivate, "com.subscribe", interface)?;
             let connection = calcvba_com::automation::advise_events(source, interface, key)
                 .map_err(|fault| self.com_call_fault("advise_events", fault))?;
             return Ok(Box::new(connection));
@@ -450,6 +451,7 @@ impl ComHal for StandardHostServices {
     ) -> HalResult<Box<dyn calcvba_com::call::ComEnumerator>> {
         #[cfg(target_os = "windows")]
         if !object.is_compat_object() {
+            authorize_host_operation(Capability::ComActivate, "com.enumerate", "For Each")?;
             let enumerator = calcvba_com::automation::Enumerator::of(object)
                 .map_err(|fault| self.com_call_fault("object_enumerator", fault))?;
             return Ok(Box::new(enumerator));

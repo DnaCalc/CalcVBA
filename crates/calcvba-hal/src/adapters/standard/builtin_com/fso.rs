@@ -3,6 +3,7 @@
 //! portable-host-shm1 fso2 to fso5 and fsoargs); argument names are the Scripting type
 //! library's.
 
+use crate::{Capability, capability::authorize_host_operation};
 use std::cell::RefCell;
 use std::fs;
 use std::io;
@@ -134,6 +135,11 @@ fn temp_name() -> String {
 fn absolute_path_name(host: &StandardHostServices, spec: &[u16]) -> HalResult<Vec<u16>> {
     let windows = host.uses_windows_paths();
     let current = |drive: Option<u16>| -> HalResult<Vec<u16>> {
+        authorize_host_operation(
+            Capability::FsRead,
+            "fso_absolute_path",
+            &String::from_utf16_lossy(spec),
+        )?;
         let drive = drive.map_or_else(Variant::empty, |letter| {
             Variant::from_utf16_units(&[letter])
         });
@@ -779,7 +785,9 @@ pub(super) fn entry(
 fn special_folder(host: &StandardHostServices, args: &[DynamicCallArg]) -> HalResult<Variant> {
     let [spec] = ordered_arguments(host, args, ["specialfolder"])?;
     let spec = spec.ok_or_else(|| fault(host, 449))?;
-    let path = match super::text_stream::long_arg(host, Some(spec), 0)? {
+    let folder = super::text_stream::long_arg(host, Some(spec), 0)?;
+    authorize_host_operation(Capability::Env, "fso_special_folder", &folder.to_string())?;
+    let path = match folder {
         folder @ (0 | 1) => {
             let windows = super::wsh_shell::environment(host, "SYSTEMROOT")
                 .filter(|_| host.policy.windows_faithful)
@@ -974,6 +982,11 @@ pub(super) fn set_entry_attributes(
     let [value] = ordered_arguments(host, args, ["pfa"])?;
     let value = value.ok_or_else(|| fault(host, 449))?;
     let bits = super::text_stream::long_arg(host, Some(value), 0)? & SETTABLE;
+    authorize_host_operation(
+        Capability::FsWrite,
+        "fso_set_attributes",
+        &String::from_utf16_lossy(path),
+    )?;
     host.set_attr_variant(Variant::from_utf16_units(path), Variant::from_i32(bits))?;
     Ok(Variant::empty())
 }
@@ -1022,8 +1035,20 @@ pub(super) fn entry_property(
         }
         // Read as FileDateTime and GetAttr read the same path; Attributes is the FileAttribute
         // enum, a Long.
-        "datelastmodified" => host.file_date_time_variant(path_value())?,
+        "datelastmodified" => {
+            authorize_host_operation(
+                Capability::FsRead,
+                "fso_modified",
+                &String::from_utf16_lossy(path),
+            )?;
+            host.file_date_time_variant(path_value())?
+        }
         "attributes" => {
+            authorize_host_operation(
+                Capability::FsRead,
+                "fso_attributes",
+                &String::from_utf16_lossy(path),
+            )?;
             let bits = host.get_attr_variant(path_value())?;
             coerce_to(&bits, VarType::Long).map_err(|_| fault(host, 13))?
         }

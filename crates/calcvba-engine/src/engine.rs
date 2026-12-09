@@ -1376,7 +1376,7 @@ impl Engine {
             .iter()
             .map(|manifest| self.manifest_with_runtime_conditional_target(manifest))
             .collect();
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let programs = match calcvba_bind::bind_projects_with_portability(
             &closure,
             &self.bind_types(),
@@ -1473,7 +1473,7 @@ impl Engine {
             .iter()
             .map(|manifest| self.manifest_with_runtime_conditional_target(manifest))
             .collect();
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let programs = match calcvba_bind::bind_projects_with_portability(
             &closure,
             &self.bind_types(),
@@ -1652,7 +1652,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let program = match calcvba_bind::bind_program_with_portability(
             &manifest,
             &self.bind_types(),
@@ -1700,7 +1700,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let failed = |message: String| {
             PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "BIND-E-DEBUG",
@@ -1731,7 +1731,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let failed = |message: String| {
             PhaseDiagnostic::from_diagnostic(Diagnostic::error(
                 "BIND-E-DEBUG",
@@ -1770,7 +1770,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         calcvba_bind::frame_code::compile_in_frame(
             &manifest,
             &self.bind_types(),
@@ -1795,7 +1795,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         calcvba_bind::frame_code::compile_in_project(
             &manifest,
             &self.bind_types(),
@@ -1816,7 +1816,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let program = match calcvba_bind::bind_program_with_portability(
             &manifest,
             &self.bind_types(),
@@ -1910,7 +1910,7 @@ impl Engine {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
         let manifest = self.manifest_with_runtime_conditional_target(manifest);
-        let _policy = self.host_services.enter_com_policy();
+        let _policy = self.host_services.enter_policy();
         let program = match calcvba_bind::bind_program_with_portability(
             &manifest,
             &self.bind_types(),

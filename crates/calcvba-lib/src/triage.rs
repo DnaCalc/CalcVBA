@@ -26,9 +26,9 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         // fs.read
         FileLen | FileCurDir | FileGetAttr | FileDateTime | Dir => &[C::FsRead],
         // fs.write
-        FileKill | FileMkDir | FileRmDir | FileChDir | FileCopy | FileSetAttr | FileChDrive
-        | FileRename => &[C::FsWrite],
-        FileOpen => &[C::FsRead, C::FsWrite],
+        FileKill | FileMkDir | FileRmDir | FileChDir | FileSetAttr | FileChDrive | FileRename
+        | FileClose | FileReset => &[C::FsWrite],
+        FileOpen | FileCopy => &[C::FsRead, C::FsWrite],
         Shell => &[C::Process],
         Environ | Command => &[C::Env],
         GetSetting | GetAllSettings | SaveSetting | DeleteSetting => &[C::Settings],
@@ -102,7 +102,6 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         | Load
         | Unload
         | FileInputBytes
-        | FileReset
         | FileWidthFunction
         | DateSerial
         | TimeSerial
@@ -177,7 +176,6 @@ pub const fn capabilities_of(id: NativeImplId) -> &'static [Capability] {
         | Rgb
         | QbColor
         | FreeFile
-        | FileClose
         | FileRead
         | FileWrite
         | FilePrint
@@ -316,9 +314,7 @@ fn const_str<'a>(args: &[Arg<'a>], index: usize) -> Option<&'a str> {
     }
 }
 
-/// A constant `Open` mode: `Some(false)` is `For Input` or `Access Read`, `Some(true)` can
-/// write.
-fn open_mode(args: &[Arg<'_>], index: usize) -> Option<bool> {
+fn open_mode(args: &[Arg<'_>], index: usize) -> Option<i64> {
     let code = match args.get(index) {
         Some(Arg::Operand(CalcOperand::Const(CalcConst::I32(n)))) => i64::from(*n),
         Some(Arg::Operand(CalcOperand::Const(CalcConst::I64(n)))) => *n,
@@ -326,20 +322,23 @@ fn open_mode(args: &[Arg<'_>], index: usize) -> Option<bool> {
         Some(Arg::Const(n)) => i64::from(*n),
         _ => return None,
     };
-    // Bits 0-3 are the mode (0 = Input), bits 4-5 the access (1 = Read).
-    Some(code & 0xF != 0 && (code >> 4) & 3 != 1)
+    Some(code)
 }
 
 fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>]) {
     match id {
-        NativeImplId::FileOpen => match open_mode(args, 1) {
-            Some(true) => prediction.add(Capability::FsWrite, "Open"),
-            Some(false) => prediction.add(Capability::FsRead, "Open"),
-            None => {
-                prediction.add(Capability::FsRead, "Open");
+        NativeImplId::FileOpen => {
+            let code = open_mode(args, 1);
+            let mode = code.map(|code| code & 0xF);
+            let read_only = mode == Some(0)
+                || code.is_some_and(|code| matches!(code & 0xF, 3 | 4) && (code >> 4) & 3 == 1);
+            if !read_only {
                 prediction.add(Capability::FsWrite, "Open");
             }
-        },
+            if mode != Some(1) {
+                prediction.add(Capability::FsRead, "Open");
+            }
+        }
         NativeImplId::CreateObject | NativeImplId::GetObject => {
             // CreateObject(progid); GetObject(path, class).
             let progid = if id == NativeImplId::CreateObject {
@@ -353,6 +352,12 @@ fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>])
                     prediction.com_progid_unknown = true;
                     prediction.add(Capability::ComActivate, "<dynamic>");
                 }
+            }
+            if id == NativeImplId::GetObject
+                && let Some(path) = const_str(args, 0)
+                && !path.is_empty()
+            {
+                prediction.add(Capability::FsRead, path);
             }
         }
         _ => {

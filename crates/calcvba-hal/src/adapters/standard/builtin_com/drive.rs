@@ -7,6 +7,7 @@ use calcvba_runtime::{Variant, variant_to_vba_string};
 use super::{BuiltinObject, com_file_path, fault, ordered_arguments};
 use crate::adapters::standard::StandardHostServices;
 use crate::error::HalError;
+use crate::{Capability, capability::authorize_host_operation};
 use crate::{CapabilityId, HalResult};
 
 /// What a drive argument names.
@@ -58,6 +59,7 @@ fn refused(host: &StandardHostServices) -> HalError {
 
 /// The mapped drive letters, in order.
 fn letters(host: &StandardHostServices) -> HalResult<Vec<char>> {
+    authorize_host_operation(Capability::FsRead, "fso_drive_letters", "mapped drives")?;
     if !host.uses_windows_paths() {
         return Err(refused(host));
     }
@@ -153,7 +155,10 @@ pub(super) fn property(
         "driveletter" => Variant::from_string(letter.to_string()),
         "drivetype" => Variant::from_i32(FIXED),
         "filesystem" => Variant::from_string("NTFS"),
-        "isready" => Variant::from_bool(host.drive_is_mapped(letter)),
+        "isready" => {
+            authorize_host_operation(Capability::FsRead, "fso_drive_ready", &root)?;
+            Variant::from_bool(host.drive_is_mapped(letter))
+        }
         "sharename" | "volumename" => Variant::from_string(""),
         "rootfolder" => {
             return BuiltinObject::Entry {

@@ -503,7 +503,7 @@ pub struct Session<'a> {
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
-    _policy: calcvba_com::ComPolicyScope,
+    _policy: calcvba_hal::capability::HostPolicyScope,
     _executing: Ref<'a, ()>,
     depth: &'a Cell<u32>,
     context: &'a Cell<*mut calcvba_host_api::TypedContext>,
@@ -651,7 +651,7 @@ impl<'a> Session<'a> {
         let _codepage =
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = next_owner.enter();
-        let _policy = self.host.enter_com_policy();
+        let _policy = self.host.enter_policy();
         match &self.executable {
             Executable::Interpreter(state) => {
                 let mut next = calcvba_vm3::Vm3::link_with_budget(
@@ -901,7 +901,7 @@ impl<'a> Session<'a> {
                 self.host,
                 self.module,
             )),
-            _policy: self.host.enter_com_policy(),
+            _policy: self.host.enter_policy(),
             _executing: executing,
             depth: &self.typed_depth,
             context: &self.typed_context,
@@ -1187,7 +1187,7 @@ impl<'a> Session<'a> {
         bound: &BoundProcedure,
         args: &[calcvba_host_api::ValueSlot<'_>],
     ) -> Result<typed_stack::TypedStack, Error> {
-        let _policy = self.host.enter_com_policy();
+        let _policy = self.host.enter_policy();
         let _object_scope = self.object_owner.borrow().enter();
         // Reject the complete reachable typed call graph before any body effect.
         let root = self.module.reference_programs.len();

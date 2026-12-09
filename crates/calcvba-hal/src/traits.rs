@@ -107,6 +107,24 @@ pub trait HostServices {
     fn enter_com_policy(&self) -> calcvba_com::ComPolicyScope {
         calcvba_com::ComPolicyScope::unrestricted()
     }
+    /// Install this host's policy while VBA executes, including projected objects.
+    fn enter_policy(&self) -> crate::capability::HostPolicyScope {
+        crate::capability::HostPolicyScope::native_only(self.enter_com_policy())
+    }
+    /// Create an engine or host class whose implementation is already available in-process.
+    /// Implementations must never activate foreign COM or bind a moniker here.
+    fn create_offered_object(&self, _prog_id: &str) -> HalResult<Option<Variant>> {
+        Ok(None)
+    }
+    /// Ask about an outside operation that uses more than one HAL facet.
+    fn authorize_capability(
+        &self,
+        _capability: crate::Capability,
+        _op: &'static str,
+        _detail: &str,
+    ) -> HalResult<()> {
+        Ok(())
+    }
     /// True only for an exact class resolved internally, without native COM fallback.
     /// Never applies to GetObject.
     fn is_host_class(&self, _target: &str) -> bool {

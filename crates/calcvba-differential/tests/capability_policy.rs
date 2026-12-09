@@ -30,10 +30,28 @@ const ROWS: &[Row] = &[
         stmt: "Open \"{d}/existing.txt\" For Input As #1",
     },
     Row {
+        label: "Open For Binary Access Read",
+        capability: Capability::FsRead,
+        decls: "",
+        stmt: "Open \"{d}/existing.txt\" For Binary Access Read As #1",
+    },
+    Row {
+        label: "Open For Random Access Read",
+        capability: Capability::FsRead,
+        decls: "",
+        stmt: "Open \"{d}/existing.txt\" For Random Access Read As #1 Len = 8",
+    },
+    Row {
         label: "Dir",
         capability: Capability::FsRead,
         decls: "",
         stmt: "x = Dir(\"{d}/existing.txt\")",
+    },
+    Row {
+        label: "Dir$",
+        capability: Capability::FsRead,
+        decls: "",
+        stmt: "x = Dir$(\"{d}/existing.txt\")",
     },
     Row {
         label: "FileLen",
@@ -58,6 +76,12 @@ const ROWS: &[Row] = &[
         capability: Capability::FsRead,
         decls: "",
         stmt: "x = CurDir",
+    },
+    Row {
+        label: "CurDir$",
+        capability: Capability::FsRead,
+        decls: "",
+        stmt: "x = CurDir$",
     },
     // fs.write
     Row {
@@ -144,13 +168,25 @@ const ROWS: &[Row] = &[
         label: "Environ",
         capability: Capability::Env,
         decls: "",
-        stmt: "x = Environ(\"HOME\")",
+        stmt: "x = Environ(\"CALCVBA_TEST_UNSET\")",
+    },
+    Row {
+        label: "Environ$",
+        capability: Capability::Env,
+        decls: "",
+        stmt: "x = Environ$(\"CALCVBA_TEST_UNSET\")",
     },
     Row {
         label: "Command",
         capability: Capability::Env,
         decls: "",
         stmt: "x = Command",
+    },
+    Row {
+        label: "Command$",
+        capability: Capability::Env,
+        decls: "",
+        stmt: "x = Command$",
     },
     // settings
     Row {
@@ -184,6 +220,18 @@ const ROWS: &[Row] = &[
         decls: "Declare PtrSafe Function NativeGetTickCount Lib \"kernel32\" Alias \"GetTickCount\" () As Long\n",
         stmt: "x = NativeGetTickCount()",
     },
+    Row {
+        label: "Declare emulated profile read",
+        capability: Capability::Ffi,
+        decls: "Declare PtrSafe Function ReadProfile Lib \"kernel32\" Alias \"GetPrivateProfileStringA\" (ByVal section As String, ByVal key As String, ByVal fallback As String, ByVal buffer As String, ByVal size As Long, ByVal path As String) As Long\n",
+        stmt: "x = ReadProfile(\"section\", \"key\", \"\", Space$(16), 16, \"{d}/private.ini\")",
+    },
+    Row {
+        label: "Declare emulated profile write",
+        capability: Capability::Ffi,
+        decls: "Declare PtrSafe Function WriteProfile Lib \"kernel32\" Alias \"WritePrivateProfileStringA\" (ByVal section As String, ByVal key As String, ByVal value As String, ByVal path As String) As Long\n",
+        stmt: "x = WriteProfile(\"section\", \"key\", \"value\", \"{d}/private.ini\")",
+    },
     // com.activate
     Row {
         label: "CreateObject",
@@ -192,10 +240,22 @@ const ROWS: &[Row] = &[
         stmt: "Set o = CreateObject(\"WinHttp.WinHttpRequest.5.1\")",
     },
     Row {
-        label: "GetObject",
+        label: "GetObject new instance",
         capability: Capability::ComActivate,
         decls: "",
         stmt: "Set o = GetObject(\"\", \"WinHttp.WinHttpRequest.5.1\")",
+    },
+    Row {
+        label: "GetObject running instance",
+        capability: Capability::ComActivate,
+        decls: "",
+        stmt: "Set o = GetObject(, \"WinHttp.WinHttpRequest.5.1\")",
+    },
+    Row {
+        label: "GetObject file moniker",
+        capability: Capability::ComActivate,
+        decls: "",
+        stmt: "Set o = GetObject(\"{d}/existing.txt\")",
     },
     // ui.keys
     Row {
@@ -452,6 +512,155 @@ fn a_denial_carries_the_stable_code() {
 }
 
 #[test]
+fn a_file_read_requires_its_own_grant_on_both_backends() {
+    let rows = [
+        (
+            "Open \"{d}/existing.txt\" For Append As #1",
+            Capability::FsWrite,
+        ),
+        (
+            "Open \"{d}/existing.txt\" For Binary As #1",
+            Capability::FsWrite,
+        ),
+        (
+            "Open \"{d}/existing.txt\" For Random As #1 Len = 8",
+            Capability::FsWrite,
+        ),
+        (
+            "FileCopy \"{d}/existing.txt\", \"{d}/copy.txt\"",
+            Capability::FsWrite,
+        ),
+        (
+            "Set o = GetObject(\"{d}/existing.txt\")",
+            Capability::ComActivate,
+        ),
+    ];
+    for (stmt, grant) in rows {
+        let row = Row {
+            label: stmt,
+            capability: Capability::FsRead,
+            decls: "",
+            stmt,
+        };
+        let dir = fixture_dir("read-grant");
+        let program = source(&row, &dir.text());
+        let before = listing(dir.path());
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let (outcome, records) = run_policy(
+                executor,
+                &program,
+                &|inner| {
+                    let denied = calcvba_hal::PolicyMode::Safe
+                        .denied_capabilities()
+                        .difference(calcvba_hal::CapabilitySet::of(&[grant]));
+                    PolicyHost::with_denied(inner, denied)
+                },
+                true,
+            );
+            assert_eq!(
+                err_pair(&outcome),
+                (70, "Permission denied".into()),
+                "{executor:?} {stmt}"
+            );
+            assert_eq!(records.len(), 2, "{executor:?} {stmt}: {records:?}");
+            assert_eq!(
+                (records[0].capability, records[0].decision),
+                (grant, Decision::Allowed)
+            );
+            assert_eq!(
+                (records[1].capability, records[1].decision),
+                (Capability::FsRead, Decision::Denied)
+            );
+            assert_eq!(listing(dir.path()), before);
+        }
+    }
+}
+
+#[test]
+fn guarded_close_and_reset_cannot_flush_preopened_files() {
+    use calcvba_runtime::Variant;
+    for (label, stmt) in [
+        ("Close one", "Close #1"),
+        ("Close all", "Close"),
+        ("Reset", "Reset"),
+    ] {
+        let row = Row {
+            label,
+            capability: Capability::FsWrite,
+            decls: "",
+            stmt,
+        };
+        let dir = fixture_dir("close");
+        let program = source(&row, &dir.text());
+        let before = listing(dir.path());
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let (outcome, records) = run_policy(
+                executor,
+                &program,
+                &|inner| {
+                    inner
+                        .fs()
+                        .open_variant(
+                            Variant::from_string(format!("{}/existing.txt", dir.text())),
+                            Variant::from_i32((1 << 16) | 2),
+                        )
+                        .expect("open fixture for append");
+                    inner
+                        .fs()
+                        .print_line_variant(Variant::from_i32(1), Variant::from_string("pending"))
+                        .expect("buffer fixture write");
+                    PolicyHost::safe(inner)
+                },
+                true,
+            );
+            assert_eq!(
+                err_pair(&outcome),
+                (70, "Permission denied".into()),
+                "{executor:?} {stmt}"
+            );
+            assert_eq!(records.len(), 1, "{executor:?} {stmt}: {records:?}");
+            assert_eq!(records[0].capability, Capability::FsWrite);
+            assert_eq!(records[0].decision, Decision::Denied);
+            assert_eq!(listing(dir.path()), before);
+        }
+    }
+}
+
+#[test]
+fn interactive_dialogs_honor_a_host_denial_on_both_backends() {
+    for stmt in ["x = MsgBox(\"Test\")", "x = InputBox(\"Test\")"] {
+        let row = Row {
+            label: stmt,
+            capability: Capability::UiDialog,
+            decls: "",
+            stmt,
+        };
+        let program = source(&row, "");
+        for executor in [Executor::Vm3, Executor::Jit] {
+            let (outcome, records) = run_policy(
+                executor,
+                &program,
+                &|inner| {
+                    PolicyHost::with_denied(
+                        inner,
+                        calcvba_hal::CapabilitySet::of(&[Capability::UiDialog]),
+                    )
+                },
+                false,
+            );
+            assert_eq!(
+                err_pair(&outcome),
+                (70, "Permission denied".into()),
+                "{executor:?} {stmt}"
+            );
+            assert_eq!(records.len(), 1, "{executor:?} {stmt}: {records:?}");
+            assert_eq!(records[0].capability, Capability::UiDialog);
+            assert_eq!(records[0].decision, Decision::Denied);
+        }
+    }
+}
+
+#[test]
 fn full_mode_logs_and_passes_through_on_both_backends() {
     let dir = fixture_dir("full");
     let program = format!(
@@ -472,7 +681,12 @@ fn full_mode_logs_and_passes_through_on_both_backends() {
         let caps: Vec<_> = records.iter().map(|r| r.capability).collect();
         assert_eq!(
             caps,
-            [Capability::FsWrite, Capability::FsRead, Capability::Env],
+            [
+                Capability::FsWrite,
+                Capability::FsWrite,
+                Capability::FsRead,
+                Capability::Env,
+            ],
             "{executor:?}: {records:?}"
         );
         audits.push(comparable(&records));
@@ -543,7 +757,9 @@ fn triage_prediction_covers_every_observed_capability_on_both_backends() {
         );
         assert_eq!(
             observed,
-            calcvba_hal::PolicyMode::Safe.denied_capabilities(),
+            calcvba_hal::PolicyMode::Safe
+                .denied_capabilities()
+                .difference(calcvba_hal::CapabilitySet::of(&[Capability::Network])),
             "{executor:?}: {observed:?}"
         );
         // Every call ran twice (plain and with Resume Next); every request was denied.
@@ -588,3 +804,33 @@ fn scripting_dictionary_needs_no_capability_in_safe_mode() {
         assert!(records.is_empty(), "{executor:?}: {records:?}");
     }
 }
+
+#[test]
+#[cfg(not(windows))]
+fn projected_stream_checks_file_read() {
+    let dir = fixture_dir("projected");
+    let program = format!(
+        "Public n As String\nPublic d As String\nSub Main()\n  Dim stream As Object\n  Set stream = CreateObject(\"ADODB.Stream\")\n  stream.Open\n  On Error Resume Next\n  stream.LoadFromFile \"{}/existing.txt\"\n  n = CStr(Err.Number)\n  d = Err.Description\nEnd Sub\n",
+        dir.text()
+    );
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let (outcome, records) = run_policy(executor, &program, &PolicyHost::safe, true);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?}: {:?}",
+            outcome.unsupported
+        );
+        assert!(!outcome.raised, "{executor:?}: {:?}", outcome.err);
+        assert_eq!(err_pair(&outcome), (70, "Permission denied".into()));
+        assert!(
+            records.iter().any(|record| {
+                record.capability == Capability::FsRead && record.decision == Decision::Denied
+            }),
+            "{executor:?}: {records:?}"
+        );
+    }
+}
+
+#[cfg(not(windows))]
+#[path = "capability_policy/projected.rs"]
+mod projected;

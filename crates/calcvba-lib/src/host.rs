@@ -14,6 +14,7 @@ use calcvba_runtime::Variant;
 use calcvba_runtime::coerce::coerce_to;
 use calcvba_runtime::object_ref::ObjectRef;
 use calcvba_runtime::variant::VarType;
+use std::borrow::Cow;
 
 fn req(args: &[Variant], index: usize) -> LibResult<Variant> {
     Ok(need(args, index)?.clone())
@@ -624,9 +625,14 @@ pub fn dir(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
 // ── COM ──
 /// The text the activation policy sees: the ProgID, class or path, when it is a string.
 fn activation_target(value: &Variant) -> String {
-    value
-        .as_bstr()
-        .map(|text| text.as_str().to_string())
+    if matches!(
+        value.vtype(),
+        VarType::Empty | VarType::Null | VarType::Error
+    ) {
+        return String::new();
+    }
+    calcvba_runtime::variant_to_vba_string(value)
+        .map(|text| text.as_str())
         .unwrap_or_default()
 }
 
@@ -641,7 +647,11 @@ pub fn create_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Var
     {
         return Ok(crate::regexp::new_regexp());
     }
-    host.authorize_com_activation("create_object", &activation_target(&prog_id))?;
+    let target = activation_target(&prog_id);
+    if let Some(object) = host.create_offered_object(&target)? {
+        return Ok(object);
+    }
+    host.authorize_com_activation("create_object", &target)?;
     Ok(host.com().create_object_variant(prog_id)?)
 }
 
@@ -671,14 +681,34 @@ pub fn get_object(args: &[Variant], host: &dyn HostServices) -> LibResult<Varian
     let (pathname, class) = (arg_or_empty(args, 0), arg_or_empty(args, 1));
     let class_text = activation_target(&class);
     let path_text = activation_target(&pathname);
-    let target = if path_text.is_empty() {
-        class_text
-    } else if class_text.is_empty() {
-        path_text
+    let offered = if pathname_arg
+        .is_some_and(|value| value.as_bstr().is_some_and(|text| text.is_empty()))
+        && !class_text.is_empty()
+    {
+        // A present empty path and a class request a new instance.
+        host.create_offered_object(&class_text)?
+    } else if class_arg.is_none()
+        && path_text.eq_ignore_ascii_case(calcvba_com::platform::portable::DATA_OBJECT_MONIKER)
+    {
+        // MSForms.DataObject's portable constructor also accepts its exact class moniker.
+        host.create_offered_object(&path_text)?
     } else {
-        format!("{path_text} [class: {class_text}]")
+        None
+    };
+    if let Some(object) = offered {
+        return Ok(object);
+    }
+    let target = if path_text.is_empty() {
+        Cow::Borrowed(class_text.as_str())
+    } else if class_text.is_empty() {
+        Cow::Borrowed(path_text.as_str())
+    } else {
+        Cow::Owned(format!("{path_text} [class: {class_text}]"))
     };
     host.authorize_com_activation("get_object", &target)?;
+    if !path_text.is_empty() {
+        host.authorize_capability(calcvba_hal::Capability::FsRead, "get_object", &path_text)?;
+    }
     Ok(host.com().get_object_variant(pathname, class)?)
 }
 

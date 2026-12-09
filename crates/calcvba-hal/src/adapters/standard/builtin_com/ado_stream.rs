@@ -11,6 +11,7 @@ use crate::adapters::standard::StandardHostServices;
 use crate::adapters::standard::local_fs::Opening;
 use crate::error::HalError;
 use crate::model::CapabilityId;
+use crate::{Capability, capability::authorize_host_operation};
 
 #[derive(Default)]
 pub(in crate::adapters::standard) struct AdoStream {
@@ -433,6 +434,13 @@ impl AdoStream {
                 if source.is_some_and(|source| source.vtype() != VarType::Empty)
                     || long_arg(host, options, -1)? != -1
                 {
+                    if let Some(url) = source.and_then(Variant::as_bstr) {
+                        authorize_host_operation(
+                            Capability::Network,
+                            "ado_stream_open_source",
+                            &url.as_str(),
+                        )?;
+                    }
                     return Err(refused(host, "ado_stream_open_source"));
                 }
                 match long_arg(host, mode, 0)? {

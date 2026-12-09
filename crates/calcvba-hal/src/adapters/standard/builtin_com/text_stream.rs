@@ -3,9 +3,9 @@ use calcvba_runtime::ansi::{ansi_decode_units, ansi_encode_units};
 use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
 
 use super::{BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments};
-use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
 use crate::adapters::standard::local_fs::{Opening, WriteStream};
+use crate::{Capability, HalResult, capability::authorize_host_operation};
 
 pub(in crate::adapters::standard) enum TextStream {
     Input {
@@ -14,6 +14,7 @@ pub(in crate::adapters::standard) enum TextStream {
     },
     Output {
         file: WriteStream,
+        path: std::path::PathBuf,
         unicode: bool,
         /// Line and Column after what has been written.
         position: Position,
@@ -99,6 +100,7 @@ impl TextStream {
         BuiltinObject::TextStream(
             Self::Output {
                 file,
+                path: file_path,
                 unicode,
                 position: Position::START,
             }
@@ -113,6 +115,11 @@ impl TextStream {
         let mode = long_arg(host, mode, 1)?;
         let create = bool_arg(host, create, false)?;
         let format = long_arg(host, format, 0)?;
+        if mode == 1 && create {
+            let name = variant_to_vba_string(filename.ok_or_else(|| fault(host, 449))?)
+                .map_err(|_| fault(host, 13))?;
+            authorize_host_operation(Capability::FsRead, "fso_open_text_file", &name.as_str())?;
+        }
         let path = com_file_path(host, filename, "fso_open_text_file", mode != 1 || create)?;
         let unicode = format == -1;
         let stream = match mode {
@@ -163,6 +170,7 @@ impl TextStream {
                 }
                 Self::Output {
                     file,
+                    path,
                     unicode,
                     position: Position::START,
                 }
@@ -262,9 +270,15 @@ impl TextStream {
             }
             Self::Output {
                 file,
+                path,
                 unicode,
                 position,
             } if matches!(member, "write" | "writeline" | "writeblanklines") => {
+                authorize_host_operation(
+                    Capability::FsWrite,
+                    "fso_text_stream_write",
+                    &path.to_string_lossy(),
+                )?;
                 let units = if member == "writeblanklines" {
                     let [lines] = ordered_arguments(host, args, ["lines"])?;
                     let Some(lines) = lines else {

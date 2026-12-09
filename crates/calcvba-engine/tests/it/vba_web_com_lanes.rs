@@ -501,6 +501,32 @@ fn engine_executes_host_injected_application_through_portable_host_root() {
 }
 
 #[test]
+fn an_unoffered_application_object_requires_com_activation() {
+    let mut manifest = application_host_manifest();
+    manifest.modules[0].source = "Public verdict As Long\nSub Main()\n\
+        Dim count As Long\nOn Error Resume Next\n\
+        count = Application.Workbooks.Count\nverdict = Err.Number\nEnd Sub\n"
+        .into();
+    for config in [HostConfig::vm3(), HostConfig::jit()] {
+        let profile =
+            HostProfileProvider::new().with_typelib_resolver(Arc::new(ApplicationTypeLibs));
+        let mut engine = Engine::new(config).with_host_profile_provider(profile);
+        let policy = calcvba_hal::PolicyHost::safe(engine.host_services());
+        let audit = policy.audit();
+        let host = policy.into_host();
+        engine.wrap_host_services(|_| host);
+        let values = engine
+            .execute_manifest_with_variant_snapshot(&manifest)
+            .unwrap();
+        assert_eq!(first_i32(&values), Some(429));
+        let records = audit.drain().records;
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].op, "app_object");
+        assert_eq!(records[0].decision, calcvba_hal::Decision::Denied);
+    }
+}
+
+#[test]
 fn engine_project_closure_executes_host_injected_application_through_portable_host_root() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let projection = Arc::new(PortableComProjection::new());

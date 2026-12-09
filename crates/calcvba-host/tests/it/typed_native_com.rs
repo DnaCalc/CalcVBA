@@ -57,6 +57,115 @@ fn a_foreign_native_object_cannot_dispatch_in_safe_on_either_backend() {
 }
 
 #[test]
+fn guarded_automation_checks_the_raw_object_before_dispatch() {
+    struct EventSourceTypes;
+    impl calcvba_symbol::TypeLibResolver for EventSourceTypes {
+        fn resolve(
+            &self,
+            request: &calcvba_com::TypeLibResolveRequest,
+        ) -> Option<calcvba_com::TypeLibMetadataBlob> {
+            let mut types = FixtureTypes.resolve(request)?;
+            types.events.push(calcvba_com::TypeLibEventMetadata {
+                name: "Tick".into(),
+                token: 1,
+                callback_arity: 0,
+                parameter_types: vec![],
+                parameter_iids: vec![],
+                dispatch_path: calcvba_com::TypeLibEventDispatchPath::Dispatch,
+                connection_point_iid: Some("67190011-2026-1101-0B0B-0B0B0B0B0B0B".into()),
+                dispatch_member_id: Some(1),
+                coclass: Some("Calculator".into()),
+            });
+            Some(types)
+        }
+    }
+
+    let source = r#"
+Public Function Early(ByVal receiver As NativeFixture.Calculator) As Long
+    On Error Resume Next
+    Dim value As Long
+    value = receiver.Count
+    Early = Err.Number
+End Function
+Public Function Late(ByVal receiver As Object) As Long
+    On Error Resume Next
+    Dim value As Long
+    value = receiver.Count
+    Late = Err.Number
+End Function
+Public Function Named(ByVal receiver As Object) As Long
+    On Error Resume Next
+    Dim value As Long
+    value = CallByName(receiver, "Count", vbGet)
+    Named = Err.Number
+End Function
+Public Function Enumerate(ByVal receiver As Object) As Long
+    On Error Resume Next
+    Dim value As Variant
+    For Each value In receiver
+    Next
+    Enumerate = Err.Number
+End Function
+Public Function Subscribe(ByVal receiver As NativeFixture.Calculator) As Long
+    Dim sink As New Listener
+    On Error Resume Next
+    sink.Attach receiver
+    Subscribe = Err.Number
+End Function
+"#;
+    let listener = r#"
+Private WithEvents source As NativeFixture.Calculator
+Public Sub Attach(ByVal receiver As NativeFixture.Calculator)
+    Set source = receiver
+End Sub
+Private Sub source_Tick()
+End Sub
+"#;
+    for backend in backends() {
+        let native = host();
+        let (pointer, observed) = native_identity::create();
+        // SAFETY: this fixture transfers one owned same-apartment IDispatch reference.
+        let raw = unsafe {
+            native
+                .com()
+                .bind_native_dispatch_object_variant("Owned.Identity", pointer.cast())
+        }
+        .unwrap();
+        let policy = calcvba_hal::PolicyHost::safe(native);
+        let audit = policy.audit();
+        let mut project = api::Project::module("Api", source);
+        project.modules.push(api::SourceModule {
+            name: "Listener".into(),
+            source: listener.into(),
+        });
+        project
+            .references
+            .push(api::TypeLibraryReference::named("NativeFixture"));
+        let session = Provider::with_host(policy.into_host())
+            .with_type_libraries(Rc::new(EventSourceTypes))
+            .with_class_modules(vec!["Listener".into()])
+            .compile(&project)
+            .unwrap()
+            .into_session(backend)
+            .unwrap();
+        audit.drain();
+        for name in ["Early", "Late", "Named", "Enumerate", "Subscribe"] {
+            let function = session.bind("Api", name, ProcedureKind::Function).unwrap();
+            let result = session
+                .call_bound(&function, std::slice::from_ref(&raw), 10_000)
+                .unwrap_or_else(|error| panic!("{backend:?} {name}: {error:?}"));
+            assert_eq!(result.as_i32(), Some(429), "{backend:?} {name}");
+            let records = audit.drain().records;
+            assert_eq!(records.len(), 1, "{backend:?} {name}: {records:?}");
+            assert_eq!(records[0].capability, calcvba_hal::Capability::ComActivate);
+            assert_eq!(records[0].decision, calcvba_hal::Decision::Denied);
+        }
+        assert_eq!(observed.calls.get(), 0);
+        assert_eq!(observed.invokes.get(), 0);
+    }
+}
+
+#[test]
 fn distinct_native_interfaces_share_retained_identity_and_failed_qi_does_not_leak() {
     use calcvba_symbol::TypeLibResolver;
     for backend in backends() {

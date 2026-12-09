@@ -16,8 +16,6 @@ pub(super) const WSH: Library = Library {
         "IWshShortcut",
         "WshURLShortcut",
         "IWshURLShortcut",
-        "WshEnvironment",
-        "IWshEnvironment",
         "WshCollection",
         "IWshCollection",
     ],
@@ -105,4 +103,16 @@ const SHELL: &[Class] = &[
     class("IWshNetwork2", &[("AddWindowsPrinterConnection", Method)])
         .base("IWshNetwork")
         .extensible(),
+    class("WshEnvironment", &[])
+        .base("IWshEnvironment")
+        .default("Item"),
+    class(
+        "IWshEnvironment",
+        &[
+            ("Item", ReadOnly),
+            ("Count", ReadOnly),
+            ("Length", ReadOnly),
+        ],
+    )
+    .default("Item"),
 ];

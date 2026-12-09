@@ -1463,7 +1463,7 @@ impl<'h> Vm3<'h> {
     }
 
     fn run_loop_body(&mut self, base: usize) -> Result<(), Vm3Error> {
-        let _policy = self.exec.host.enter_com_policy();
+        let _policy = self.exec.host.enter_policy();
         'dispatch: while self.frames.len() > base {
             let top = self.frames.len() - 1;
             let cur_prog = self.frames[top].prog;

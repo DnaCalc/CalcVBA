@@ -575,48 +575,129 @@ mod platform {
     /// `log`, and holding no other descriptor of this process (dk3, dk4): an
     /// IDE's `--shared` bridge has its own stdio and whatever its starter
     /// let it inherit (a test runner's output pipe), and a service that kept
-    /// those would keep their readers waiting until it idles out.
+    /// those would keep their readers waiting until it idles out. Only the
+    /// service's own descriptors change (cvr1 15:29 finding 16): a program
+    /// this process starts later inherits what this process means it to.
     pub(super) fn start_detached(
         exe: &Path,
         args: &[&OsStr],
         log: Option<File>,
     ) -> io::Result<Started> {
-        close_on_exec_past_stderr();
-        Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log.map_or_else(Stdio::null, Stdio::from))
-            .process_group(0)
-            .spawn()
-            .map(Started)
+            .process_group(0);
+        let limit = descriptor_limit();
+        // SAFETY: the closure runs in the child between fork and exec, once
+        // its stdio is in place, and only makes system calls on the child's
+        // own copy of the descriptor table.
+        unsafe {
+            command.pre_exec(move || {
+                if !close_range_on_exec() {
+                    close_each_on_exec(limit);
+                }
+                Ok(())
+            });
+        }
+        command.spawn().map(Started)
     }
 
-    /// Mark every descriptor of this process past stderr close-on-exec, so
-    /// no program it starts inherits one (the standard library opens its own
-    /// that way; these came from the process that started this one).
-    fn close_on_exec_past_stderr() {
-        let folder = if cfg!(target_os = "linux") {
-            "/proc/self/fd"
-        } else {
-            "/dev/fd"
-        };
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return;
-        };
-        let descriptors: Vec<i32> = entries
-            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-            .filter(|fd| *fd > 2)
-            .collect();
-        for fd in descriptors {
+    /// Mark every descriptor of this process past stderr close-on-exec, with
+    /// the one call Linux 5.11 and later has for it; whether it did. (Marked
+    /// rather than closed: one is the pipe on which the standard library
+    /// hears that exec failed.)
+    fn close_range_on_exec() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let first: libc::c_uint = 3;
+            // SAFETY: with CLOSE_RANGE_CLOEXEC, close_range only sets flags
+            // of this process's descriptors; it is a system call.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_close_range,
+                    first,
+                    libc::c_uint::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ) == 0
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// [`close_range_on_exec`] for a system without it: each descriptor
+    /// below `limit` in turn.
+    fn close_each_on_exec(limit: i32) {
+        for fd in 3..limit {
             // SAFETY: F_GETFD and F_SETFD only read and set a descriptor's
-            // flags; a number that is not open (the folder's own, closed
-            // since) fails with EBADF and is left alone.
+            // flags; a number that is not open fails with EBADF and is left
+            // alone.
             unsafe {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
                 if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
                     libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
                 }
+            }
+        }
+    }
+
+    /// One past the highest descriptor [`close_each_on_exec`] looks at: this
+    /// process's limit on them, up to Linux's own default ceiling (a limit
+    /// can be "unlimited").
+    fn descriptor_limit() -> i32 {
+        const CEILING: i32 = 1 << 20;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid place for the limit.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return CEILING;
+        }
+        i32::try_from(limit.rlim_cur).map_or(CEILING, |limit| limit.min(CEILING))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::fd::AsRawFd;
+
+        /// Either way of marking them, a descriptor the caller lets its
+        /// children inherit is not in the one that marks it, and exec's
+        /// failure still reaches the caller.
+        #[test]
+        fn a_child_that_marks_its_descriptors_inherits_none() {
+            let (_reader, writer) = io::pipe().unwrap();
+            let fd = writer.as_raw_fd();
+            // SAFETY: `fd` is the open descriptor of `writer`.
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+            let limit = descriptor_limit();
+            assert!(fd < limit, "{fd} {limit}");
+            let run = |program: &str, mark: fn(i32)| {
+                let mut command = Command::new(program);
+                command.args(["-c", &format!("[ -e /dev/fd/{fd} ] && echo inherited")]);
+                // SAFETY: as `start_detached`.
+                unsafe {
+                    command.pre_exec(move || {
+                        mark(limit);
+                        Ok(())
+                    });
+                }
+                command.output()
+            };
+            let marks: [fn(i32); 2] = [close_each_on_exec, |limit| {
+                if !close_range_on_exec() {
+                    close_each_on_exec(limit);
+                }
+            }];
+            assert_eq!(run("/bin/sh", |_| ()).unwrap().stdout, b"inherited\n");
+            for mark in marks {
+                assert_eq!(run("/bin/sh", mark).unwrap().stdout, b"");
+                let missing = run("/nowhere/sh", mark).unwrap_err();
+                assert_eq!(missing.kind(), io::ErrorKind::NotFound);
             }
         }
     }
@@ -971,6 +1052,55 @@ mod tests {
         assert_eq!(quoted(""), r#""""#);
         assert_eq!(quoted(r#"a "b""#), r#""a \"b\"""#);
         assert_eq!(quoted(r"C:\a b\"), r#""C:\a b\\""#);
+    }
+
+    /// cvr1 15:29 finding 16: starting the service changes nothing for the
+    /// process that starts it. A descriptor it holds for a child of its own
+    /// (inheritable) is not in the service and still reaches that child.
+    #[cfg(unix)]
+    #[test]
+    fn starting_the_service_leaves_its_callers_descriptors_as_they_were() {
+        use std::os::fd::AsRawFd;
+        use std::process::Command;
+
+        let dir = std::env::temp_dir().join(format!("vbacli-unit-{}-inherit", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (reader, writer) = io::pipe().unwrap();
+        let fd = writer.as_raw_fd();
+        // SAFETY: `fd` is the open descriptor of `writer`.
+        let flags = || unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        // SAFETY: as above; clearing the flags makes it inheritable.
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+
+        let log = dir.join("service.log");
+        let script = format!("if [ -e /dev/fd/{fd} ]; then echo inherited; else echo none; fi >&2");
+        let mut service = platform::start_detached(
+            Path::new("/bin/sh"),
+            &["-c".as_ref(), script.as_ref()],
+            Some(File::create(&log).unwrap()),
+        )
+        .unwrap();
+        let deadline = Instant::now() + START_TIMEOUT;
+        while service.exited().is_none() {
+            assert!(Instant::now() < deadline, "/bin/sh did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "none\n");
+
+        assert_eq!(
+            flags(),
+            0,
+            "the caller's descriptor is no longer inheritable"
+        );
+        let child = Command::new("/bin/sh")
+            .args(["-c", &format!("echo kept > /dev/fd/{fd}")])
+            .status()
+            .unwrap();
+        assert!(child.success());
+        let mut line = String::new();
+        BufReader::new(reader).read_line(&mut line).unwrap();
+        assert_eq!(line, "kept\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// cvr1 0249 finding 8: vbacli and the calcvba-service beside it (an

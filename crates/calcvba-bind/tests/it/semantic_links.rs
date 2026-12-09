@@ -754,6 +754,36 @@ fn a_one_letter_name_is_the_symbols_name() {
     assert_eq!(name_at("a\r\n").as_deref(), Some("a"));
 }
 
+/// The member of an `Object` is found when the line runs: its name is a late-bound symbol
+/// wherever it is written, also as the target of a property put.
+#[test]
+fn a_late_bound_member_name_is_a_symbol_as_a_call_a_value_and_a_put_target() {
+    let source = "Sub Main(ByVal o As Object)\r\n    Dim n As Long\r\n    o.Run n\r\n    \
+                  n = o.Size\r\n    o.Title = \"x\"\r\n    Set o.Owner = o\r\nEnd Sub\r\n";
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Module1", ModuleKind::Procedural, source)],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    for name in ["Run", "Size", "Title", "Owner"] {
+        let offset = source.find(name).unwrap() as u32;
+        let symbol = model
+            .symbol_at("VBAProject", "Module1", offset)
+            .unwrap_or_else(|| panic!("no symbol at {name}"));
+        assert_eq!(
+            (symbol.name.as_str(), symbol.kind),
+            (name, SemanticSymbolKind::LateBound)
+        );
+    }
+}
+
 /// Another environment built from the same manifest gives a symbol, or a
 /// resolved name, the key the analysis gives it.
 #[test]

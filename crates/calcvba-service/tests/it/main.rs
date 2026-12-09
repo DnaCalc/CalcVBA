@@ -3,5 +3,6 @@
 //! `cargo test -p calcvba-service --test it <module>::`.
 
 mod process;
+mod projects;
 mod protocol;
 mod skills;

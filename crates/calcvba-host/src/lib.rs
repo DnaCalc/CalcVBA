@@ -463,6 +463,9 @@ pub struct Session<'a> {
     automatic: Rc<events::AutomaticEvents>,
     /// The debug agent's hooks while one is installed ([`OwnedSession::attach_debugger`]).
     debugger: RefCell<Option<debug::DebugHooks<'a>>>,
+    /// The project uses `End`: it has no typed entries ([`END_TYPED`]), and its document
+    /// handlers run on the session's run.
+    ends: bool,
 }
 struct TypedActivation<'a> {
     _codepage: calcvba_runtime::ansi::CodepageGuard,
@@ -596,6 +599,7 @@ impl<'a> Session<'a> {
             typed_context: Cell::new(std::ptr::null_mut()),
             suspended: Cell::new(0),
             debugger: RefCell::new(None),
+            ends,
         })
     }
     /// Reinitialize globals/Static/Err using retained code. Bound handles stay valid, and a
@@ -1362,14 +1366,18 @@ impl<'a> Session<'a> {
         if !ended {
             return value;
         }
-        // `End` ended the run: it resets the project's module-level and Static variables and
-        // closes the files `Open` opened (the End statement page; Excel ww23), and the caller
-        // gets no value.
+        // The caller gets no value.
         drop(_executing);
+        self.reset_after_end()?;
+        Err(Error::Ended)
+    }
+    /// What `End` leaves once its run ended: the project's module-level and Static variables
+    /// reset and the files `Open` opened closed (the End statement page; Excel ww23).
+    fn reset_after_end(&self) -> Result<(), Error> {
         self.reset()?;
         // `Reset`'s close of every file; a host without file I/O has none open.
         let _ = self.host.fs().close_variant(Variant::from_i32(0));
-        Err(Error::Ended)
+        Ok(())
     }
 }
 

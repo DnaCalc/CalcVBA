@@ -429,10 +429,12 @@ impl TypeLibResolver for TwoLibResolver {
 
 #[derive(Default)]
 pub(crate) struct World {
-    cells: RefCell<BTreeMap<String, Variant>>,
+    pub(crate) cells: RefCell<BTreeMap<String, Variant>>,
     panel_text: RefCell<String>,
     pub(crate) callbacks: RefCell<Vec<EventCallback>>,
     early_calls: Cell<usize>,
+    /// A write of an item's value raises the sheet's `Changed` for that item (hosting.rs).
+    pub(crate) raise_on_write: Cell<bool>,
 }
 
 struct Node {
@@ -542,6 +544,12 @@ impl HostObjectServices for Node {
                     .cells
                     .borrow_mut()
                     .insert(key.clone(), args.last().unwrap().clone());
+                let callback = self.world.callbacks.borrow().last().cloned();
+                if let Some(callback) = callback.filter(|_| self.world.raise_on_write.get()) {
+                    let item = make_object(self.world.clone(), NodeKind::Item(key.clone()));
+                    // As a document's source, the writer does not see the handler's outcome.
+                    let _ = callback(&mut [api::Value::Object(Some(item))]);
+                }
                 Ok(Variant::empty())
             }
             (NodeKind::Item(_), 50, DynamicMemberKind::Get) => {
@@ -608,9 +616,9 @@ impl HostObjectServices for Node {
     }
 }
 
-struct TestHost {
-    base: Arc<dyn HostServices>,
-    root: std::sync::Mutex<Option<Variant>>,
+pub(crate) struct TestHost {
+    pub(crate) base: Arc<dyn HostServices>,
+    pub(crate) root: std::sync::Mutex<Option<Variant>>,
 }
 // SAFETY: test runs strictly on one thread.
 unsafe impl Send for TestHost {}
@@ -668,6 +676,57 @@ impl HostServices for TestHost {
 impl ComHal for TestHost {
     fn describe_object(&self, _: ObjectRef) -> HalResult<Option<calcvba_com::ComObjectDescriptor>> {
         Ok(None)
+    }
+    /// A run's early-bound call on a test object goes to the object's services, as a typed
+    /// activation's does (hosting.rs runs handlers of a project with `End` on the run).
+    fn invoke_early_bound_object(
+        &self,
+        object: &ObjectRef,
+        member: &TypeLibMemberMetadata,
+        args: &[calcvba_com::call::ComArg<'_>],
+    ) -> HalResult<Variant> {
+        use calcvba_com::call::ComArgValue;
+        let fault = |number: i32, detail: String| {
+            calcvba_hal::error::HalError::adapter_fault(
+                HalProfileId::Null,
+                CapabilityId::ComActivationDispatch,
+                "invoke_early_bound_object",
+                detail,
+            )
+            .with_host_error_code(number)
+        };
+        let object = HostObject::from_object_ref(object)
+            .ok_or_else(|| fault(438, "not a test object".into()))?;
+        let mut values = args
+            .iter()
+            .map(|arg| match arg.value {
+                ComArgValue::Value(value) | ComArgValue::ByValOverride(value) => value.clone(),
+                ComArgValue::Reference(reference) => reference.clone(),
+                ComArgValue::Missing => Variant::empty(),
+            })
+            .collect::<Vec<_>>();
+        let call = EarlyMemberCall {
+            interface: object.header().iid,
+            member_id: member.token,
+            vtable_slot: member.vtable_slot,
+            name: &member.name,
+            kind: match member.invoke_kind {
+                K::PropertyGet => DynamicMemberKind::Get,
+                K::Method => DynamicMemberKind::Method,
+                K::PropertyPut => DynamicMemberKind::Let,
+                K::PropertyPutRef => DynamicMemberKind::Set,
+            },
+            arguments: &[],
+        };
+        object
+            .invoke_early(
+                &call,
+                &mut values,
+                &mut api::TypedContext {
+                    remaining_blocks: u64::MAX,
+                },
+            )
+            .map_err(|f| fault(f.number, f.description))
     }
     fn app_object_variant(&self, class: Variant) -> HalResult<Variant> {
         if class

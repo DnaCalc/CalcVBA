@@ -269,8 +269,8 @@ impl Session<'_> {
         args: &mut [Value],
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
-        if self.module.debuggable() {
-            return self.call_event_in_frames(unit, procedure, owner, args, context);
+        if self.handlers_on_run() {
+            return self.call_event_on_run(unit, procedure, owner, args, context);
         }
         let _activation = self.enter_typed(context).map_err(number)?;
         self.validate_reachable(unit, procedure).map_err(number)?;
@@ -343,12 +343,20 @@ impl Session<'_> {
         );
         code
     }
-    /// [`Self::call_event`] under the debugger: the handler runs in VM3 frames, where it stops
-    /// at a breakpoint like any call. With no call of this session running the handler is the
-    /// run (a host edit's event); from a host call of a running procedure it runs nested on that
-    /// run (the event a macro's write raised). The event's ByRef Boolean (`Cancel`) takes the
-    /// handler's final value.
-    fn call_event_in_frames(
+    /// Whether document handlers run on the session's run instead of typed stacks: under the
+    /// debugger (in VM3 frames, where a handler stops at a breakpoint like any call), and in a
+    /// project that uses `End`, which has no typed entries ([`END_TYPED`]).
+    fn handlers_on_run(&self) -> bool {
+        self.module.debuggable() || self.ends
+    }
+    /// [`Self::call_event`] on the session's run. With no call of this session running the
+    /// handler is the run (a host edit's event); from a host call of a running procedure it runs
+    /// nested on that run (the event a macro's write raised). The event's ByRef Boolean
+    /// (`Cancel`) takes the handler's final value. `End` in a nested handler ends the macro's
+    /// run; in a handler that is the run it resets the project, as `End` in a call does
+    /// ([`Session::call_bound`]), and the source sees the event handled (Excel probe
+    /// events8end, for a WithEvents handler).
+    fn call_event_on_run(
         &self,
         unit: usize,
         procedure: FuncId,
@@ -356,9 +364,6 @@ impl Session<'_> {
         args: &mut [Value],
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
-        let Executable::Interpreter(state) = &self.executable else {
-            return Err(5);
-        };
         let mut values = args
             .iter()
             .map(|arg| {
@@ -380,54 +385,93 @@ impl Session<'_> {
             calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
         let _object_scope = self.object_owner.borrow().enter();
         let _policy = self.host.enter_com_policy();
-        let idle = if self.suspended.get() != 0 {
-            None
-        } else {
-            self.executing
-                .try_borrow_mut()
-                .ok()
-                .and_then(|executing| Some((executing, state.try_borrow_mut().ok()?)))
-        };
         let owner_id = self.object_owner.borrow().id();
         let values_in = &mut values;
         // The handler's run is a native call of its own: an event the handler's own writes raise
         // finds this context (as the typed route's delivery gives it), and runs nested.
-        let result = api::with_native_call(context, || match idle {
-            Some((_executing, mut vm)) => {
-                vm.set_execution_budget(u64::MAX);
-                // An earlier run the debugger ended is not this handler's.
-                vm.debug_take_terminated();
-                let result = vm
-                    .invoke_handler_values(unit, procedure, me, values_in)
-                    .map_err(vm_error);
-                if vm.debug_take_terminated() {
-                    Err(Error::Ended)
-                } else {
-                    result
-                }
+        let result = api::with_native_call(context, || {
+            let me_nested = me.clone();
+            match self.run_handler(unit, procedure, me, values_in) {
+                Some(ended) => ended,
+                None => match calcvba_runtime::events::call_project_handler_for(
+                    owner_id,
+                    unit,
+                    procedure.0,
+                    me_nested,
+                    values_in,
+                ) {
+                    None => Err(Error::Reentry),
+                    Some(Ok(())) => Ok(false),
+                    Some(Err(fault)) => Err(Error::Runtime {
+                        number: fault.number,
+                        description: fault.description.to_string_lossy(),
+                        vba_source: fault.source.to_string_lossy(),
+                    }),
+                },
             }
-            None => match calcvba_runtime::events::call_project_handler_for(
-                owner_id,
-                unit,
-                procedure.0,
-                me,
-                values_in,
-            ) {
-                None => Err(Error::Reentry),
-                Some(Ok(())) => Ok(()),
-                Some(Err(fault)) => Err(Error::Runtime {
-                    number: fault.number,
-                    description: fault.description.to_string_lossy(),
-                    vba_source: fault.source.to_string_lossy(),
-                }),
-            },
         });
         for (arg, value) in args.iter_mut().zip(&values) {
             if let Value::Boolean(b) = arg {
                 *b = value.as_bool().unwrap_or(*b);
             }
         }
-        result.map_err(|error| self.unhandled_event_error(error, context))
+        match result {
+            Ok(false) => Ok(()),
+            Ok(true) => self
+                .reset_after_end()
+                .map_err(|error| self.unhandled_event_error(error, context)),
+            Err(error) => Err(self.unhandled_event_error(error, context)),
+        }
+    }
+    /// The handler as the run, when no call of this session is running (`None` when one is):
+    /// whether `End` ended it.
+    fn run_handler(
+        &self,
+        unit: usize,
+        procedure: FuncId,
+        me: Variant,
+        values: &mut [Variant],
+    ) -> Option<Result<bool, Error>> {
+        if self.suspended.get() != 0 {
+            return None;
+        }
+        let _executing = self.executing.try_borrow_mut().ok()?;
+        match &self.executable {
+            Executable::Interpreter(state) => {
+                let mut vm = state.try_borrow_mut().ok()?;
+                vm.set_execution_budget(u64::MAX);
+                // An earlier run the debugger ended is not this handler's.
+                vm.debug_take_terminated();
+                vm.take_ended();
+                let result = vm
+                    .invoke_handler_values(unit, procedure, me, values)
+                    .map_err(vm_error);
+                if vm.debug_take_terminated() {
+                    return Some(Err(Error::Ended));
+                }
+                Some(result.map(|()| vm.take_ended()))
+            }
+            #[cfg(feature = "jit")]
+            Executable::Jit(image, state) => {
+                let mut state = state.try_borrow_mut().ok()?;
+                state.take_ended();
+                let aliases = (0..values.len()).collect::<Vec<_>>();
+                let result = image
+                    .invoke_member_in_session(&mut state, unit, procedure, me, values, &aliases)
+                    .map_err(jit_error)
+                    .and_then(|outcome| {
+                        if outcome.raised {
+                            return Err(Error::Runtime {
+                                number: outcome.err.number,
+                                description: outcome.err.description,
+                                vba_source: outcome.err.source,
+                            });
+                        }
+                        Ok(())
+                    });
+                Some(result.map(|()| state.take_ended()))
+            }
+        }
     }
     pub(crate) fn attach_document(
         &self,
@@ -449,9 +493,9 @@ impl Session<'_> {
             .find(|d| d.name.eq_ignore_ascii_case(module))
             .ok_or_else(|| Error::UnknownProcedure(module.into()))?;
         let unit = self.module.reference_programs.len();
-        // The typed route checks each handler's whole call graph before anything runs; under
-        // the debugger every handler runs in VM3 frames, which run any body.
-        let in_frames = self.module.debuggable();
+        // The typed route checks each handler's whole call graph before anything runs; a handler
+        // on the session's run runs any body.
+        let in_frames = self.handlers_on_run();
         for route in self.programs[unit]
             .event_routes
             .iter()

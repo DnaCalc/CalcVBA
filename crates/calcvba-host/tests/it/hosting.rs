@@ -930,3 +930,118 @@ fn end_destroys_held_objects_without_class_terminate() {
         );
     }
 }
+
+/// `End` in a document's event handler (dc-gp951). With no VBA running the handler is the run:
+/// `End` ends it and resets the project, the source sees the event handled, and the document
+/// stays attached, as after the host's reset. From a macro's write the handler runs nested on
+/// the macro's run, and `End` ends the macro too: the code after the write does not run (End
+/// statement page: End "stops code execution abruptly"; Excel probe events8end for a WithEvents
+/// handler).
+mod end_in_document_events {
+    use super::*;
+    use crate::service_early_binding::{NodeKind, TestHost, TwoLibResolver, World, make_object};
+    use calcvba_host::provider::Provider;
+    use calcvba_host_api as api;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    const API: &str = r#"
+Public Counter As Long
+Public Function ReadCounter() As Long
+    ReadCounter = Counter
+End Function
+Public Function WriteAndCount(ByVal Target As AlphaLib.Item, ByVal v As Long) As Long
+    Target.Value = v
+    WriteAndCount = Counter
+End Function
+Public Function WriteTwice(ByVal Target As AlphaLib.Item) As Long
+    Target.Value = 0
+    Target.Value = 9
+    WriteTwice = Counter
+End Function
+"#;
+    const DOC: &str = r#"
+Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)
+    If Target.Value = 0 Then End
+    Counter = Counter + 1
+End Sub
+"#;
+
+    #[test]
+    fn end_in_a_document_handler_ends_the_run_and_resets_the_project() {
+        let mut project = api::Project::module("Api", API);
+        project.modules.push(api::SourceModule {
+            name: "Doc1".into(),
+            source: DOC.into(),
+        });
+        project.references = vec![
+            api::TypeLibraryReference::named("AlphaLib"),
+            api::TypeLibraryReference::named("BetaLib"),
+        ];
+        for backend in backends() {
+            let world = Rc::new(World::default());
+            let host = Arc::new(TestHost {
+                base: calcvba_hal::adapters::builder::HostBuilder::new().build(),
+                root: Mutex::new(None),
+            });
+            let session = Provider::with_host(host)
+                .with_type_libraries(Rc::new(TwoLibResolver))
+                .with_document_modules(vec![("Doc1".into(), "AlphaLib.SheetDoc".into())])
+                .compile(&project)
+                .unwrap()
+                .into_session(backend)
+                .unwrap();
+            let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+            session
+                .attach_document("Doc1", &sheet)
+                .unwrap_or_else(|e| panic!("{backend:?}: {e:?}"));
+            let item = make_object(world.clone(), NodeKind::Item("A1".into()));
+            let set = |v: i32| {
+                world
+                    .cells
+                    .borrow_mut()
+                    .insert("A1".into(), Variant::from_i32(v));
+            };
+            let fire = || {
+                let callback = world.callbacks.borrow().last().cloned().unwrap();
+                callback(&mut [api::Value::Object(Some(item.clone()))])
+            };
+            let call = |name: &str, args: &[Variant]| {
+                let handle = session.bind("Api", name, ProcedureKind::Function).unwrap();
+                session.call_bound(&handle, args, 10_000)
+            };
+            let counter = || call("ReadCounter", &[]).unwrap().as_i32();
+            // The host's event while no VBA runs.
+            set(5);
+            assert_eq!(
+                fire(),
+                Ok(()),
+                "{backend:?} {:?}",
+                session.take_event_error()
+            );
+            assert_eq!(counter(), Some(1), "{backend:?}");
+            set(0);
+            assert_eq!(fire(), Ok(()), "{backend:?}");
+            assert_eq!(counter(), Some(0), "{backend:?}");
+            set(5);
+            assert_eq!(fire(), Ok(()), "{backend:?}");
+            assert_eq!(counter(), Some(1), "{backend:?}");
+            // A macro's write raises the event; the handler runs on the macro's run.
+            world.raise_on_write.set(true);
+            let target = Variant::from_object_ref(item.object_ref());
+            assert_eq!(
+                call("WriteAndCount", &[target.clone(), Variant::from_i32(7)])
+                    .unwrap()
+                    .as_i32(),
+                Some(2),
+                "{backend:?}"
+            );
+            assert!(
+                matches!(call("WriteTwice", &[target]), Err(Error::Ended)),
+                "{backend:?}"
+            );
+            assert_eq!(world.cells.borrow()["A1"].as_i16(), Some(0), "{backend:?}");
+            assert_eq!(counter(), Some(0), "{backend:?}");
+        }
+    }
+}

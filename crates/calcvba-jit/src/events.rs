@@ -195,6 +195,114 @@ impl EventExecutor for JitEventExecutor {
         }
     }
 
+    fn call_project_handler(
+        &mut self,
+        unit: usize,
+        proc: usize,
+        me: Variant,
+        args: &mut [Variant],
+    ) -> Result<(), EventFault> {
+        let (state, run) = (self.state, self.run);
+        let unavailable = || EventFault {
+            number: 51,
+            description: default_error_message(51).into(),
+            source: calcvba_runtime::Utf16String::new(),
+        };
+        // The caller's Err state survives the handler, as for a nested procedure call.
+        let saved_err = {
+            // SAFETY: the active run is suspended inside a host call with no live `ExecState` borrow.
+            let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+                return Err(unavailable());
+            };
+            exec.err_engine.clone()
+        };
+        // Each argument is an alias of its own temporary cell, so a ByRef parameter's final value
+        // (an event's `Cancel`) comes back in `args`.
+        let descriptors: Vec<JitCallArgDesc> = (0..args.len())
+            .map(|index| JitCallArgDesc {
+                kind: JIT_CALL_ARG_BYREF_ALIAS,
+                aux: JIT_VARIANT_OPERAND_PLACE,
+                value: 0,
+                area: AREA_TEMP as i32,
+                index: index as i32,
+            })
+            .collect();
+        let names = vec![
+            JitCallArgNameDesc {
+                ptr: 0,
+                len: -1,
+                _pad: 0,
+            };
+            descriptors.len()
+        ];
+        let temps = args.to_vec();
+        let frame = JitFrame {
+            stack_used: 0,
+            program_index: unit,
+            local_types: Vec::new(),
+            temp_types: vec![CalcTy::Variant; temps.len()],
+            locals: Vec::new(),
+            temps,
+            pointer_strings: Vec::new(),
+            ref_locks: Vec::new(),
+            loop_locks: Vec::new(),
+            aliases: Vec::new(),
+            gosub_stack: Vec::new(),
+            saved_err: RtSavedErrState::default(),
+            current_line: 0,
+        };
+        // SAFETY: as in `deliver_event`; this push borrow ends before the handler is entered.
+        unsafe { &mut *run }.push_frame(frame);
+        // SAFETY: the temporary frame owns the arguments for this synchronous call; no run borrow
+        // spans the handler.
+        let result = unsafe {
+            invoke_project_member_with_me(run, state, unit, proc, me, &descriptors, &names)
+        };
+        // SAFETY: the handler returned and the temporary frame is topmost again.
+        let run_ref = unsafe { &mut *run };
+        if let Some(frame) = run_ref.frames.pop() {
+            for (slot, value) in args.iter_mut().zip(&frame.temps) {
+                *slot = value.clone();
+            }
+            // SAFETY: nothing still borrows the completed frame.
+            let _ = unsafe { after_jit_frame_pop(run_ref, state, &frame) };
+        }
+        // SAFETY: the handler returned; the state may be borrowed again.
+        let Some(exec) = (unsafe { jit_exec_state_mut(state) }) else {
+            return Err(unavailable());
+        };
+        match result {
+            Ok(_) => {
+                *exec.err_engine = *saved_err;
+                Ok(())
+            }
+            // `End` in the handler ends the whole run once the host call returns, as for a
+            // WithEvents handler (`deliver_event`).
+            Err(ST_HALT) => {
+                *exec.err_engine = *saved_err;
+                exec.events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
+                Ok(())
+            }
+            // An error the handler left unhandled ends the run with it, as in `deliver_event`.
+            Err(_) => {
+                let err = &exec.err_engine.err;
+                let mut fault = Fault::new(err.number, err.description.clone());
+                fault.source = Some(err.source.clone());
+                let reported = EventFault {
+                    number: err.number,
+                    description: err.description.clone(),
+                    source: err.source.clone(),
+                };
+                exec.events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::Fault(fault));
+                Err(reported)
+            }
+        }
+    }
+
     fn invoke_member(
         &mut self,
         object: ObjectRef,

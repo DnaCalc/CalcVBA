@@ -73,6 +73,16 @@ struct Placed {
     at: Option<CodeLocation>,
 }
 
+/// A break watch the adapter set, kept to compile it again when an edit replaces the code its
+/// compiled form holds (cvr1 2026-12-09 finding 7).
+struct Watched {
+    /// The id the adapter knows it by (numbered with the breakpoints).
+    id: u64,
+    watch: BreakWatch,
+    /// The VM's watch, while the watch binds.
+    vm: Option<u64>,
+}
+
 /// One step from a stored value to one of its children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -348,8 +358,8 @@ pub struct Session<'p> {
     ended: bool,
     /// Requests are being answered from inside a run (the VM's attention or a stop).
     running: bool,
-    /// The VM's break watches the adapter set.
-    watches: Vec<u64>,
+    /// The break watches the adapter set.
+    watches: Vec<Watched>,
     stopped: Option<DebugStop>,
     /// The `Stopped` event of the current stop, and how many stops there have been: an
     /// Immediate line that broke announces its stop again when it is over.
@@ -677,7 +687,13 @@ impl<'p> Session<'p> {
             }),
             watch: (stop.reason == StopReason::Watch)
                 .then(|| vm.debug_triggered_watch())
-                .flatten(),
+                .flatten()
+                .and_then(|triggered| {
+                    self.watches
+                        .iter()
+                        .find(|watched| watched.vm == Some(triggered))
+                        .map(|watched| watched.id)
+                }),
         };
         self.stops += 1;
         self.announced = Some(stopped.clone());
@@ -1632,6 +1648,7 @@ impl<'p> Session<'p> {
                 }
             }
         }
+        self.rebind_watches(vm);
         Ok(Reply::Edited {
             changed,
             modules: self.module_infos(),
@@ -1953,14 +1970,22 @@ impl<'p> Session<'p> {
         vm: &mut Vm3<'_>,
         watches: &[BreakWatch],
     ) -> Vec<BreakpointState> {
-        for id in std::mem::take(&mut self.watches) {
-            vm.remove_break_watch(id);
+        for watched in std::mem::take(&mut self.watches) {
+            if let Some(id) = watched.vm {
+                vm.remove_break_watch(id);
+            }
         }
         let mut states = Vec::with_capacity(watches.len());
         for watch in watches {
             let state = match self.add_break_watch(vm, watch) {
-                Ok(id) => {
-                    self.watches.push(id);
+                Ok(installed) => {
+                    let id = self.next_breakpoint;
+                    self.next_breakpoint += 1;
+                    self.watches.push(Watched {
+                        id,
+                        watch: watch.clone(),
+                        vm: Some(installed),
+                    });
                     BreakpointState {
                         id,
                         verified: true,
@@ -1978,6 +2003,42 @@ impl<'p> Session<'p> {
             states.push(state);
         }
         states
+    }
+
+    /// Compile again the break watches an edit took out of the VM (a watch's compiled form holds
+    /// the program it was compiled for) and tell the adapter about each that no longer binds,
+    /// or binds again, under the id it has.
+    fn rebind_watches(&mut self, vm: &mut Vm3<'_>) {
+        let mut watches = std::mem::take(&mut self.watches);
+        for watched in &mut watches {
+            if watched.vm.is_some_and(|id| vm.has_break_watch(id)) {
+                continue;
+            }
+            let was = watched.vm.is_some();
+            let (verified, message) = match self.add_break_watch(vm, &watched.watch) {
+                Ok(id) => {
+                    watched.vm = Some(id);
+                    (true, None)
+                }
+                Err(message) => {
+                    watched.vm = None;
+                    (false, Some(message))
+                }
+            };
+            // One that binds again as before needs no word; one that fails, or binds after
+            // failing, does.
+            if !(verified && was) {
+                self.event(Event::Breakpoint {
+                    breakpoint: BreakpointState {
+                        id: watched.id,
+                        verified,
+                        range: None,
+                        message,
+                    },
+                });
+            }
+        }
+        self.watches = watches;
     }
 
     fn add_break_watch(&mut self, vm: &mut Vm3<'_>, watch: &BreakWatch) -> Result<u64, String> {

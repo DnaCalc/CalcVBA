@@ -1599,6 +1599,97 @@ fn break_watches_go_when_the_adapter_disconnects() {
     assert_eq!(hits.as_i32(), Some(0), "the watch ran after the disconnect");
 }
 
+const WATCHED_WORK: &str = "Option Explicit\r\nPublic total As Long\r\nSub Main()\r\n    Stop\r\n    Work\r\n    Work\r\nEnd Sub\r\nSub Work()\r\n    Dim i As Long, j As Long\r\n    For i = 1 To 2\r\n        total = total + i\r\n    Next i\r\nEnd Sub\r\n";
+
+/// cvr1 2026-12-09 finding 7: an edit keeps the break watches. Each is compiled again against
+/// the edited code under the id the adapter has; one that no longer binds (its variable is
+/// gone) is reported unverified.
+#[test]
+fn break_watches_bind_again_after_an_edit() {
+    let (log, outcome) = debug(WATCHED_WORK, |adapter| {
+        let mut log = Vec::new();
+        let watch = |expression: &str, kind| calcvba_debug_wire::BreakWatch {
+            procedure: "Mod1.Work".into(),
+            expression: expression.into(),
+            kind,
+        };
+        let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+            watches: vec![
+                watch("total", calcvba_debug_wire::WatchKind::WhenChanged),
+                watch("j = 1", calcvba_debug_wire::WatchKind::WhenTrue),
+            ],
+        }) else {
+            panic!("watches")
+        };
+        let ids: Vec<u64> = breakpoints.iter().map(|placed| placed.id).collect();
+        assert!(
+            breakpoints.iter().all(|placed| placed.verified),
+            "{breakpoints:?}"
+        );
+        let name = |id: u64| ["total", "j = 1"][ids.iter().position(|&known| known == id).unwrap()];
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Stop);
+        let edited = WATCHED_WORK.replace("Dim i As Long, j As Long", "Dim i As Long");
+        let Ok(Reply::Edited { changed, .. }) = adapter.call(Command::ApplyEdits {
+            edits: vec![ModuleEdit {
+                module: 1,
+                text: edited,
+            }],
+        }) else {
+            panic!("edit")
+        };
+        log.push(format!("edited {changed:?}"));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        loop {
+            match adapter.event() {
+                Event::Breakpoint { breakpoint } => log.push(format!(
+                    "{}: verified {} {:?}",
+                    name(breakpoint.id),
+                    breakpoint.verified,
+                    breakpoint.message
+                )),
+                Event::Stopped(stopped) => {
+                    let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                        expression: "total".into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    }) else {
+                        panic!("evaluate")
+                    };
+                    log.push(format!(
+                        "{} at line {}: total = {}",
+                        stopped.watch.map_or("no watch", name),
+                        stopped.location.unwrap().line,
+                        value.value
+                    ));
+                    assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                }
+                Event::Exited { outcome } => {
+                    adapter.events.insert(0, Event::Exited { outcome });
+                    break;
+                }
+                _ => {}
+            }
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "edited [\"Mod1.Work\"]",
+            "j = 1: verified false Some(\"<Expression not defined in context>\")",
+            "total at line 12: total = 1",
+            "total at line 12: total = 3",
+            "total at line 12: total = 4",
+            "total at line 12: total = 6",
+        ]
+    );
+}
+
 const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
 
 /// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only

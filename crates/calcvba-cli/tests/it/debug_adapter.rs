@@ -1034,10 +1034,11 @@ fn a_hover_shows_a_variable_and_runs_no_code() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-const WATCHES: &str = "Attribute VB_Name = \"Watches\"\r\nSub Main()\r\n    Dim total As Long\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    Debug.Print total\r\nEnd Sub\r\n";
+const WATCHES: &str = "Attribute VB_Name = \"Watches\"\r\nSub Main()\r\n    Dim total As Long\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        total = total + i\r\n    Next i\r\n    Debug.Print total\r\nEnd Sub\r\nSub Other()\r\n    Dim k As Long\r\n    k = 1\r\nEnd Sub\r\n";
 
 /// The VBE's break watches (Add Watch, Watch Type Break When Value Changes / Is True) as DAP
-/// data breakpoints, in the context of one procedure.
+/// data breakpoints, in the context of one procedure. An edit keeps them under their ids and
+/// reports one that no longer binds (cvr1 2026-12-09 finding 7).
 #[test]
 fn data_breakpoints_are_the_vbe_break_watches() {
     let path = demo_file("watches");
@@ -1071,9 +1072,13 @@ fn data_breakpoints_are_the_vbe_break_watches() {
     assert_eq!(info["accessTypes"], json!(["write"]));
     let set = client.request(
         "setDataBreakpoints",
-        json!({"breakpoints": [{"dataId": info["dataId"], "accessType": "write"}]}),
+        json!({"breakpoints": [
+            {"dataId": info["dataId"], "accessType": "write"},
+            {"dataId": "changes:Watches.Other:k"},
+        ]}),
     );
     assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    assert_eq!(set["breakpoints"][1]["verified"], true, "{set}");
     let id = set["breakpoints"][0]["id"].clone();
     for expected in ["1", "3"] {
         client.request("continue", json!({"threadId": 1}));
@@ -1082,6 +1087,29 @@ fn data_breakpoints_are_the_vbe_break_watches() {
         assert_eq!(stopped["hitBreakpointIds"], json!([id]));
         assert_eq!(total(&mut client), expected);
     }
+    // An edit to Other: the watch in Main goes on under its id; the one on Other's k, which
+    // the edit removes, says it no longer binds.
+    std::fs::write(
+        &path,
+        WATCHES.replace(
+            "    Dim k As Long\r\n    k = 1\r\n",
+            "    Debug.Print 1\r\n",
+        ),
+    )
+    .unwrap();
+    let edited = client.request(
+        "applyEdits",
+        json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]}),
+    );
+    assert_eq!(edited["changed"], json!(["Watches.Other"]));
+    let unbound = client.event("breakpoint");
+    assert_eq!(unbound["reason"], "changed");
+    assert_eq!(unbound["breakpoint"]["id"], set["breakpoints"][1]["id"]);
+    assert_eq!(unbound["breakpoint"]["verified"], false);
+    client.request("continue", json!({"threadId": 1}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    assert_eq!(total(&mut client), "6");
     // Break When Value Is True; a watch that does not compile, or names no procedure, binds
     // nothing and says why.
     let set = client.request(

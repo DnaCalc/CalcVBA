@@ -197,7 +197,8 @@ impl<'a> ProcLower<'a> {
     ) -> Result<Bound, BindError> {
         self.reject_sub_in_value_context(name, binding)?;
         let bound = self.bind_call_route_any(name, binding, arglist)?;
-        self.preserve_typed_abs_result(bound, arglist)
+        let bound = self.preserve_typed_abs_result(bound, arglist)?;
+        self.mark_text_to_longlong(bound, arglist)
     }
 
     /// Lower a resolved statement-position call. Unlike value context, this may
@@ -209,7 +210,8 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
     ) -> Result<Bound, BindError> {
         let bound = self.bind_call_route_any(name, binding, arglist)?;
-        self.preserve_typed_abs_result(bound, arglist)
+        let bound = self.preserve_typed_abs_result(bound, arglist)?;
+        self.mark_text_to_longlong(bound, arglist)
     }
 
     fn bind_call_route_any(
@@ -588,6 +590,37 @@ impl<'a> ProcLower<'a> {
             CoreValue::Const(CoreConst::I16(size)),
             builtin(BuiltinType::Integer),
         )))
+    }
+
+    /// `CLngLng` and `CLngPtr` read 32 bits of hex text in a String as unsigned, and in a
+    /// Variant as a Long (Excel): a second argument tells the library of a String.
+    fn mark_text_to_longlong(
+        &mut self,
+        mut bound: Bound,
+        arglist: Option<SyntaxNode<'_>>,
+    ) -> Result<Bound, BindError> {
+        if !["CLngLng", "CLngPtr"]
+            .iter()
+            .any(|name| self.is_vba_library_call(&bound.value, "Conversion", name))
+        {
+            return Ok(bound);
+        }
+        let Some(ArgItem::Positional(expr, _) | ArgItem::Named { value: expr, .. }) =
+            arglist.and_then(|args| args.arg_items().into_iter().next())
+        else {
+            return Ok(bound);
+        };
+        let is_text = matches!(
+            self.bind_expr(expr)?.ty,
+            VarTypeRef::Builtin(BuiltinType::String) | VarTypeRef::FixedString(_)
+        );
+        if is_text
+            && let CoreValue::Call { args, .. } = &mut bound.value
+            && args.len() == 1
+        {
+            args.push(CoreArg::ByVal(CoreValue::Const(CoreConst::Bool(true))));
+        }
+        Ok(bound)
     }
 
     fn preserve_typed_abs_result(

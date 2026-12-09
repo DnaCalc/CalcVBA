@@ -3214,14 +3214,20 @@ pub fn clng(args: &[Variant]) -> LibResult<Variant> {
         i32::try_from(value).map_err(|_| LibError::overflow("value does not fit in Long"))?;
     Ok(vi32(narrowed))
 }
-/// `CLngLng` / `CLngPtr` (on the 64-bit runtime) — to `LongLong` (banker's rounding).
+/// `CLngLng` / `CLngPtr` (on the 64-bit runtime) — to `LongLong` (banker's rounding). A second
+/// argument says the first is declared a String, not a Variant that holds one.
 pub fn clnglng(args: &[Variant]) -> LibResult<Variant> {
     let arg = need(args, 0)?;
     let overflow = || LibError::overflow("value does not fit in LongLong");
     if let Some(value) = arg.as_i64() {
         return Ok(Variant::from_i64(value));
     }
-    if let Some(value) = conv_radix(arg, RadixTarget::LongLong)? {
+    let target = if args.len() > 1 {
+        RadixTarget::LongLongFromString
+    } else {
+        RadixTarget::LongLong
+    };
+    if let Some(value) = conv_radix(arg, target)? {
         return Ok(Variant::from_i64(value));
     }
     let decimal = if arg.vtype() == VarType::String {

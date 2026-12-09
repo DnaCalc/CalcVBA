@@ -5,11 +5,10 @@
 # (Excel 16.0.20625, 2026-12-09); counts are VM3/JIT rows per set.
 
 # dc-759hh.3: Maths and numeric coercion. logic-edges: a LongLong with the Double 2147483647.5 is
-# LongLong logic in Excel (CalcVBA raises 6); CLngPtr("&H80000000") is -2147483648; a Variant
-# or Double holding an infinity or NaN (maths-edges, typed-shape :D rows, CVar of one), which VM3
-# refuses with 6 where the JIT keeps the bits, and a signalling NaN, which Excel refuses (CStr,
+# LongLong logic in Excel (CalcVBA raises 6); a Variant or Double holding an infinity or NaN
+# (maths-edges, typed-shape :D rows, CVar of one), which VM3 refuses with 6 where the JIT keeps the bits, and a signalling NaN, which Excel refuses (CStr,
 # Str, Format, CBool); Rnd, Round and the integer conversions at their edges.
-# conv-edges 5/5; logic-edges 10/10; maths-edges 67/37; probe-cells 3/1; round-shape 1/1;
+# conv-edges 5/5; logic-edges 9/9; maths-edges 67/37; probe-cells 3/1; round-shape 1/1;
 # typed-shape 94/45
 vm3 conv-edges conv-edges.5158
 vm3 conv-edges conv-edges.5180
@@ -24,7 +23,6 @@ vm3 logic-edges logic-edges.1049
 vm3 logic-edges logic-edges.1373
 vm3 logic-edges logic-edges.1449
 vm3 logic-edges logic-edges.1773
-vm3 logic-edges logic-edges.2060
 jit logic-edges logic-edges.173
 jit logic-edges logic-edges.249
 jit logic-edges logic-edges.573
@@ -34,7 +32,6 @@ jit logic-edges logic-edges.1049
 jit logic-edges logic-edges.1373
 jit logic-edges logic-edges.1449
 jit logic-edges logic-edges.1773
-jit logic-edges logic-edges.2060
 vm3 maths-edges maths-edges.5
 vm3 maths-edges maths-edges.6
 vm3 maths-edges maths-edges.7

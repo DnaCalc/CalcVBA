@@ -2220,6 +2220,10 @@ pub fn date_add(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
             // P_CalendarHijri.25).
             let clamped_day = match calendar {
                 Calendar::Gregorian => d.min(calendar.month_days(ny, nm)),
+                // As DateSerial's, the year is from 100 (P_HijriMonths.41 and .42).
+                Calendar::Hijri if ny < 100 => {
+                    return Err(LibError::invalid_call("DateAdd year out of range"));
+                }
                 Calendar::Hijri => d,
             };
             let (h, mi, s) = serial_to_hms(serial);

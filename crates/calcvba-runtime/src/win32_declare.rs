@@ -37,6 +37,7 @@ pub enum Win32Declare {
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
+    GetTempPathAnsi,
     SysAllocString,
     SysFreeString,
     SysStringLen,
@@ -447,6 +448,9 @@ impl Win32Declare {
                 [("LongPtr", false), ("LongPtr", false), ("Long", false)],
                 Some("Long"),
             ) => Some(Self::GetEnvironmentVariableWide),
+            ("GetTempPathA", [("Long", false), buffer], Some("Long")) if ansi_buffer(*buffer) => {
+                Some(Self::GetTempPathAnsi)
+            }
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)
             }

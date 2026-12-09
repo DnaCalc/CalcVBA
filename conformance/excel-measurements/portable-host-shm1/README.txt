@@ -182,3 +182,9 @@ new and with existing folders, a relative name (removed again from the current d
 forward slash, .., a doubled backslash, a trailing dot or space, an empty name, the drive root
 and a bare drive. Creates and removes %TEMP%\shm1mkpath1. CalcVBA's windows_paths
 faithful_declare_make_sure_directory_path_exists_creates_each_folder asserts the documented cases.
+
+temp1 -> dc-8svfs.7: GetTempPathA where the Win32 reference leaves the answer open: LastDllError
+after success, a buffer with no room for the terminator, a short buffer (written or not), and a
+NULL buffer with size 0 and with a nonzero size. Prints comparisons with Environ$("TMP") only.
+Touches no files. CalcVBA's portability_modes
+faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash asserts the documented cases.

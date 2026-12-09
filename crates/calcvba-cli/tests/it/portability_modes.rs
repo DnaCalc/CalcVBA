@@ -966,6 +966,40 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
     }
 }
 
+/// GetTempPathA (Win32 reference): the path TMP names (TEMP, USERPROFILE after it), fully
+/// qualified and ending with a backslash; its length, or the size needed when the buffer is too
+/// small (dc-8svfs.7).
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-temp-path.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["True", "True", "0", "True", "True", "True"],
+            "{backend}"
+        );
+    }
+}
+
 /// FileTimeToSystemTime and SystemTimeToFileTime (Win32 reference): 100-nanosecond intervals
 /// since 1601-01-01 UTC, the weekday filled on the way out and ignored on the way in; a file
 /// time from 0x8000000000000000 up, or a date that does not exist, fails, with an error code

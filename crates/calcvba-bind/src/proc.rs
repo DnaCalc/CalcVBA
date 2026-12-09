@@ -34,6 +34,7 @@ impl<'a> Lower<'a> {
             label_lines: Vec::new(),
             source_module: None,
             statement_span: None,
+            then_part_end: None,
         }
     }
 
@@ -131,6 +132,9 @@ impl<'a> Lower<'a> {
     ) -> Result<BoundProcBody, BindError> {
         let mut pl = self.proc_lower(info);
         pl.source_module = source_module;
+        // A debug compilation stops on the declaration line on entry and on the `End` line.
+        let header = pl.line_stop(crate::source::statement_span(decl));
+        let end = pl.line_stop(crate::source::end_span(decl));
         let body = match decl.body_block() {
             Some(block) => {
                 // A class's `Class_Initialize` runs once per instance, before any
@@ -144,10 +148,12 @@ impl<'a> Lower<'a> {
                 // first use still works), then the body runs.
                 stmts.extend(self.tolerated_in_proc(decl, pl.function_return_default_init())?);
                 stmts.extend(self.tolerated_in_proc(decl, pl.collect_fixed_array_inits(block))?);
+                stmts.extend(header);
                 stmts.extend(pl.bind_block(block)?);
+                stmts.extend(end);
                 stmts
             }
-            None => Vec::new(),
+            None => header.into_iter().chain(end).collect(),
         };
         if self.collector.is_some() {
             pl.collect_undefined_labels();

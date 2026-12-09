@@ -782,26 +782,35 @@ impl Solution {
     /// references, directly or not, before the projects that reference it,
     /// then `project`'s own [`Self::compiler_manifest`].
     pub fn compiler_closure(&self, project: ProjectId) -> Vec<SymbolProjectManifest> {
+        self.project_closure(project)
+            .into_iter()
+            .map(|project| self.compiler_manifest(project))
+            .collect()
+    }
+
+    /// The projects a host loads to run `project`: each open project it
+    /// references, directly or not, before the projects that reference it,
+    /// then `project`.
+    pub fn project_closure(&self, project: ProjectId) -> Vec<ProjectId> {
         fn visit(
             ws: &Solution,
             project: ProjectId,
+            out: &mut Vec<ProjectId>,
             seen: &mut Vec<ProjectId>,
-            out: &mut Vec<SymbolProjectManifest>,
         ) {
             if seen.contains(&project) {
                 return;
             }
             seen.push(project);
-            let manifest = ws.compiler_manifest(project);
-            for referenced in &manifest.reference_projects {
+            for referenced in &ws.compiler_manifest(project).reference_projects {
                 if let Some(source) = ws.project_by_name(&referenced.project_name) {
-                    visit(ws, source, seen, out);
+                    visit(ws, source, out, seen);
                 }
             }
-            out.push(manifest);
+            out.push(project);
         }
         let mut out = Vec::new();
-        visit(self, project, &mut Vec::new(), &mut out);
+        visit(self, project, &mut out, &mut Vec::new());
         out
     }
 

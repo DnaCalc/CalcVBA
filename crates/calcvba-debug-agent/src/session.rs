@@ -351,7 +351,8 @@ fn unbound_message(reason: UnboundReason) -> String {
         }
         UnboundReason::LineOutOfRange { lines } => format!("the module has {lines} lines"),
         UnboundReason::InactiveCode => "the line is excluded by conditional compilation".into(),
-        UnboundReason::NoExecutableStatement => "no executable statement on this line".into(),
+        // The VBE refuses F9 there with this message (RUN-ON-WINDOWS Q3).
+        UnboundReason::NoExecutableStatement => "Breakpoint not allowed on this line".into(),
     }
 }
 

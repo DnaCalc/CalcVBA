@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use calcvba_bind::{bind_program, bind_program_with_source_map};
+use calcvba_bundle::coreir::CoreStmt;
 use calcvba_ir::elaborate::{ElaborateOptions, elaborate, elaborate_with_source_map};
 use calcvba_ir::source_map::{
-    SourceMap, SourceResolution, SourceRevision, SourceSlot, SourceVariableKind, StatementRef,
-    UnboundReason,
+    SourceMap, SourceResolution, SourceRevision, SourceSlot, SourceVariableKind, StatementKind,
+    StatementRef, UnboundReason,
 };
 use calcvba_ir::{BlockId, CalcInst, CalcProgram, FuncId};
 use calcvba_symbol::manifest::{
@@ -135,9 +136,53 @@ fn a_debug_compilation_lowers_the_same_program() {
     ];
     let ordinary = elaborate(&bind_program(&manifest(&modules), &NullTypeLibs).unwrap()).unwrap();
     let (debug, map) = compile(&modules);
-    assert_eq!(ordinary, debug);
+    assert_ne!(ordinary, debug);
     assert_eq!(map.funcs.len(), debug.funcs.len());
     assert_eq!(map.unit_name, "Proj");
+    // Without the effect-free statements of the lines the VBE stops on, it is the same.
+    let mut core = bind_program_with_source_map(&manifest(&modules), &NullTypeLibs).unwrap();
+    for proc in &mut core.procs {
+        strip_line_stops(&mut proc.body);
+    }
+    core.source_map = None;
+    assert_eq!(ordinary, elaborate(&core).unwrap());
+}
+
+/// Drop each `Line` source mark with the effect-free statement after it.
+fn strip_line_stops(body: &mut Vec<CoreStmt>) {
+    let mut kept = Vec::with_capacity(body.len());
+    let mut stmts = std::mem::take(body).into_iter();
+    while let Some(mut stmt) = stmts.next() {
+        if let CoreStmt::Source(mark) = &stmt
+            && mark.kind == StatementKind::Line
+        {
+            assert!(matches!(stmts.next(), Some(CoreStmt::Eval(_))));
+            continue;
+        }
+        match &mut stmt {
+            CoreStmt::If { arms, else_body } => {
+                for arm in arms {
+                    strip_line_stops(&mut arm.body);
+                }
+                strip_line_stops(else_body);
+            }
+            CoreStmt::DoLoop { body, .. }
+            | CoreStmt::ForRange { body, .. }
+            | CoreStmt::ForEach { body, .. }
+            | CoreStmt::With { body, .. } => strip_line_stops(body),
+            CoreStmt::Select {
+                cases, case_else, ..
+            } => {
+                for case in cases {
+                    strip_line_stops(&mut case.body);
+                }
+                strip_line_stops(case_else);
+            }
+            _ => {}
+        }
+        kept.push(stmt);
+    }
+    *body = kept;
 }
 
 #[test]
@@ -154,27 +199,41 @@ fn ordinary_compilations_have_no_source_map() {
 
 #[test]
 fn statements_show_their_first_line_and_skip_declarations() {
+    // Each stop's span is the text the VBE highlights there: a statement after a colon starts
+    // at the colon, one after a line label at the label, and a single-line If's then-part runs
+    // to its `Else`.
     let (program, map) = module(SAMPLE.as_str());
     assert_eq!(
         texts(&map, SAMPLE.as_str(), func(&program, "Main")),
         [
+            "Sub Main()",
             "x = 1",
-            "y = 2",
+            ": y = 2",
             "If x Then",
             "y = 3",
+            "ElseIf y Then",
             "y = 4",
+            "Else",
             "y = 5",
+            "End If",
             "For i = 1 To _\r\n      3",
             "y = y + i",
+            "Next i",
             "If x Then",
-            "y = 6",
+            "y = 6 Else",
             "y = 7",
-            "y = 8",
+            "10  y = 8",
             "Select Case x",
+            "Case 1",
             "y = 9",
+            "Case Else",
             "y = 10",
+            "End Select",
             "Do While y > 100",
             "y = y - 1",
+            "Loop",
+            "Do While y > 100",
+            "End Sub",
         ]
     );
 }
@@ -210,7 +269,10 @@ fn compiler_generated_procedures_and_prologues_are_not_breakable() {
     let source = "Dim g(1 To 3) As Long\r\nSub Main()\r\n    Dim a(1 To 2) As Long\r\n    a(1) = 5\r\nEnd Sub\r\n";
     let (program, map) = module(source);
     let main = func(&program, "Main");
-    assert_eq!(texts(&map, source, main), ["a(1) = 5"]);
+    assert_eq!(
+        texts(&map, source, main),
+        ["Sub Main()", "a(1) = 5", "End Sub"]
+    );
     let init = program.global_initializer.expect("global initializer");
     assert!(map.func(init).is_none());
     // The prologue allocation of `a` runs before the first statement and belongs to none.
@@ -264,9 +326,24 @@ fn line_breakpoints_resolve_to_a_statement_or_say_why_not() {
     );
     // A single-line If: its header.
     assert_eq!(bound_text(line(16), SAMPLE.as_str()), "If x Then");
-    // A line label with a statement.
-    assert_eq!(bound_text(line(17), SAMPLE.as_str()), "y = 8");
-    for unbound in [1, 2, 3, 7, 9, 11, 15, 19, 21, 23, 26, 27, 28] {
+    // A line label with a statement: the VBE highlights the label too.
+    assert_eq!(bound_text(line(17), SAMPLE.as_str()), "10  y = 8");
+    // The lines the VBE stops on that run nothing themselves.
+    for (n, text) in [
+        (2, "Sub Main()"),
+        (7, "ElseIf y Then"),
+        (9, "Else"),
+        (11, "End If"),
+        (15, "Next i"),
+        (19, "Case 1"),
+        (21, "Case Else"),
+        (23, "End Select"),
+        (26, "Loop"),
+        (28, "End Sub"),
+    ] {
+        assert_eq!(bound_text(line(n), SAMPLE.as_str()), text, "line {n}");
+    }
+    for unbound in [1, 3, 27] {
         assert_eq!(
             line(unbound),
             SourceResolution::Unbound(UnboundReason::NoExecutableStatement),
@@ -309,16 +386,22 @@ fn a_statement_breakpoint_picks_one_of_several_statements_on_a_line() {
             map.resolve_offset("Mod1", revision, second + 2),
             SAMPLE.as_str()
         ),
-        "y = 2"
+        ": y = 2"
     );
     let inner = SAMPLE.find("y = 7").unwrap() as u32;
     assert_eq!(
         bound_text(map.resolve_offset("Mod1", revision, inner), SAMPLE.as_str()),
         "y = 7"
     );
+    // The colon before a statement is the start of its highlight.
     let colon = SAMPLE.find(": y = 2").unwrap() as u32;
     assert_eq!(
-        map.resolve_offset("Mod1", revision, colon),
+        bound_text(map.resolve_offset("Mod1", revision, colon), SAMPLE.as_str()),
+        ": y = 2"
+    );
+    let indent = SAMPLE.find("    x = 1").unwrap() as u32;
+    assert_eq!(
+        map.resolve_offset("Mod1", revision, indent),
         SourceResolution::Unbound(UnboundReason::NoExecutableStatement)
     );
 }
@@ -327,7 +410,10 @@ fn a_statement_breakpoint_picks_one_of_several_statements_on_a_line() {
 fn inactive_conditional_branches_are_reported_as_inactive() {
     let source = "Sub Main()\r\n    Dim x As Long\r\n#If DEBUGGING Then\r\n    x = 1\r\n#Else\r\n    x = 2\r\n#End If\r\nEnd Sub\r\n";
     let (program, map) = module(source);
-    assert_eq!(texts(&map, source, func(&program, "Main")), ["x = 2"]);
+    assert_eq!(
+        texts(&map, source, func(&program, "Main")),
+        ["Sub Main()", "x = 2", "End Sub"]
+    );
     let revision = SourceRevision::of(source);
     for line in [3, 4, 5, 7] {
         assert_eq!(
@@ -457,8 +543,10 @@ fn a_module_the_compiler_rewrites_keeps_its_own_text_in_the_map() {
     assert_eq!(
         texts(&map, source, func(&program, "Main")),
         [
+            "Sub Main()",
             "Set d = CreateObject(\"Scripting.Dictionary\")",
-            "d.Add \"k\", 1"
+            "d.Add \"k\", 1",
+            "End Sub"
         ]
     );
 }

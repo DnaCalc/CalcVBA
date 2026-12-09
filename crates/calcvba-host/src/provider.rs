@@ -322,7 +322,7 @@ impl Provider {
             self.host.permits_com_activation(),
         );
         let mut module =
-            Module::load_project_unchecked(&manifest, &resolver, mode, false).map_err(error)?;
+            Module::load_project_unchecked(&manifest, &resolver, mode, None).map_err(error)?;
         // An untyped Object/Variant can arrive from any explicitly supplied
         // host interface, even when no source declaration mentions that type.
         // Retain its authoritative default plan before publishing code/handles.

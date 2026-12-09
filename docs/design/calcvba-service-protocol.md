@@ -162,6 +162,9 @@ another client changed:
 | `rename_refused` | the rename is not valid; `details.reason` says why |
 | `compile_failed` | `run`: the project does not compile; the message is the compiler's |
 | `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
+| `not_editable` | `module.save`: the module has no file of its own |
+| `hash_mismatch` | `module.save`: the file changed on disk since it was read or saved |
+| `io_error` | `module.save`: the file could not be read or written |
 | `internal_error` | a fault in the service; the message says where |
 
 ## Handshake
@@ -187,7 +190,7 @@ The response data:
 - `protocol` is `major.minor`. A client asking for another major version
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
-  the module commands, 1.3 the `module_text` event).
+  the module commands, 1.3 the `module_text` event and `module.save`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -315,10 +318,22 @@ the workspace; the file is not written.
 | `module.remove` | `module` | `{}` |
 | `module.set_text` | `module`, `text`, `version?`, `pretty_list?` | `ModuleInfo` |
 | `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?` | `ModuleInfo` |
+| `module.save` | `module`, `expected_sha256?` | `{module, project, file, sha256}` |
 
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
   `ModuleInfo` is `{name, project, kind, version, line_count}`.
 - `kind` is `standard`, `class`, `document` or `form`.
+- `module.save` (1.3) writes the module's text to its file, as an IDE's
+  save, under the write lock vbacli's edits take (cvr1 0249 findings 2 and
+  8): the file is checked again as it is replaced (on Linux by exchanging
+  the files), and only replaced if it still holds the bytes this service
+  last read or wrote there, or those with `expected_sha256`; else
+  `hash_mismatch` (`details.actual` is the SHA-256 the file holds) and
+  nothing is written. A module with no file of its own (made in memory,
+  or inside an Office file) is `not_editable`. An IDE that saves this way
+  never interleaves with a vbacli edit; a program that writes the file
+  directly can still race the replace where the filesystem has no
+  exchange (Windows).
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

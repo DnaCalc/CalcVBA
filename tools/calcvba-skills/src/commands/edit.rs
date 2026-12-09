@@ -324,6 +324,18 @@ fn write_office(
     Ok(sha256_hex(&bytes))
 }
 
+/// Replace the file at `path` with `bytes` under this user's write lock,
+/// if it still holds the bytes with SHA-256 `read_sha256` (else
+/// `hash_mismatch`): vbacli's checked write, for an IDE's save through
+/// calcvba-service (`module.save`), so its saves and vbacli's edits never
+/// interleave.
+pub fn write_checked(path: &Path, read_sha256: &str, bytes: &[u8]) -> Result<(), CommandError> {
+    write_files(
+        &[(path.to_path_buf(), read_sha256.to_string(), bytes)],
+        &mut |_| Ok(()),
+    )
+}
+
 /// Write every module file.
 fn write_all(
     session: &Session,
@@ -383,7 +395,8 @@ enum NotReplaced {
 /// between the check and the replace is swapped back. Elsewhere (and on a
 /// Linux filesystem without exchange) a save by a program that does not take
 /// the write lock, in the moment between the last check and the rename, can
-/// still be replaced.
+/// still be replaced; an IDE saving through calcvba-service's `module.save`
+/// takes it.
 fn write_files(
     files: &[(PathBuf, String, &[u8])],
     before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,

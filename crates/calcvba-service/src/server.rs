@@ -16,6 +16,8 @@ use calcvba_symbol::manifest::{
 };
 use serde_json::{Map, Value, json};
 
+use calcvba_skills::sha256::sha256_hex;
+
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
 use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
 use crate::run::{RunRequest, Runner, argument, backend_arg};
@@ -52,6 +54,9 @@ pub struct Server {
     /// The workspaces vbacli's commands (`skills.call`) work on, kept
     /// loaded between calls.
     skills: calcvba_skills::Sessions,
+    /// The SHA-256 of each module file's bytes as this service last read or
+    /// wrote them: `module.save` writes only over those.
+    saved: std::collections::HashMap<ModuleId, String>,
 }
 
 /// One client session's settings: what `initialize` set, and the
@@ -99,6 +104,7 @@ impl Server {
             runner: Runner::default(),
             client: Client::default(),
             skills,
+            saved: Default::default(),
         }
     }
 
@@ -374,6 +380,7 @@ impl Server {
             "module.remove" => self.module_remove(args),
             "module.set_text" => self.module_set_text(args),
             "module.change" => self.module_change(args),
+            "module.save" => self.module_save(args),
             "syntax.tree" => self.syntax_tree(args),
             "syntax.classify" => self.classify(args),
             "outline" => self.outline(args),
@@ -488,9 +495,21 @@ impl Server {
         if ran.is_ok()
             && let Some(written) = self.skills.finish_shared()
         {
+            let before = self.ws.current_solution();
             self.ws
                 .try_apply(base, written)
                 .map_err(workspace_failure)?;
+            // What vbacli wrote is in the files now.
+            for project in self.ws.projects() {
+                for module in self.ws.modules(project) {
+                    if self.ws.module_file(module).is_some()
+                        && let Some(text) = self.ws.module_text(module)
+                        && before.module_text(module) != Some(text)
+                    {
+                        self.saved.insert(module, sha256_hex(text.as_bytes()));
+                    }
+                }
+            }
         }
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
@@ -522,6 +541,17 @@ impl Server {
             self.ws.load_project_file(path).map_err(workspace_failure)?
         };
         self.hold(&ids);
+        // The module files as read: what `module.save` may write over.
+        for project in &ids {
+            for module in self.ws.modules(*project) {
+                if self.ws.module_file(module).is_some()
+                    && !self.saved.contains_key(&module)
+                    && let Some(text) = self.ws.module_text(module)
+                {
+                    self.saved.insert(module, sha256_hex(text.as_bytes()));
+                }
+            }
+        }
         Ok(json!({"projects": self.project_infos(&ids)}))
     }
 
@@ -616,6 +646,61 @@ impl Server {
             .map_err(workspace_failure)?;
         let listed = self.list_given(args, module, &changed_ranges(&before, text))?;
         Ok(self.with_changes(self.module_info(module), listed))
+    }
+
+    /// Write the module's text to its file (an IDE's save), under the
+    /// write lock vbacli's edits take, if the file still holds the bytes
+    /// this service last read or wrote there, or `expected_sha256`.
+    fn module_save(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let name = self.ws.module_name(module).unwrap_or_default().to_string();
+        let project = self
+            .ws
+            .module_project(module)
+            .map(|p| self.ws.project_name(p).to_string())
+            .unwrap_or_default();
+        let Some(path) = self.ws.module_file(module).map(Path::to_path_buf) else {
+            return Err(fail(
+                codes::NOT_EDITABLE,
+                format!(
+                    "module {name} has no file of its own (it was made in memory or is inside an Office file)"
+                ),
+            ));
+        };
+        let expected = match args.get("expected_sha256") {
+            None | Some(Value::Null) => self.saved.get(&module).cloned().ok_or_else(|| {
+                fail(
+                    codes::INVALID_ARGS,
+                    format!("no record of what {name}'s file held: give `expected_sha256`"),
+                )
+            })?,
+            Some(Value::String(sha)) => sha.clone(),
+            Some(_) => {
+                return Err(fail(codes::INVALID_ARGS, "`expected_sha256` is a string"));
+            }
+        };
+        let text = self.ws.module_text(module).unwrap_or_default().to_string();
+        calcvba_skills::commands::write_checked(&path, &expected, text.as_bytes()).map_err(
+            |error| {
+                let code = match error.code {
+                    "hash_mismatch" => codes::HASH_MISMATCH,
+                    _ => codes::IO_ERROR,
+                };
+                Failure {
+                    code,
+                    message: error.message,
+                    details: error.details,
+                }
+            },
+        )?;
+        let sha = sha256_hex(text.as_bytes());
+        self.saved.insert(module, sha.clone());
+        Ok(json!({
+            "module": name,
+            "project": project,
+            "file": path.to_string_lossy(),
+            "sha256": sha,
+        }))
     }
 
     fn module_change(&mut self, args: &Value) -> Outcome {

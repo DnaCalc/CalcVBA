@@ -110,7 +110,8 @@ impl AutomaticEvents {
         binding: i32,
         source: Variant,
         program: &CalcProgram,
-        entries: &[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>],
+        // `None`: the session runs its handlers in VM3 frames (under the debugger).
+        entries: Option<&[Result<calcvba_vm3::typed::TypedInterpreter<'_>, String>]>,
     ) -> Result<(), i32> {
         let key = (unit, owner.raw(), binding);
         let state = self.state.borrow().clone();
@@ -130,10 +131,17 @@ impl AutomaticEvents {
         // Validate every matching handler before publishing any subscription.
         let mut plans = Vec::new();
         for route in routes {
-            let typed = entries
-                .get(route.handler)
-                .and_then(|e| e.as_ref().ok())
-                .ok_or(5)?;
+            // A session under the debugger runs its handlers in VM3 frames: the handler's
+            // signature comes from its compiled function, as the typed entry's layout has it.
+            let shape = match entries {
+                None => HandlerShape::of_function(program, route.handler)?,
+                Some(entries) => HandlerShape::of_typed(
+                    entries
+                        .get(route.handler)
+                        .and_then(|e| e.as_ref().ok())
+                        .ok_or(5)?,
+                ),
+            };
             let Some(native) = &route.native else {
                 continue;
             };
@@ -147,15 +155,14 @@ impl AutomaticEvents {
                 .enumerate()
                 .map(|(i, p)| match p {
                     calcvba_com::TypeLibParamType::Object => Ok(EventParameter::Object(
-                        typed.layout().parameter_iids.get(i + 1).copied().flatten(),
+                        shape.parameter_iids.get(i + 1).copied().flatten(),
                     )),
                     calcvba_com::TypeLibParamType::ByRefBoolean => Ok(EventParameter::BooleanByRef),
                     calcvba_com::TypeLibParamType::Boolean => Ok(EventParameter::Boolean),
                     _ => Err(13),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            if typed.layout().parameters.len() != parameters.len() + 1 || typed.layout().has_result
-            {
+            if shape.parameter_iids.len() != parameters.len() + 1 || shape.has_result {
                 return Err(13);
             }
             let descriptor = EventDescriptor {
@@ -292,6 +299,48 @@ impl AutomaticEvents {
                 )
             }),
         }
+    }
+}
+/// What event subscription needs of a handler's signature: one entry per parameter (`Me`
+/// first), the interface an object parameter requires, and whether it returns a value.
+struct HandlerShape {
+    parameter_iids: Vec<Option<[u8; 16]>>,
+    has_result: bool,
+}
+impl HandlerShape {
+    fn of_typed(typed: &calcvba_vm3::typed::TypedInterpreter<'_>) -> Self {
+        let layout = typed.layout();
+        Self {
+            parameter_iids: (0..layout.parameters.len())
+                .map(|i| layout.parameter_iids.get(i).copied().flatten())
+                .collect(),
+            has_result: layout.has_result,
+        }
+    }
+    /// From the compiled function, as the typed layout derives it: an object parameter
+    /// declared with a type library's interface requires that interface.
+    fn of_function(program: &CalcProgram, handler: usize) -> Result<Self, i32> {
+        let func = program.funcs.get(handler).ok_or(5)?;
+        let parameter_iids = func
+            .locals
+            .iter()
+            .take(func.param_count)
+            .map(|local| match &local.ty {
+                CalcTy::Object(calcvba_ir::ObjClass::ComIface(id)) => {
+                    match program.com_interfaces.get(id.0) {
+                        Some(calcvba_ir::ComInterface::Com(meta)) => {
+                            meta.iid.map(provider::interface_id).map(Some).ok_or(13)
+                        }
+                        _ => Err(13),
+                    }
+                }
+                _ => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            parameter_iids,
+            has_result: func.return_local.is_some(),
+        })
     }
 }
 // The native IID is data from the imported source descriptor; no registration,

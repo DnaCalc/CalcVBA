@@ -103,7 +103,9 @@ fn dual_member(
     m
 }
 
-struct TwoLibResolver;
+/// The stand-in libraries `AlphaLib` (with the document type `SheetDoc` and its `Changed` event)
+/// and `BetaLib`; debugging.rs uses them too.
+pub(crate) struct TwoLibResolver;
 impl TypeLibResolver for TwoLibResolver {
     fn interface_iid(
         &self,
@@ -426,10 +428,10 @@ impl TypeLibResolver for TwoLibResolver {
 }
 
 #[derive(Default)]
-struct World {
+pub(crate) struct World {
     cells: RefCell<BTreeMap<String, Variant>>,
     panel_text: RefCell<String>,
-    callbacks: RefCell<Vec<EventCallback>>,
+    pub(crate) callbacks: RefCell<Vec<EventCallback>>,
     early_calls: Cell<usize>,
 }
 
@@ -438,7 +440,7 @@ struct Node {
     kind: NodeKind,
 }
 #[derive(Clone)]
-enum NodeKind {
+pub(crate) enum NodeKind {
     Root,
     Sheet(String),
     Item(String),
@@ -446,7 +448,7 @@ enum NodeKind {
     Content,
 }
 
-fn make_object(world: Rc<World>, kind: NodeKind) -> HostObject {
+pub(crate) fn make_object(world: Rc<World>, kind: NodeKind) -> HostObject {
     let iid = match &kind {
         NodeKind::Root => IID_ROOT,
         NodeKind::Sheet(_) => IID_SHEET,

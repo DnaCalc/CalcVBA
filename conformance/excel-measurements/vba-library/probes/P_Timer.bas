@@ -17,7 +17,7 @@ Private Function T(ByVal k As Long) As String
         Case 8: v = TypeName(Timer * 2#)   ' Single * Double becomes Double
         Case 9: v = TypeName(VBA.Timer)   ' qualified call
         Case 10: v = Int(Timer) = Fix(Timer)   ' Int and Fix agree for a non-negative value
-        Case 11: v = Timer = CSng(Timer)   ' value is already Single precision (fails only if the clock ticks between reads)
+        Case 11: a = Timer: v = (a = CSng(a))   ' one sample is already Single precision
         Case 12: v = Timer - Fix(Timer) < 1   ' fractional part below one
     End Select
     T = "Timer." & k & "=" & Sh(v)

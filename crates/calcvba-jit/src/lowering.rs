@@ -1745,9 +1745,11 @@ impl<'a> LowerFunc<'a> {
             CalcInst::Truthy { dst, src } => {
                 self.ensure_bool_place(*dst)?;
                 let use_variant_truthy = match src {
-                    CalcOperand::Use(place) => {
-                        matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant)
-                    }
+                    // `If s Then` converts a String's text as a Variant String does.
+                    CalcOperand::Use(place) => matches!(
+                        place_ty(self.program, self.func, *place)?,
+                        CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_)
+                    ),
                     CalcOperand::Const(CalcConst::Empty | CalcConst::Null) => true,
                     _ => false,
                 };

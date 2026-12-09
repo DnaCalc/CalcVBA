@@ -543,30 +543,51 @@ fn the_body_of_a_control_statement_whose_header_fails_is_still_bound() {
     assert_eq!(model.errors[0].site, compile.site);
 }
 
+/// Excel 16.0.20625.20174 (vbe1, VBE Debug > Compile): a UserForm's `Me.total` does not
+/// reach `Private total` ("Method or data member not found", `.total` selected); with
+/// `Public total` the form compiles and `Me.total` is the form's own field.
 #[test]
 fn userform_code_binds_me_to_the_form_instance() {
-    let source = "Option Explicit\r\n\
-                  Private total As Long\r\n\
-                  Public Function ReadTotal() As Long\r\n\
-                      ReadTotal = Me.total\r\n\
-                  End Function\r\n";
-    let mut manifest = manifest(&[("ProbePanel", source)]);
-    manifest.project_kind = ProjectKind::Host;
-    manifest.modules[0].module_kind = ModuleKind::Form;
-    manifest.modules[0].attributes.vb_predeclared_id = true;
-    manifest.references.push(ProjectReference::TypeLibrary {
-        name: "FormsLibrary".into(),
-        guid: None,
-        version_major: None,
-        version_minor: None,
-        lcid: None,
-        import_lib: None,
-    });
+    let private = "Option Explicit\r\n\
+                   Private total As Long\r\n\
+                   Public Function ReadTotal() As Long\r\n\
+                       ReadTotal = Me.total\r\n\
+                   End Function\r\n";
+    let public = private.replace("Private total", "Public total");
+    let form = |source: &str| {
+        let mut manifest = manifest(&[("ProbePanel", source)]);
+        manifest.project_kind = ProjectKind::Host;
+        manifest.modules[0].module_kind = ModuleKind::Form;
+        manifest.modules[0].attributes.vb_predeclared_id = true;
+        manifest.references.push(ProjectReference::TypeLibrary {
+            name: "FormsLibrary".into(),
+            guid: None,
+            version_major: None,
+            version_minor: None,
+            lcid: None,
+            import_lib: None,
+        });
+        manifest
+    };
 
+    let manifest = form(private);
     let mode = Mode::for_project(&manifest);
     let model = analyze_program(&manifest, &NullTypeLibs, mode);
+    assert_eq!(model.errors.len(), 1, "{:?}", model.errors);
+    let error = &model.errors[0];
+    assert_eq!(error.error.to_string(), "Method or data member not found");
+    let site = error.site.as_ref().expect("the member's site");
+    assert_eq!(
+        &private[site.span.start as usize..site.span.end as usize],
+        ".total"
+    );
+    let strict = bind_program_located(&manifest, &NullTypeLibs, mode).unwrap_err();
+    assert_eq!(strict.site, error.site);
+
+    let manifest = form(&public);
+    let model = analyze_program(&manifest, &NullTypeLibs, mode);
     assert!(model.errors.is_empty(), "{:?}", model.errors);
-    let at = source.find(".total").unwrap() as u32 + 1;
+    let at = public.find(".total").unwrap() as u32 + 1;
     let field = model.symbol_at("VBAProject", "ProbePanel", at).unwrap();
     assert_eq!(field.key.as_str(), "vbaproject.probepanel.total");
 

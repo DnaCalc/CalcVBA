@@ -747,8 +747,11 @@ fn referenced_option_private_module_variable_stays_hidden() {
             vec![referenced("Lib", vec![lib_mod()])],
         );
         let err = bind_projects_error(&[lib, app]);
+        // A qualified use is a member lookup on the module: "Method or data member not found".
         assert!(
-            err.contains("VariableNotDefined") || err.contains("Unresolved"),
+            err.contains("VariableNotDefined")
+                || err.contains("Unresolved")
+                || err.contains("MethodOrDataMemberNotFound"),
             "{use_site}: {err}"
         );
     }

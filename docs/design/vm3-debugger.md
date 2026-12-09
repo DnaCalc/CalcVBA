@@ -244,7 +244,10 @@ Also refused, until the VBE answers (RUN-ON-WINDOWS J10): the stop inside a
 `For`, `For Each` or `With`, whose state the frame holds in compiler
 temporaries (`SourceStatement::held`); a `GoSub` return or an `On Error GoTo`
 handler in the frame; a new array, record, fixed-length string or `As New`
-variable. A refused edit leaves the run resumable. The run goes on without the
+variable. A refused edit leaves the run resumable. Break watches stay set
+across an edit: the VM drops the watches of a unit it replaces (their code
+holds the old program), and the agent compiles them again under the ids the
+adapter has, with a `breakpoint` event for one that no longer binds. The run goes on without the
 variables an edit declares in the stopped procedure: Immediate and watch input
 that names one gets "Variable not yet created in this context" (Q8d).
 

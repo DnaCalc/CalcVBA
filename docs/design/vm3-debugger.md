@@ -456,7 +456,8 @@ control.
   thread is Excel's calculation (main) thread (`udf::UdfHost`, `xll`).
   `CALCVBA_XLL_DEBUG=1` installs `SessionDebugger`, host `excel-xll`, and the
   IDE attaches to Excel's process id. A UDF stop is the agent's loop inside the
-  XLL call. It pumps Excel's messages every 10 ms. A message filter of the
+  XLL call. It pumps Excel's messages every 10 ms and drops keyboard input, which
+  Excel ignored with the VBE stopped there (dba1 D1 b). A message filter of the
   XLL's own answers incoming COM calls `SERVERCALL_RETRYLATER` until the call
   returns. A call Excel makes into the stopped project gives `#VALUE!` and runs
   no VBA. Between recalculations a message-only window takes the agent's

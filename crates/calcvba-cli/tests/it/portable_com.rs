@@ -286,8 +286,8 @@ fn data_object_is_portable_by_moniker_and_early_bound() {
     assert_probe(
         "data-object",
         include_str!("../fixtures/portable-data-object.bas"),
-        "DataObject|caf\u{e9}|TrueFalse|False|caf\u{e9}|custom|False|-2147221404|\
-         DataObject:GetText Invalid FORMATETC structure",
+        "IDataAutoWrapper|caf\u{e9}|TrueFalse|False|caf\u{e9}|custom|False|-2147221404|\
+         DataObject:GetText Invalid FORMATETC structure\n\0",
     );
     assert_project_probe(
         "data-object-early",

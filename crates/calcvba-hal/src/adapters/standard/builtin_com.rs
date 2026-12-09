@@ -77,7 +77,7 @@ impl BuiltinObject {
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
             Self::DotNet(object) => object.name(),
-            Self::DataObject(_) => "DataObject",
+            Self::DataObject(_) => "IDataAutoWrapper",
         }
     }
 

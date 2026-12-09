@@ -207,7 +207,11 @@ fn assert_lines_match_excel(case: &str, own: &[&str]) {
         fs::remove_dir_all(&root).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{case} {backend}: {stderr}");
-        let ours: Vec<&str> = stderr.trim_end().lines().collect();
+        // The host shows a message box as a line of its own.
+        let ours = stderr.trim_end().lines();
+        let ours: Vec<&str> = ours
+            .filter(|line| !line.starts_with("[calcvba-hal]"))
+            .collect();
         assert_eq!(ours.len(), excel.len(), "{case} {backend}: {stderr}");
         let different: Vec<String> = ours
             .iter()
@@ -239,8 +243,7 @@ fn text_stream_edges_match_excel() {
 
 #[test]
 fn byte_array_text_matches_excel() {
-    // Excel's description of that error is "Type mismatch".
-    assert_lines_match_excel("c7d", &["LenB(a Variant array)"]);
+    assert_lines_match_excel("c7d", &[]);
 }
 
 #[test]
@@ -256,4 +259,20 @@ fn xml_parse_error_kinds_match_excel() {
 #[test]
 fn xml_documents_match_excel() {
     assert_lines_match_excel("c6b", &[]);
+}
+
+#[test]
+fn dotnet_classes_match_excel() {
+    assert_lines_match_excel("c8", &[]);
+}
+
+#[test]
+fn dotnet_results_match_excel() {
+    assert_lines_match_excel("c8b", &[]);
+}
+
+#[test]
+fn data_object_and_shell_match_excel() {
+    // No program runs off Windows, missing or not.
+    assert_lines_match_excel("d9", &["Run nosuchprogram_calcvba.exe"]);
 }

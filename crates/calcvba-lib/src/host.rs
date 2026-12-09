@@ -59,10 +59,10 @@ pub fn date_now(host: &dyn HostServices) -> LibResult<Variant> {
 pub fn time_now(host: &dyn HostServices) -> LibResult<Variant> {
     Ok(host.time_locale().time_serial_now_variant()?)
 }
-/// `Date$`: the date as a `mm-dd-yyyy` String.
+/// `Date$`: the date as a `mm-dd-yyyy` String, in the calendar of the `Calendar` property.
 pub fn date_now_text(host: &dyn HostServices) -> LibResult<Variant> {
     let serial = as_f64(&host.time_locale().date_serial_now_variant()?)?;
-    let (year, month, day) = calcvba_runtime::vba_date::serial_to_ymd(serial);
+    let (year, month, day) = calcvba_runtime::calendar::current().parts(serial);
     Ok(Variant::from_string(format!(
         "{month:02}-{day:02}-{year:04}"
     )))

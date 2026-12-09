@@ -561,3 +561,121 @@ fn module_save_writes_the_text_under_the_edit_lock_and_only_over_what_was_read()
     let error = session.error("module.save", json!({"module": "M"}));
     assert_eq!(error["code"], json!("not_editable"), "{error}");
 }
+
+const SHARED_TOOLS: &str = "Attribute VB_Name = \"Tools\"\r
+Option Explicit\r
+\r
+Public Function Total() As Long\r
+    Total = Base() + Increment()\r
+End Function\r
+\r
+#If LIB_BUILD Then\r
+Public Const Flavor As String = \"lib\"\r
+#Else\r
+Public Const Flavor As String = \"root\"\r
+#End If\r
+";
+
+/// DNA Kode's `TestData/VBA-Shared`: `Root` references `Lib`, both include
+/// `Common/Tools.bas`, and each has a `Module1` with its own `Base` (Lib's
+/// also has `Increment`). Returns the path of `Root`.
+fn root_and_lib_sharing_tools(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    write(&dir, "Common/Tools.bas", SHARED_TOOLS);
+    write(
+        &dir,
+        "Lib/Module1.bas",
+        "Attribute VB_Name = \"Module1\"\r\nOption Explicit\r\n\r\nPublic Function Base() As Long\r\n    Base = 10\r\nEnd Function\r\n\r\nPublic Function Increment() As Long\r\n    Increment = 1\r\nEnd Function\r\n",
+    );
+    write(
+        &dir,
+        "Lib/Lib.basproj",
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         <DefineConstants>LIB_BUILD=1</DefineConstants></PropertyGroup><ItemGroup>\
+         <Module Include=\"Module1.bas\"/><Module Include=\"../Common/Tools.bas\"/></ItemGroup></Project>",
+    );
+    write(
+        &dir,
+        "Root/Module1.bas",
+        "Attribute VB_Name = \"Module1\"\r\nOption Explicit\r\n\r\nPublic Function Base() As Long\r\n    Base = 20\r\nEnd Function\r\n\r\nPublic Sub Main()\r\n    Debug.Print Total()\r\nEnd Sub\r\n",
+    );
+    write(
+        &dir,
+        "Root/Root.basproj",
+        "<Project><PropertyGroup><ProjectName>Root</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"Module1.bas\"/><Module Include=\"../Common/Tools.bas\"/></ItemGroup></Project>",
+    )
+}
+
+// dk4, cvr1 06:00 finding 6 and 12:19 finding 7: an editor's text for a file
+// two projects include is the text of both modules, in one snapshot. With
+// `linked: true`, `module.set_text` and `module.change` give every open
+// module read from the module's file the text the command leaves, so no
+// snapshot has the file's new text in one project and its old text in the
+// other.
+#[test]
+fn a_linked_write_gives_every_module_of_the_file_its_text_in_one_snapshot() {
+    let root = root_and_lib_sharing_tools("linked-write");
+    let mut session = Session::started();
+    session.open(&root);
+    let before = session.call("ping", json!({}))["snapshot"]
+        .as_u64()
+        .unwrap();
+
+    let edited = SHARED_TOOLS.replace("Total = Base()", "Total = 2 * Base()");
+    let response = session.call(
+        "module.set_text",
+        json!({"project": "Root", "module": "Tools", "text": edited, "version": 7, "linked": true}),
+    );
+    assert_eq!(response["ok"], json!(true), "{response}");
+    let made = response["snapshot"].as_u64().unwrap();
+    assert!(made > before, "{response}");
+    let linked = &response["data"]["linked"];
+    assert_eq!(linked.as_array().map(Vec::len), Some(1), "{response}");
+    assert_eq!(linked[0]["project"], json!("Lib"), "{response}");
+    assert_eq!(linked[0]["name"], json!("Tools"), "{response}");
+    assert_eq!(linked[0]["version"], json!(7), "{response}");
+    for project in ["Root", "Lib"] {
+        let text = session.call(
+            "module.text",
+            json!({"project": project, "module": "Tools"}),
+        );
+        assert_eq!(text["snapshot"].as_u64(), Some(made), "{text}");
+        assert_eq!(text["data"]["text"], json!(edited), "{project}: {text}");
+        assert_eq!(text["data"]["version"], json!(7), "{project}: {text}");
+    }
+
+    // A change made through Lib's module is Root's text too, in the snapshot
+    // the change made.
+    let response = session.call(
+        "module.change",
+        json!({"project": "Lib", "module": "Tools", "version": 8, "linked": true,
+            "changes": [{"range": {"start": at(&edited, "2 * "), "end": at(&edited, "Base() +")}, "text": "3 * "}]}),
+    );
+    assert_eq!(response["ok"], json!(true), "{response}");
+    let made = response["snapshot"].as_u64().unwrap();
+    assert_eq!(
+        response["data"]["linked"][0]["project"],
+        json!("Root"),
+        "{response}"
+    );
+    let changed = SHARED_TOOLS.replace("Total = Base()", "Total = 3 * Base()");
+    for project in ["Root", "Lib"] {
+        let text = session.call(
+            "module.text",
+            json!({"project": project, "module": "Tools"}),
+        );
+        assert_eq!(text["snapshot"].as_u64(), Some(made), "{text}");
+        assert_eq!(text["data"]["text"], json!(changed), "{project}: {text}");
+        assert_eq!(text["data"]["version"], json!(8), "{project}: {text}");
+    }
+
+    // Without `linked` a write is the one module's, as before.
+    session.ok(
+        "module.set_text",
+        json!({"project": "Root", "module": "Tools", "text": SHARED_TOOLS}),
+    );
+    let lib = session.ok("module.text", json!({"project": "Lib", "module": "Tools"}));
+    assert_eq!(lib["text"], json!(changed), "{lib}");
+}

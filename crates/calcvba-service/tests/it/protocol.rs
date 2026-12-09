@@ -59,7 +59,7 @@ impl Session {
         let response: Value = serde_json::from_str(&reply.line).unwrap();
         assert_eq!(response["id"], json!(self.next));
         assert_eq!(response["command"], json!(command));
-        assert_eq!(response["protocol"], json!("1.4"));
+        assert_eq!(response["protocol"], json!("1.5"));
         assert!(response["timings"]["execute_ms"].as_f64().is_some());
         assert!(response["timings"]["total_ms"].as_f64().is_some());
         response
@@ -111,7 +111,7 @@ fn malformed_lines_and_the_handshake() {
     );
     // An earlier minor version is answered with this one.
     let data = session.ok("initialize", json!({"protocol": "1.3"}));
-    assert_eq!(data["protocol"], json!("1.4"));
+    assert_eq!(data["protocol"], json!("1.5"));
     assert_eq!(data["workspace"], json!("private"));
     assert_eq!(data["server"]["name"], json!("calcvba-service"));
     assert_eq!(data["position_encoding"], json!("utf-16"));
@@ -923,7 +923,7 @@ fn diagnostics_events_follow_the_responses_that_change_them() {
     let events = take_events(&mut session);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["event"], json!("diagnostics"));
-    assert_eq!(events[0]["protocol"], json!("1.4"));
+    assert_eq!(events[0]["protocol"], json!("1.5"));
     assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
     assert_eq!(events[0]["data"]["diagnostics"], json!([]));
     let snapshot = events[0]["snapshot"].as_u64().unwrap();

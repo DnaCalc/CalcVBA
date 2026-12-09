@@ -714,7 +714,7 @@ impl Server {
             .ws
             .add_module(project, name, kind, text)
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &[TextRange::new(0, text.len() as u32)])?;
+        let listed = self.list_given(args, module, &[], &[TextRange::new(0, text.len() as u32)])?;
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
@@ -728,12 +728,50 @@ impl Server {
         let module = self.module_arg(args)?;
         let text = str_arg(args, "text")?;
         let version = self.next_version(module, args);
+        let linked = self.linked_arg(module, args)?;
         let before = self.ws.module_text(module).unwrap_or("").to_string();
-        self.ws
-            .set_module_text(module, text, version)
+        let base = self.ws.snapshot();
+        let mut next = self
+            .ws
+            .current_solution()
+            .with_module_text(module, text, version)
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &changed_ranges(&before, text))?;
-        Ok(self.with_changes(self.module_info(module), listed))
+        next = with_linked_text(next, module, &linked, version)?;
+        self.ws.try_apply(base, next).map_err(workspace_failure)?;
+        let listed = self.list_given(args, module, &linked, &changed_ranges(&before, text))?;
+        Ok(self.with_linked(self.with_changes(self.module_info(module), listed), &linked))
+    }
+
+    /// With `linked: true` (1.5), the other open modules read from the
+    /// module's file (a file two projects include, Roslyn's linked
+    /// documents): a write gives them the text it leaves in `module`, in the
+    /// same snapshot. None without it, or for a module with no file.
+    fn linked_arg(&self, module: ModuleId, args: &Value) -> Result<Vec<ModuleId>, Failure> {
+        match args.get("linked") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(Vec::new()),
+            Some(Value::Bool(true)) => Ok(self
+                .ws
+                .module_file(module)
+                .map(|path| {
+                    let target = calcvba_skills::commands::write_destination(path);
+                    self.sharing_file(module, &target)
+                })
+                .unwrap_or_default()),
+            Some(_) => Err(fail(codes::INVALID_ARGS, "`linked` is a boolean")),
+        }
+    }
+
+    /// `info` with the `ModuleInfo` of each linked module the command wrote.
+    fn with_linked(&self, mut info: Value, linked: &[ModuleId]) -> Value {
+        if !linked.is_empty() {
+            info["linked"] = json!(
+                linked
+                    .iter()
+                    .map(|other| self.module_info(*other))
+                    .collect::<Vec<_>>()
+            );
+        }
+        info
     }
 
     /// Write the module's text to its file (an IDE's save), under the
@@ -883,6 +921,7 @@ impl Server {
             .and_then(Value::as_array)
             .ok_or_else(|| fail(codes::INVALID_ARGS, "`changes` is an array"))?;
         let version = self.next_version(module, args);
+        let linked = self.linked_arg(module, args)?;
         let base = self.ws.snapshot();
         let mut next = self.ws.current_solution();
         // Where each change's text now is: later changes move or take in
@@ -899,9 +938,10 @@ impl Server {
                 .map_err(workspace_failure)?;
             given = given_after(&given, range, text.len() as u32);
         }
+        next = with_linked_text(next, module, &linked, version)?;
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &given)?;
-        Ok(self.with_changes(self.module_info(module), listed))
+        let listed = self.list_given(args, module, &linked, &given)?;
+        Ok(self.with_linked(self.with_changes(self.module_info(module), listed), &linked))
     }
 
     /// With `pretty_list: true`, pretty-list the lines of `module` that
@@ -912,6 +952,7 @@ impl Server {
         &mut self,
         args: &Value,
         module: ModuleId,
+        linked: &[ModuleId],
         given: &[TextRange],
     ) -> Result<Option<Vec<Value>>, Failure> {
         if !args
@@ -923,6 +964,8 @@ impl Server {
         }
         let read = self.ws.current_solution();
         let (after, edits) = read.with_pretty_listing(module, given);
+        let version = after.module_version(module).unwrap_or(0);
+        let after = with_linked_text(after, module, linked, version)?;
         let changes = self.changes_json(&read, &edits);
         self.ws
             .try_apply(read.snapshot(), after)
@@ -1679,6 +1722,28 @@ impl Server {
 /// The ranges `given` after the text at `range` became `len` bytes of new
 /// text, with that text's range; a given range the change touches is taken
 /// into it.
+/// `solution` with each of `linked` holding the text `module` has there.
+fn with_linked_text(
+    mut solution: Solution,
+    module: ModuleId,
+    linked: &[ModuleId],
+    version: i32,
+) -> Result<Solution, Failure> {
+    let Some(text) = solution.module_text(module).map(str::to_string) else {
+        return Ok(solution);
+    };
+    for other in linked {
+        if solution.module_text(*other) != Some(text.as_str())
+            || solution.module_version(*other) != Some(version)
+        {
+            solution = solution
+                .with_module_text(*other, &text, version)
+                .map_err(workspace_failure)?;
+        }
+    }
+    Ok(solution)
+}
+
 fn given_after(given: &[TextRange], range: TextRange, len: u32) -> Vec<TextRange> {
     let shift = |at: u32| at - (range.end - range.start) + len;
     let mut taken = TextRange::new(range.start, range.start + len);

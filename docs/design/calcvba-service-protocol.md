@@ -93,7 +93,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.4",
+  "protocol": "1.5",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -126,7 +126,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.4", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.5", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -148,7 +148,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.4", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.5", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 ### Error codes
@@ -182,14 +182,14 @@ uses it to replace the text of a document another client changed:
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.4", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.5", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.4",
+  "protocol": "1.5",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -202,7 +202,7 @@ The response data:
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
-  `workspace`).
+  `workspace`, 1.5 `linked` on `module.set_text` and `module.change`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -335,8 +335,8 @@ the workspace; the file is not written.
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text`, `pretty_list?` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
-| `module.set_text` | `module`, `text`, `version?`, `pretty_list?` | `ModuleInfo` |
-| `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?` | `ModuleInfo` |
+| `module.set_text` | `module`, `text`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
+| `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
 | `module.save` | `module`, `expected_sha256?` | `{module, project, file, sha256}` |
 
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
@@ -369,6 +369,15 @@ the workspace; the file is not written.
   `details.actual_target`). So is the Include of every other module that
   takes the saved text (cvr1 12:19 finding 4): one retargeted meanwhile
   would take the text and digest of a file it no longer reads.
+- With `linked: true` (1.5, default `false`; dk4, cvr1 06:00 finding 6 and
+  12:19 finding 7) `module.set_text` and `module.change` also give every
+  other open module read from the module's file (a file two projects
+  include, Roslyn's linked documents) the text the command leaves in
+  `module`, with the same `version`, in the same snapshot: no snapshot has
+  the file's new text in one project and its old text in another. An
+  editor of such a file sends its text once this way, not once per
+  project. `ModuleInfo` then has `linked: [ModuleInfo]`, the other modules
+  written. A module with no file of its own has none.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

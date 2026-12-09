@@ -1600,7 +1600,7 @@ fn leads_with_global(node: SyntaxNode<'_>) -> bool {
 }
 
 /// `Attribute VB_UserMemId = <id>` inside the procedure.
-fn has_user_mem_id_node(node: SyntaxNode<'_>, id: i32) -> bool {
+pub fn has_user_mem_id_node(node: SyntaxNode<'_>, id: i32) -> bool {
     node.text()
         .lines()
         .any(|line| line_has_user_mem_id(line, id))
@@ -1609,7 +1609,7 @@ fn has_user_mem_id_node(node: SyntaxNode<'_>, id: i32) -> bool {
 /// Exported `.cls` files place member attributes after the member body:
 /// `Attribute Value.VB_UserMemId = 0`. The parser keeps those as top-level
 /// `AttributeStmt` nodes, so associate them with the logical member during scan.
-fn member_attributes_with_user_mem_id(root: SyntaxNode<'_>, id: i32) -> BTreeSet<String> {
+pub fn member_attributes_with_user_mem_id(root: SyntaxNode<'_>, id: i32) -> BTreeSet<String> {
     let mut attrs = BTreeSet::new();
     collect_member_attributes_with_user_mem_id(root, id, &mut attrs);
     attrs

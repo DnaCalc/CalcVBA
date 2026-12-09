@@ -15,7 +15,7 @@
 //! (a synthetic first parameter, matching vm2's `run_proc_with_me`, which binds
 //! the receiver at frame slot 0 and the i-th call arg at slot `1+i`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use calcvba_bundle::coreir::{
     ClassId, CoreClass, CoreClassEvent, CoreClassField, CoreClassMethod, CoreGlobal, CoreLocal,
@@ -29,6 +29,7 @@ use calcvba_symbol::model::{
     fold_identifier,
 };
 use calcvba_symbol::provider::ResolutionEnvironment;
+use calcvba_symbol::scanner::{has_user_mem_id_node, member_attributes_with_user_mem_id};
 use calcvba_symbol::signature::{BuiltinType, PassingMode, Signature, VarTypeRef};
 use calcvba_symbol::surface::SurfaceTypeKind;
 use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
@@ -119,7 +120,7 @@ struct ProcAllocInput<'a> {
     manifest: &'a SymbolProjectManifest,
     type_ctx: types::TypeContext,
     module_scope: ScopeId,
-    module_syntax: SyntaxNode<'a>,
+    exported_enumerators: &'a BTreeSet<String>,
     decl: SyntaxNode<'a>,
     proc_scope: ScopeId,
     class_name: Option<String>,
@@ -217,6 +218,7 @@ impl IdAllocator {
             let option_base = module_option_base(module.syntax);
             let option_explicit = module_option_explicit(module.syntax);
             let default_types = module_default_type_rules(module.syntax);
+            let exported_enumerators = member_attributes_with_user_mem_id(module.syntax, -4);
             let proc_scopes: Vec<ScopeId> = symbols
                 .scopes()
                 .iter()
@@ -241,7 +243,7 @@ impl IdAllocator {
                     manifest,
                     type_ctx,
                     module_scope: module.module_scope,
-                    module_syntax: module.syntax,
+                    exported_enumerators: &exported_enumerators,
                     decl: *decl,
                     proc_scope,
                     class_name: class_name.clone(),
@@ -436,7 +438,7 @@ impl IdAllocator {
             env,
             manifest,
             module_scope,
-            module_syntax,
+            exported_enumerators,
             decl,
             proc_scope,
             class_name,
@@ -481,11 +483,12 @@ impl IdAllocator {
         // An exported `Attribute X.VB_UserMemId = -4` names the member, not one accessor: only the
         // Get of a property (or a Function) is the enumerator, never its Let/Set (VBA-KeyedCollection's
         // EnumHelper declares `EnumVariant` as Property Set and Property Get).
-        let is_enumerator_member = has_user_mem_id_decl(decl, -4)
+        let is_enumerator_member = has_user_mem_id_node(decl, -4)
             || (!matches!(
                 member_kind,
                 Some(ProjectMemberKind::PropertyLet | ProjectMemberKind::PropertySet)
-            ) && has_exported_member_user_mem_id(module_syntax, &logical, -4));
+            ) && !exported_enumerators.is_empty()
+                && exported_enumerators.contains(&fold_identifier(&logical)));
         if let Some(sym) = proc_sym {
             match member_kind {
                 Some(mk) => {
@@ -966,56 +969,6 @@ fn class_member_surface_facts(
     facts
 }
 
-fn has_user_mem_id_decl(node: SyntaxNode<'_>, id: i32) -> bool {
-    node.text()
-        .lines()
-        .any(|line| line_has_user_mem_id(line, id))
-}
-
-fn has_exported_member_user_mem_id(root: SyntaxNode<'_>, member: &str, id: i32) -> bool {
-    if root.kind() == SyntaxKind::AttributeStmt
-        && let Some(attr_member) = attribute_user_mem_id_member(&root.text(), id)
-        && fold_identifier(&attr_member) == fold_identifier(member)
-    {
-        return true;
-    }
-    root.child_nodes()
-        .into_iter()
-        .any(|child| has_exported_member_user_mem_id(child, member, id))
-}
-
-fn attribute_user_mem_id_member(text: &str, id: i32) -> Option<String> {
-    let compact = text.to_ascii_lowercase().replace([' ', '\t'], "");
-    if !compact.starts_with("attribute") || !compact.contains(".vb_usermemid=") {
-        return None;
-    }
-    let after_keyword = text.trim().split_once(char::is_whitespace)?.1.trim();
-    let (lhs, value) = after_keyword.split_once('=')?;
-    if parse_user_mem_id_value(value)? != id {
-        return None;
-    }
-    let (member, attr) = lhs.trim().rsplit_once('.')?;
-    if !attr.trim().eq_ignore_ascii_case("VB_UserMemId") {
-        return None;
-    }
-    let member = member.trim();
-    (!member.is_empty()).then(|| member.to_string())
-}
-
-fn line_has_user_mem_id(line: &str, id: i32) -> bool {
-    let Some((_, value)) = line.split_once('=') else {
-        return false;
-    };
-    let lower = line.trim_start().to_ascii_lowercase();
-    lower.starts_with("attribute ")
-        && lower.contains("vb_usermemid")
-        && parse_user_mem_id_value(value) == Some(id)
-}
-
-fn parse_user_mem_id_value(value: &str) -> Option<i32> {
-    value.trim().parse::<i32>().ok()
-}
-
 /// The module's `Option Compare` mode (`Text` makes string comparisons
 /// case-insensitive); `Binary` is the default. `Text` lexes as an `Ident` after
 /// the `Compare` keyword.
@@ -1476,6 +1429,38 @@ mod tests {
                 ev.event_id
             );
         }
+    }
+
+    #[test]
+    fn allocates_many_procedures_and_one_exported_enumerator() {
+        use std::{fmt::Write, time::Duration, time::Instant};
+
+        let mut class = String::new();
+        for index in 0..4096 {
+            write!(
+                &mut class,
+                "Private Sub Proc{index}()\n    Dim n As Long\n    n = 1\nEnd Sub\n"
+            )
+            .unwrap();
+        }
+        class.push_str(
+            "Public Property Set Cursor(ByVal value As IUnknown)\nEnd Property\n\
+             Public Property Get Cursor() As IUnknown\nEnd Property\n\
+             Attribute cUrSor.VB_UserMemId = -4\n",
+        );
+        let manifest = with_class("Sub Main()\nEnd Sub\n", "Container", &class);
+        let env = build_resolution_environment(&manifest, &NullTypeLibs).unwrap();
+        let start = Instant::now();
+        let alloc = IdAllocator::build(&env, &manifest).unwrap();
+        let elapsed = start.elapsed();
+        let enumerators: Vec<_> = alloc
+            .procs
+            .iter()
+            .filter(|proc| proc.is_enumerator_member)
+            .map(|proc| (proc.name.as_str(), proc.kind))
+            .collect();
+        assert_eq!(enumerators, [("Cursor", ProcedureKind::PropertyGet)]);
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 
     #[test]

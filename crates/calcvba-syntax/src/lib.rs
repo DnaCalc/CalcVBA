@@ -6,6 +6,7 @@
 
 pub mod green;
 pub mod lexer;
+pub mod lines;
 pub mod parser;
 pub mod red;
 pub mod syntax_kind;

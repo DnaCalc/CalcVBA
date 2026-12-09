@@ -135,7 +135,7 @@ fn request_at(text: &str, offset: usize) -> Option<Request> {
     if !text.is_char_boundary(offset) {
         return None;
     }
-    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_start = calcvba_syntax::lines::line_start(text.as_bytes(), offset);
     let line = &text[line_start..offset];
     // A string or a comment.
     let mut in_string = false;

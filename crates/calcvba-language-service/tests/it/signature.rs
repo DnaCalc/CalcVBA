@@ -52,6 +52,43 @@ fn parameters(help: &SignatureHelp) -> Vec<(&str, &str, bool)> {
         .collect()
 }
 
+/// Signature help reads the logical line before the caret, whichever line
+/// breaks the module uses: in a CR-only module it read the module from its
+/// start, comments and continued lines included (cvr1 12:19 finding 10's family).
+#[test]
+fn the_logical_line_before_the_caret_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let main = [
+            "Option Explicit",
+            "Sub Main()",
+            "    Dim x As Long",
+            "    ' Greet(",
+            "    x = Add(1, _",
+            "        2 + Twice(",
+        ]
+        .join(eol);
+        let mut ws = Workspace::new();
+        let project = ws
+            .add_project(project(
+                "VBAProject",
+                vec![
+                    module("Library", ModuleKind::Procedural, LIBRARY),
+                    module("Main", ModuleKind::Procedural, &main),
+                ],
+                &[],
+            ))
+            .unwrap();
+        let m = module_id(&ws, project, "Main");
+        let help = ws.signature_help(m, main.len() as u32);
+        let help = help.unwrap_or_else(|| panic!("{eol:?}: no help"));
+        assert_eq!(
+            help.label, "Public Function Twice(ByVal x As Long) As Long",
+            "{eol:?}"
+        );
+        assert_eq!(help.active_parameter, Some(0), "{eol:?}");
+    }
+}
+
 #[test]
 fn a_source_function_shows_its_declaration_and_the_current_parameter() {
     let help = help_after("x = Twice(").unwrap();

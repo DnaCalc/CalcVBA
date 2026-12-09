@@ -236,37 +236,21 @@ pub(crate) fn repair_source(source: &str, constants: &cond_comp::CcConstants) ->
         .collect()
 }
 
+/// Blanks the physical line holding `offset` (lines end at CRLF, CR or LF).
 fn blank_line_at(bytes: &mut [u8], offset: usize) {
-    let offset = offset.min(bytes.len());
-    let start = bytes[..offset]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |i| i + 1);
-    let end = bytes[offset..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| offset + i);
-    for b in &mut bytes[start..end] {
-        if *b != b'\r' {
-            *b = b' ';
-        }
-    }
+    let start = calcvba_syntax::lines::line_start(bytes, offset);
+    let end = calcvba_syntax::lines::line_end(bytes, start);
+    bytes[start..end].fill(b' ');
 }
 
+/// Blanks each physical line for which `blank` holds.
 fn blank_lines_where(bytes: &mut [u8], blank: impl Fn(&str) -> bool) {
     let mut start = 0;
     while start < bytes.len() {
-        let end = bytes[start..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(bytes.len(), |i| start + i);
+        let end = calcvba_syntax::lines::line_end(bytes, start);
         if blank(&String::from_utf8_lossy(&bytes[start..end])) {
-            for b in &mut bytes[start..end] {
-                if *b != b'\r' {
-                    *b = b' ';
-                }
-            }
+            bytes[start..end].fill(b' ');
         }
-        start = end + 1;
+        start = calcvba_syntax::lines::next_line_start(bytes, end);
     }
 }

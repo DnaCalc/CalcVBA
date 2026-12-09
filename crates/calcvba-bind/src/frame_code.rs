@@ -251,7 +251,7 @@ fn input_statements(input: FrameInput<'_>) -> Result<Statements, FrameCompileErr
 /// are implicit Empty variables.
 fn without_option_explicit(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
+    for line in calcvba_syntax::lines::split_inclusive(source) {
         let body = line.trim_end_matches(['\r', '\n']);
         let words: Vec<&str> = body.split_whitespace().collect();
         let explicit = words.len() >= 2
@@ -549,4 +549,27 @@ pub fn compile_in_project(
         aliases: Vec::new(),
         value,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the `Option Explicit` line is blanked, whichever line breaks the
+    /// module uses (CRLF, CR, LF); a CR-only module was blanked whole.
+    #[test]
+    fn option_explicit_alone_is_blanked_at_any_line_break() {
+        for eol in ["\r\n", "\n", "\r"] {
+            let source = ["Option Explicit", "Sub A()", "    x = 1", "End Sub", ""].join(eol);
+            let want = [
+                " ".repeat(15).as_str(),
+                "Sub A()",
+                "    x = 1",
+                "End Sub",
+                "",
+            ]
+            .join(eol);
+            assert_eq!(without_option_explicit(&source), want, "{eol:?}");
+        }
+    }
 }

@@ -91,54 +91,29 @@ impl ParseError {
 /// trailing ` _` count as one, and the span ends before the last one's line
 /// break. Lines break at CRLF, CR or LF, as the lexer reads them.
 pub fn logical_line_span(source: &str, offset: u32) -> (u32, u32) {
-    let mut offset = (offset as usize).min(source.len());
-    if source[..offset].ends_with('\r') && source[offset..].starts_with('\n') {
-        // Inside a CRLF: the line it ends.
-        offset -= 1;
-    }
-    let line_start = |at: usize| source[..at].rfind(['\r', '\n']).map_or(0, |i| i + 1);
-    let line_end = |at: usize| {
-        source[at..]
-            .find(['\r', '\n'])
-            .map_or(source.len(), |i| at + i)
-    };
-    // The start of the line before the one starting at `start` (> 0), past its
-    // whole line break.
-    let previous_start = |start: usize| {
-        let at = if source[..start].ends_with("\r\n") {
-            start - 2
-        } else {
-            start - 1
-        };
-        line_start(at)
-    };
+    use crate::lines::{line_end, line_start, next_line_start, previous_line_start};
+    let text = source.as_bytes();
     let continued = |start: usize| {
-        let line = &source[start..line_end(start)];
+        let line = &source[start..line_end(text, start)];
         let body = line.trim_end_matches([' ', '\t']);
         body.ends_with('_') && body[..body.len() - 1].ends_with([' ', '\t'])
     };
-    let mut start = line_start(offset);
-    while start > 0 {
-        let previous = previous_start(start);
+    let mut start = line_start(text, offset as usize);
+    while let Some(previous) = previous_line_start(text, start) {
         if !continued(previous) {
             break;
         }
         start = previous;
     }
-    let mut last = line_start(offset);
-    let mut end = line_end(last);
-    while continued(last) && end < source.len() {
-        let break_len = if source[end..].starts_with("\r\n") {
-            2
-        } else {
-            1
-        };
-        let next = end + break_len;
+    let mut last = line_start(text, offset as usize);
+    let mut end = line_end(text, last);
+    while continued(last) {
+        let next = next_line_start(text, end);
         if next >= source.len() {
             break;
         }
         last = next;
-        end = line_end(last);
+        end = line_end(text, last);
     }
     (start as u32, end as u32)
 }

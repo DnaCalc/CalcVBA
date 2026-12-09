@@ -567,7 +567,7 @@ fn previous_word(out: &str) -> String {
 
 fn rewrite_source(source: &str, bare: bool, creation_shadowed: bool) -> String {
     let mut result = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
+    for line in calcvba_syntax::lines::split_inclusive(source) {
         result.push_str(&rewrite_line(line, bare, creation_shadowed));
     }
     result
@@ -748,11 +748,13 @@ mod tests {
     #[test]
     fn rewrites_unshadowed_progid_and_type_names_outside_strings_and_comments() {
         let src = "Dim d As Scripting.Dictionary\nSet d = CreateObject( \"scripting.dictionary\" )\nx = \"Scripting.Dictionary\" ' CreateObject(\"Scripting.Dictionary\")\nSet e = VBA.CreateObject(\"Scripting.Dictionary\")\n";
-        let out = rewrite_source(src, false, false);
-        assert_eq!(
-            out,
-            "Dim d As DnaScriptingDictionary\nSet d = DnaScripting.NewDictionary()\nx = \"Scripting.Dictionary\" ' CreateObject(\"Scripting.Dictionary\")\nSet e = DnaScripting.NewDictionary()\n"
-        );
+        let want = "Dim d As DnaScriptingDictionary\nSet d = DnaScripting.NewDictionary()\nx = \"Scripting.Dictionary\" ' CreateObject(\"Scripting.Dictionary\")\nSet e = DnaScripting.NewDictionary()\n";
+        // A comment ends at its line's break, CRLF, CR or LF as the lexer reads them (a
+        // CR-only module kept the code after a comment unrewritten).
+        for eol in ["\n", "\r\n", "\r"] {
+            let out = rewrite_source(&src.replace('\n', eol), false, false);
+            assert_eq!(out, want.replace('\n', eol), "{eol:?}");
+        }
     }
 
     #[test]

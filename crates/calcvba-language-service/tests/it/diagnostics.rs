@@ -227,6 +227,36 @@ fn every_compile_error_is_reported_the_first_as_the_compiler_gives_it() {
     assert_eq!(diagnostics[0].diagnostic, compiler_diagnostic(&ws, project));
 }
 
+/// The error-tolerant analysis blanks a line that does not parse and binds
+/// the rest, whichever line breaks the module uses (CR, LF, CRLF): in a
+/// CR-only module it blanked every line (cvr1 12:19 finding 10's family).
+#[test]
+fn a_syntax_error_does_not_hide_the_rest_of_its_module_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let source = [
+            "Option Explicit",
+            "Sub A()",
+            "    x = (1 + 2",
+            "End Sub",
+            "Sub B()",
+            "    total = 1",
+            "End Sub",
+            "",
+        ]
+        .join(eol);
+        let (ws, project) = workspace(&[("Module1", &source)]);
+        let messages: Vec<_> = ws
+            .diagnostics(project)
+            .into_iter()
+            .map(|d| d.diagnostic.message)
+            .collect();
+        assert!(
+            messages.iter().any(|m| m == "Variable not defined: total"),
+            "{eol:?}: {messages:?}"
+        );
+    }
+}
+
 #[test]
 fn a_syntax_error_does_not_hide_compile_errors_elsewhere() {
     let (ws, project) = workspace(&[

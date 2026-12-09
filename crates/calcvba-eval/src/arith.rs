@@ -1402,7 +1402,12 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             } else {
                 num(v)?
             };
-            // A number outside 1 January 100 .. 31 December 9999 is Overflow.
+            // A NaN Date (CDate of a Variant holding a NaN) stays one (Excel: a Date field takes
+            // it; vra1's date-edges.3345). A number outside 1 January 100 .. 31 December 9999 is
+            // Overflow.
+            if v.vtype() == VarType::Date && serial.is_nan() {
+                return Ok(v.clone());
+            }
             if !is_date_serial(serial) {
                 return Err(ArithError::overflow());
             }

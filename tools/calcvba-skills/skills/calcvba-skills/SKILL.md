@@ -61,7 +61,10 @@ compile errors the compiler reports.
   file. With the project open in an IDE (DNA Kode) through calcvba-service,
   `transport.workspace` is `shared`: you read the IDE's text, unsaved edits
   included, and `unsaved_changes` means the user has edits in that module
-  they have not saved; ask them to save, then re-read. `ctx.read_window` prefixes lines with `N: ` (pass
+  they have not saved; ask them to save, then re-read. One file can be a
+  module of two open projects (`App.Util` and `Lib.Util`): edit it through
+  one of them (`conflicting_edits` means two different texts for one
+  file); the other project gets the same text. `ctx.read_window` prefixes lines with `N: ` (pass
   `--include-line-numbers false` to copy text); `ctx.member_source` does not.
 - After an edit or rename, `new_errors` lists the compile errors the change
   added (empty: it broke nothing, even if the project had errors before).

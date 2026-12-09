@@ -33,13 +33,16 @@ pub(super) fn not_editable(session: &Session, module: ModuleId) -> CommandError 
 }
 
 /// Make `new_texts` the modules' file texts, compile, and write the files
-/// when `apply`; otherwise put the old texts back.
+/// when `apply`; otherwise put the old texts back. A `rename` (checked by
+/// the language service for the modules it edits) is refused when the
+/// modules that share those modules' files would gain compile errors.
 pub(super) fn commit(
     session: &mut Session,
     new_texts: BTreeMap<ModuleId, String>,
     apply: bool,
     include_diagnostics: bool,
     max_diagnostics: usize,
+    rename: bool,
 ) -> Result<Value, CommandError> {
     let errors = |session: &Session| {
         diag::collect(session)
@@ -47,6 +50,14 @@ pub(super) fn commit(
             .filter(|d| d.severity == DiagnosticSeverity::Error)
             .count()
     };
+    let edited: Vec<ModuleId> = new_texts.keys().copied().collect();
+    let new_texts = by_file(session, new_texts)?;
+    let sharing: Vec<ModuleId> = new_texts
+        .keys()
+        .filter(|m| !edited.contains(m))
+        .copied()
+        .collect();
+    let include_diagnostics = include_diagnostics || (rename && !sharing.is_empty());
     if apply && let Some(module) = new_texts.keys().find(|m| session.is_unsaved(**m)) {
         return Err(CommandError::new(
             code::UNSAVED_CHANGES,
@@ -71,6 +82,26 @@ pub(super) fn commit(
     let diagnostics =
         include_diagnostics.then(|| diag::summary(&diag::collect(session), max_diagnostics));
     let new_errors = all_before.map(|before| introduced(&before, &diag::collect_all(session)));
+    if rename
+        && !sharing.is_empty()
+        && let Some(added) = new_errors.as_ref().filter(|e| !e.is_empty())
+    {
+        for (module, text) in &originals {
+            session.set_file_text(*module, text.clone());
+        }
+        let names: Vec<String> = sharing
+            .iter()
+            .map(|m| session.qualified_module(*m))
+            .collect();
+        return Err(CommandError::new(
+            code::RENAME_REFUSED,
+            format!(
+                "the renamed file is also {}, a module of another project, and there the rename adds compile errors; nothing was written",
+                names.join(", ")
+            ),
+        )
+        .with_details(json!({"sharing_modules": names, "new_errors": added})));
+    }
     let written = match (apply, &office) {
         (false, _) => Ok(None),
         (true, Some(office)) => write_office(session, office).map(Some),
@@ -137,6 +168,56 @@ pub(super) fn commit(
         data["new_errors"] = json!(new_errors);
     }
     Ok(data)
+}
+
+/// The edits grouped by the file behind each module (cvr1 0249 finding 5):
+/// modules of two open projects can be one file on disk. The texts given
+/// for one file must be the same (else `conflicting_edits`, nothing
+/// written), and every module that file backs gets that text, so the file is
+/// written once and every project holds what it holds.
+fn by_file(
+    session: &Session,
+    new_texts: BTreeMap<ModuleId, String>,
+) -> Result<BTreeMap<ModuleId, String>, CommandError> {
+    let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut files: BTreeMap<PathBuf, ModuleId> = BTreeMap::new();
+    for (module, text) in &new_texts {
+        let Some(file) = session.file(*module) else {
+            continue;
+        };
+        let path = identity(&file.path);
+        match files.get(&path) {
+            Some(first) if new_texts[first] != *text => {
+                let (a, b) = (
+                    session.qualified_module(*first),
+                    session.qualified_module(*module),
+                );
+                return Err(CommandError::new(
+                    code::CONFLICTING_EDITS,
+                    format!(
+                        "{a} and {b} are one file, {}, and the edit gives them different texts; make the change in one of them; no file was changed",
+                        display_path(&file.path)
+                    ),
+                )
+                .with_details(json!({"file": display_path(&file.path), "modules": [a, b]})));
+            }
+            Some(_) => {}
+            None => {
+                files.insert(path, *module);
+            }
+        }
+    }
+    // A module that has text its file does not (an editor's, in a shared
+    // session) joins too, so an applied edit is refused (`unsaved_changes`).
+    let mut out = new_texts.clone();
+    for (module, file) in &session.files {
+        if !out.contains_key(module)
+            && let Some(first) = files.get(&identity(&file.path))
+        {
+            out.insert(*module, new_texts[first].clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The compile errors in `after` that `before` did not have, matched by
@@ -249,10 +330,19 @@ fn write_all(
     texts: &BTreeMap<ModuleId, String>,
     originals: &BTreeMap<ModuleId, String>,
 ) -> Result<(), CommandError> {
+    // Modules backed by one file carry one text (`by_file`): write it once.
+    let mut seen = std::collections::HashSet::new();
     let files: Vec<(PathBuf, String, &[u8])> = texts
         .iter()
         .filter_map(|(module, text)| {
             let file = session.file(*module)?;
+            let identity = file
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| file.path.clone());
+            if !seen.insert(identity) {
+                return None;
+            }
             let read = sha256_hex(originals[module].as_bytes());
             Some((file.path.clone(), read, text.as_bytes()))
         })
@@ -688,7 +778,7 @@ pub fn transaction(session: &mut Session, args: &Args) -> Result<Value, CommandE
     let apply = args.flag("apply", true);
     let include = args.flag("include_diagnostics", true);
     let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
-    let mut outcome = commit(session, texts, apply, include, max)?;
+    let mut outcome = commit(session, texts, apply, include, max, false)?;
     outcome["operations"] = json!(reports);
     if let Some(listed) = listed {
         outcome["pretty_listed"] = json!(listed);

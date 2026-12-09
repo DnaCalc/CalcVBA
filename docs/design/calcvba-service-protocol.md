@@ -473,7 +473,9 @@ writes go to the files of modules whose text the files hold, through
 vbacli's checked transaction, and the service then holds the written text
 (a new snapshot, with `diagnostics` events); a module with text a file
 does not have (an editor's unsaved changes) is not written
-(`unsaved_changes`, nothing written). The service keeps each other
+(`unsaved_changes`, nothing written). A file behind a module of two open
+projects is written once with one text (two texts: `conflicting_edits`,
+nothing written), which every module it backs then holds. The service keeps each other
 workspace these commands name loaded between calls and reloads it when its
 files change on disk (`transport.workspace` is `cold`, `warm` or
 `reloaded`). `cwd` is the client's absolute folder: relative

@@ -24,8 +24,11 @@ What it copies from RoslynSkills:
   applied edit takes this user's write lock (`edit.lock` in the service's
   private folder, an OS file lock that another writer, such as an editor's
   save, can take too), reads every file again and writes nothing if one
-  changed since it was read (`hash_mismatch`), then replaces each through a
-  temporary file of its own.
+  changed since it was read (`hash_mismatch`), stages each in a temporary
+  file of its own and checks each file again as it replaces it (on Linux
+  by exchanging the files and checking the one exchanged out). Modules of
+  two projects backed by one file must get the same text
+  (`conflicting_edits`), and that file is written once.
 - `list-commands`, `describe-command`, `quickstart`; the catalog in
   `src/catalog.rs` is the one source for CLI parsing, validation and the MCP
   tools' schemas. The MCP server shows 11 tools plus `vba_run`, with a

@@ -576,6 +576,168 @@ fn a_shared_rename_also_renames_the_uses_in_projects_that_reference_the_target()
     assert_eq!(text["data"]["text"], json!(app_written));
 }
 
+/// Two open projects, App (which references Lib) and Lib, that both include `shared/Util.bas`.
+fn shared_file_projects(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    for folder in ["shared", "App", "Lib"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let util = dir.join("shared/Util.bas");
+    std::fs::write(&util, SHARED_UTIL).unwrap();
+    let lib = dir.join("Lib/Lib.basproj");
+    std::fs::write(
+        &lib,
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"../shared/Util.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let app = dir.join("App/App.basproj");
+    std::fs::write(
+        &app,
+        "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"../shared/Util.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    (app, lib, util)
+}
+
+const SHARED_UTIL: &str = "Attribute VB_Name = \"Util\"\r\nPublic Function Base() As Long\r\n    Base = 1\r\nEnd Function\r\n";
+
+fn replace_in(module: &str, new: &str) -> Value {
+    json!({"kind": "replace_text", "file_path": module, "old_text": "Base = 1", "new_text": new})
+}
+
+// cvr1 0249 finding 5: one physical file behind a module of each of two open
+// projects. Different replacements for the two are refused before anything
+// is written; equal ones write the file once; and the service holds the
+// written text in every module that file backs, edited or not.
+#[test]
+fn edits_to_one_file_shared_by_two_projects_agree_or_write_nothing() {
+    let (app, lib, util) = shared_file_projects("shared-file");
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    request(&mut server, 2, "workspace.open", json!({"path": lib}));
+    let text_of = |server: &mut Server, id: u64, project: &str| {
+        request(
+            server,
+            id,
+            "module.text",
+            json!({"project": project, "module": "Util"}),
+        )["data"]["text"]
+            .clone()
+    };
+
+    let refused = skills_call(
+        &mut server,
+        3,
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+            "operations": [replace_in("App.Util", "Base = 2"), replace_in("Lib.Util", "Base = 3")]}}),
+    );
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"],
+        json!("conflicting_edits"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), SHARED_UTIL);
+    assert_eq!(text_of(&mut server, 4, "App"), json!(SHARED_UTIL));
+    assert_eq!(text_of(&mut server, 5, "Lib"), json!(SHARED_UTIL));
+
+    let agreed = skills_call(
+        &mut server,
+        6,
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+            "operations": [replace_in("App.Util", "Base = 2"), replace_in("Lib.Util", "Base = 2")]}}),
+    );
+    assert_eq!(agreed["ok"], json!(true), "{agreed}");
+    let two = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), two);
+    assert_eq!(text_of(&mut server, 7, "App"), json!(two));
+    assert_eq!(text_of(&mut server, 8, "Lib"), json!(two));
+
+    // An edit to one of them is the other's text too.
+    let one = skills_call(
+        &mut server,
+        9,
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+            "operations": [{"kind": "replace_text", "file_path": "App.Util", "old_text": "Base = 2", "new_text": "Base = 4"}]}}),
+    );
+    assert_eq!(one["ok"], json!(true), "{one}");
+    let four = SHARED_UTIL.replace("Base = 1", "Base = 4");
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), four);
+    assert_eq!(text_of(&mut server, 10, "App"), json!(four));
+    assert_eq!(text_of(&mut server, 11, "Lib"), json!(four));
+    let mut modules: Vec<&str> = one["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["module"].as_str().unwrap())
+        .collect();
+    modules.sort();
+    assert_eq!(modules, ["App.Util", "Lib.Util"], "{one}");
+
+    // The other project's unsaved text in that file is not written over.
+    request(
+        &mut server,
+        12,
+        "module.set_text",
+        json!({"project": "Lib", "module": "Util", "text": four.replace("Base = 4", "Base = 5")}),
+    );
+    let unsaved = skills_call(
+        &mut server,
+        13,
+        json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
+            "operations": [{"kind": "replace_text", "file_path": "App.Util", "old_text": "Base = 4", "new_text": "Base = 6"}]}}),
+    );
+    assert_eq!(unsaved["ok"], json!(false), "{unsaved}");
+    assert_eq!(
+        unsaved["errors"][0]["code"],
+        json!("unsaved_changes"),
+        "{unsaved}"
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), four);
+}
+
+// cvr1 0249 finding 5: a rename in a file two projects share gives the other
+// project the renamed declaration too; where that project still calls the
+// old name, the rename adds a compile error there and is refused.
+#[test]
+fn a_rename_in_a_shared_file_that_breaks_the_other_project_is_refused() {
+    let (app, lib, util) = shared_file_projects("shared-file-rename");
+    let caller = "Attribute VB_Name = \"LibCode\"\r\nPublic Function Twice() As Long\r\n    Twice = 2 * Util.Base()\r\nEnd Function\r\n";
+    std::fs::write(lib.with_file_name("LibCode.bas"), caller).unwrap();
+    std::fs::write(
+        &lib,
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"../shared/Util.bas\"/>\
+         <Module Include=\"LibCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    let renamed = skills_call(
+        &mut server,
+        2,
+        json!({"command_id": "edit.rename_symbol", "input": {"workspace_path": app,
+            "symbol": "App.Util.Base", "new_name": "Root", "apply": true}}),
+    );
+    assert_eq!(renamed["ok"], json!(false), "{renamed}");
+    assert_eq!(
+        renamed["errors"][0]["code"],
+        json!("rename_refused"),
+        "{renamed}"
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), SHARED_UTIL);
+    let text = request(
+        &mut server,
+        3,
+        "module.text",
+        json!({"project": "Lib", "module": "Util"}),
+    );
+    assert_eq!(text["data"]["text"], json!(SHARED_UTIL));
+}
+
 // cvr1 finding 24: the same for an Office file the service has open.
 #[test]
 fn vbacli_works_on_the_snapshot_of_an_office_file_the_service_has_open() {

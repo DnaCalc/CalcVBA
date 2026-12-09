@@ -27,6 +27,7 @@ pub mod code {
     pub const TEXT_AMBIGUOUS: &str = "text_ambiguous";
     pub const NOT_EDITABLE: &str = "not_editable";
     pub const UNSAVED_CHANGES: &str = "unsaved_changes";
+    pub const CONFLICTING_EDITS: &str = "conflicting_edits";
     pub const IO_ERROR: &str = "io_error";
 }
 

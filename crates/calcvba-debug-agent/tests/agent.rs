@@ -186,6 +186,11 @@ impl Adapter {
 
     fn call(&mut self, command: Command) -> Result<Reply, WireError> {
         let id = self.send(command);
+        self.response(id)
+    }
+
+    /// The response to request `id`, keeping the events before it.
+    fn response(&mut self, id: u64) -> Result<Reply, WireError> {
         loop {
             match self
                 .replies
@@ -805,6 +810,86 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
         "nc | Nothing | Collection",
     ]);
     assert_eq!(log, expected);
+}
+
+const DBG_STEP_TWICE: &str = "Function Twice(v As Long) As Long\r\n    Static calls As Long\r\n    calls = calls + 1\r\n    Twice = v * 2\r\nEnd Function\r\n";
+
+/// Q7c: an Immediate line that calls a procedure with a breakpoint breaks there, nested in
+/// the first break; the Call Stack shows the Immediate window as `[<Debug Window>]`. F5 ends
+/// the line (it prints) and the first break is back.
+#[test]
+fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
+    let modules: Modules = &[
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgStep", ModuleKind::Procedural, DBG_STEP_TWICE),
+    ];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        for (module, line, text) in [(1, 23, DBG_LOCALS), (2, 3, DBG_STEP_TWICE)] {
+            let Ok(Reply::Breakpoints { breakpoints }) =
+                adapter.call(breakpoints(module, &[line], revision_text(text)))
+            else {
+                panic!("breakpoints")
+            };
+            assert!(breakpoints[0].verified);
+        }
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let names = |adapter: &mut Adapter| {
+            let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+                panic!("stack")
+            };
+            frames
+                .iter()
+                .map(|frame| frame.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let evaluate = adapter.send(Command::Evaluate {
+            expression: "? Twice(3)".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("nested stop")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        log.push(names(adapter));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        let printed = adapter.response(evaluate);
+        log.push(format!("{:?}", printed.map(|_| ())));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("back at the first stop")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        log.push(names(adapter));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Breakpoint at line 3",
+            "VBAProject.DbgStep.Twice, [<Debug Window>], VBAProject.DbgLocals.LocalsInner, \
+             [<Non-Basic Code>], VBAProject.DbgLocals.Main, [<Non-Basic Code>]",
+            "Ok(())",
+            "Breakpoint at line 23",
+            "VBAProject.DbgLocals.LocalsInner, [<Non-Basic Code>], VBAProject.DbgLocals.Main, \
+             [<Non-Basic Code>]",
+        ]
+    );
 }
 
 /// Q7b: `End` typed in the Immediate window ends the run at once.

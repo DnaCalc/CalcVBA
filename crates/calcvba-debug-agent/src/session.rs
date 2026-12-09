@@ -23,8 +23,9 @@ use calcvba_ir::source_map::{
 use calcvba_ir::{CalcProgram, FuncId};
 use calcvba_runtime::{ObjectRefExt, VarType, Variant};
 use calcvba_vm3::debug::{
-    CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
-    EditError, ErrorTrapping, ObjectFields, StopReason, WatchBreak, object_fields, record_fields,
+    CodeLocation, DebugFrame, DebugHost, DebugPauseHandle, DebugResume as Resume, DebugStep,
+    DebugStop, EditError, ErrorTrapping, ObjectFields, StopReason, WatchBreak, object_fields,
+    record_fields,
 };
 use calcvba_vm3::{Vm3, Vm3Error};
 
@@ -349,7 +350,29 @@ pub struct Session<'p> {
     /// The VM's break watches the adapter set.
     watches: Vec<u64>,
     stopped: Option<DebugStop>,
+    /// The `Stopped` event of the current stop, and how many stops there have been: an
+    /// Immediate line that broke announces its stop again when it is over.
+    announced: Option<Stopped>,
+    stops: u64,
+    announce_again: bool,
     handles: Vec<Handle>,
+}
+
+/// The front end for a stop nested in an Immediate line (RUN-ON-WINDOWS Q7c): the session
+/// running the line, while it runs it.
+struct NestedHost(*mut Session<'static>);
+
+impl<'h> DebugHost<'h> for NestedHost {
+    fn attention(&mut self, vm: &mut Vm3<'h>) -> bool {
+        // SAFETY: the session made this host for one `debug_execute_nested` call and does not
+        // touch itself until the call returns; the VM drops the host before that.
+        unsafe { (*self.0).attention_running(vm) }
+    }
+
+    fn stopped(&mut self, vm: &mut Vm3<'h>, stop: DebugStop) -> Resume {
+        // SAFETY: as in `attention`.
+        unsafe { (*self.0).stopped(vm, stop) }
+    }
 }
 
 /// What a request asks of the loop that read it.
@@ -425,6 +448,9 @@ impl<'p> Session<'p> {
             running: false,
             watches: Vec::new(),
             stopped: None,
+            announced: None,
+            stops: 0,
+            announce_again: false,
             handles: Vec::new(),
         }
     }
@@ -636,7 +662,7 @@ impl<'p> Session<'p> {
             Vec::new()
         };
         let location = self.stop_location(stop.at);
-        self.event(Event::Stopped(Stopped {
+        let stopped = Stopped {
             reason,
             pause: stop.pause,
             breakpoints,
@@ -648,7 +674,10 @@ impl<'p> Session<'p> {
             watch: (stop.reason == StopReason::Watch)
                 .then(|| vm.debug_triggered_watch())
                 .flatten(),
-        }));
+        };
+        self.stops += 1;
+        self.announced = Some(stopped.clone());
+        self.event(Event::Stopped(stopped));
         let resume = loop {
             let inbound = self.recv();
             if let Flow::Resume(resume) = self.dispatch(vm, inbound) {
@@ -951,6 +980,12 @@ impl<'p> Session<'p> {
             }
         };
         self.respond(id, result);
+        // An Immediate line broke and is over: the stop it was typed at is current again.
+        if std::mem::take(&mut self.announce_again)
+            && let Some(stopped) = self.announced.clone()
+        {
+            self.event(Event::Stopped(stopped));
+        }
         flow
     }
 
@@ -1181,6 +1216,19 @@ impl<'p> Session<'p> {
         let frames = vm.debug_frames();
         let mut out = Vec::with_capacity(frames.len());
         for (depth, frame) in frames.iter().enumerate() {
+            // An Immediate line's own frame (its function is not the unit's): the VBE shows
+            // `[<Debug Window>]` in place of the row below the procedure it called.
+            if frame.at.func.0 >= self.programs[frame.at.unit].funcs.len() {
+                if out.last().is_some_and(|row: &Frame| row.id == 0) {
+                    out.pop();
+                }
+                out.push(Frame {
+                    id: 0,
+                    name: "[<Debug Window>]".into(),
+                    range: None,
+                });
+                continue;
+            }
             let range = self.map(frame.at.unit).and_then(|map| {
                 let statement = if depth == 0 {
                     map.statement_entered_at(frame.at.func, frame.at.block)
@@ -1691,19 +1739,47 @@ impl<'p> Session<'p> {
         compiler.compile_in_frame(unit, &program, &map, func, input)
     }
 
-    /// Run compiled input in `frame`: a watch's value, or `None` for a statement.
-    /// Run compiled input in `frame`. Input that ran `End` gives no value and ends the run
-    /// when the request is answered.
+    /// Run compiled input in `frame`: a watch's value, or `None` for a statement. Input that
+    /// ran `End` gives no value and ends the run when the request is answered.
     fn execute(
         &mut self,
         vm: &mut Vm3<'_>,
         frame: &DebugFrame,
         code: FrameCode,
     ) -> Result<Option<Variant>, (ErrorCode, String)> {
-        match vm.debug_execute(frame, code) {
+        Self::outcome(&mut self.ended, vm.debug_execute(frame, code))
+    }
+
+    /// [`Self::execute`] for an Immediate line: a procedure it calls may break, nested in the
+    /// current stop (RUN-ON-WINDOWS Q7c). This session answers that stop; when the line is
+    /// over, the current stop is announced again.
+    fn execute_immediate(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        frame: &DebugFrame,
+        code: FrameCode,
+    ) -> Result<Option<Variant>, (ErrorCode, String)> {
+        let (stopped, announced, stops) = (self.stopped, self.announced.clone(), self.stops);
+        let me: *mut Session<'p> = self;
+        let host = Box::new(NestedHost(me.cast::<Session<'static>>()));
+        let outcome = vm.debug_execute_nested(frame, code, host);
+        if self.stops != stops {
+            self.stopped = stopped;
+            self.announced = announced;
+            self.handles.clear();
+            self.announce_again = true;
+        }
+        Self::outcome(&mut self.ended, outcome)
+    }
+
+    fn outcome(
+        ended: &mut bool,
+        outcome: Result<Option<Variant>, Vm3Error>,
+    ) -> Result<Option<Variant>, (ErrorCode, String)> {
+        match outcome {
             Ok(value) => Ok(value),
             Err(Vm3Error::Halted) => {
-                self.ended = true;
+                *ended = true;
                 Ok(None)
             }
             Err(Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault)) => Err((
@@ -1764,7 +1840,12 @@ impl<'p> Session<'p> {
             self.compile_input(&frame, FrameInput::Watch(text))
         }
         .map_err(compile_error)?;
-        let value = match self.execute(vm, &frame, code)? {
+        let ran = if context == EvaluateContext::Repl {
+            self.execute_immediate(vm, &frame, code)
+        } else {
+            self.execute(vm, &frame, code)
+        };
+        let value = match ran? {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));

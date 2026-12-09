@@ -291,6 +291,18 @@ struct Current {
     base: usize,
 }
 
+/// The current stop's state while an Immediate line that may break runs.
+struct SavedStop<'h> {
+    host: Option<Box<dyn DebugHost<'h> + 'h>>,
+    mode: Mode,
+    current: Option<Current>,
+    reason: Option<StopReason>,
+    error: Option<ErrorStop>,
+    skip: Option<(u64, CodeLocation)>,
+    stop_watch: Option<u64>,
+    watch_hit: Option<u64>,
+}
+
 /// What an edit changes in one unit, and how frames on the stack move onto the new code.
 struct EditPlan {
     changed: Vec<FuncId>,
@@ -358,6 +370,9 @@ pub(crate) struct Debugger<'h> {
     /// Locals an edit declared in a running activation: `(activation, local)`. The run goes
     /// on without them (the VBE: "Variable not yet created in this context").
     uncreated: Vec<(u64, usize)>,
+    /// Immediate lines that may break are running ([`Vm3::debug_execute_nested`]): their
+    /// units link a copy of the program with the line appended.
+    immediate: usize,
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
@@ -676,6 +691,7 @@ impl<'h> Vm3<'h> {
             terminated: false,
             ended: false,
             uncreated: Vec::new(),
+            immediate: 0,
             drain_ended: false,
             back_edge_armed: false,
             trapping: ErrorTrapping::Off,
@@ -1321,6 +1337,29 @@ impl<'h> Vm3<'h> {
         frame: &DebugFrame,
         code: FrameCode,
     ) -> Result<Option<Variant>, Vm3Error> {
+        self.execute_in_frame(frame, code, None)
+    }
+
+    /// [`Vm3::debug_execute`] for an Immediate line that may break (RUN-ON-WINDOWS Q7c): a
+    /// breakpoint, `Stop` or error stop in a procedure the input calls stops there, nested in
+    /// the current stop, and `host` handles it as a front end does. Its stack shows the input's
+    /// own frame, whose function is not in the unit's source map, between the procedure and the
+    /// stopped frame. When the input finishes, the current stop is as it was.
+    pub fn debug_execute_nested(
+        &mut self,
+        frame: &DebugFrame,
+        code: FrameCode,
+        host: Box<dyn DebugHost<'h> + 'h>,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        self.execute_in_frame(frame, code, Some(host))
+    }
+
+    fn execute_in_frame(
+        &mut self,
+        frame: &DebugFrame,
+        code: FrameCode,
+        nested: Option<Box<dyn DebugHost<'h> + 'h>>,
+    ) -> Result<Option<Variant>, Vm3Error> {
         if !self.live_frame(frame) {
             return Err(malformed("not a frame of the current stop"));
         }
@@ -1345,6 +1384,7 @@ impl<'h> Vm3<'h> {
             entry,
             &aliases,
             value,
+            nested,
         );
         drop(program);
         if matches!(outcome, Err(Vm3Error::Halted))
@@ -1414,19 +1454,45 @@ impl<'h> Vm3<'h> {
         entry: BlockId,
         aliases: &[(usize, usize)],
         value: Option<usize>,
+        nested: Option<Box<dyn DebugHost<'h> + 'h>>,
     ) -> Result<Option<Variant>, Vm3Error> {
         let original = self.exec.programs[unit].program;
         let count = original.funcs.len();
         self.exec.programs[unit].program = program;
         self.cache.compiled[unit].push(None);
         self.cache.typed_entries[unit].push(None);
-        let in_host = self
-            .debugger
-            .as_mut()
-            .map(|debugger| std::mem::replace(&mut debugger.in_host, true));
+        let breaks = nested.is_some();
+        let saved = self.debugger.as_mut().map(|debugger| {
+            let in_host = std::mem::replace(&mut debugger.in_host, nested.is_none());
+            // A nested stop's host stands in for the current one, and the current stop comes
+            // back afterwards as it was.
+            let outer = breaks.then(|| SavedStop {
+                host: std::mem::replace(&mut debugger.host, nested),
+                mode: std::mem::replace(&mut debugger.mode, Mode::Run),
+                current: debugger.current,
+                reason: debugger.reason.take(),
+                error: debugger.error.take(),
+                skip: debugger.skip.take(),
+                stop_watch: debugger.stop_watch.take(),
+                watch_hit: debugger.watch_hit.take(),
+            });
+            debugger.immediate += usize::from(breaks);
+            (in_host, outer)
+        });
         let outcome = self.run_frame_code(paused, unit, aliases, func, entry, value);
-        if let (Some(debugger), Some(in_host)) = (self.debugger.as_mut(), in_host) {
+        if let (Some(debugger), Some((in_host, outer))) = (self.debugger.as_mut(), saved) {
             debugger.in_host = in_host;
+            debugger.immediate -= usize::from(breaks);
+            if let Some(outer) = outer {
+                debugger.host = outer.host;
+                debugger.mode = outer.mode;
+                debugger.current = outer.current;
+                debugger.reason = outer.reason;
+                debugger.error = outer.error;
+                debugger.skip = outer.skip;
+                debugger.stop_watch = outer.stop_watch;
+                debugger.watch_hit = outer.watch_hit;
+            }
         }
         self.exec.programs[unit].program = original;
         self.cache.compiled[unit].truncate(count);
@@ -1577,7 +1643,11 @@ impl<'h> Vm3<'h> {
             return false;
         };
         debugger.watch_hit = None;
-        if debugger.watches.is_empty() || !debugger.may_stop_at_depth(run_depth) {
+        // While an Immediate line runs, its unit links the line's copy of the program.
+        if debugger.watches.is_empty()
+            || debugger.immediate > 0
+            || !debugger.may_stop_at_depth(run_depth)
+        {
             return false;
         }
         let mut ran = false;
@@ -1618,6 +1688,7 @@ impl<'h> Vm3<'h> {
                     entry,
                     &aliases,
                     Some(value),
+                    None,
                 )
                 .ok()
                 .flatten();
@@ -1722,8 +1793,13 @@ impl<'h> Vm3<'h> {
         edits: Vec<(usize, CalcProgram, &SourceMap)>,
         stop_at: Option<BlockId>,
     ) -> Result<Vec<Vec<FuncId>>, EditError> {
-        if self.debugger.is_none() {
+        let Some(debugger) = self.debugger.as_ref() else {
             return Err(EditError::Malformed("debugging is not enabled".into()));
+        };
+        if debugger.immediate > 0 {
+            return Err(EditError::NeedsReset(
+                "an Immediate line is running: the stop is nested in it".into(),
+            ));
         }
         let mut plans = Vec::with_capacity(edits.len());
         let mut remap = None;

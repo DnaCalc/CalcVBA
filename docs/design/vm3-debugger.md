@@ -188,6 +188,14 @@ prints nothing and leaves its error in `Err`, which the paused procedure then
 sees; `End` ends the run (`Vm3Error::Halted`; the agent answers the stop with
 Terminate and asks the host for the Reset). Watches keep `Option Explicit`.
 
+An Immediate line that calls a procedure with a breakpoint breaks there (Q7c),
+nested in the stop it was typed at: `Vm3::debug_execute_nested` installs the
+agent as the host for the line's run and puts the current stop back when it is
+over. The Call Stack shows the line as `[<Debug Window>]` below the procedure it
+called. F5 finishes the line, its reply comes, and the agent announces the first
+stop again. Break watches are not evaluated, edits are refused and a further
+Immediate line in the same project fails while such a line runs.
+
 ### Edit-and-continue
 
 `OwnedSession::reload` prepares a new session, advances its generation and
@@ -504,11 +512,10 @@ pipes and loopback TCP.
 
 - Breakpoint conditions and hit counts (`dc-jz14k.2`): the VBE has none and the adapter does not
   offer them; a client that sends one anyway gets a breakpoint that says it stops every time.
-- A nested break inside a procedure an Immediate line calls (the `[<Debug Window>]` Call Stack
-  row), the Watch window's contexts and display (`<Out of context>`, module and
-  `(All Modules)` contexts), and `Debug.Print`'s item formatting (numbers with sign and trailing
-  spaces, `;` adjacent, `,` print zones; today items are joined by tabs) (`dc-jz14k.3`, jzs1
-  Windows Q7).
+- The Watch window's display of contexts (`<Out of context>`) and `Debug.Print`'s item
+  formatting (numbers with sign and trailing spaces, `;` adjacent, `,` print zones; today items
+  are joined by tabs) (`dc-jz14k.3`, jzs1 Windows Q7). An Immediate line typed at a nested
+  break in the same project (`dc-jz14k.3`).
 - Edits the VBE continues after that the VM still refuses: a `Dim` in a paused caller (Q8e);
   offering the reset when an edit needs one (`dc-jz14k.4`).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP

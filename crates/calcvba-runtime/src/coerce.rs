@@ -179,7 +179,31 @@ fn parse_vba_prefixed_integer(t: &str) -> Option<i64> {
     }
 }
 
+/// Hex or octal text as an Integer reads it (CInt, and Let into an Integer): up to 16 bits it is
+/// the Integer's two's complement, as a literal of that width is (Excel: "&HFFFF" is -1 and
+/// "&H8000" -32768, where CLng reads them as 65535 and 32768); wider text reads as
+/// [`parse_vba_integer_text`] does. `None` for any other text.
+pub fn parse_vba_radix_text_as_integer(s: &str) -> Option<i64> {
+    let (sign, magnitude, rest) = parse_vba_prefixed_magnitude(s.trim())?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let value = if magnitude <= u64::from(u16::MAX) {
+        i64::from(magnitude as u16 as i16)
+    } else {
+        numeric_string_radix_value(magnitude)
+    };
+    value.checked_mul(sign)
+}
+
 fn parse_vba_prefixed_integer_token(t: &str) -> Option<(i64, &str)> {
+    let (sign, magnitude, rest) = parse_vba_prefixed_magnitude(t)?;
+    let parsed = numeric_string_radix_value(magnitude);
+    Some((parsed.checked_mul(sign)?, rest))
+}
+
+/// The sign, unsigned digit value and remaining text of a `&H`/`&O`/`&` prefixed number.
+fn parse_vba_prefixed_magnitude(t: &str) -> Option<(i64, u64, &str)> {
     let bytes = t.as_bytes();
     let mut pos = 0;
     let (sign, rest) = if let Some(rest) = t.strip_prefix('-') {
@@ -222,8 +246,7 @@ fn parse_vba_prefixed_integer_token(t: &str) -> Option<(i64, &str)> {
     }
 
     let magnitude = u64::from_str_radix(digits, radix).ok()?;
-    let parsed = numeric_string_radix_value(magnitude);
-    Some((parsed.checked_mul(sign)?, &t[pos..]))
+    Some((sign, magnitude, &t[pos..]))
 }
 
 fn numeric_string_radix_value(magnitude: u64) -> i64 {

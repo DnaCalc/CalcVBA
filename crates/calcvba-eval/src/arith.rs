@@ -1308,7 +1308,17 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             }
         }
         NumericCoerceTarget::Integer => {
-            let n = int(v)?;
+            // Hex and octal text of up to 16 bits is an Integer's two's complement, as for
+            // CInt (Excel: an Integer Let of "&HFFFF" is -1; vra1's conv-edges.5412).
+            let radix = if v.vtype() == VarType::String {
+                calcvba_runtime::coerce::parse_vba_radix_text_as_integer(&as_string(v))
+            } else {
+                None
+            };
+            let n = match radix {
+                Some(n) => n,
+                None => int(v)?,
+            };
             if n >= i64::from(i16::MIN) && n <= i64::from(i16::MAX) {
                 Ok(Variant::from_i16(n as i16))
             } else {

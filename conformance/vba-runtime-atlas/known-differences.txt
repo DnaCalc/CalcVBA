@@ -271,7 +271,7 @@ jit typed-shape typed-shape.13236
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
 # vbTuesday and vbFirstFourDays, Let of a Variant number past the Date range (13, not 6), Date
 # and String subtraction, CVDate of NaN, "1:30 a", CVar of infinities.
-# conv-edges 52/52; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
+# conv-edges 50/50; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195
 vm3 conv-edges conv-edges.383
@@ -305,8 +305,6 @@ vm3 conv-edges conv-edges.3807
 vm3 conv-edges conv-edges.3811
 vm3 conv-edges conv-edges.5267
 vm3 conv-edges conv-edges.5268
-vm3 conv-edges conv-edges.5412
-vm3 conv-edges conv-edges.5414
 vm3 conv-edges conv-edges.5418
 vm3 conv-edges conv-edges.5419
 vm3 conv-edges conv-edges.5570
@@ -357,8 +355,6 @@ jit conv-edges conv-edges.3807
 jit conv-edges conv-edges.3811
 jit conv-edges conv-edges.5267
 jit conv-edges conv-edges.5268
-jit conv-edges conv-edges.5412
-jit conv-edges conv-edges.5414
 jit conv-edges conv-edges.5418
 jit conv-edges conv-edges.5419
 jit conv-edges conv-edges.5570

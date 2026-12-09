@@ -69,6 +69,7 @@ mod late_bound_conversions_excel;
 mod late_named_byref_missing;
 mod leftb_rightb_vm3;
 mod let_default_member;
+mod let_text_excel;
 mod library_argument_syntax;
 mod library_constants_vm3;
 mod library_named_arguments;

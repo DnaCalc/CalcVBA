@@ -18,6 +18,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::WideCharToMultiByte
             | Win32Declare::SystemTimeToTzSpecificLocalTime
             | Win32Declare::TzSpecificLocalTimeToSystemTime
+            | Win32Declare::SetCurrentDirectoryAnsi
+            | Win32Declare::SetCurrentDirectoryWide
     )
 }
 
@@ -51,6 +53,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::ZeroMemoryLongCount => zero_memory_long_count as *const (),
         Win32Declare::StringLengthAnsi => string_length_ansi as *const (),
         Win32Declare::CoCreateGuid => co_create_guid as *const (),
+        Win32Declare::SetCurrentDirectoryAnsi => set_current_directory_ansi as *const (),
+        Win32Declare::SetCurrentDirectoryWide => set_current_directory_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -135,6 +139,49 @@ unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {
     }
     // SAFETY: the Declare caller supplies a readable, NUL-terminated byte string.
     unsafe { std::ffi::CStr::from_ptr(text) }.count_bytes() as i32
+}
+
+unsafe extern "C" fn set_current_directory_ansi(
+    host: *const StandardHostServices,
+    path: *const std::ffi::c_char,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let text = (!path.is_null()).then(|| {
+        // SAFETY: VBA passes a ByVal String as a NUL-terminated copy in the active code page.
+        let bytes = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+        let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
+        decode_codepage(bytes, codepage, false)
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+    });
+    set_current_directory(host, text)
+}
+
+unsafe extern "C" fn set_current_directory_wide(
+    host: *const StandardHostServices,
+    path: *const u16,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let text = (!path.is_null()).then(|| {
+        // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+        let len = unsafe { string_length_wide(path) } as usize;
+        // SAFETY: the `len` units before the NUL were just read.
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) })
+    });
+    set_current_directory(host, text)
+}
+
+/// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is
+/// refused: Excel's return and LastDllError for it are not known yet (dc-8svfs.7).
+fn set_current_directory(host: &StandardHostServices, text: Option<String>) -> i32 {
+    match host.declare_set_current_directory(text.as_deref()) {
+        Ok(()) => 1,
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
 }
 
 unsafe extern "C" fn get_temp_path_wide(

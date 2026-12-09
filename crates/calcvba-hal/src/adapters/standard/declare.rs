@@ -115,6 +115,16 @@ fn vba_fault(host: &StandardHostServices, number: i32, message: impl Into<String
     fault(host, message).with_host_error_code(number)
 }
 
+impl StandardHostServices {
+    /// A built-in shim refuses the call it is running; `invoke` raises `error` when it returns.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn refuse_declare(&self, error: HalError) {
+        if let Ok(mut state) = self.dynlink_state.try_borrow_mut() {
+            state.shim_refusal = Some(error);
+        }
+    }
+}
+
 /// The native type of one argument slot.
 fn slot_type(param_type: &str, by_ref: bool) -> FfiParamType {
     if by_ref {
@@ -1031,6 +1041,14 @@ pub(super) fn invoke(
     let last_error = unsafe { plan.call.invoke_cells(&mut cells, result_pointer) };
     if plan.capture_os_error {
         host.last_dll_error.set(last_error as i32);
+    }
+    if let Some(refusal) = host
+        .dynlink_state
+        .try_borrow_mut()
+        .ok()
+        .and_then(|mut state| state.shim_refusal.take())
+    {
+        return Err(refusal);
     }
 
     let value = match &plan.result {

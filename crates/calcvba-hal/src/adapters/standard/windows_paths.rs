@@ -328,6 +328,52 @@ impl StandardHostServices {
         Ok(())
     }
 
+    /// `SetCurrentDirectory` from a `Declare`: the current drive and its directory move to an
+    /// existing folder. Only what the Win32 reference settles is answered: an absolute drive
+    /// path or a name relative to the current directory that names an existing folder. A UNC
+    /// path, a drive-relative name (`D:sub`) and every failure are refused until Excel's
+    /// answers for them are known (dc-8svfs.7).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_set_current_directory(&self, text: Option<&str>) -> HalResult<()> {
+        const OPERATION: &str = "set_current_directory";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, OPERATION));
+        }
+        if !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        let text = text.filter(|text| !text.is_empty()).ok_or_else(refused)?;
+        let unc = text.starts_with(['\\', '/']) && text[1..].starts_with(['\\', '/']);
+        let drive_relative = matches!(
+            text.as_bytes(),
+            [letter, b':', rest @ ..]
+                if letter.is_ascii_alphabetic() && !rest.starts_with(b"\\") && !rest.starts_with(b"/")
+        );
+        if unc || drive_relative || text.contains(['*', '?']) {
+            return Err(refused());
+        }
+        let mut state = self.windows_paths.borrow_mut();
+        let (drive, path, relative) = state
+            .resolve(&self.policy, text, false, &self.files)
+            .map_err(|_| refused())?;
+        let drive = drive.ok_or_else(refused)?;
+        if !self.files.is_dir(&path) {
+            return Err(refused());
+        }
+        let spelling = match text.as_bytes() {
+            [letter, b':', ..] => *letter as char,
+            _ => state
+                .directories
+                .get(&drive)
+                .map_or(drive, |(letter, _)| *letter),
+        };
+        state.directories.insert(drive, (spelling, relative));
+        state.drive = drive;
+        Ok(())
+    }
+
     pub(super) fn mapped_ch_drive(&self, letter: char) -> HalResult<()> {
         if !letter.is_ascii_alphabetic() {
             return Err(HalError::adapter_fault(

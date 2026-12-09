@@ -24,6 +24,9 @@ pub(super) struct DynLinkBindingState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) declare_plans:
         BTreeMap<super::declare::PlanKey, std::rc::Rc<super::declare::DeclarePlan>>,
+    /// A built-in shim's refusal of the call it was given, raised once the call returns.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) shim_refusal: Option<HalError>,
 }
 
 impl DynLinkBindingState {

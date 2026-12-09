@@ -288,3 +288,66 @@ End Sub
         );
     }
 }
+
+#[test]
+fn faithful_declare_set_current_directory_moves_the_mapped_current_directory() {
+    // The ChDirNet idiom (one corpus workbook is rejected on Linux only for it). Win32
+    // reference: SetCurrentDirectory changes the process's current directory, a drive and a
+    // directory, and returns nonzero on success; CurDir and relative names follow it. What a
+    // failing call returns and leaves in LastDllError is Excel's (vpt1 RUN-ON-WINDOWS 9), so a
+    // failing call is refused until then (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-setcurdir-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function SetCurrentDirectoryA Lib "kernel32" (ByVal lpPathName As String) As Long
+Private Declare PtrSafe Function SetCurrentDirectoryW Lib "kernel32" (ByVal lpPathName As LongPtr) As Long
+
+Sub ChDirNet(ByVal szPath As String)
+    If SetCurrentDirectoryA(szPath) = 0 Then Err.Raise vbObjectError + 1, , "Error setting path."
+End Sub
+
+Sub Main()
+    Dim r As Long
+    ChDirNet "C:\Data"
+    Debug.Print CurDir$, Dir$("*.txt")
+    r = SetCurrentDirectoryA("Sub")
+    Open "Made.txt" For Output As #1
+    Close #1
+    Debug.Print r, CurDir$
+    r = SetCurrentDirectoryW(StrPtr("C:\"))
+    Debug.Print r, CurDir$
+    On Error Resume Next
+    r = SetCurrentDirectoryA("C:\Nope")
+    Debug.Print Err.Number <> 0, CurDir$
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data").join("Sub")).unwrap();
+        fs::write(drive.join("Data").join("Notes.txt"), b"notes").unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        let output = run_mapped_path_probe(&entry, backend);
+        let made = drive.join("Data").join("Sub").join("Made.txt").is_file();
+        (backend, output, made)
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output, made) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                "C:\\Data",
+                "Notes.txt",
+                "1",
+                "C:\\Data\\Sub",
+                "1",
+                "C:\\",
+                "True",
+                "C:\\"
+            ],
+            "{backend}"
+        );
+        assert!(made, "{backend}: Open followed the current directory");
+    }
+}

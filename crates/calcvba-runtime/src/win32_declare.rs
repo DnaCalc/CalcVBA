@@ -26,6 +26,8 @@ pub enum Win32Declare {
     ZeroMemoryLongCount,
     StringLengthAnsi,
     CoCreateGuid,
+    SetCurrentDirectoryAnsi,
+    SetCurrentDirectoryWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -190,6 +192,12 @@ impl Win32Declare {
             }
             ("RtlZeroMemory", [dest, ("Long", false)], None) if pointer(*dest) => {
                 Some(Self::ZeroMemoryLongCount)
+            }
+            ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
+                Some(Self::SetCurrentDirectoryAnsi)
+            }
+            ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
+                Some(Self::SetCurrentDirectoryWide)
             }
             ("GetTempPathW", [("Long", false), ("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetTempPathWide)

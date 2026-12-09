@@ -1,0 +1,16 @@
+TwoDigitYear.1=Integer:2031
+TwoDigitYear.2=Integer:2040
+TwoDigitYear.3=Integer:2048
+TwoDigitYear.4=Integer:2049
+TwoDigitYear.5=Integer:1950
+TwoDigitYear.6=Integer:1951
+TwoDigitYear.7=Integer:1960
+TwoDigitYear.8=Integer:1980
+TwoDigitYear.9=Integer:1998
+TwoDigitYear.10=Integer:2049
+TwoDigitYear.11=Integer:1950
+TwoDigitYear.12=Integer:2049
+TwoDigitYear.13=Integer:1950
+TwoDigitYear.14=Integer:2049
+TwoDigitYear.15=Integer:1950
+TwoDigitYear.16=Integer:1999

@@ -1974,8 +1974,14 @@ pub fn date_serial(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
     let y = validate_dateserial_arg(as_i64(need(args, 0)?)?)?;
     let m = validate_dateserial_arg(as_i64(need(args, 1)?)?)?;
     let d = validate_dateserial_arg(as_i64(need(args, 2)?)?)?;
-    // Negative years are relative to 2000 (Excel: -1 -> 1999, -100 -> 1900).
-    // Positive two-digit years use the current default window; host cutoff remains separate.
+    // The months carry into the year before the year is read: DateSerial(49, 13, 1) is in 1950
+    // and DateSerial(100, 0, 1) in 1999 (P_TwoDigitYear.15, atlas date-edges.19 to .44). The month
+    // less one is an Integer that wraps, so month -32768 is 32768 (date-edges.217 to .228).
+    let months = i64::from((m as i16).wrapping_sub(1));
+    let y = y + months.div_euclid(12);
+    let m = months.rem_euclid(12) + 1;
+    // Negative years are relative to 2000 (Excel: -1 -> 1999, -100 -> 1900), and two-digit years
+    // fall in the host's window.
     let y = match (calendar, y) {
         (Calendar::Hijri, 0..=99) => y + 1400,
         (Calendar::Hijri, 100..=9666) => y,

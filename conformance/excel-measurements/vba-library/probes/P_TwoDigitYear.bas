@@ -1,7 +1,7 @@
 Attribute VB_Name = "P_TwoDigitYear"
 Option Explicit
-' Where the host's two-digit year window ends (dc-q6brh.6): DateSerial(30, 1, 1) is 2030 and
-' DateSerial(99, 1, 1) is 1999 on the en-ZA capture machine (P_DateSerial.10, .12). Not yet measured.
+' Where the host's two-digit year window ends (dc-q6brh.6): 2049 on the en-ZA capture machine,
+' which has Windows' own setting (Excel 16.0.20625).
 Private Const N As Long = 16
 
 Private Function T(ByVal k As Long) As String

@@ -630,24 +630,7 @@ jit typelib-edges typelib-edges.144
 
 # dc-759hh.6: Dates: DateDiff/DatePart week options, DateSerial/TimeSerial carries, DateValue and
 # TimeValue texts, and the date parts of negative and fractional serials.
-# date-edges 45/45; date-shape 17/17; typelib-edges 2/2
-vm3 date-edges date-edges.19
-vm3 date-edges date-edges.22
-vm3 date-edges date-edges.24
-vm3 date-edges date-edges.42
-vm3 date-edges date-edges.44
-vm3 date-edges date-edges.217
-vm3 date-edges date-edges.218
-vm3 date-edges date-edges.219
-vm3 date-edges date-edges.220
-vm3 date-edges date-edges.221
-vm3 date-edges date-edges.222
-vm3 date-edges date-edges.223
-vm3 date-edges date-edges.224
-vm3 date-edges date-edges.225
-vm3 date-edges date-edges.226
-vm3 date-edges date-edges.227
-vm3 date-edges date-edges.228
+# date-edges 28/28; date-shape 17/17
 vm3 date-edges date-edges.1240
 vm3 date-edges date-edges.1255
 vm3 date-edges date-edges.1293
@@ -676,23 +659,6 @@ vm3 date-edges date-edges.2902
 vm3 date-edges date-edges.2903
 vm3 date-edges date-edges.2944
 vm3 date-edges date-edges.3199
-jit date-edges date-edges.19
-jit date-edges date-edges.22
-jit date-edges date-edges.24
-jit date-edges date-edges.42
-jit date-edges date-edges.44
-jit date-edges date-edges.217
-jit date-edges date-edges.218
-jit date-edges date-edges.219
-jit date-edges date-edges.220
-jit date-edges date-edges.221
-jit date-edges date-edges.222
-jit date-edges date-edges.223
-jit date-edges date-edges.224
-jit date-edges date-edges.225
-jit date-edges date-edges.226
-jit date-edges date-edges.227
-jit date-edges date-edges.228
 jit date-edges date-edges.1240
 jit date-edges date-edges.1255
 jit date-edges date-edges.1293
@@ -755,10 +721,6 @@ jit date-shape date-shape.748
 jit date-shape date-shape.788
 jit date-shape date-shape.828
 jit date-shape date-shape.868
-vm3 typelib-edges typelib-edges.219
-vm3 typelib-edges typelib-edges.223
-jit typelib-edges typelib-edges.219
-jit typelib-edges typelib-edges.223
 
 # dc-759hh.7: Financial: FV PV Pmt IPmt PPmt, NPer and Rate, NPV IRR MIRR and the depreciation
 # functions (the intermediate precision and the no-solution answers).

@@ -952,6 +952,37 @@ struct Listener {
     seen: std::cell::RefCell<Vec<String>>,
     /// The enumerators it handed out that are still alive.
     enumerators: std::cell::Cell<i32>,
+    /// The objects `Owner` and `Keep` were given, each with a reference of the listener's.
+    held: std::cell::RefCell<Vec<*mut c_void>>,
+    /// What `Cell(row, column) = value` and the default member's put stored.
+    cells: std::cell::RefCell<Vec<(i32, i32, i32)>>,
+}
+
+impl Listener {
+    fn new(server: &Server, account: *mut c_void) -> Self {
+        static TABLE: std::sync::OnceLock<[usize; 7]> = std::sync::OnceLock::new();
+        Self {
+            table: TABLE.get_or_init(|| {
+                [
+                    listener_query as *const () as usize,
+                    listener_add as *const () as usize,
+                    listener_release as *const () as usize,
+                    listener_type_info_count as *const () as usize,
+                    listener_type_info as *const () as usize,
+                    listener_ids as *const () as usize,
+                    listener_invoke as *const () as usize,
+                ]
+            }),
+            references: std::cell::Cell::new(1),
+            server,
+            account,
+            note: std::cell::RefCell::new(String::new()),
+            seen: std::cell::RefCell::new(Vec::new()),
+            enumerators: std::cell::Cell::new(0),
+            held: std::cell::RefCell::new(Vec::new()),
+            cells: std::cell::RefCell::new(Vec::new()),
+        }
+    }
 }
 
 const LISTENER_ITEMS: [i32; 3] = [10, 20, 12];
@@ -1042,6 +1073,11 @@ const LISTENER_ANSWER: i32 = 7;
 const LISTENER_BUMP: i32 = 8;
 const LISTENER_NOTE: i32 = 9;
 const LISTENER_FAIL: i32 = 10;
+const LISTENER_CHILD: i32 = 11;
+const LISTENER_OWNER: i32 = 12;
+const LISTENER_KEEP: i32 = 13;
+const LISTENER_CELL: i32 = 14;
+const PUTREF: u16 = 8;
 const DISPID_PROPERTYPUT: i32 = -3;
 
 unsafe extern "C" fn listener_query(
@@ -1117,6 +1153,10 @@ unsafe extern "C" fn listener_ids(
             (0, "bump") => LISTENER_BUMP,
             (0, "note") => LISTENER_NOTE,
             (0, "fail") => LISTENER_FAIL,
+            (0, "child") => LISTENER_CHILD,
+            (0, "owner") => LISTENER_OWNER,
+            (0, "keep") => LISTENER_KEEP,
+            (0, "cell") => LISTENER_CELL,
             // Answer's one parameter.
             (1, "question") => 0,
             _ => {
@@ -1206,6 +1246,62 @@ unsafe extern "C" fn listener_invoke(
                 result.write(Variant::from_string(this.note.borrow().as_str()));
                 0
             }
+            // `Child`: the listener itself, as an object result with its own reference.
+            LISTENER_CHILD if flags & GET != 0 && params.count == 0 => {
+                this.references.set(this.references.get() + 1);
+                let mut cell = Arg([0; 24]);
+                cell.0[..2].copy_from_slice(&VT_DISPATCH.to_le_bytes());
+                cell.0[8..16].copy_from_slice(&(ptr::from_ref(this) as usize).to_le_bytes());
+                result.cast::<Arg>().write(cell);
+                0
+            }
+            // `Set Owner = object` and `Keep object`: the listener keeps the object.
+            LISTENER_OWNER | LISTENER_KEEP
+                if params.count == 1
+                    && (dispid == LISTENER_KEEP && flags & METHOD != 0
+                        || dispid == LISTENER_OWNER && flags == PUTREF) =>
+            {
+                let bytes = params.arguments.read().0;
+                assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), VT_DISPATCH);
+                let object = usize::from_le_bytes(bytes[8..16].try_into().unwrap()) as *mut c_void;
+                std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> u32>(slot(object, 1))(
+                    object,
+                );
+                this.held.borrow_mut().push(object);
+                0
+            }
+            // `Cell(row, column) = value`: the value comes first, then the indices last first.
+            LISTENER_CELL if flags == PUT && params.count == 3 => {
+                let (value, _) = listener_long(params.arguments);
+                let (column, _) = listener_long(params.arguments.add(1));
+                let (row, _) = listener_long(params.arguments.add(2));
+                this.cells.borrow_mut().push((row, column, value));
+                0
+            }
+            LISTENER_CELL if flags & GET != 0 && params.count == 2 => {
+                let (column, _) = listener_long(params.arguments);
+                let (row, _) = listener_long(params.arguments.add(1));
+                let stored = this.cells.borrow();
+                let value = stored
+                    .iter()
+                    .rev()
+                    .find(|cell| (cell.0, cell.1) == (row, column))
+                    .map_or(-1, |cell| cell.2);
+                result.write(Variant::from_i32(value));
+                0
+            }
+            // The default member's put: `source(index) = value`.
+            0 if flags == PUT && params.count == 2 => {
+                let (value, _) = listener_long(params.arguments);
+                let (index, _) = listener_long(params.arguments.add(1));
+                this.cells.borrow_mut().push((0, index, value));
+                0
+            }
+            // The default member read as the object's value.
+            0 if flags & GET != 0 && params.count == 0 => {
+                result.write(Variant::from_i32(77));
+                0
+            }
             // The default member.
             0 if flags & (METHOD | GET) != 0 && params.count == 1 => {
                 let (value, _) = listener_long(params.arguments);
@@ -1257,24 +1353,7 @@ fn com_library_calls_its_clients_objects_and_takes_their_calls_back() {
     let directory = Directory::new("callback");
     let server = build(&directory);
     let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
-    let table: [usize; 7] = [
-        listener_query as *const () as usize,
-        listener_add as *const () as usize,
-        listener_release as *const () as usize,
-        listener_type_info_count as *const () as usize,
-        listener_type_info as *const () as usize,
-        listener_ids as *const () as usize,
-        listener_invoke as *const () as usize,
-    ];
-    let listener = Listener {
-        table: &table,
-        references: std::cell::Cell::new(1),
-        server: &server,
-        account,
-        note: std::cell::RefCell::new(String::new()),
-        seen: std::cell::RefCell::new(Vec::new()),
-        enumerators: std::cell::Cell::new(0),
-    };
+    let listener = Listener::new(&server, account);
     let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
     // Ask = source.Answer(question) + balance, and Answer = question * 100 + Value: the
     // balance is 10 both times.
@@ -1391,24 +1470,7 @@ fn com_library_enumerates_its_clients_objects_and_calls_their_default_member() {
     let directory = Directory::new("enumerate");
     let server = build(&directory);
     let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
-    let table: [usize; 7] = [
-        listener_query as *const () as usize,
-        listener_add as *const () as usize,
-        listener_release as *const () as usize,
-        listener_type_info_count as *const () as usize,
-        listener_type_info as *const () as usize,
-        listener_ids as *const () as usize,
-        listener_invoke as *const () as usize,
-    ];
-    let listener = Listener {
-        table: &table,
-        references: std::cell::Cell::new(1),
-        server: &server,
-        account,
-        note: std::cell::RefCell::new(String::new()),
-        seen: std::cell::RefCell::new(Vec::new()),
-        enumerators: std::cell::Cell::new(0),
-    };
+    let listener = Listener::new(&server, account);
     let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
     let total = server
         .invoke(
@@ -1451,6 +1513,109 @@ fn com_library_enumerates_its_clients_objects_and_calls_their_default_member() {
     assert_eq!(listener.references.get(), 1);
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
     unsafe {
+        assert_eq!(release(account), 0);
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
+/// What an add-in does with the object its host hands it: calls through an object a member
+/// answered, keeps the object across calls, hands it the server's own object as a property
+/// and as an argument, puts indexed and default properties, and compares it.
+#[test]
+fn com_library_works_with_its_clients_object_as_an_add_in_does() {
+    let directory = Directory::new("tour");
+    let server = build(&directory);
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let listener = Listener::new(&server, account);
+    let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
+    let call = |name: &str, arguments: Vec<Arg>| {
+        server.invoke(account, name, METHOD | GET, arguments, &[])
+    };
+
+    // source.Child.Answer(2): the object Child answered is called and released.
+    let chained = call("Chain", vec![Arg::object(object)]).unwrap();
+    assert_eq!(chained.as_i32(), Some(210));
+    assert_eq!(listener.references.get(), 1);
+
+    // Hold keeps the client's object in a field, and gives it the server's own object
+    // twice: both arrive as the instance itself, each with a reference of the listener's.
+    call("Hold", vec![Arg::object(object)]).unwrap();
+    assert_eq!(
+        listener.references.get(),
+        2,
+        "the field holds one reference"
+    );
+    assert_eq!(*listener.held.borrow(), [account, account]);
+    {
+        let seen = listener.seen.borrow();
+        let last = &seen[seen.len() - 2..];
+        assert_eq!(
+            last,
+            [
+                format!(
+                    "id={LISTENER_OWNER} flags={PUTREF} arguments=1 named=[{DISPID_PROPERTYPUT}]"
+                ),
+                format!(
+                    "id={LISTENER_KEEP} flags={} arguments=1 named=[]",
+                    METHOD | GET
+                ),
+            ]
+        );
+    }
+    // A later call uses the kept object, then lets it go.
+    let held = call("Held", vec![]).unwrap();
+    assert_eq!(held.as_i32(), Some(510));
+    assert_eq!(listener.references.get(), 1);
+    listener.seen.borrow_mut().clear();
+
+    // Indexed and default property puts, With, and Is.
+    let cells = call("Cells", vec![Arg::object(object)]).unwrap();
+    assert_eq!(text(&cells), "with:7:False:False");
+    assert_eq!(*listener.cells.borrow(), [(2, 3, 7), (0, 4, 9)]);
+    {
+        let seen = listener.seen.borrow();
+        assert_eq!(
+            seen[..2],
+            [
+                format!("id={LISTENER_CELL} flags={PUT} arguments=3 named=[{DISPID_PROPERTYPUT}]"),
+                format!("id=0 flags={PUT} arguments=2 named=[{DISPID_PROPERTYPUT}]"),
+            ]
+        );
+    }
+    // The listener has no type information, and it is an object that is there.
+    let kind = call("Kind", vec![Arg::object(object)]).unwrap();
+    assert_eq!(text(&kind), "Object");
+
+    // Where a value is wanted, the object's default member is read for it.
+    listener.seen.borrow_mut().clear();
+    let plus = call("Plus", vec![Arg::object(object)]).unwrap();
+    assert_eq!(plus.as_i32(), Some(78));
+    assert_eq!(
+        *listener.seen.borrow(),
+        [format!("id=0 flags={} arguments=0 named=[]", METHOD | GET)]
+    );
+    // The same in a Variant that holds the object.
+    let sum = call("Added", vec![Arg::object(object)]).unwrap();
+    assert_eq!(sum.as_i32(), Some(78));
+    // A conversion, a concatenation and a negation read it too.
+    let converted = call("Text", vec![Arg::object(object)]).unwrap();
+    assert_eq!(text(&converted), "77|77|77x|-77");
+    // `Is` compares the objects themselves.
+    let same = call("Alike", vec![Arg::object(object), Arg::object(object)]).unwrap();
+    assert_eq!(same.as_bool(), Some(true));
+    let other = call("Alike", vec![Arg::object(object), Arg::object(account)]).unwrap();
+    assert_eq!(other.as_bool(), Some(false));
+    let shown = call("Shown", vec![Arg::object(object)]).unwrap();
+    assert_eq!(text(&shown), "Long:77");
+    assert_eq!(listener.references.get(), 1);
+
+    // SAFETY: the listener's two references to the account, the test's own, then shutdown.
+    unsafe {
+        for held in listener.held.borrow_mut().drain(..) {
+            release(held);
+        }
         assert_eq!(release(account), 0);
         let shutdown =
             std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));

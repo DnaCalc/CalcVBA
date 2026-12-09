@@ -474,7 +474,12 @@ bound on a foreign object) is not compiled on GNU/Linux: error 430.
 object invokes `DISPID_NEWENUM` as a value, asks the answer for `IEnumVARIANT`
 and reads it with `Next(1, ...)` to its end before the first pass of the loop
 (as the Windows template's loop does); an object without an enumerator is
-error 438. Only an object that is not the image's own and not the host's goes
+error 438. Where a value is wanted of such an object (an operand of an
+operator, an argument of a library function other than those that take the
+object itself, the source of a `Let`), its default member is read with
+`DISPID_VALUE` and no arguments, and again while the answer is another such
+object. `TypeName` of it is `Object`: the image reads no type information of
+a client's object. Only an object that is not the image's own and not the host's goes
 this way: the image's own classes and Collections never leave compiled code.
 
 Other failures are `DISP_E_MEMBERNOTFOUND`, `DISP_E_BADPARAMCOUNT`,

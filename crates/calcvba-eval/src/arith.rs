@@ -120,7 +120,9 @@ fn is_object_nothing(v: &Variant) -> bool {
     if v.vtype() != VarType::Object {
         return false;
     }
-    v.as_object_ref().map(|object| object.raw()).unwrap_or(0) == 0
+    // An object the runtime did not make has no identity number and is still an object.
+    v.as_object_ref()
+        .is_none_or(|object| object.is_nothing_placeholder())
 }
 
 fn reject_object_nothing(l: &Variant, r: &Variant) -> Result<(), ArithError> {
@@ -1514,6 +1516,49 @@ pub fn coerce_fixed_string(v: &Variant, len: usize) -> R {
 mod tests {
     use super::*;
     use calcvba_runtime::safe_array::SafeArray;
+
+    /// Arithmetic on Nothing is "Object variable not set" (91). An object the runtime did not
+    /// make has no identity number of the runtime's and is no Nothing: reaching arithmetic
+    /// with its default member unread, it is a value that is no number (13).
+    #[test]
+    fn an_object_the_runtime_did_not_make_is_not_nothing_to_arithmetic() {
+        use calcvba_runtime::com::{E_NOINTERFACE, Guid, HResult, IUnknownVtbl};
+        use core::ffi::c_void;
+        unsafe extern "system" fn query(
+            _: *mut c_void,
+            _: *const Guid,
+            out: *mut *mut c_void,
+        ) -> HResult {
+            // SAFETY: the caller's out pointer.
+            unsafe { out.write(core::ptr::null_mut()) };
+            E_NOINTERFACE
+        }
+        unsafe extern "system" fn count(_: *mut c_void) -> u32 {
+            1
+        }
+        static TABLE: IUnknownVtbl = IUnknownVtbl {
+            query_interface: query,
+            add_ref: count,
+            release: count,
+        };
+        // The object: one pointer to its vtable.
+        let stranger: *const IUnknownVtbl = &TABLE;
+        // SAFETY: a live object whose reference counting does nothing.
+        let object = unsafe {
+            calcvba_runtime::ObjectRef::from_raw_iunknown_addref(
+                core::ptr::from_ref(&stranger).cast_mut().cast(),
+            )
+        }
+        .unwrap();
+        let one = Variant::from_i32(1);
+        let number = |value: &Variant| {
+            add(value, &one, NumericMode::Widening)
+                .map(|_| 0)
+                .unwrap_or_else(|error| error.code)
+        };
+        assert_eq!(number(&Variant::nothing()), 91);
+        assert_eq!(number(&Variant::from_object_ref(object)), 13);
+    }
 
     fn cmp_bool(l: &Variant, r: &Variant, op: CmpOp) -> bool {
         compare(l, r, StringCompareMode::Binary, op)

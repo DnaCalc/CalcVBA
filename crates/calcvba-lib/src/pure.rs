@@ -4324,12 +4324,12 @@ pub fn type_name(args: &[Variant]) -> LibResult<Variant> {
         VarType::Currency => "Currency",
         VarType::Date => "Date",
         VarType::String => "String",
+        // Nothing is no object, or the runtime's placeholder for it. An object the runtime did
+        // not make has no identity number and is still an object.
         VarType::Object
             if value
                 .as_object_ref()
-                .map(|object| object.raw())
-                .unwrap_or(0)
-                == 0 =>
+                .is_none_or(|object| object.is_nothing_placeholder()) =>
         {
             "Nothing"
         }
@@ -4610,6 +4610,47 @@ pub fn grant_access_to_multiple_files(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `TypeName` documents "Nothing" for an "object variable that doesn't refer to an object".
+    /// An object the runtime did not make is its interface pointer and has no identity number
+    /// of the runtime's, and it is an object that is there.
+    #[test]
+    fn type_name_of_an_object_the_runtime_did_not_make_is_not_nothing() {
+        use calcvba_runtime::com::{E_NOINTERFACE, Guid, HResult, IUnknownVtbl};
+        use core::ffi::c_void;
+        unsafe extern "system" fn query(
+            _: *mut c_void,
+            _: *const Guid,
+            out: *mut *mut c_void,
+        ) -> HResult {
+            // SAFETY: the caller's out pointer.
+            unsafe { out.write(core::ptr::null_mut()) };
+            E_NOINTERFACE
+        }
+        unsafe extern "system" fn count(_: *mut c_void) -> u32 {
+            1
+        }
+        static TABLE: IUnknownVtbl = IUnknownVtbl {
+            query_interface: query,
+            add_ref: count,
+            release: count,
+        };
+        // The object: one pointer to its vtable.
+        let stranger: *const IUnknownVtbl = &TABLE;
+        // SAFETY: a live object whose reference counting does nothing.
+        let object = unsafe {
+            calcvba_runtime::ObjectRef::from_raw_iunknown_addref(
+                core::ptr::from_ref(&stranger).cast_mut().cast(),
+            )
+        }
+        .unwrap();
+        let name = |value: Variant| {
+            let name = type_name(&[value]).unwrap();
+            name.as_bstr().unwrap().as_str().to_string()
+        };
+        assert_eq!(name(Variant::from_object_ref(object)), "Object");
+        assert_eq!(name(Variant::nothing()), "Nothing");
+    }
 
     /// Excel VBA's FormatNumber family (vra1's atlas run, conv-edges.2775 to .3431): a value that
     /// rounds to zero shows no sign, date text formats as its serial, and FormatDateTime checks

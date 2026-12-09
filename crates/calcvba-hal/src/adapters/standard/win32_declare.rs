@@ -1351,7 +1351,7 @@ unsafe extern "C" fn find_first_file_ansi(
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
-    host.declare_find_first(unsafe { ansi_argument(name) }, data, false)
+    host.declare_find_first(unsafe { ansi_argument(name) }, data, false, false)
 }
 
 unsafe extern "C" fn find_first_file_wide(
@@ -1362,12 +1362,13 @@ unsafe extern "C" fn find_first_file_wide(
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
-    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true, false)
 }
 
-/// FindFirstFileExW with FindExInfoStandard or FindExInfoBasic (no short names either way),
-/// FindExSearchNameMatch, no filter and no flags but FIND_FIRST_EX_LARGE_FETCH; other
-/// arguments are refused.
+/// FindFirstFileExW with FindExInfoStandard or FindExInfoBasic (which leaves the 8.3 names
+/// out), FindExSearchNameMatch or FindExSearchLimitToDirectories (advisory in the Win32
+/// reference; Excel 16.0.20625 listed every entry, find1v.bas), no filter and no flags but
+/// FIND_FIRST_EX_LARGE_FETCH; other arguments are refused.
 unsafe extern "C" fn find_first_file_ex_wide(
     host: *const StandardHostServices,
     name: *const u16,
@@ -1379,7 +1380,7 @@ unsafe extern "C" fn find_first_file_ex_wide(
 ) -> isize {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    if !matches!(level, 0 | 1) || search != 0 || !filter.is_null() || flags & !2 != 0 {
+    if !matches!(level, 0 | 1) || !matches!(search, 0 | 1) || !filter.is_null() || flags & !2 != 0 {
         host.refuse_declare(host.unsupported(
             crate::model::CapabilityId::FileSystemIo,
             "declare_find_file",
@@ -1387,7 +1388,7 @@ unsafe extern "C" fn find_first_file_ex_wide(
         return -1;
     }
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
-    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true, level == 1)
 }
 
 unsafe extern "C" fn find_next_file_ansi(

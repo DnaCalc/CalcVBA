@@ -321,6 +321,8 @@ mod tests {
             cArgs: 1,
             cNamedArgs: 0,
         };
+        // SAFETY: `sink` and `params` are live for the call; the null
+        // argument array is what the call must refuse without reading.
         let status = unsafe {
             sink_invoke(
                 core::ptr::from_mut(&mut sink).cast(),

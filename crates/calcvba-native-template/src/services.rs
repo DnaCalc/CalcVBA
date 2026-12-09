@@ -633,6 +633,12 @@ pub unsafe extern "C" fn cvb_gosub(
     })
 }
 
+impl Runtime {
+    pub(super) fn end_frame(&mut self, depth: u32) {
+        self.param_arrays.retain(|_, aliases| aliases.depth < depth);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::execution::{cvb_library, cvb_services_clear, cvb_value_binary};
@@ -751,11 +757,5 @@ mod tests {
             assert_eq!(cvb_services_clear(&raw mut context), 0);
             assert_eq!(SafeArrayDestroy(array), 0);
         }
-    }
-}
-
-impl Runtime {
-    pub(super) fn end_frame(&mut self, depth: u32) {
-        self.param_arrays.retain(|_, aliases| aliases.depth < depth);
     }
 }

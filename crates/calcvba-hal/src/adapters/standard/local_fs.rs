@@ -127,6 +127,9 @@ impl LocalFileSystem {
         }
         #[cfg(target_os = "wasi")]
         let record = super::windows_attributes::record(path);
+        #[cfg(windows)]
+        remove_file_with_retry(path)?;
+        #[cfg(not(windows))]
         fs::remove_file(path)?;
         #[cfg(target_os = "wasi")]
         if let Some(record) = record {
@@ -170,4 +173,26 @@ impl LocalFileSystem {
             metadata.len()
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_file_with_retry(host_path: &Path) -> std::io::Result<()> {
+    const MAX_ATTEMPTS: usize = 8;
+    const RETRY_DELAY_MS: u64 = 25;
+
+    let mut last_err = None;
+    for attempt in 0..MAX_ATTEMPTS {
+        match fs::remove_file(host_path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                last_err = Some(err);
+                if attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAY_MS));
+                    continue;
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("remove_file retry loop exhausted")))
 }

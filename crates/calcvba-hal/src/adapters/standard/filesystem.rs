@@ -9,8 +9,6 @@ use calcvba_runtime::{VarType, Variant, bstr::BStr, vba_date::ymd_to_serial};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
-#[cfg(target_os = "windows")]
-use std::{thread, time::Duration};
 
 use super::{
     StandardHostServices, local_fs::LocalFileSystem, time::system_time_to_local_vba_serial,
@@ -780,28 +778,6 @@ fn advance_input_separator(data: &[u8], mut cursor: usize) -> usize {
     cursor
 }
 
-#[cfg(target_os = "windows")]
-fn remove_file_with_retry(host_path: &Path) -> std::io::Result<()> {
-    const MAX_ATTEMPTS: usize = 8;
-    const RETRY_DELAY_MS: u64 = 25;
-
-    let mut last_err = None;
-    for attempt in 0..MAX_ATTEMPTS {
-        match fs::remove_file(host_path) {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                last_err = Some(err);
-                if attempt + 1 < MAX_ATTEMPTS {
-                    thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
-                    continue;
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("remove_file retry loop exhausted")))
-}
-
 fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
     match (files.canonicalize(left), files.canonicalize(right)) {
         (Ok(left), Ok(right)) => {
@@ -1344,9 +1320,6 @@ impl StandardHostServices {
         {
             return Err(fault(55));
         }
-        #[cfg(windows)]
-        let result = remove_file_with_retry(path);
-        #[cfg(not(windows))]
         let result = self.files.remove_file(path);
         result.map_err(|err| {
             fault(if err.kind() == std::io::ErrorKind::NotFound {

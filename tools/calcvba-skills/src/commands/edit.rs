@@ -455,7 +455,9 @@ enum NotReplaced {
     /// The file no longer holds the bytes expected (SHA-256 of what it holds).
     Changed(String),
     /// Two saves by another writer met the replace: the file holds one
-    /// (SHA-256 `actual`) and `kept`, beside it, the other.
+    /// (SHA-256 `actual`) and `kept`, beside it, the other. Only Linux's
+    /// exchange (`swap_in`) keeps both.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Kept {
         actual: String,
         kept: PathBuf,

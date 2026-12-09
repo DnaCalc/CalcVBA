@@ -526,9 +526,12 @@ fn windows_x64_aggregate_results_follow_the_c_abi() {
     let get_var =
         unsafe { GetProcAddress(module, c"GetVar".as_ptr().cast()) }.expect("GetVar") as usize;
     type Aggregate = unsafe extern "system" fn(*mut [u64; 3]) -> *mut [u64; 3];
+    // SAFETY: GetVar is exported with this signature: it takes and returns
+    // the hidden pointer to its 24-byte Variant result.
     let get_var: Aggregate = unsafe { std::mem::transmute(get_var) };
     // Thread 1 binds the library.
     let mut first = [0xAAAA_AAAA_AAAA_AAAAu64; 3];
+    // SAFETY: `first` is a live, writable 24-byte result buffer.
     let returned = unsafe { get_var(&mut first) };
     assert_eq!(
         returned, &mut first as *mut _,
@@ -538,8 +541,9 @@ fn windows_x64_aggregate_results_follow_the_c_abi() {
     // Thread 2 is foreign: the call is refused with a zeroed result, still through RAX.
     let slot = std::thread::spawn(move || {
         let mut other = [0xAAAA_AAAA_AAAA_AAAAu64; 3];
+        // SAFETY: `other` is a live, writable 24-byte result buffer.
         let returned = unsafe { get_var(&mut other) };
-        (returned == &mut other as *mut _, other)
+        (std::ptr::eq(returned, &other), other)
     })
     .join()
     .unwrap();

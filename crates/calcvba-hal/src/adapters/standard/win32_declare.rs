@@ -1152,8 +1152,12 @@ unsafe extern "C" fn get_file_attributes_wide(
 }
 
 /// GetShortPathNameW (Win32 reference): the path's length without its terminator, or the size
-/// needed with the terminator when the buffer is NULL with size 0 or too small. The output may
-/// be the input's buffer: the input is read before anything is written.
+/// needed with the terminator when the buffer is NULL or too small. The output may be the
+/// input's buffer: the input is read before anything is written. Excel 16.0.20625 (vbe2,
+/// short1.bas): success leaves LastDllError 0, also straight after SetLastError 5; a missing
+/// name returns 0 with 2 or 3; a NULL buffer answers the size whatever size is passed; a buffer
+/// too small is written to (Excel showed only that its first character changed: the start of
+/// the path that fits, with a terminator, is what goes there here).
 unsafe extern "C" fn get_short_path_name_wide(
     host: *const StandardHostServices,
     path: *const u16,
@@ -1165,12 +1169,9 @@ unsafe extern "C" fn get_short_path_name_wide(
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
     let text = unsafe { wide_argument(path) };
     let path = match host.declare_short_path(text.as_deref()) {
-        Ok(path) if !output.is_null() || capacity == 0 => path,
-        Ok(_) => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "declare_short_path",
-            ));
+        Ok(Ok(path)) => path,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
             return 0;
         }
         Err(error) => {
@@ -1178,17 +1179,25 @@ unsafe extern "C" fn get_short_path_name_wide(
             return 0;
         }
     };
+    host.last_dll_error.set(0);
     let units: Vec<u16> = path.encode_utf16().collect();
     let length = units.len() as u32;
-    if output.is_null() || capacity <= length {
+    if output.is_null() {
         return length + 1;
     }
-    // SAFETY: the buffer holds `capacity` units, more than the path and its terminator.
-    unsafe {
-        std::ptr::copy(units.as_ptr(), output, units.len());
-        output.add(units.len()).write_unaligned(0);
+    let fits = units.len().min((capacity as usize).saturating_sub(1));
+    if capacity > 0 {
+        // SAFETY: the buffer holds `capacity` units, more than `fits`.
+        unsafe {
+            std::ptr::copy(units.as_ptr(), output, fits);
+            output.add(fits).write_unaligned(0);
+        }
     }
-    length
+    if capacity <= length {
+        length + 1
+    } else {
+        length
+    }
 }
 
 /// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.

@@ -115,20 +115,30 @@ impl Solution {
                 });
                 out.push(WorkspaceDiagnostic {
                     module: Some(module),
-                    range: Some(token_range_at(self, module, first.offset)),
+                    range: Some(parse_error_range(self, module, first)),
                     diagnostic: error.to_diagnostic(),
                 });
             }
         }
-        let marked = |module: Option<ModuleId>, range: Option<TextRange>| match (module, range) {
-            (Some(module), Some(range)) if range.is_empty() => {
-                Some(token_range_at(self, module, range.start))
-            }
+        // A parse error is marked where the VBE selects it (the whole line
+        // that does not parse); any other error at a point marks its token.
+        let marked = |module: Option<ModuleId>,
+                      range: Option<TextRange>,
+                      error: &calcvba_bind::BindError| match (module, range) {
+            (Some(module), Some(range)) if range.is_empty() => Some(match error {
+                calcvba_bind::BindError::Symbol(SymbolModelError::Parse { errors, .. }) => {
+                    errors.iter().find(|e| e.offset == range.start).map_or_else(
+                        || token_range_at(self, module, range.start),
+                        |e| parse_error_range(self, module, e),
+                    )
+                }
+                _ => token_range_at(self, module, range.start),
+            }),
             (_, range) => range,
         };
         let first = failure.map(|failure| WorkspaceDiagnostic {
             module: failure.module,
-            range: marked(failure.module, failure.range),
+            range: marked(failure.module, failure.range, &failure.error.error),
             diagnostic: failure.error.to_diagnostic(),
         });
         if let Some(first) = &first {
@@ -155,7 +165,7 @@ impl Solution {
         // the binder places every failing directive at its site.
         for error in &analysis.semantic(self).errors {
             let (module, range) = analysis.locate(self, error);
-            let range = marked(module, range);
+            let range = marked(module, range, &error.error);
             if matches!(
                 error.error,
                 calcvba_bind::BindError::Symbol(SymbolModelError::Parse { .. })
@@ -195,6 +205,22 @@ impl Solution {
             .into_iter()
             .filter(|d| d.module == Some(module))
             .collect()
+    }
+}
+
+/// Where the VBE selects `error` in `module`: the whole line that does not
+/// parse, or the token at an error with a message of its own.
+fn parse_error_range(
+    ws: &Solution,
+    module: ModuleId,
+    error: &calcvba_syntax::ParseError,
+) -> TextRange {
+    match (error.kind, ws.module_parse(module)) {
+        (calcvba_syntax::ParseErrorKind::Line, Some(parse)) => {
+            let (start, end) = error.vbe_span(&parse.source);
+            TextRange::new(start, end)
+        }
+        _ => token_range_at(ws, module, error.offset),
     }
 }
 

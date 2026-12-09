@@ -175,17 +175,24 @@ unsafe extern "C" fn get_last_error(host: *const StandardHostServices) -> u32 {
 }
 
 const CRYPT_STRING_BASE64: u32 = 1;
+const CRYPT_STRING_BASE64URI: u32 = 0x0d;
 const CRYPT_STRING_NOCRLF: u32 = 0x4000_0000;
+const CRYPT_STRING_NOCR: u32 = 0x8000_0000;
+const ERROR_INVALID_DATA: i32 = 13;
+const ERROR_MORE_DATA: i32 = 234;
 
 fn refuse_crypt(host: &StandardHostServices, operation: &'static str) -> i32 {
     host.refuse_declare(host.unsupported(crate::model::CapabilityId::DynamicLinking, operation));
     0
 }
 
-/// CryptBinaryToStringW with CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF (the Win32 reference): a
-/// NULL output stores the length including the NUL; otherwise the string and its NUL are written
-/// and the length without the NUL stored. The reference does not give the line length used
-/// without CRYPT_STRING_NOCRLF, nor what an empty input or a short buffer gives: refused.
+/// CryptBinaryToStringW with CRYPT_STRING_BASE64 (the Win32 reference): a NULL output stores
+/// the length including the NUL; otherwise the string and its NUL are written and the length
+/// without the NUL stored. Excel 16.0.20625 (vbe2, b64.bas): lines of 64 characters each end
+/// with CR LF, with LF alone under CRYPT_STRING_NOCR, and there are none under
+/// CRYPT_STRING_NOCRLF; no bytes is 0 with ERROR_INVALID_PARAMETER; a buffer with room for the
+/// text but not its NUL is 0 with ERROR_MORE_DATA and the size stored, a smaller one the same
+/// with the count left as passed; neither is written to. Success leaves the last error alone.
 unsafe extern "C" fn crypt_binary_to_string_wide(
     host: *const StandardHostServices,
     binary: *const u8,
@@ -197,16 +204,26 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
     const OPERATION: &str = "crypt_binary_to_string";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    if flags != CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
-        || binary.is_null()
-        || count == 0
-        || length.is_null()
-    {
+    let line_break = match flags ^ CRYPT_STRING_BASE64 {
+        0 => Some("\r\n"),
+        CRYPT_STRING_NOCR => Some("\n"),
+        CRYPT_STRING_NOCRLF => None,
+        _ => return refuse_crypt(host, OPERATION),
+    };
+    if binary.is_null() || length.is_null() {
         return refuse_crypt(host, OPERATION);
+    }
+    if count == 0 {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
     }
     // SAFETY: the Declare caller supplies `count` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(binary, count as usize) };
-    let text: Vec<u16> = super::base64::encode(bytes).encode_utf16().collect();
+    let text = match line_break {
+        Some(line_break) => super::base64::encode_lines(bytes, line_break),
+        None => super::base64::encode(bytes),
+    };
+    let text: Vec<u16> = text.encode_utf16().collect();
     let Ok(needed) = u32::try_from(text.len() + 1) else {
         return refuse_crypt(host, OPERATION);
     };
@@ -216,8 +233,14 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
         return 1;
     }
     // SAFETY: the caller supplies a readable DWORD.
-    if unsafe { length.read_unaligned() } < needed {
-        return refuse_crypt(host, OPERATION);
+    let room = unsafe { length.read_unaligned() };
+    if room < needed {
+        if room == needed - 1 {
+            // SAFETY: the caller supplies a writable DWORD.
+            unsafe { length.write_unaligned(needed) };
+        }
+        host.last_dll_error.set(ERROR_MORE_DATA);
+        return 0;
     }
     for (index, unit) in text.iter().copied().chain([0]).enumerate() {
         // SAFETY: the caller's DWORD says the buffer holds `needed` UTF-16 units.
@@ -230,8 +253,11 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
 
 /// CryptStringToBinaryW with CRYPT_STRING_BASE64 (the Win32 reference): cchString 0 reads to
 /// the NUL; a NULL output stores the bytes needed; pdwSkip reads 0 (no header) and pdwFlags the
-/// format used. Text other than a canonical padded encoding, and a short buffer (whose
-/// out-parameters the reference leaves open), are refused.
+/// format used. Excel 16.0.20625 (vbe2, b64.bas): an empty text is 0 with
+/// ERROR_INVALID_PARAMETER and nothing stored; invalid text and a buffer too small are 0 with
+/// ERROR_INVALID_DATA, pdwSkip and pdwFlags 0, and the count and the buffer as they were; a
+/// text in the URL-safe alphabet decodes with pdwFlags CRYPT_STRING_BASE64URI. Success leaves
+/// the last error alone. What `Decoded::Unknown` covers is refused.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn crypt_string_to_binary_wide(
     host: *const StandardHostServices,
@@ -243,6 +269,7 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     skip: *mut u32,
     used: *mut u32,
 ) -> i32 {
+    use super::base64::Decoded;
     const OPERATION: &str = "crypt_string_to_binary";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
@@ -256,8 +283,29 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
         // SAFETY: the caller supplies `count` readable UTF-16 units.
         unsafe { std::slice::from_raw_parts(text, count as usize) }.to_vec()
     };
-    let Some(bytes) = super::base64::decode(&units) else {
-        return refuse_crypt(host, OPERATION);
+    if units.is_empty() {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    let store = |skipped: u32, format: u32| {
+        // SAFETY: the caller supplies writable DWORDs or NULL.
+        unsafe {
+            if !skip.is_null() {
+                skip.write_unaligned(skipped);
+            }
+            if !used.is_null() {
+                used.write_unaligned(format);
+            }
+        }
+    };
+    let (bytes, url_safe) = match super::base64::decode(&units) {
+        Decoded::Bytes(bytes, url_safe) => (bytes, url_safe),
+        Decoded::Invalid => {
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
+        }
+        Decoded::Unknown => return refuse_crypt(host, OPERATION),
     };
     let Ok(needed) = u32::try_from(bytes.len()) else {
         return refuse_crypt(host, OPERATION);
@@ -265,21 +313,23 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     if !binary.is_null() {
         // SAFETY: the caller supplies a readable DWORD.
         if unsafe { size.read_unaligned() } < needed {
-            return refuse_crypt(host, OPERATION);
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
         }
         // SAFETY: the caller's DWORD says the buffer holds `needed` bytes.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), binary, bytes.len()) };
     }
-    // SAFETY: the caller supplies writable DWORDs; skip and used may be NULL.
-    unsafe {
-        size.write_unaligned(needed);
-        if !skip.is_null() {
-            skip.write_unaligned(0);
-        }
-        if !used.is_null() {
-            used.write_unaligned(CRYPT_STRING_BASE64);
-        }
-    }
+    // SAFETY: the caller supplies a writable DWORD.
+    unsafe { size.write_unaligned(needed) };
+    store(
+        0,
+        if url_safe {
+            CRYPT_STRING_BASE64URI
+        } else {
+            CRYPT_STRING_BASE64
+        },
+    );
     1
 }
 
@@ -1152,8 +1202,12 @@ unsafe extern "C" fn get_file_attributes_wide(
 }
 
 /// GetShortPathNameW (Win32 reference): the path's length without its terminator, or the size
-/// needed with the terminator when the buffer is NULL with size 0 or too small. The output may
-/// be the input's buffer: the input is read before anything is written.
+/// needed with the terminator when the buffer is NULL or too small. The output may be the
+/// input's buffer: the input is read before anything is written. Excel 16.0.20625 (vbe2,
+/// short1.bas): success leaves LastDllError 0, also straight after SetLastError 5; a missing
+/// name returns 0 with 2 or 3; a NULL buffer answers the size whatever size is passed; a buffer
+/// too small is written to (Excel showed only that its first character changed: the start of
+/// the path that fits, with a terminator, is what goes there here).
 unsafe extern "C" fn get_short_path_name_wide(
     host: *const StandardHostServices,
     path: *const u16,
@@ -1165,12 +1219,9 @@ unsafe extern "C" fn get_short_path_name_wide(
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
     let text = unsafe { wide_argument(path) };
     let path = match host.declare_short_path(text.as_deref()) {
-        Ok(path) if !output.is_null() || capacity == 0 => path,
-        Ok(_) => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "declare_short_path",
-            ));
+        Ok(Ok(path)) => path,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
             return 0;
         }
         Err(error) => {
@@ -1178,17 +1229,25 @@ unsafe extern "C" fn get_short_path_name_wide(
             return 0;
         }
     };
+    host.last_dll_error.set(0);
     let units: Vec<u16> = path.encode_utf16().collect();
     let length = units.len() as u32;
-    if output.is_null() || capacity <= length {
+    if output.is_null() {
         return length + 1;
     }
-    // SAFETY: the buffer holds `capacity` units, more than the path and its terminator.
-    unsafe {
-        std::ptr::copy(units.as_ptr(), output, units.len());
-        output.add(units.len()).write_unaligned(0);
+    let fits = units.len().min((capacity as usize).saturating_sub(1));
+    if capacity > 0 {
+        // SAFETY: the buffer holds `capacity` units, more than `fits`.
+        unsafe {
+            std::ptr::copy(units.as_ptr(), output, fits);
+            output.add(fits).write_unaligned(0);
+        }
     }
-    length
+    if capacity <= length {
+        length + 1
+    } else {
+        length
+    }
 }
 
 /// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.

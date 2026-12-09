@@ -497,35 +497,27 @@ fn bind_one_seeded(
             decls.len()
         )));
     }
-    let unavailable: Vec<_> = decls
-        .iter()
-        .zip(&ids.procs)
-        .map(|(decl, info)| {
-            if mode == Mode::WindowsFaithful && env.has_unavailable_type_libraries() {
-                lower.proc_lower(info).unavailable_type_library_in(*decl)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let check_portability = mode == Mode::WindowsFaithful && env.has_unavailable_type_libraries();
+    let mut unavailable = Vec::with_capacity(ids.procs.len());
     let mut procs: Vec<CoreProc> = Vec::with_capacity(ids.procs.len());
     let mut proc_sources = Vec::new();
-    for (((info, decl), unavailable), &module) in ids
-        .procs
-        .iter()
-        .zip(&decls)
-        .zip(&unavailable)
-        .zip(&decl_modules)
-    {
-        let source_module = (source_map.is_some() && unavailable.is_none()).then_some(module);
-        let bound_body = if let Some(description) = unavailable {
+    for ((info, decl), &module) in ids.procs.iter().zip(&decls).zip(&decl_modules) {
+        // Check a body when it is reached. Strict binding can stop before
+        // later procedures after encountering an error.
+        let unavailable_library = if check_portability {
+            lower.proc_lower(info).unavailable_type_library_in(*decl)
+        } else {
+            None
+        };
+        unavailable.push(unavailable_library.is_some());
+        let source_module =
+            (source_map.is_some() && unavailable_library.is_none()).then_some(module);
+        let bound_body = if let Some(description) = unavailable_library {
             proc::BoundProcBody {
                 body: vec![CoreStmt::Error(ErrorOp::Raise {
                     number: CoreValue::Const(CoreConst::I32(429)),
                     source: None,
-                    description: Some(Box::new(CoreValue::Const(CoreConst::Str(
-                        description.clone(),
-                    )))),
+                    description: Some(Box::new(CoreValue::Const(CoreConst::Str(description)))),
                     help_file: None,
                     help_context: None,
                     inherit: false,

@@ -835,36 +835,47 @@ End Sub
 }
 
 #[test]
-fn faithful_declare_short_path_name_returns_the_long_path() {
-    // Win32 reference (GetShortPathNameW): with no short name on disk the call succeeds and
-    // returns the long-name path; the result is its length without the terminator, or the
-    // buffer size needed (terminator included) for a short or NULL buffer; the output buffer
-    // may be the input's. The mapped file system keeps no short names. A missing file and a
-    // spelling whose case differs from the file's are refused until Excel answers (dc-8svfs.7).
+fn faithful_declare_short_path_name_gives_the_generated_8_3_name() {
+    // Win32 reference (GetShortPathNameW): the result is the short path's length without the
+    // terminator, or the buffer size needed (terminator included) for a short or NULL buffer;
+    // the output buffer may be the input's. Excel 16.0.20625 (vbe2, short1.bas): a name that is
+    // no 8.3 name comes back as the one Windows generates, in whatever case the caller spelt
+    // it; a missing name is 0 with LastDllError 2. Windows opens an entry by its 8.3 name too
+    // (Win32 reference, Naming Files). Two entries whose generated names meet are numbered in
+    // the order they were created, which the host folder does not record: refused (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-shortpath-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function GetShortPathNameW Lib "kernel32" (ByVal lpszLongPath As LongPtr, ByVal lpszShortPath As LongPtr, ByVal cchBuffer As Long) As Long
 
 Sub Main()
-    Dim buffer As String, longPath As String, r As Long
+    Dim buffer As String, longPath As String, r As Long, text As String
     longPath = "C:\Data\Long File Name.text"
     Open longPath For Output As #1
+    Print #1, "by its long name"
     Close #1
     r = GetShortPathNameW(StrPtr(longPath), 0, 0)
     Debug.Print r
     buffer = String$(r, "x")
     r = GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
-    Debug.Print r, Left$(buffer, r) = longPath, Mid$(buffer, r + 1) = vbNullChar
-    buffer = String$(27, "x")
+    Debug.Print r; Left$(buffer, r); " "; Mid$(buffer, r + 1) = vbNullChar
+    Open Left$(buffer, r) For Input As #1
+    Line Input #1, text
+    Close #1
+    Debug.Print text
+    buffer = String$(20, "x")
     Debug.Print GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
     buffer = "C:\Data" & vbNullChar & Space$(10)
     r = GetShortPathNameW(StrPtr(buffer), StrPtr(buffer), Len(buffer))
-    Debug.Print r, Left$(buffer, 8) = "C:\Data" & vbNullChar
+    Debug.Print r; Left$(buffer, 8) = "C:\Data" & vbNullChar
     On Error Resume Next
-    r = GetShortPathNameW(StrPtr("C:\Data\none.txt"), 0, 0)
-    Debug.Print Err.Number
-    Err.Clear
-    r = GetShortPathNameW(StrPtr("C:\data\long file name.text"), 0, 0)
+    longPath = "C:\Data\none.txt"
+    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
+    Debug.Print r; Err.Number; Err.LastDllError
+    longPath = "C:\data\long file name.text"
+    Debug.Print GetShortPathNameW(StrPtr(longPath), 0, 0); Err.Number
+    Open "C:\Data\Long File Nam2.text" For Output As #1
+    Close #1
+    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
     Debug.Print Err.Number
 End Sub
 "#;
@@ -880,8 +891,17 @@ End Sub
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
-            stderr.split_whitespace().collect::<Vec<_>>(),
-            ["28", "27", "True", "True", "28", "7", "True", "5", "5"],
+            stderr.lines().map(str::trim).collect::<Vec<_>>(),
+            [
+                "21",
+                r"20 C:\Data\LONGFI~1.TEX True",
+                "by its long name",
+                "21",
+                "7 True",
+                "0  0  2",
+                "21  0",
+                "5",
+            ],
             "{backend}"
         );
     }

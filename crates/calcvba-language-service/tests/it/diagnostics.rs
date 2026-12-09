@@ -2,6 +2,7 @@ use crate::common;
 
 use calcvba_language_service::Workspace;
 use calcvba_symbol::CatalogTypeLibResolver;
+use calcvba_symbol::manifest::ProjectReference;
 use common::*;
 
 /// The compiler's own first error for the workspace's current project input.
@@ -26,6 +27,50 @@ fn a_clean_project_has_no_diagnostics() {
         "Option Explicit\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
     )]);
     assert_eq!(ws.diagnostics(project), vec![]);
+}
+
+#[test]
+fn one_diagnostic_names_the_missing_library_without_hiding_an_unrelated_error() {
+    let source = "Option Explicit\n\
+                  Sub ReadVendor()\n    \
+                      Debug.Print ExampleTools.First\n    \
+                      Debug.Print ExampleTools.Second\n    \
+                      Debug.Print Typo\n\
+                  End Sub\n";
+    let mut manifest = project(
+        "VBAProject",
+        vec![module(
+            "Probe",
+            calcvba_language_service::ModuleKind::Procedural,
+            source,
+        )],
+        &[],
+    );
+    manifest.references.push(ProjectReference::TypeLibrary {
+        name: "ExampleTools".into(),
+        guid: Some("{44B429E9-E215-4D0A-890E-51AA4122528A}".into()),
+        version_major: Some(1),
+        version_minor: Some(0),
+        lcid: None,
+        import_lib: None,
+    });
+    let mut ws = Workspace::new();
+    let project = ws.add_project(manifest).unwrap();
+    let diagnostics = ws.diagnostics(project);
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+    assert_eq!(
+        diagnostics[0].diagnostic.code.as_str(),
+        "BIND-E-TYPE-LIBRARY-UNAVAILABLE"
+    );
+    assert!(diagnostics[0].diagnostic.message.contains("ExampleTools"));
+    assert_eq!(
+        diagnostics[1].diagnostic.message,
+        "Variable not defined: Typo"
+    );
+    assert_eq!(
+        ws.compile_diagnostics(project),
+        vec![diagnostics[0].clone()]
+    );
 }
 
 #[test]

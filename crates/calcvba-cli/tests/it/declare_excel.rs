@@ -21,7 +21,8 @@ fn excel(case: &str) -> String {
         .unwrap_or_else(|| panic!("no Excel answer for {case}"))
 }
 
-/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own.
+/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own. An
+/// `env` value that begins `./` names a folder below it, which is created.
 fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -60,7 +61,16 @@ fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
         .env("TMPDIR", root.join("tmp"))
         .env_remove("TMP")
         .env_remove("TEMP")
-        .envs(env.iter().copied())
+        .envs(
+            env.iter()
+                .map(|(name, value)| match value.strip_prefix("./") {
+                    Some(folder) => {
+                        fs::create_dir_all(root.join(folder)).unwrap();
+                        (*name, root.join(folder).into_os_string())
+                    }
+                    None => (*name, value.into()),
+                }),
+        )
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -257,4 +267,26 @@ fn time1_file_time_conversions_answer_as_excel() {
 #[test]
 fn mkpath1_make_sure_directory_path_answers_as_excel() {
     assert_matches_excel("mkpath1", &[], &[]);
+}
+
+/// GetShortPathNameW: a name that is no 8.3 name comes back as the one Windows generates
+/// (`LONGFI~1.TEX`), whatever case the caller used; an 8.3 name, `..`, a doubled backslash, a
+/// trailing dot and a forward slash stay as spelt; a missing name is 0 with 2, a missing folder
+/// or an empty path 0 with 3; success reads LastDllError 0; a NULL buffer and one too small
+/// answer the size needed. The probe prints lengths that take in the temporary folder's short
+/// path, so CalcVBA gets one as long as Excel's (36 characters, of 8.3 names).
+#[test]
+fn short1_short_path_names_answer_as_excel() {
+    let temp = [("TMPDIR", "./Users/PERSON~1/AppData/Local/Temp")];
+    assert_matches_excel("short1", &temp, &[]);
+}
+
+/// CryptBinaryToStringW and CryptStringToBinaryW with CRYPT_STRING_BASE64: lines of 64
+/// characters ending CR LF (LF under NOCR, none under NOCRLF); no bytes is 0 with 87; a short
+/// string buffer is 0 with 234; white space and missing padding decode; a decode buffer too
+/// small and URL-safe text with padding are 0 with 13; URL-safe text without padding decodes
+/// with pdwFlags 13; an empty text is 0 with 87.
+#[test]
+fn b64_base64_conversions_answer_as_excel() {
+    assert_matches_excel("b64", &[], &[]);
 }

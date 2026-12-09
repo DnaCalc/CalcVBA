@@ -224,7 +224,7 @@ pub(super) fn matching_entry(
     };
     let folded = name.to_lowercase();
     let mut existing: Option<std::ffi::OsString> = None;
-    for candidate in names {
+    for candidate in &names {
         if candidate.to_string_lossy().to_lowercase() == folded {
             if let Some(first) = existing {
                 return Err(io::Error::new(
@@ -232,10 +232,93 @@ pub(super) fn matching_entry(
                     format!("both {:?} and {:?} match {name:?}", first, candidate),
                 ));
             }
-            existing = Some(candidate);
+            existing = Some(candidate.clone());
         }
     }
+    if existing.is_none() && name.contains('~') {
+        // Windows opens an entry by its 8.3 name too (Win32 reference, Naming Files).
+        existing = names
+            .iter()
+            .find(|candidate| {
+                let candidate = candidate.to_string_lossy();
+                generated_short_name(&candidate)
+                    .flatten()
+                    .is_some_and(|short| short.eq_ignore_ascii_case(name))
+                    && short_name(&candidate, &names) != ShortName::Unknown
+            })
+            .cloned();
+    }
     Ok(existing.unwrap_or_else(|| name.into()))
+}
+
+/// The 8.3 name Windows keeps for an entry beside its long name.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ShortName {
+    /// The name is an 8.3 name as it stands, in any letter case: Windows keeps no other.
+    Same,
+    Generated(String),
+    /// The published rules do not give Windows' answer.
+    Unknown,
+}
+
+/// The 8.3 name Windows generates for a long name when no other entry has it (Microsoft, "How
+/// Windows generates 8.3 file names from long file names"; Excel 16.0.20625 through
+/// GetShortPathNameW, vbe2's short1.bas): spaces and every period but the last go, the base
+/// keeps six characters and gains `~1`, the extension keeps three, all in upper case.
+/// `Some(None)` for a name that is an 8.3 name as it stands. `None` where the published rules
+/// stop: a character outside ASCII or one a short name cannot hold, a leading period, a
+/// trailing period or space, a base under three characters.
+fn generated_short_name(name: &str) -> Option<Option<String>> {
+    const PUNCTUATION: &str = "!#$%&'()-@^_`{}~";
+    let known =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.') || PUNCTUATION.contains(c);
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || !name.chars().all(known)
+    {
+        return None;
+    }
+    let (base, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    if !name.contains(' ') && !base.contains('.') && base.len() <= 8 && extension.len() <= 3 {
+        return Some(None);
+    }
+    let kept = |text: &str, count: usize| -> String {
+        text.chars()
+            .filter(|c| !matches!(c, ' ' | '.'))
+            .take(count)
+            .map(|c| c.to_ascii_uppercase())
+            .collect()
+    };
+    if kept(base, 3).len() < 3 {
+        return None;
+    }
+    let extension = kept(extension, 3);
+    let period = if extension.is_empty() { "" } else { "." };
+    Some(Some(format!("{}~1{period}{extension}", kept(base, 6))))
+}
+
+/// The 8.3 name of the entry `name` among its folder's `names`. Windows numbers the entries
+/// whose generated names meet in the order they were created, which a host folder does not
+/// record: those are `Unknown`.
+pub(super) fn short_name(name: &str, names: &[std::ffi::OsString]) -> ShortName {
+    match generated_short_name(name) {
+        None => ShortName::Unknown,
+        Some(None) => ShortName::Same,
+        Some(Some(short)) => {
+            let met = names.iter().any(|other| {
+                let other = other.to_string_lossy();
+                !other.eq_ignore_ascii_case(name)
+                    && (other.eq_ignore_ascii_case(&short)
+                        || generated_short_name(&other).flatten().as_deref() == Some(&short))
+            });
+            if met {
+                ShortName::Unknown
+            } else {
+                ShortName::Generated(short)
+            }
+        }
+    }
 }
 
 impl StandardHostServices {

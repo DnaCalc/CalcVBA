@@ -1352,8 +1352,10 @@ fn faithful_declare_crypt_base64_round_trips() {
     // output asks for the size (the string's including its NUL, the bytes needed); a written
     // string's count excludes the NUL; CRYPT_STRING_NOCRLF leaves out the new-line sequence;
     // cchString 0 reads to the NUL; pdwSkip reads 0 with no header and pdwFlags the format
-    // used. Line breaks (no NOCRLF), a short output buffer and other characters are refused until
-    // Excel answers them (dc-8svfs.7).
+    // used. Excel 16.0.20625 (vbe2, b64.bas): without NOCRLF each line of 64 characters ends
+    // with CR LF; a decode buffer too small is 0 with ERROR_INVALID_DATA and the count left;
+    // white space is passed over. One character over a group of four was not asked: refused
+    // (dc-8svfs.7).
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/portable-declare-base64.bas"
@@ -1378,7 +1380,7 @@ fn faithful_declare_crypt_base64_round_trips() {
             stderr.trim(),
             "1|21|1|20|SGVsbG8sIFdvcmxkIQ==|1|13|0|1|1|13|Hello, World!\n\
              344|AAECAwQF|/P3+/w==|1|256|True|1|3|Hel\n\
-             True|True|True",
+             1 7 False|0 1 13 False|1 5 False|True",
             "{backend}"
         );
     }

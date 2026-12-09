@@ -258,6 +258,44 @@ impl SyntaxKind {
         (self as u16) >= (SyntaxKind::KwSub as u16) && (self as u16) <= (SyntaxKind::KwName as u16)
     }
 
+    /// Whether a keyword token can also act as an ordinary name.
+    pub fn is_contextual_name_keyword(self) -> bool {
+        matches!(
+            self,
+            SyntaxKind::KwDebug
+                | SyntaxKind::KwStop
+                | SyntaxKind::KwPrint
+                | SyntaxKind::KwOpen
+                | SyntaxKind::KwClose
+                | SyntaxKind::KwInput
+                | SyntaxKind::KwOutput
+                | SyntaxKind::KwAppend
+                // `Base` is special in `Option Base`; in declarations and
+                // expressions VBA still accepts it as an ordinary identifier.
+                | SyntaxKind::KwBase
+                // `Compare` is special in `Option Compare`; `compare = StrComp(...)` is an ordinary variable.
+                | SyntaxKind::KwCompare
+                // `Explicit` is special in `Option Explicit`, but it is not in
+                // VBA's reserved-identifier set and remains a legal name in
+                // declarations, statements, and expressions.
+                | SyntaxKind::KwExplicit
+                | SyntaxKind::KwBinary
+                | SyntaxKind::KwRandom
+                | SyntaxKind::KwAccess
+                | SyntaxKind::KwRead
+                | SyntaxKind::KwWrite
+                | SyntaxKind::KwLock
+                | SyntaxKind::KwShared
+                | SyntaxKind::KwLine
+                | SyntaxKind::KwName
+                | SyntaxKind::KwError
+                // `Lib` is a keyword only inside `Declare … Lib "…"`; everywhere else
+                // (e.g. a project named `Lib` in `Lib.Member` / `TypeOf x Is Lib.IFoo`)
+                // it is an ordinary identifier.
+                | SyntaxKind::KwLib
+        )
+    }
+
     /// True if this kind is an expression node (the value-producing subtrees the
     /// binder lowers). `MemberExpr`/`IndexExpr` are postfix forms; `ParenExpr`
     /// wraps a parenthesised inner expression.

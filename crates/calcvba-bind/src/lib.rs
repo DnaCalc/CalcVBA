@@ -167,6 +167,31 @@ pub fn bind_program_with_procedures_and_portability(
     Ok((core, procedures))
 }
 
+/// [`bind_program_with_procedures_and_portability`] for a debug compilation, as
+/// [`bind_program_with_source_map`] binds one: a host session under the debugger (DNA Calc's
+/// workbook project) gets its procedure catalogue and source statements from one bind.
+pub fn bind_program_with_procedures_and_source_map(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    mode: Mode,
+) -> Result<(CoreProgram, Vec<ModuleProcedure>), BindError> {
+    let effective =
+        calcvba_symbol::scripting::with_builtin_scripting(manifest, typelibs.dictionary_source());
+    let env = build_resolution_environment(&effective, typelibs)?;
+    let core = bind_one_with(
+        &env,
+        &effective,
+        mode,
+        &ErrorSites::default(),
+        Some(manifest),
+        None,
+    )?;
+    let procedures = module_procedures(&env, &effective, &core, |_, kind| {
+        kind == &ModuleKind::Procedural
+    });
+    Ok((core, procedures))
+}
+
 fn module_procedures(
     env: &ResolutionEnvironment,
     manifest: &SymbolProjectManifest,

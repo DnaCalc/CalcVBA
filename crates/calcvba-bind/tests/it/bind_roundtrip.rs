@@ -1223,6 +1223,34 @@ fn ubound_lbound_of_local_array() {
 }
 
 #[test]
+fn redim_target_can_be_a_contextual_name() {
+    let source = "Option Explicit\n\
+                  Sub Main()\n\
+                      Dim result As Long\n\
+                      Dim Output() As Long\n\
+                      ReDim Output(0 To 0)\n\
+                      Output(0) = 21\n\
+                      ReDim Preserve Output(0 To 1)\n\
+                      result = Output(0)\n\
+                  End Sub\n";
+    assert_eq!(run_main_local0(source), Some(21.0));
+}
+
+#[test]
+fn error_assignment_can_use_a_contextual_name() {
+    let source = "Option Explicit\n\
+                  Sub Main()\n\
+                      Dim result As Long\n\
+                      Dim Error As Long\n\
+                      Error = 2\n\
+                      On Error Resume Next\n\
+                      Error (5)\n\
+                      result = Error + Err.Number\n\
+                  End Sub\n";
+    assert_eq!(run_main_local0(source), Some(7.0));
+}
+
+#[test]
 fn redim_array_set_get() {
     let body =
         "    Dim r As Long\n    Dim v1\n    ReDim v1(0 To 2)\n    v1(1) = 77\n    r = v1(1)\n";

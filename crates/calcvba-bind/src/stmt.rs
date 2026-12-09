@@ -1316,7 +1316,7 @@ impl<'a> ProcLower<'a> {
                     if matches!(
                         t.kind,
                         SyntaxKind::Ident | SyntaxKind::BracketedIdent | SyntaxKind::KwMe
-                    ) =>
+                    ) || t.kind.is_contextual_name_keyword() =>
                 {
                     segments.push(t.text);
                     indices.push(None);

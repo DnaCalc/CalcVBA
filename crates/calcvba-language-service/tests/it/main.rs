@@ -20,3 +20,4 @@ mod signature;
 mod snapshots;
 mod symbols;
 mod types;
+mod vbe_compile;

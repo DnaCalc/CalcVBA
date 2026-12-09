@@ -59,6 +59,21 @@ pub struct Server {
     saved: std::collections::HashMap<ModuleId, String>,
     /// How many connected clients hold each project open ([`Client::opened`]).
     holds: std::collections::HashMap<ProjectId, usize>,
+    /// Whose workspace this is, as `initialize` reports it (cvr1 06:00
+    /// finding 8): every connection's of a `--listen` service, or this
+    /// stdio client's alone.
+    workspace: WorkspaceKind,
+}
+
+/// `initialize`'s `workspace`: `shared` (a `--listen` service, the one
+/// `--shared` and vbacli reach) or `private` (stdio), with why a client
+/// that asked for the shared one is alone.
+#[derive(Clone, Debug, Default)]
+enum WorkspaceKind {
+    Shared,
+    #[default]
+    Private,
+    PrivateBecause(String),
 }
 
 /// One client session's settings: what `initialize` set, and the
@@ -112,7 +127,21 @@ impl Server {
             skills,
             saved: Default::default(),
             holds: Default::default(),
+            workspace: WorkspaceKind::default(),
         }
+    }
+
+    /// Serve every connection of a `--listen` service: `initialize` says
+    /// `workspace: shared`.
+    pub fn serve_shared(&mut self) {
+        self.workspace = WorkspaceKind::Shared;
+    }
+
+    /// Serve one stdio client that asked for the shared workspace and could
+    /// not reach it: `initialize` says `workspace: private` and, in
+    /// `workspace_note`, `reason`.
+    pub fn serve_alone_because(&mut self, reason: String) {
+        self.workspace = WorkspaceKind::PrivateBecause(reason);
     }
 
     /// Make `client` the session the next requests and [`Self::events`]
@@ -480,13 +509,21 @@ impl Server {
         self.client.texts_seen = Some(self.ws.current_solution());
         self.client.published_snapshot = None;
         self.client.published.clear();
-        Ok(json!({
+        let mut data = json!({
             "protocol": PROTOCOL_VERSION,
             "server": {"name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
             "position_encoding": encoding.as_str(),
             "commands": COMMANDS,
             "events": events,
-        }))
+            "workspace": match self.workspace {
+                WorkspaceKind::Shared => "shared",
+                WorkspaceKind::Private | WorkspaceKind::PrivateBecause(_) => "private",
+            },
+        });
+        if let WorkspaceKind::PrivateBecause(reason) = &self.workspace {
+            data["workspace_note"] = json!(reason);
+        }
+        Ok(data)
     }
 
     // ---- vbacli -----------------------------------------------------------
@@ -795,9 +832,10 @@ impl Server {
         }))
     }
 
-    /// The other open modules read from `path`, the file of `module`.
+    /// The other open modules read from `path`, the file of `module`: one
+    /// file is one `write_destination`, the file `write_checked` replaces.
     fn sharing_file(&self, module: ModuleId, path: &Path) -> Vec<ModuleId> {
-        let identity = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let identity = calcvba_skills::commands::write_destination;
         let file = identity(path);
         self.ws
             .projects()

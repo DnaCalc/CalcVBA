@@ -12,14 +12,19 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
-#[test]
-fn directory_codec_retains_metadata_from_a_saved_excel_project() {
-    use calcvba_ovba::{cfb::Compound, directory};
-
+fn metadata_directory() -> Vec<u8> {
+    use calcvba_ovba::cfb::Compound;
     let blob = fixture("MetadataWorkbook.vbaProject.bin");
     let compound = Compound::open(&blob).unwrap();
     let packed = compound.read("VBA/dir").unwrap().unwrap();
-    let bytes = decompress(&packed, Limits::default().max_dir_bytes).unwrap();
+    decompress(&packed, Limits::default().max_dir_bytes).unwrap()
+}
+
+#[test]
+fn directory_codec_retains_metadata_from_a_saved_excel_project() {
+    use calcvba_ovba::directory;
+
+    let bytes = metadata_directory();
     let dir = directory::read(&bytes, 16).unwrap();
     assert_eq!(dir.properties.description, "Café \"project\"");
     assert_eq!(dir.properties.constants, "Enabled = -1 : Number = 255");
@@ -40,6 +45,37 @@ fn directory_codec_retains_metadata_from_a_saved_excel_project() {
             .iter()
             .any(|module| module.name == "ExampleForm" && module.private)
     );
+}
+
+// dc-711ye: Excel 16.0.20625.20174 opened and ran authored projects with each of these
+// directory layouts (reader-variants, 2026-12-08).
+#[test]
+fn directory_reads_lcid_invoke_before_lcid() {
+    use calcvba_ovba::directory;
+
+    let mut bytes = metadata_directory();
+    let expected = directory::read(&bytes, 16).unwrap();
+    let lcid = 10 + 10 * usize::from(expected.properties.compat_version.is_some());
+    bytes[lcid..lcid + 20].rotate_left(10);
+    assert_eq!(directory::read(&bytes, 16).unwrap(), expected);
+}
+
+#[test]
+fn directory_reads_project_name_after_doc_string() {
+    use calcvba_ovba::directory;
+
+    fn record_end(bytes: &[u8], at: usize) -> usize {
+        let length = u32::from_le_bytes(bytes[at + 2..at + 6].try_into().unwrap());
+        at + 6 + length as usize
+    }
+
+    let mut bytes = metadata_directory();
+    let expected = directory::read(&bytes, 16).unwrap();
+    let name = 38 + 10 * usize::from(expected.properties.compat_version.is_some());
+    let name_end = record_end(&bytes, name);
+    let description_end = record_end(&bytes, record_end(&bytes, name_end));
+    bytes[name..description_end].rotate_left(name_end - name);
+    assert_eq!(directory::read(&bytes, 16).unwrap(), expected);
 }
 
 #[test]

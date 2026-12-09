@@ -1,0 +1,129 @@
+//! What the VBE's Debug > Compile reports for authored modules, against the
+//! language service's compile diagnostics: the dialog's message and the
+//! selection the VBE leaves in the code pane (1-based line, columns with the
+//! end exclusive, as `CodePane.GetSelection` gives them).
+//!
+//! Excel 16.0.20625.20174 (Microsoft 365, 64-bit, VBE 7.01), vbe1 2026-12-09,
+//! one fresh workbook per case through `VBComponents.Add` + `AddFromString`,
+//! visible VBE Debug > Compile (smc1 answers for dc-jz14k.19).
+
+use crate::common;
+
+use calcvba_language_service::{ModuleKind, ProjectId, Workspace, WorkspaceDiagnostic};
+use common::*;
+
+/// A one-module project of `kind` named `name`.
+fn one_module(name: &str, kind: ModuleKind, source: &str) -> (Workspace, ProjectId) {
+    let mut ws = Workspace::new();
+    let project = ws
+        .add_project(project("VBAProject", vec![module(name, kind, source)], &[]))
+        .unwrap();
+    (ws, project)
+}
+
+/// The VBE's view of a diagnostic: message, line, first column, end column
+/// (exclusive) and the selected text.
+fn selection(ws: &Workspace, d: &WorkspaceDiagnostic) -> (String, u32, u32, u32, String) {
+    let module = d.module.expect("the diagnostic names its module");
+    let range = d.range.expect("the diagnostic has a range");
+    let text = ws.module_text(module).unwrap();
+    let line_start = text[..range.start as usize]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    let line = text[..range.start as usize].matches('\n').count() as u32 + 1;
+    let column = range.start - line_start as u32 + 1;
+    let end_column = range.end - line_start as u32 + 1;
+    (
+        d.diagnostic.message.clone(),
+        line,
+        column,
+        end_column,
+        text_of(ws, module, range),
+    )
+}
+
+/// Debug > Compile's one dialog for the project.
+fn compile_error(ws: &Workspace, project: ProjectId) -> (String, u32, u32, u32, String) {
+    let found = ws.compile_diagnostics(project);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    selection(ws, &found[0])
+}
+
+fn compiles(ws: &Workspace, project: ProjectId) {
+    assert_eq!(ws.compile_diagnostics(project), vec![]);
+}
+
+const CONTINUED: &str = "Option Explicit\r\n\
+                         Public Sub CheckContinuation()\r\n    \
+                         Dim result As Long\r\n    \
+                         result = (2 + _\r\n        3)\r\n\
+                         End Sub\r\n";
+
+#[test]
+fn a_continued_statement_is_one_logical_line_and_compiles() {
+    let (ws, project) = one_module("Continued", ModuleKind::Procedural, CONTINUED);
+    compiles(&ws, project);
+}
+
+const PROBE_PANEL: &str = "Option Explicit\r\n\
+                           Private total As Long\r\n\
+                           Public Function ReadTotal() As Long\r\n    \
+                           ReadTotal = Me.total\r\n\
+                           End Function\r\n";
+
+#[test]
+fn userform_me_reaches_a_public_variable() {
+    let source = PROBE_PANEL.replace("Private total", "Public total");
+    let (ws, project) = one_module("ProbePanel", ModuleKind::Form, &source);
+    compiles(&ws, project);
+}
+
+#[test]
+fn me_in_a_standard_module_is_an_invalid_use_of_me() {
+    let (ws, project) = one_module("MeInStandard", ModuleKind::Procedural, PROBE_PANEL);
+    assert_eq!(
+        compile_error(&ws, project),
+        ("Invalid use of Me keyword".into(), 4, 17, 19, "Me".into())
+    );
+}
+
+#[test]
+fn contextual_names_in_redim_and_assignment_compile() {
+    for (name, source) in [
+        (
+            "ContextArray",
+            "Option Explicit\r\nPublic Sub CheckArrayName()\r\n    Dim Output() As Long\r\n    \
+             ReDim Output(1 To 2)\r\n    Output(2) = 17\r\n    ReDim Preserve Output(1 To 3)\r\n\
+             End Sub\r\n",
+        ),
+        (
+            "ContextError",
+            "Option Explicit\r\nPublic Sub CheckErrorName()\r\n    Dim Error As Long\r\n    \
+             Error = 2\r\n    On Error Resume Next\r\n    Error (5)\r\nEnd Sub\r\n",
+        ),
+        (
+            "GlobalName",
+            "Option Explicit\r\nGlobal SharedCount As Long\r\nPublic Sub SetCount()\r\n    \
+             SharedCount = 8\r\nEnd Sub\r\n",
+        ),
+    ] {
+        let (ws, project) = one_module(name, ModuleKind::Procedural, source);
+        compiles(&ws, project);
+    }
+}
+
+/// `Range("B2") _ / .Font.Bold = True` compiles in Excel. Without Excel's
+/// library here `Range` is not defined, but the continued target parses.
+#[test]
+fn a_target_continued_onto_its_member_parses() {
+    let source = "Option Explicit\r\nPublic Sub SetBold()\r\n    Range(\"B2\") _\r\n        \
+                  .Font.Bold = True\r\nEnd Sub\r\n";
+    let (ws, project) = one_module("ContinuedTarget", ModuleKind::Procedural, source);
+    let found = ws.diagnostics(project);
+    assert!(
+        found
+            .iter()
+            .all(|d| d.diagnostic.phase != calcvba_diagnostics::DiagnosticPhase::Syntax),
+        "{found:#?}"
+    );
+}

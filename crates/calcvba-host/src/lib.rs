@@ -1366,14 +1366,15 @@ impl<'a> Session<'a> {
         if !ended {
             return value;
         }
-        // The caller gets no value.
         drop(_executing);
-        self.reset_after_end()?;
+        self.end_run()?;
         Err(Error::Ended)
     }
-    /// What `End` leaves once its run ended: the project's module-level and Static variables
-    /// reset and the files `Open` opened closed (the End statement page; Excel ww23).
-    fn reset_after_end(&self) -> Result<(), Error> {
+    /// After a run that `End` ended, with the VM released: reset the project's module-level and
+    /// Static variables and close the files `Open` opened (the End statement page; Excel ww23).
+    /// The outermost invocation does this, a host call or a host-originated event's handler;
+    /// its caller gets no value.
+    pub(crate) fn end_run(&self) -> Result<(), Error> {
         self.reset()?;
         // `Reset`'s close of every file; a host without file I/O has none open.
         let _ = self.host.fs().close_variant(Variant::from_i32(0));

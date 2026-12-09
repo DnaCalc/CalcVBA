@@ -418,7 +418,7 @@ impl Session<'_> {
         match result {
             Ok(false) => Ok(()),
             Ok(true) => self
-                .reset_after_end()
+                .end_run()
                 .map_err(|error| self.unhandled_event_error(error, context)),
             Err(error) => Err(self.unhandled_event_error(error, context)),
         }
@@ -440,13 +440,14 @@ impl Session<'_> {
             Executable::Interpreter(state) => {
                 let mut vm = state.try_borrow_mut().ok()?;
                 vm.set_execution_budget(u64::MAX);
-                // An earlier run the debugger ended is not this handler's.
+                // An earlier run the debugger or `End` ended is not this handler's.
                 vm.debug_take_terminated();
                 vm.take_ended();
                 let result = vm
                     .invoke_handler_values(unit, procedure, me, values)
                     .map_err(vm_error);
                 if vm.debug_take_terminated() {
+                    // The debugger's Reset: the debugging host resets the project.
                     return Some(Err(Error::Ended));
                 }
                 Some(result.map(|()| vm.take_ended()))

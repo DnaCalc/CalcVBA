@@ -1050,7 +1050,11 @@ impl StandardHostServices {
             if !replace {
                 return Err(refused());
             }
-            self.files.remove_file(&target).map_err(|_| refused())?;
+            // One replacing rename: a rename that fails keeps the destination.
+            return self
+                .files
+                .replace_file(&source, &target)
+                .map_err(|_| refused());
         }
         self.files.rename(&source, &target).map_err(|_| refused())
     }
@@ -1116,6 +1120,58 @@ impl StandardHostServices {
         } else {
             bits
         }))
+    }
+
+    /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
+    /// folder of the path up to its last backslash is created if it does not exist; what follows
+    /// that backslash is a file name and is not created. A file in the way, a relative name and
+    /// `.`, `..`, empty, trailing-dot or trailing-space folder names are refused, before anything
+    /// is created: the reference does not give those answers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
+        const OPERATION: &str = "declare_make_sure_directory_path";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let text = text.ok_or_else(refused)?;
+        let bytes = text.as_bytes();
+        let full = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !text.contains(['*', '?', '/']);
+        if !full {
+            return Err(refused());
+        }
+        let last = text.rfind('\\').unwrap_or(2);
+        let folders: Vec<&str> = if last > 2 {
+            text[3..last].split('\\').collect()
+        } else {
+            Vec::new()
+        };
+        if folders
+            .iter()
+            .any(|name| matches!(*name, "" | "." | "..") || name.ends_with(['.', ' ']))
+        {
+            return Err(refused());
+        }
+        let mut missing = Vec::new();
+        for end in 1..=folders.len() {
+            let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
+            let path = self
+                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
+                .map_err(|_| refused())?;
+            if !self.files.entry_exists(&path) {
+                missing.push(path);
+            } else if !self.files.is_dir(&path) {
+                return Err(refused());
+            }
+        }
+        for path in missing {
+            self.files
+                .mkdir(&path, self.file_time())
+                .map_err(|_| refused())?;
+        }
+        Ok(())
     }
 
     /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
@@ -1339,7 +1395,9 @@ impl FileSystemHal for StandardHostServices {
         let mode = mode_raw & 0xF;
         // Access Read (bits 4-5 = 1) on a Binary or Random file: read without a write handle.
         let read_only = matches!(mode, MODE_BINARY | MODE_RANDOM) && (mode_raw >> 4) & 3 == 1;
-        if mode != 0 && !read_only && !self.policy.allow_filesystem_mutation {
+        // Without file storage there is no file to read: such an open stays refused as before.
+        let reads_storage = read_only && self.file_storage_enabled();
+        if mode != 0 && !reads_storage && !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "open"));
         }
         if let Some(path_text) = path.as_bstr() {

@@ -228,7 +228,7 @@ pub struct Directory {
     pub help_file_bytes: Vec<u8>,
 }
 
-/// Read the complete, ordered project directory records.
+/// Read the complete project directory records.
 pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
     let mut r = Reader {
         bytes,
@@ -244,8 +244,14 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
     } else {
         None
     };
-    let lcid = r.long(2)?;
-    let lcid_invoke = r.long(0x14)?;
+    // Excel also opens projects with the LCID records exchanged, or with
+    // PROJECTNAME immediately after PROJECTDOCSTRING (dc-711ye, 2026-12-08).
+    let (lcid, lcid_invoke) = if r.peek()? == 0x14 {
+        let lcid_invoke = r.long(0x14)?;
+        (r.long(2)?, lcid_invoke)
+    } else {
+        (r.long(2)?, r.long(0x14)?)
+    };
     // Excel opens a project whose code page record is 0 and runs it as Windows-1252 on a
     // 1252 machine (dc-711ye, 2026-12-08; corpus 4a0d3173, 5b3af460, 7ccc048a).
     let codepage = match r.short(3)? {
@@ -256,8 +262,12 @@ pub fn read(bytes: &[u8], module_limit: usize) -> Result<Directory> {
         return Err(Error::Codepage(codepage));
     }
     r.cp = codepage;
-    let name = r.text(4)?;
-    let description = r.pair(5, 0x40)?;
+    let (name, description) = if r.peek()? == 5 {
+        let description = r.pair(5, 0x40)?;
+        (r.text(4)?, description)
+    } else {
+        (r.text(4)?, r.pair(5, 0x40)?)
+    };
     let help_file_bytes = r.record(6)?.to_vec();
     let help_file_unicode = r.record(0x3d)?;
     // Excel's VBProject.HelpFile is HelpFile2 read as UTF-16 and ignores HelpFile1 (dc-711ye,

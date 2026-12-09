@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use calcvba_excel::udf::{Run, UdfHost};
+use calcvba_excel::udf::{Registrar, Run, UdfHost};
 use calcvba_excel::xloper::{XLERR_NA, XLERR_VALUE, XlValue};
 use calcvba_symbol::manifest as sym;
 
@@ -74,7 +74,7 @@ pub fn host(modules: &[(&str, &str)], run: Run) -> UdfHost {
     .unwrap()
 }
 
-fn call(host: &UdfHost, name: &str, args: &[XlValue]) -> XlValue {
+pub fn call(host: &UdfHost, name: &str, args: &[XlValue]) -> XlValue {
     let index = host
         .functions()
         .iter()
@@ -252,19 +252,81 @@ fn a_project_file_loads_and_names_the_files_its_modules_compiled_from() {
 }
 
 /// Excel calls a worksheet function with at most 255 arguments. Each function is registered
-/// with that many, so a formula with more arguments than the function has parameters is
-/// accepted and gives `#VALUE!`, as for a VBA worksheet function.
+/// with as many as `xlfRegister` takes, so a formula with more arguments than the function has
+/// parameters is accepted and gives `#VALUE!`, as for a VBA worksheet function.
 #[test]
 fn every_function_is_registered_with_excels_255_arguments() {
     let host = host(&[("Udfs", UDFS)], Run::Vm3);
     assert_eq!(calcvba_excel::udf::MAX_ARGUMENTS, 255);
-    for function in host.functions() {
-        let types = function.type_text();
-        assert_eq!(types.len(), 256, "{}", function.name);
-        assert!(types.chars().all(|c| c == 'Q'), "{types}");
+    let mut registrar = Registrar::default();
+    for (index, function) in host.functions().iter().enumerate() {
+        let mut texts = Vec::new();
+        let registered = registrar.register(function, |types| {
+            texts.push(types.to_string());
+            Some(index as f64)
+        });
+        assert_eq!(registered, Some((index as f64, 255)), "{}", function.name);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].len(), 256);
+        assert!(texts[0].chars().all(|c| c == 'Q'), "{}", texts[0]);
     }
+    assert_eq!(registrar.arguments(), 255);
     let twice = &host.functions()[0];
     assert_eq!(twice.argument_text(), "x");
+}
+
+/// xll1 X6 rerun (vbe2, Excel 16.0.20625): the build that registered every function with 255
+/// arguments (a type text of 256 characters) registered none. Registration falls back to fewer
+/// arguments until `xlfRegister` takes them, and every later function starts there.
+#[test]
+fn a_function_excel_refuses_at_255_arguments_registers_with_fewer() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    let mut registrar = Registrar::default();
+    let mut attempts = Vec::new();
+    for (index, function) in host.functions().iter().enumerate() {
+        let registered = registrar.register(function, |types| {
+            attempts.push((index, types.len()));
+            (types.len() <= 255).then_some(index as f64)
+        });
+        assert_eq!(registered, Some((index as f64, 254)), "{}", function.name);
+    }
+    assert_eq!(registrar.arguments(), 254);
+    // The first function tries 255, then 254; the others start at 254.
+    assert_eq!(attempts[..3], [(0, 256), (0, 255), (1, 255)]);
+    assert_eq!(attempts.len(), host.functions().len() + 1);
+
+    // Excel taking 16 arguments at most: fewer and fewer until it registers.
+    let mut registrar = Registrar::default();
+    let twice = &host.functions()[0];
+    let mut widths = Vec::new();
+    let registered = registrar.register(twice, |types| {
+        widths.push(types.len() - 1);
+        (types.len() <= 17).then_some(1.0)
+    });
+    assert_eq!(registered, Some((1.0, 15)));
+    assert_eq!(widths, [255, 254, 127, 63, 31, 15]);
+}
+
+/// A function `xlfRegister` refuses at every width (not for its arguments) is not registered
+/// and does not narrow the functions after it; none is registered with fewer arguments than
+/// its parameters before a `ParamArray`.
+#[test]
+fn a_function_refused_at_every_width_leaves_the_others_alone() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    let mut registrar = Registrar::default();
+    let mut widths = Vec::new();
+    let refused = registrar.register(&host.functions()[0], |types| {
+        widths.push(types.len() - 1);
+        None
+    });
+    assert_eq!(refused, None);
+    // Twice has one parameter: 255, 254, 127, 63, 31, 15, 7, 3, 1.
+    assert_eq!(widths, [255, 254, 127, 63, 31, 15, 7, 3, 1]);
+    assert_eq!(registrar.arguments(), 255);
+    let greet = registrar.register(&host.functions()[1], |types| {
+        (types.len() <= 256).then_some(2.0)
+    });
+    assert_eq!(greet, Some((2.0, 255)));
 }
 
 /// `=Total(1, 2, ..., 40)`: Excel passes the 40 values and `xltypeMissing` for the rest of

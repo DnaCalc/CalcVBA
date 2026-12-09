@@ -390,6 +390,17 @@ impl StandardHostServices {
         Ok(())
     }
 
+    /// Whether a drive letter is mapped to a host folder (every mapped drive is local: the path
+    /// map has no network redirections).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_drive_is_mapped(&self, letter: char) -> bool {
+        self.supports(CapabilityId::FileSystemIo)
+            && self.uses_windows_paths()
+            && self
+                .require_mapped_drive(letter.to_ascii_uppercase(), "declare_wnet_connection")
+                .is_ok()
+    }
+
     fn require_mapped_drive(&self, drive: char, operation: &'static str) -> HalResult<()> {
         if self
             .policy

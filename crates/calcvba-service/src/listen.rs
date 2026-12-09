@@ -108,6 +108,7 @@ pub fn listen_until_idle(
     idle: Option<Duration>,
 ) -> io::Result<()> {
     let (listener, endpoint_guard) = platform::bind(endpoint)?;
+    server.serve_shared();
     let mut bound = Some(endpoint_guard);
     eprintln!("calcvba-service: listening on {endpoint}");
     let (tx, rx) = mpsc::channel();

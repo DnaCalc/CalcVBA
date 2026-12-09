@@ -37,6 +37,8 @@ pub enum Win32Declare {
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
+    GetTempPathAnsi,
+    WNetGetConnectionWide,
     SysAllocString,
     SysFreeString,
     SysStringLen,
@@ -53,6 +55,7 @@ pub enum Win32Declare {
     CreateDirectoryWide,
     GetFileAttributesWide,
     GetShortPathNameWide,
+    MakeSureDirectoryPathExists,
     FindFirstFileAnsi,
     FindFirstFileWide,
     FindFirstFileExWide,
@@ -232,6 +235,34 @@ impl Win32Declare {
                     Some("Long"),
                 ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
                     Some(Self::CryptStringToBinaryWide)
+                }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("mpr") || library.eq_ignore_ascii_case("mpr.dll") {
+            // WNetGetConnectionW: the length is a Long variable or its address.
+            return match (entry, params, result) {
+                (
+                    "WNetGetConnectionW",
+                    [
+                        ("LongPtr", false),
+                        ("LongPtr", false),
+                        ("Long", true) | ("LongPtr", false),
+                    ],
+                    Some("Long"),
+                ) => Some(Self::WNetGetConnectionWide),
+                _ => None,
+            };
+        }
+        let debug_help = ["imagehlp", "imagehlp.dll", "dbghelp", "dbghelp.dll"];
+        if debug_help
+            .iter()
+            .any(|name| library.eq_ignore_ascii_case(name))
+        {
+            // MakeSureDirectoryPathExists takes an ANSI path only.
+            return match (entry, params, result) {
+                ("MakeSureDirectoryPathExists", [("String", false)], Some("Long")) => {
+                    Some(Self::MakeSureDirectoryPathExists)
                 }
                 _ => None,
             };
@@ -433,6 +464,9 @@ impl Win32Declare {
                 [("LongPtr", false), ("LongPtr", false), ("Long", false)],
                 Some("Long"),
             ) => Some(Self::GetEnvironmentVariableWide),
+            ("GetTempPathA", [("Long", false), buffer], Some("Long")) if ansi_buffer(*buffer) => {
+                Some(Self::GetTempPathAnsi)
+            }
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)
             }

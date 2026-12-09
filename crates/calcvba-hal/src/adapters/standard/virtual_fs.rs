@@ -205,6 +205,26 @@ impl VirtualFileSystem {
         Ok(())
     }
 
+    /// Rename a file over a file (or onto a free name) in one step: every check comes before
+    /// the change, so a refused replace leaves both entries as they were.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn replace_file(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        self.require_parent(destination)?;
+        if self.entry(source)?.attributes & DIRECTORY != 0
+            || self
+                .entries
+                .get(destination)
+                .is_some_and(|entry| entry.attributes & DIRECTORY != 0)
+        {
+            return Err(ErrorKind::IsADirectory.into());
+        }
+        if source != destination {
+            let entry = self.entries.remove(source).ok_or(ErrorKind::NotFound)?;
+            self.entries.insert(destination.to_path_buf(), entry);
+        }
+        Ok(())
+    }
+
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(super) fn snapshot(&self) -> BTreeMap<String, Option<&[u8]>> {
         self.entries
@@ -282,5 +302,35 @@ mod tests {
         assert!(fs.exists(Path::new("/c.txt")));
         fs.rename(Path::new("/c.txt"), Path::new("/d.txt")).unwrap();
         assert!(fs.exists(Path::new("/d.txt")) && !fs.exists(Path::new("/c.txt")));
+    }
+
+    /// MoveFileExW's MOVEFILE_REPLACE_EXISTING on the browser's tree: a file takes a file's
+    /// place in one step, and a refused replace (a folder on either side, a missing parent)
+    /// changes neither entry.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn replace_file_replaces_a_file_or_changes_nothing() {
+        let mut fs = tree();
+        fs.mkdir(Path::new("/a"), 0.0).unwrap();
+        fs.write(Path::new("/a/f.txt"), b"x", 0.0).unwrap();
+        fs.write(Path::new("/c.txt"), b"zz", 0.0).unwrap();
+        for (from, to, kind) in [
+            ("/c.txt", "/a", ErrorKind::IsADirectory),
+            ("/a", "/c.txt", ErrorKind::IsADirectory),
+            ("/c.txt", "/p/q.txt", ErrorKind::NotFound),
+            ("/none.txt", "/c.txt", ErrorKind::NotFound),
+        ] {
+            let err = fs.replace_file(Path::new(from), Path::new(to)).unwrap_err();
+            assert_eq!(err.kind(), kind, "{from} -> {to}");
+            assert_eq!(fs.read(Path::new("/c.txt")).unwrap(), b"zz");
+            assert_eq!(fs.read(Path::new("/a/f.txt")).unwrap(), b"x");
+        }
+        fs.replace_file(Path::new("/c.txt"), Path::new("/a/f.txt"))
+            .unwrap();
+        assert!(!fs.exists(Path::new("/c.txt")));
+        assert_eq!(fs.read(Path::new("/a/f.txt")).unwrap(), b"zz");
+        fs.replace_file(Path::new("/a/f.txt"), Path::new("/g.txt"))
+            .unwrap();
+        assert_eq!(fs.read(Path::new("/g.txt")).unwrap(), b"zz");
     }
 }

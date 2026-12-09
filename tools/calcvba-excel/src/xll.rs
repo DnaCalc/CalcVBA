@@ -8,10 +8,11 @@
 //! With `CALCVBA_XLL_PROJECT` naming a project file (`.basproj`, `.vbp`) in Excel's
 //! environment, `xlAutoOpen` also loads that project and registers its public functions as
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
-//! on its calculation (main) thread. Each takes up to 255 arguments, Excel's limit for a
-//! function call; the XLL exports 1024 of them (build.rs), and `CALCVBA.STATUS()` names any
-//! function past those as not registered. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the
-//! default is VM3. `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
+//! on its calculation (main) thread. Each is registered with as many arguments as
+//! `xlfRegister` takes, up to 255, Excel's limit for a function call
+//! ([`crate::udf::Registrar`]; `CALCVBA.STATUS()` says when Excel took fewer); the XLL exports
+//! 1024 of them (build.rs), and `CALCVBA.STATUS()` names any function past those as not
+//! registered. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3. `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
 //! process id (`calcvba-cli dap`, `attach {processId}`).
 //!
@@ -20,12 +21,15 @@
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
 //! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
-//! thread `SERVERCALL_RETRYLATER` through its own message filter, as the VBE stopped in a
-//! recalculation does (xll1 X4: reject type 2; a caller without a filter of its own gets
-//! `RPC_E_CALL_REJECTED`). A call into the stopped project from the pump runs no VBA and gives
-//! `#VALUE!` (Excel does not evaluate a conditional format when it repaints, xll1 X3, so no
-//! such call is known). A `WM_QUIT` the pump takes is posted again once the stopped call
-//! returns. Between recalculations a message-only window on the
+//! thread through its own message filter: calls on accessibility interfaces run, so UI
+//! Automation reads Excel as with the VBE stopped, and every other call, the object model's
+//! among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a recalculation does
+//! (xll1 X4: reject type 2; a caller without a filter of its own gets `RPC_E_CALL_REJECTED`).
+//! `CALCVBA_XLL_FILTER_LOG` naming a file appends one line per incoming call while stopped:
+//! the call type, interface, method and the answer. A call into the stopped project from the
+//! pump runs no VBA and gives `#VALUE!` (Excel does not evaluate a conditional format when it
+//! repaints, xll1 X3, so no such call is known). A `WM_QUIT` the pump takes is posted again
+//! once the stopped call returns. Between recalculations a message-only window on the
 //! calculation thread receives the agent's wake-up and lets it answer the IDE.
 //!
 //! The hosting Excel is found from `xlGetHwnd`: its `XLMAIN` window, the `EXCEL7` child, and
@@ -33,8 +37,8 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
-use crate::stopped::{Pumped, while_stopped};
-use crate::udf::{DebugOptions, MAX_ARGUMENTS, Run, UdfHost};
+use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
+use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Run, UdfHost};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
 };
@@ -209,6 +213,8 @@ struct Loaded {
     status: String,
     /// The register ids `xlAutoClose` unregisters.
     registered: Vec<f64>,
+    /// The arguments each slot's function was registered with: what Excel passes it.
+    arguments: Vec<usize>,
     /// The project's host services, until Excel's `Application` is registered in them (it
     /// needs a workbook window).
     pending_application: Option<Arc<dyn HostServices>>,
@@ -240,11 +246,13 @@ pub extern "system" fn xlAutoOpen() -> i32 {
     );
     let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
     let mut registered: Vec<f64> = run.into_iter().chain(status).collect();
-    let text = open_project(&mut name, &mut registered);
+    let mut arguments = Vec::new();
+    let text = open_project(&mut name, &mut registered, &mut arguments);
     LOADED.with(|loaded| {
         let mut loaded = loaded.borrow_mut();
         loaded.status = text;
         loaded.registered = registered;
+        loaded.arguments = arguments;
     });
     let _ = excel(XL_FREE, &mut [&mut name]);
     i32::from(run.is_some())
@@ -284,9 +292,13 @@ pub extern "system" fn calcvba_xll_status() -> *mut Xloper12 {
     XlValue::text(&text).into_result()
 }
 
-/// Loads the project `CALCVBA_XLL_PROJECT` names and registers its worksheet functions; the
-/// status text.
-fn open_project(dll: &mut Xloper12, registered: &mut Vec<f64>) -> String {
+/// Loads the project `CALCVBA_XLL_PROJECT` names and registers its worksheet functions (their
+/// register ids in `registered`, each slot's arguments in `arguments`); the status text.
+fn open_project(
+    dll: &mut Xloper12,
+    registered: &mut Vec<f64>,
+    arguments: &mut Vec<usize>,
+) -> String {
     let Ok(path) = std::env::var(PROJECT_VARIABLE) else {
         return format!("no project: {PROJECT_VARIABLE} is not set");
     };
@@ -314,20 +326,20 @@ fn open_project(dll: &mut Xloper12, registered: &mut Vec<f64>) -> String {
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
+    let mut registrar = Registrar::default();
     for (index, function) in host.functions().iter().enumerate() {
         if index >= slots {
             skipped.push(function.name.clone());
             continue;
         }
-        match register_function(
-            dll,
-            SLOTS[index],
-            &function.type_text(),
-            &function.name,
-            &function.argument_text(),
-        ) {
-            Some(id) => {
+        let names = function.argument_text();
+        match registrar.register(function, |types| {
+            register_function(dll, SLOTS[index], types, &function.name, &names)
+        }) {
+            Some((id, width)) => {
                 registered.push(id);
+                arguments.resize(index, 0);
+                arguments.push(width);
                 count += 1;
             }
             None => skipped.push(function.name.clone()),
@@ -341,6 +353,12 @@ fn open_project(dll: &mut Xloper12, registered: &mut Vec<f64>) -> String {
             Run::Debugging => "VM3 under the debugger",
         }
     );
+    if count > 0 && registrar.arguments() < MAX_ARGUMENTS {
+        status.push_str(&format!(
+            "; registered with {} arguments (xlfRegister refused {MAX_ARGUMENTS})",
+            registrar.arguments()
+        ));
+    }
     if !skipped.is_empty() {
         status.push_str(&format!("; not registered: {}", skipped.join(", ")));
     }
@@ -401,13 +419,18 @@ include!(concat!(env!("OUT_DIR"), "/udf_slots.rs"));
 /// Worksheet function `index` called by Excel with its arguments.
 ///
 /// # Safety
-/// `args` are live XLOPER12s from Excel.
+/// The first arguments, as many as the slot's function was registered with, are live
+/// XLOPER12s from Excel; the rest are not arguments Excel passed and are not read.
 unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
     // The project is taken out of the thread's state first: a call Excel makes while this
     // one is stopped reads it again.
-    let (host, pending) = LOADED.with(|loaded| {
+    let (host, pending, width) = LOADED.with(|loaded| {
         let loaded = loaded.borrow();
-        (loaded.host.clone(), loaded.pending_application.clone())
+        (
+            loaded.host.clone(),
+            loaded.pending_application.clone(),
+            loaded.arguments.get(index).copied().unwrap_or(0),
+        )
     });
     let Some(host) = host else {
         return XlValue::Err(XLERR_VALUE).into_result();
@@ -418,7 +441,7 @@ unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *m
         LOADED.with(|loaded| loaded.borrow_mut().pending_application = None);
     }
     // SAFETY: Excel's live arguments, per the caller.
-    let values: Vec<XlValue> = args
+    let values: Vec<XlValue> = args[..width.min(MAX_ARGUMENTS)]
         .iter()
         .map(|&arg| unsafe { XlValue::read(arg) })
         .collect();
@@ -535,7 +558,10 @@ unsafe fn com_release(pointer: *mut core::ffi::c_void) {
     }
 }
 
+const SERVERCALL_ISHANDLED: u32 = 0;
 const SERVERCALL_RETRYLATER: u32 = 2;
+/// The file `CALCVBA_XLL_FILTER_LOG` names, where the stopped filter logs each incoming call.
+const FILTER_LOG_VARIABLE: &str = "CALCVBA_XLL_FILTER_LOG";
 const PENDINGMSG_WAITDEFPROCESS: u32 = 2;
 const S_OK: i32 = 0;
 const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
@@ -617,16 +643,53 @@ unsafe extern "system" fn filter_add_ref(_this: *mut core::ffi::c_void) -> u32 {
     1
 }
 
-/// Every incoming call waits until the stop ends: the caller gets `RPC_E_CALL_REJECTED`
-/// unless its own filter retries.
+/// `INTERFACEINFO`: the object, interface and method an incoming call is for.
+#[repr(C)]
+struct InterfaceInfo {
+    object: *mut core::ffi::c_void,
+    iid: GUID,
+    method: u16,
+}
+
+/// An incoming call runs when it is on an accessibility interface, and otherwise waits until
+/// the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own filter retries
+/// ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
 unsafe extern "system" fn filter_handle_in_coming_call(
     _this: *mut core::ffi::c_void,
-    _call_type: u32,
+    call_type: u32,
     _caller: isize,
-    _tick_count: u32,
-    _interface: *const core::ffi::c_void,
+    tick_count: u32,
+    interface: *const core::ffi::c_void,
 ) -> u32 {
-    SERVERCALL_RETRYLATER
+    // SAFETY: COM passes null (a DDE call) or a live INTERFACEINFO for the call.
+    let info = unsafe { interface.cast::<InterfaceInfo>().as_ref() };
+    let iid = info.map(|info| {
+        (u128::from(info.iid.data1) << 96)
+            | (u128::from(info.iid.data2) << 80)
+            | (u128::from(info.iid.data3) << 64)
+            | u128::from(u64::from_be_bytes(info.iid.data4))
+    });
+    let answer = incoming_call(iid);
+    if let Some(path) = std::env::var_os(FILTER_LOG_VARIABLE) {
+        let line = format!(
+            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {}\t{answer:?}\n",
+            iid.map(iid_text).unwrap_or_else(|| "(no interface)".into()),
+            iid.and_then(interface_name).unwrap_or("-"),
+            info.map(|info| info.method).unwrap_or(0),
+        );
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    match answer {
+        Incoming::Handled => SERVERCALL_ISHANDLED,
+        Incoming::RetryLater => SERVERCALL_RETRYLATER,
+    }
 }
 
 /// An outgoing call from VBA run at the stop (an Immediate line) that its callee rejected:

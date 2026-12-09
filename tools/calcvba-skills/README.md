@@ -26,8 +26,11 @@ What it copies from RoslynSkills:
   save, can take too), reads every file again and writes nothing if one
   changed since it was read (`hash_mismatch`), stages each in a temporary
   file of its own and checks each file again as it replaces it (on Linux
-  by exchanging the files and checking the one exchanged out). Modules of
-  two projects backed by one file must get the same text
+  by exchanging the files and checking the one exchanged out; if another
+  program saved twice meanwhile, the file keeps one save and
+  `details.recovery` names the file beside it that holds the other). A
+  symlinked module file is written through to the file it names. Modules
+  of two projects backed by one file must get the same text
   (`conflicting_edits`), and that file is written once.
 - `list-commands`, `describe-command`, `quickstart`; the catalog in
   `src/catalog.rs` is the one source for CLI parsing, validation and the MCP

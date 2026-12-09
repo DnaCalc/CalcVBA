@@ -20,7 +20,12 @@ What it copies from RoslynSkills:
   `Module.Type.Field`, `Module.Proc.Local`, unique bare names and
   calcvba-service `kind:Project.Module.Member` ids).
 - Edits checked by SHA-256, all-or-none, dry-run capable, with the
-  compiler's diagnostics after the edit and the errors the edit added.
+  compiler's diagnostics after the edit and the errors the edit added. An
+  applied edit takes this user's write lock (`edit.lock` in the service's
+  private folder, an OS file lock that another writer, such as an editor's
+  save, can take too), reads every file again and writes nothing if one
+  changed since it was read (`hash_mismatch`), then replaces each through a
+  temporary file of its own.
 - `list-commands`, `describe-command`, `quickstart`; the catalog in
   `src/catalog.rs` is the one source for CLI parsing, validation and the MCP
   tools' schemas. The MCP server shows 11 tools plus `vba_run`, with a
@@ -40,7 +45,8 @@ A workspace can also be an Office file: its VBA project is read with
 `calcvba-office` (nothing runs, and Office is never started), each module
 gets a path inside the file (`Book.xlsm/Module1.bas`), and applied edits go
 back through `Project::put_module` and `OfficeFile::to_bytes`, the file
-replaced through a temporary file. Type libraries the catalog cannot load
+replaced the same way, if its bytes are still those the project was read
+from. Type libraries the catalog cannot load
 (Office's own object library among them) are listed as
 `unavailable_libraries`, and errors that may name their members are marked.
 

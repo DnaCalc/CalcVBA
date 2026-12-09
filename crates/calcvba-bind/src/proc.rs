@@ -35,6 +35,7 @@ impl<'a> Lower<'a> {
             source_module: None,
             statement_span: None,
             then_part_end: None,
+            block_lead: None,
         }
     }
 
@@ -149,6 +150,7 @@ impl<'a> Lower<'a> {
                 stmts.extend(self.tolerated_in_proc(decl, pl.function_return_default_init())?);
                 stmts.extend(self.tolerated_in_proc(decl, pl.collect_fixed_array_inits(block))?);
                 stmts.extend(header);
+                pl.block_lead = crate::source::header_colon(decl);
                 stmts.extend(pl.bind_block(block)?);
                 stmts.extend(end);
                 stmts

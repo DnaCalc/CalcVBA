@@ -2511,9 +2511,9 @@ fn compile_error_accessor(
 }
 
 /// The two exports of a compiled in-process COM server (`OutputType=ComLibrary`).
-/// `DllGetClassObject` writes the address of each compiled entry into the image's entry
-/// table and asks the template for the class object of the CLSID; `DllCanUnloadNow` asks the
-/// template whether an object or a server lock is alive. `class_object` and `can_unload`
+/// `DllGetClassObject` puts compiled entry addresses in a table private to the call
+/// and asks the template for the class object of the CLSID. `DllCanUnloadNow` asks the
+/// template whether an object, factory or server lock is alive. `class_object` and `can_unload`
 /// are the template helpers `cvb_com_class_object` and `cvb_com_can_unload`; `metadata` is
 /// the [`calcvba_rt_abi::native_export::NativeComLibrary`] JSON, whose indices select
 /// `entries`.
@@ -2525,15 +2525,12 @@ pub fn compile_com_library_exports(
     class_object: ClifFuncId,
     can_unload: ClifFuncId,
 ) -> Result<(ClifFuncId, ClifFuncId), JitError> {
-    let table = module
-        .declare_anonymous_data(true, false)
-        .map_err(module_err)?;
-    let mut description = cranelift_module::DataDescription::new();
-    description.define(vec![0; entries.len().max(1) * 8].into_boxed_slice());
-    description.set_align(8);
-    module
-        .define_data(table, &description)
-        .map_err(module_err)?;
+    let table_size = entries
+        .len()
+        .max(1)
+        .checked_mul(8)
+        .and_then(|bytes| i32::try_from(bytes).ok())
+        .ok_or_else(|| JitError::Unsupported("COM entry table is too large".into()))?;
     let text = module
         .declare_anonymous_data(false, false)
         .map_err(module_err)?;
@@ -2558,14 +2555,19 @@ pub fn compile_com_library_exports(
         let params = b.block_params(entry).to_vec();
         let state = module.declare_data_in_func(runtime.context, b.func);
         let state = b.ins().global_value(types::I64, state);
-        let table = module.declare_data_in_func(table, b.func);
-        let table = b.ins().global_value(types::I64, table);
+        // The helper copies these addresses into the class table on the owner thread.
+        // Concurrent activations fill their own stack slots before reaching that check.
+        let table = b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            table_size as u32,
+            3,
+        ));
         for (index, function) in entries.iter().enumerate() {
             let function = module.declare_func_in_func(*function, b.func);
             let address = b.ins().func_addr(types::I64, function);
-            b.ins()
-                .store(ir::MemFlagsData::new(), address, table, (index * 8) as i32);
+            b.ins().stack_store(address, table, (index * 8) as i32);
         }
+        let table = b.ins().stack_addr(types::I64, table, 0);
         let count = b.ins().iconst(types::I64, entries.len() as i64);
         let text = module.declare_data_in_func(text, b.func);
         let text = b.ins().global_value(types::I64, text);

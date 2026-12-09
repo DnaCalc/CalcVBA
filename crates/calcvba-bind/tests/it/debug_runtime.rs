@@ -1222,6 +1222,39 @@ fn an_edit_the_runtime_cannot_continue_with_leaves_the_run_unchanged() {
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(2 + 20));
 }
 
+/// RUN-ON-WINDOWS Q8e: a `Dim` added to a procedure paused in a call goes on without a reset.
+/// The caller keeps its place in the statement, the value the statement already computed and
+/// its `For` loop.
+#[test]
+fn a_variable_added_to_a_paused_caller_keeps_its_statement_and_loop() {
+    let source = "Public total As Long\r\nSub Main()\r\n    Dim i As Long, s As String\r\n    For i = 1 To 3\r\n        total = total + Twice(i) * 10 + Twice(i + 1)\r\n        s = s & i\r\n    Next i\r\n    total = total + Len(s)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";
+    let compiled = module(source);
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    assert!(vm.set_breakpoint(compiled.breakpoint("Twice", "Twice = v * 2")));
+    stopped(
+        vm.debug_call(0, compiled.func("Main"), Vec::new(), DebugStep::Continue)
+            .unwrap(),
+    );
+    // In Twice(i + 1), with Twice(i) * 10 computed.
+    stopped(vm.debug_resume(DebugStep::Continue).unwrap());
+    let edited =
+        module(&source.replace("Sub Main()\r\n", "Sub Main()\r\n    Dim extra As Long\r\n"));
+    let changed = vm
+        .debug_replace_program(0, edited.program.clone(), &edited.map)
+        .unwrap();
+    assert_eq!(changed, [compiled.func("Main")]);
+    assert_eq!(
+        edited.text(vm.debug_frames()[1].at),
+        "total = total + Twice(i) * 10 + Twice(i + 1)"
+    );
+    vm.clear_breakpoints();
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    // (20 + 4) + (40 + 6) + (60 + 8), and "123".
+    assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(138 + 3));
+}
+
 #[test]
 fn an_edit_can_call_a_library_function_the_program_did_not_use() {
     let source = "Public total As Long\r\nSub Main()\r\n    total = Len(Mid(\"xyz\", 2))\r\n    total = total + Twice(10)\r\nEnd Sub\r\nFunction Twice(ByVal v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n";

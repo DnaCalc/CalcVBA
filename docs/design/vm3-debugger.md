@@ -230,9 +230,15 @@ to that statement in the new code, and the next step runs it as edited.
 Variables keep their values by name; one the edit declares starts as a fresh
 frame's does. A new module-level variable is usable at once (Q8g): module
 variables and Statics keep their values by name, wherever the new compilation
-places them. Refused as needing a reset, as the VBE asks for one: new or
-removed procedures (Q8i), changed parameters (Q8f), a Static's or module
-variable's layout (Q8k), and an edit to a caller's procedure on the stack (Q8l).
+places them. A `Dim` added to a procedure paused in a call goes on too (Q8e):
+`calcvba_ir::align::added_variables` pairs the old code with the new when the
+edit only declares variables, and the frame moves to the same place in the same
+statement with its temporaries, `GoSub` returns and error handling. A frame
+whose callee runs in a nested dispatch loop (a call through a COM object, a
+callback) is not moved, and the edit needs a reset. Refused as
+needing a reset, as the VBE asks for one: new or removed procedures (Q8i),
+changed parameters (Q8f), a Static's or module variable's layout (Q8k), and any
+other edit to a caller's procedure on the stack (Q8l).
 Also refused, until the VBE answers (RUN-ON-WINDOWS J10): the stop inside a
 `For`, `For Each` or `With`, whose state the frame holds in compiler
 temporaries (`SourceStatement::held`); a `GoSub` return or an `On Error GoTo`
@@ -519,8 +525,7 @@ pipes and loopback TCP.
   formatting (numbers with sign and trailing spaces, `;` adjacent, `,` print zones; today items
   are joined by tabs) (`dc-jz14k.3`, jzs1 Windows Q7). An Immediate line typed at a nested
   break in the same project (`dc-jz14k.3`).
-- Edits the VBE continues after that the VM still refuses: a `Dim` in a paused caller (Q8e);
-  offering the reset when an edit needs one (`dc-jz14k.4`).
+- Offering the reset when an edit needs one (`dc-jz14k.4`, the adapter's prompt).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
   Reset the host calls `calcvba_host::Session::reset`, which links a fresh VM and, while an IDE
   is attached, hands it the debugger (`dc-jz14k.16`).

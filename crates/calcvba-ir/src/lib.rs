@@ -25,6 +25,7 @@
 //!   structures from the binder's resolved tree (landing incrementally, starting with
 //!   the `VarTypeRef → OxTy` type lowering).
 
+pub mod align;
 pub mod analysis;
 pub mod com;
 pub mod elaborate;

@@ -402,6 +402,9 @@ pub struct Vm3<'h> {
     /// Nested `run_loop` activations (host entries, object dispatch, event handlers, native
     /// callbacks): `End` below the outermost unwinds with [`Vm3Error::Halted`].
     run_depth: usize,
+    /// Each running dispatch loop's base frame, outermost first. The frame below a nested
+    /// loop's base goes on in the loop outside it, from that loop's copy of its code.
+    loop_bases: Vec<usize>,
     /// The next frame's activation identity.
     next_activation: u64,
     /// Source-level debugging state, when a debugger is attached.
@@ -430,6 +433,7 @@ impl<'h> Vm3<'h> {
             param_array_aliases: HashMap::new(),
             as_new_slots: HashMap::new(),
             run_depth: 0,
+            loop_bases: Vec::new(),
             next_activation: 0,
             debugger: None,
             debug_programs: Vec::new(),
@@ -693,6 +697,7 @@ impl<'h> Vm3<'h> {
             param_array_aliases: HashMap::new(),
             as_new_slots: HashMap::new(),
             run_depth: 0,
+            loop_bases: Vec::new(),
             next_activation: 0,
             debugger: None,
             debug_programs: Vec::new(),
@@ -1389,7 +1394,9 @@ impl<'h> Vm3<'h> {
     /// overflow — and the model mirrors vm2's iterative dispatch.
     fn run_loop(&mut self, base: usize) -> Result<(), Vm3Error> {
         self.run_depth += 1;
+        self.loop_bases.push(base);
         let result = self.run_loop_body(base);
+        self.loop_bases.pop();
         self.run_depth -= 1;
         match result {
             // `End` in a nested activation (a handler, a callback, a called method) reached the

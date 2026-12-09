@@ -1224,7 +1224,7 @@ fn insert_line(line: usize, text: &str) -> String {
 /// for new parameters, a Static's new type and an edit to a caller's line on the stack.
 #[test]
 fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
-    let cases: [(&str, String, usize); 9] = [
+    let cases: [(&str, String, usize); 10] = [
         // a) an already-run line.
         ("a", edit_line(22, Some("    t = t & \"?\"")), 1),
         // b) the current line.
@@ -1237,6 +1237,8 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
         ("c", insert_line(24, "    Debug.Print \"added\""), 2),
         // d) a new variable at the top of the procedure.
         ("d", insert_line(20, "    Dim extra As Long"), 1),
+        // e) a new variable in the caller, on the stack: the run steps back into it.
+        ("e", insert_line(6, "    Dim extra2 As Long"), 3),
         // f) a new parameter.
         (
             "f",
@@ -1318,7 +1320,12 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
                 });
                 log.push(format!("{:?}", typed.map_err(|error| error.message)));
             }
-            for expression in ["LocalsInner", "t", "hits"] {
+            let watched = if name == "e" {
+                ["s", "v", "arr(1)"]
+            } else {
+                ["LocalsInner", "t", "hits"]
+            };
+            for expression in watched {
                 let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
                     expression: expression.into(),
                     frame: None,
@@ -1345,6 +1352,9 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
                 "d; {edited}; line 25; Err(\"Compile error: Variable not yet created in this \
                  context\"); LocalsInner = 6; t = \"abc!\"; hits = 1"
             ),
+            "e; edited [\"DbgLocals.Main\"]; line 25; line 26; line 18; s = \"abc!\"; v = 1.5; \
+             arr(1) = 7"
+                .to_string(),
             "f; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
             format!(
                 "g; {edited}; line 25; VarType(newMod) = 3; modArr(1) = \"m\"; LocalsInner = 6; \

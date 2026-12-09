@@ -18,6 +18,7 @@
 //! object. A [`DebugFrame`] belongs to one stop and reads nothing after a resume.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,7 +29,7 @@ use calcvba_runtime::class_dispatch::default_zero_for_runtime_type;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{ObjectRefExt, Variant};
 
-use crate::bytecode::LocalSlotInit;
+use crate::bytecode::{CompiledFunc, LocalSlotInit};
 use crate::{Loc, Vm3, Vm3Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +308,19 @@ struct SavedStop<'h> {
 struct EditPlan {
     changed: Vec<FuncId>,
     stopped: Option<FrameRemap>,
+    callers: Vec<CallerRemap>,
+}
+
+/// How an edit that only declares variables moves a frame paused in a call onto its
+/// procedure's new code, at the same place in the same statement.
+struct CallerRemap {
+    index: usize,
+    locals: Vec<(usize, usize)>,
+    return_local: Option<calcvba_ir::LocalId>,
+    align: calcvba_ir::align::Alignment,
+    /// The new code, and where in it the frame goes on.
+    code: Rc<CompiledFunc>,
+    pc: usize,
 }
 
 /// How an edit moves the stopped frame onto its procedure's new code.
@@ -577,6 +591,64 @@ fn changed_table(old: &CalcProgram, new: &CalcProgram) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(same, what)| (!same).then_some(what))
+}
+
+/// Each of `before`'s variables (parameters first) paired with its index in `after`, the same
+/// procedure edited: refused (the reason) when a parameter or a variable's type changes, or a
+/// variable `after` adds is one a fresh frame's prologue sets up (an array, a record, a
+/// fixed-length string, `As New`), so the procedure needs to start again. A plain variable it
+/// adds starts Empty, as a fresh frame's does before its prologue.
+fn variable_pairs(
+    before: &calcvba_ir::CalcFunc,
+    after: &calcvba_ir::CalcFunc,
+) -> Result<Vec<(usize, usize)>, String> {
+    if before.param_count != after.param_count
+        || before.locals[..before.param_count]
+            .iter()
+            .zip(&after.locals[..after.param_count])
+            .any(|(a, b)| !a.name.eq_ignore_ascii_case(&b.name) || a.ty != b.ty)
+        || before.return_local.is_some() != after.return_local.is_some()
+    {
+        return Err("its parameters change".into());
+    }
+    let mut locals = Vec::with_capacity(before.locals.len());
+    for (old_index, local) in before.locals.iter().enumerate() {
+        let mut same = after
+            .locals
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.name.eq_ignore_ascii_case(&local.name));
+        match (same.next(), same.next()) {
+            (Some((new_index, other)), None)
+                if other.ty == local.ty && other.array_element == local.array_element =>
+            {
+                locals.push((old_index, new_index));
+            }
+            _ => return Err(format!("variable {} changes", local.name)),
+        }
+    }
+    for (new_index, local) in after.locals.iter().enumerate() {
+        if locals.iter().any(|&(_, new)| new == new_index) {
+            continue;
+        }
+        let as_new = after.blocks.iter().flat_map(|block| &block.instrs).any(|inst| {
+            matches!(inst, calcvba_ir::CalcInst::AsNew { place: calcvba_ir::CalcPlace::Local(id), .. } if id.0 == new_index)
+        });
+        let plain = local.array_element.is_none()
+            && !matches!(
+                local.ty,
+                calcvba_ir::CalcTy::Array(..)
+                    | calcvba_ir::CalcTy::Record(_)
+                    | calcvba_ir::CalcTy::FixedStr(_)
+            );
+        if as_new || !plain {
+            return Err(format!(
+                "the new variable {} needs the procedure to start again",
+                local.name
+            ));
+        }
+    }
+    Ok(locals)
 }
 
 /// Where each of `new`'s module variables and Statics was in `old` (`None` for one the edit
@@ -1755,17 +1827,16 @@ fn same_watch_value(a: &Variant, b: &Variant) -> bool {
 
 impl<'h> Vm3<'h> {
     /// Continue with an edited program for linked unit `unit`: `program` and `map` are a
-    /// debug compilation of the edited project. Applied only when the edit changes the bodies
-    /// of procedures that have no activation on the call stack, and nothing else; those run
-    /// their new code from their next call. Breakpoints in them are cleared (set them again
-    /// from `map`). Returns the changed functions.
+    /// debug compilation of the edited project. Applied when the edit changes procedure bodies
+    /// and declares module variables and nothing else. A procedure with no activation runs its
+    /// new code from its next call; one paused in a call goes on in its new code only when the
+    /// edit just declares variables in it (RUN-ON-WINDOWS Q8e). Breakpoints in changed
+    /// procedures are cleared (set them again from `map`). Returns the changed functions.
+    /// Anything else gives [`EditError::NeedsReset`].
     ///
     /// The edit may call library or referenced-project members the program did not: compile it
     /// with `calcvba_bind::bind_program_with_source_map_keeping_imports` and the running
     /// program's imports, so the old imports keep their numbers and the new ones follow.
-    ///
-    /// Which further edits the VBE continues after (an edit to a procedure on the stack, a new
-    /// procedure, a new declaration) is not yet observed; they give [`EditError::NeedsReset`].
     pub fn debug_replace_program(
         &mut self,
         unit: usize,
@@ -1803,6 +1874,7 @@ impl<'h> Vm3<'h> {
         }
         let mut plans = Vec::with_capacity(edits.len());
         let mut remap = None;
+        let mut callers = Vec::new();
         for (index, (unit, program, map)) in edits.iter().enumerate() {
             if edits[..index].iter().any(|(other, _, _)| other == unit) {
                 return Err(EditError::Malformed(format!("unit {unit} is edited twice")));
@@ -1811,6 +1883,7 @@ impl<'h> Vm3<'h> {
             if plan.stopped.is_some() {
                 remap = plan.stopped;
             }
+            callers.extend(plan.callers);
             plans.push(plan.changed);
         }
         let mut all = Vec::with_capacity(edits.len());
@@ -1834,6 +1907,9 @@ impl<'h> Vm3<'h> {
         }
         if let Some(remap) = remap {
             self.remap_stopped_frame(remap);
+        }
+        for caller in callers {
+            self.remap_caller(caller);
         }
         Ok(all)
     }
@@ -1875,19 +1951,58 @@ impl<'h> Vm3<'h> {
     /// Move the stopped top frame onto its procedure's new code (checked by `edit_plan`).
     fn remap_stopped_frame(&mut self, remap: FrameRemap) {
         let top = self.frames.len() - 1;
-        self.relocate_frame(top, &remap.locals, remap.return_local);
+        self.relocate_frame(top, &remap.locals, &[], remap.return_local);
         self.move_stop(remap.entry);
+    }
+
+    /// Move a frame paused in a call onto its procedure's new code (checked by `edit_plan`):
+    /// the same place in the same statement, its temporaries, `GoSub` returns and error
+    /// handling (which its callee holds for it) moved with the code.
+    fn remap_caller(&mut self, remap: CallerRemap) {
+        let index = remap.index;
+        let (prog, func) = (self.frames[index].prog, self.frames[index].func);
+        self.cache.compiled[prog][func.0] = Some(remap.code);
+        let blocks = &remap.align.blocks;
+        let block = |at: BlockId| blocks.get(at.0).copied().unwrap_or(at);
+        let mode = |mode: ErrorMode| match mode {
+            ErrorMode::Goto(handler) => ErrorMode::Goto(block(handler)),
+            other => other,
+        };
+        if let Some(callee) = self.frames.get_mut(index + 1) {
+            callee.saved_error_mode = mode(callee.saved_error_mode);
+            if let Some(point) = callee.saved_active_error.as_mut() {
+                point.resume = block(point.resume);
+                point.resume_next = block(point.resume_next);
+                point.handler = mode(point.handler);
+            }
+        }
+        let temps = &remap.align.temps;
+        let temp = |at: usize| temps.get(at).copied().flatten().map(|to| to.0);
+        let frame = &mut self.frames[index];
+        frame.block = block(frame.block);
+        frame.pc = remap.pc;
+        for at in &mut frame.gosub_stack {
+            *at = block(*at);
+        }
+        for locks in [&mut frame.ref_locks, &mut frame.loop_locks] {
+            *locks = std::mem::take(locks)
+                .into_iter()
+                .filter_map(|(at, lock)| temp(at).map(|to| (to, lock)))
+                .collect();
+        }
+        self.relocate_frame(index, &remap.locals, temps, remap.return_local);
     }
 
     /// Move frame `index`'s variables to the places its procedure's new code gives them
     /// (`locals`: old index, new index), and every reference the run holds to them. A variable
     /// the edit declares starts as it would in a fresh frame (0 for a `Long`, `Nothing` for an
-    /// object) and is not yet created for the Immediate window. The frame starts a statement
-    /// again, so it holds no compiler temporaries.
+    /// object) and is not yet created for the Immediate window. The compiler temporaries the
+    /// frame keeps move as `temps` gives (each old one's new one); the others are dropped.
     fn relocate_frame(
         &mut self,
         index: usize,
         locals: &[(usize, usize)],
+        temps: &[Option<calcvba_ir::TempId>],
         return_local: Option<calcvba_ir::LocalId>,
     ) {
         let (prog, func) = (self.frames[index].prog, self.frames[index].func);
@@ -1909,7 +2024,17 @@ impl<'h> Vm3<'h> {
         for &(old, new) in locals {
             slots[new] = std::mem::replace(&mut frame.slots[old], Variant::empty());
         }
-        frame.temp_hwm = code.num_locals;
+        let moved_temp = |temp: usize| temps.get(temp).copied().flatten().map(|to| to.0);
+        for (old, new) in temps.iter().enumerate() {
+            if let (Some(new), Some(value)) = (new, frame.slots.get_mut(frame.num_locals + old)) {
+                slots[code.num_locals + new.0] = std::mem::replace(value, Variant::empty());
+            }
+        }
+        frame.temp_hwm = if temps.iter().any(Option::is_some) {
+            code.num_slots
+        } else {
+            code.num_locals
+        };
         frame.slots = slots;
         frame.num_locals = code.num_locals;
         frame.return_local = return_local;
@@ -1927,6 +2052,9 @@ impl<'h> Vm3<'h> {
         }
         let fix = |loc: Loc| match loc {
             Loc::Local(owner, local) if owner == index => Loc::Local(owner, moved(local)),
+            Loc::Temp(owner, temp) if owner == index => {
+                Loc::Temp(owner, moved_temp(temp).unwrap_or(temp))
+            }
             other => other,
         };
         self.fix_locs(fix);
@@ -2077,6 +2205,7 @@ impl<'h> Vm3<'h> {
             .collect();
         let top = self.frames.len().checked_sub(1);
         let mut stopped = None;
+        let mut callers = Vec::new();
         for (index, frame) in self.frames.iter().enumerate() {
             if frame.prog != unit || !changed.contains(&frame.func) {
                 continue;
@@ -2091,11 +2220,68 @@ impl<'h> Vm3<'h> {
                 stopped = Some(self.frame_remap(index, old, program, map, entry)?);
                 continue;
             }
-            return Err(EditError::NeedsReset(format!(
-                "{name} has an activation on the call stack"
-            )));
+            match self.caller_remap(index, old, program) {
+                Some(remap) if Some(index) != top => callers.push(remap),
+                _ => {
+                    return Err(EditError::NeedsReset(format!(
+                        "{name} has an activation on the call stack"
+                    )));
+                }
+            }
         }
-        Ok(EditPlan { changed, stopped })
+        Ok(EditPlan {
+            changed,
+            stopped,
+            callers,
+        })
+    }
+
+    /// How frame `index`, paused in a call, goes on in its procedure's new code `program`:
+    /// only when the edit declares variables and changes nothing else (RUN-ON-WINDOWS Q8e),
+    /// and the frame goes on in the dispatch loop that runs its callee.
+    fn caller_remap(
+        &self,
+        index: usize,
+        old: &CalcProgram,
+        program: &CalcProgram,
+    ) -> Option<CallerRemap> {
+        let frame = &self.frames[index];
+        if self.loop_bases.contains(&(index + 1)) {
+            return None;
+        }
+        let (before, after) = (&old.funcs[frame.func.0], &program.funcs[frame.func.0]);
+        let locals = variable_pairs(before, after).ok()?;
+        let align = calcvba_ir::align::added_variables(before, after, &locals)?;
+        let old_code = self.cache.compiled[frame.prog][frame.func.0].clone()?;
+        let code = Rc::new(CompiledFunc::compile(program, after));
+        let block = *align.blocks.get(frame.block.0)?;
+        let span = |code: &CompiledFunc, block: BlockId| {
+            let start = *code.block_start_pc.get(block.0)? as usize;
+            let end = code
+                .block_start_pc
+                .get(block.0 + 1)
+                .map_or(code.ops.len(), |&pc| pc as usize);
+            Some(start..end)
+        };
+        let (from, to) = (span(&old_code, frame.block)?, span(&code, block)?);
+        // The same statement compiles to the same operations, whose operands moved.
+        let same_ops = from.len() == to.len()
+            && old_code.ops[from.clone()]
+                .iter()
+                .zip(&code.ops[to.clone()])
+                .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+        if !same_ops || frame.pc < from.start || frame.pc > from.end {
+            return None;
+        }
+        let pc = to.start + (frame.pc - from.start);
+        Some(CallerRemap {
+            index,
+            locals,
+            return_local: after.return_local,
+            align,
+            code,
+            pc,
+        })
     }
 
     /// How the stopped frame `index` takes its procedure's new code `program` at `entry`.
@@ -2160,55 +2346,10 @@ impl<'h> Vm3<'h> {
         {
             return refuse("an error handler is set or running".into());
         }
-        if before.param_count != after.param_count
-            || before.locals[..before.param_count]
-                .iter()
-                .zip(&after.locals[..after.param_count])
-                .any(|(a, b)| !a.name.eq_ignore_ascii_case(&b.name) || a.ty != b.ty)
-            || before.return_local.is_some() != after.return_local.is_some()
-        {
-            return refuse("its parameters change".into());
-        }
-        let mut locals = Vec::with_capacity(before.locals.len());
-        for (old_index, local) in before.locals.iter().enumerate() {
-            let mut same = after
-                .locals
-                .iter()
-                .enumerate()
-                .filter(|(_, other)| other.name.eq_ignore_ascii_case(&local.name));
-            match (same.next(), same.next()) {
-                (Some((new_index, other)), None)
-                    if other.ty == local.ty && other.array_element == local.array_element =>
-                {
-                    locals.push((old_index, new_index));
-                }
-                _ => return refuse(format!("variable {} changes", local.name)),
-            }
-        }
-        // A variable the edit declares starts Empty, as a fresh frame's does before its
-        // prologue: only one its prologue would set up (an array, a record, a fixed-length
-        // string, `As New`) needs the procedure to start again.
-        for (new_index, local) in after.locals.iter().enumerate() {
-            if locals.iter().any(|&(_, new)| new == new_index) {
-                continue;
-            }
-            let as_new = after.blocks.iter().flat_map(|block| &block.instrs).any(|inst| {
-                matches!(inst, calcvba_ir::CalcInst::AsNew { place: calcvba_ir::CalcPlace::Local(id), .. } if id.0 == new_index)
-            });
-            let plain = local.array_element.is_none()
-                && !matches!(
-                    local.ty,
-                    calcvba_ir::CalcTy::Array(..)
-                        | calcvba_ir::CalcTy::Record(_)
-                        | calcvba_ir::CalcTy::FixedStr(_)
-                );
-            if as_new || !plain {
-                return refuse(format!(
-                    "the new variable {} needs the procedure to start again",
-                    local.name
-                ));
-            }
-        }
+        let locals = match variable_pairs(before, after) {
+            Ok(locals) => locals,
+            Err(why) => return refuse(why),
+        };
         Ok(FrameRemap {
             entry,
             locals,

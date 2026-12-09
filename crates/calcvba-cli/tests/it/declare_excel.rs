@@ -109,14 +109,17 @@ fn assert_matches_excel(case: &str, env: &[(&str, &str)], open: &[&str]) {
         let ours = calcvba(case, backend, env);
         let actual = fields(&ours);
         let mut differences = Vec::new();
-        for (index, (name, field)) in expected.iter().enumerate() {
+        // A name that comes twice (decl4's `empty`) pairs in order.
+        let mut taken = vec![false; actual.len()];
+        for (name, field) in &expected {
+            let found = (0..actual.len()).find(|&at| !taken[at] && actual[at].0 == *name);
+            if let Some(at) = found {
+                taken[at] = true;
+            }
             if open.contains(&name.as_str()) {
                 continue;
             }
-            let answer = actual
-                .get(index)
-                .filter(|(actual_name, _)| actual_name == name)
-                .map(|(_, field)| field.as_str());
+            let answer = found.map(|at| actual[at].1.as_str());
             if answer != Some(field.as_str()) {
                 differences.push(format!(
                     "  Excel:   {field}\n  CalcVBA: {}",
@@ -245,4 +248,29 @@ fn decl4_move_create_and_attributes_answer_as_excel() {
 #[test]
 fn env1_environment_variables_answer_as_excel() {
     assert_matches_excel("env1", &[], &[]);
+}
+
+/// shlwapi's StrCmpLogicalW over 34 pairs: digit runs as numbers of any length, the one with
+/// more leading zeros first, case ignored, a hyphen or apostrophe deciding only a tie, sharp s
+/// equal to "ss".
+#[test]
+fn cmp1_logical_string_compare_answers_as_excel() {
+    assert_matches_excel("cmp1", &[], &[]);
+}
+
+/// GetTempPathA leaves LastDllError 126 on every call, as GetTempPathW does. `nullSized`: the
+/// call with a size and a null buffer ends Excel, so vbe2's variant makes none there and the
+/// field only shows the TMP path's length.
+#[test]
+fn temp1v_temp_path_ansi_answers_as_excel() {
+    assert_matches_excel("temp1v", &[], &["nullSized"]);
+}
+
+/// WNetGetConnectionW: 2250 for a drive of this PC (either case), 1200 for any name that is not
+/// a letter and a colon, and LastDllError the same code; the buffer and length untouched.
+/// `unusedFound`: Excel's PC had no unused drive letter, so that row has no answer and stays
+/// refused here.
+#[test]
+fn wnet1_network_connection_answers_as_excel() {
+    assert_matches_excel("wnet1", &[], &["unusedFound"]);
 }

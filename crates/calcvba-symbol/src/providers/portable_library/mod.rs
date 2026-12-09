@@ -1,6 +1,6 @@
 //! The COM libraries whose classes the engine serves itself where no type library is registered
 //! (`PORTABLE_EXECUTION.md` 5.2): the Scripting runtime's file-system classes, MSXML's document
-//! classes, ADODB's Stream and the Windows Script Host. Early-bound code names them through the
+//! classes, ADODB's Stream, the Windows Script Host and MSForms's DataObject. Early-bound code names them through the
 //! reference (`Scripting.FileSystemObject`, `Dim n As IXMLDOMNode`); `New FileSystemObject`
 //! creates the portable class, as `CreateObject("Scripting.FileSystemObject")` does, and members
 //! are called on it by name.
@@ -11,6 +11,7 @@
 //! others that it does not have.
 
 mod adodb;
+mod msforms;
 mod msxml;
 mod scripting;
 mod wsh;
@@ -32,6 +33,7 @@ const LIBRARIES: &[Library] = &[
     msxml::MSXML_3,
     adodb::ADODB,
     wsh::WSH,
+    msforms::MSFORMS,
 ];
 
 /// A library and the part of it the engine serves.

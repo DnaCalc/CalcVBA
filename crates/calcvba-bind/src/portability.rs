@@ -16,8 +16,8 @@ use calcvba_ir::value::{CalcArg, CalcCallArg, CalcConst, CalcNativeCallee, CalcO
 use calcvba_ir::{CalcImage, CalcProgram, CalcTerminator};
 use calcvba_symbol::portability::{
     BrowserServices, FeatureClass, Finding, Host, Mode, PortabilityEffect, Report, Support,
-    com_activation_support, declare_support, enforce_report, looks_like_windows_path,
-    lookup_matrix, verdict_for_support,
+    com_activation_support, declare_support, enforce_report, is_class_moniker,
+    looks_like_windows_path, lookup_matrix, verdict_for_support,
 };
 use values::{Value, Values};
 
@@ -706,8 +706,13 @@ fn check_builtin(
     };
     match id {
         CreateObject | GetObject => {
-            let is_get = id == GetObject;
-            let prog_id = args.get(usize::from(is_get)).and_then(CallArgView::literal);
+            let moniker = (id == GetObject)
+                .then(|| args.first()?.literal())
+                .flatten()
+                .filter(|path| is_class_moniker(path));
+            let is_get = id == GetObject && moniker.is_none();
+            let prog_id =
+                moniker.or_else(|| args.get(usize::from(is_get)).and_then(CallArgView::literal));
             let activation_arg = args.get(usize::from(!is_get));
             let can_activate = match activation_arg {
                 None | Some(CallArgView::Omitted) => Some(!is_get),
@@ -717,7 +722,11 @@ fn check_builtin(
                 com_activation_support(is_get, prog_id, can_activate.unwrap_or(false), host);
             let conditional_activation = can_activate.is_none()
                 && support != com_activation_support(is_get, prog_id, true, host);
-            let label = if is_get { "GetObject" } else { "CreateObject" };
+            let label = if id == GetObject {
+                "GetObject"
+            } else {
+                "CreateObject"
+            };
             let detail = Some(if conditional_activation {
                 DYNAMIC_ACTIVATION_ARGUMENTS.into()
             } else {

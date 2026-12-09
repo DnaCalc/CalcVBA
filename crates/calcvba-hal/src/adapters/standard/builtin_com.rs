@@ -1,4 +1,5 @@
 mod ado_stream;
+mod data_object;
 mod dotnet;
 mod drive;
 mod fso;
@@ -22,6 +23,7 @@ use std::rc::Rc;
 use super::StandardHostServices;
 use crate::{HalError, HalResult, model::CapabilityId};
 use ado_stream::AdoStream;
+pub(super) use data_object::Formats as Clipboard;
 use dotnet::DotNet;
 use text_stream::TextStream;
 use xml::XmlObject;
@@ -51,6 +53,8 @@ pub(super) enum BuiltinObject {
     /// A DOMDocument, or a node, list or parse error of one.
     Xml(XmlObject),
     DotNet(DotNet),
+    /// MSForms's DataObject.
+    DataObject(RefCell<data_object::Formats>),
 }
 
 impl BuiltinObject {
@@ -70,6 +74,7 @@ impl BuiltinObject {
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
             Self::DotNet(object) => object.name(),
+            Self::DataObject(_) => "DataObject",
         }
     }
 
@@ -109,6 +114,7 @@ impl BuiltinObject {
             Some(BuiltinProgId::XmlDocument) => Self::Xml(XmlObject::document(false)),
             Some(BuiltinProgId::XmlDocument60) => Self::Xml(XmlObject::document(true)),
             Some(BuiltinProgId::DotNet(class)) => Self::DotNet(DotNet::new(class)),
+            Some(BuiltinProgId::DataObject) => Self::DataObject(RefCell::default()),
             _ => return Ok(None),
         };
         object.retain(host).map(Some)
@@ -349,6 +355,9 @@ impl BuiltinObject {
                 Ok(Variant::from_bool(found))
             }
             Self::Xml(object) => object.call(host, member, put, args),
+            Self::DataObject(formats) if !put => {
+                data_object::call(host, &mut formats.borrow_mut(), member, args)
+            }
             _ => Err(fault(host, 438)),
         }
     }

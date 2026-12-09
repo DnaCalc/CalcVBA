@@ -94,6 +94,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::StringCopyWide => string_copy_wide as *const (),
         Win32Declare::GetEnvironmentVariableWide => get_environment_variable_wide as *const (),
         Win32Declare::SetEnvironmentVariableWide => set_environment_variable_wide as *const (),
+        Win32Declare::StrCmpLogicalWide => str_cmp_logical_wide as *const (),
         Win32Declare::SysAllocString => sys_alloc_string as *const (),
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
@@ -535,9 +536,13 @@ unsafe extern "C" fn get_temp_path_ansi(
     let Some((encoded, false)) = encode_codepage(&text, codepage, false, b"?") else {
         return refuse();
     };
+    // A size with a null buffer ends Excel (vbe2, temp1.bas): no answer to give.
     if encoded.len() > MAX_PATH || (buffer.is_null() && capacity != 0) {
         return refuse();
     }
+    // Excel 16.0.20625 (vbe2, temp1v.bas): LastDllError 126 after every call, whether the path
+    // fitted or not, as after GetTempPathW.
+    host.last_dll_error.set(126);
     let length = encoded.len() as u32;
     if buffer.is_null() || capacity <= length {
         return length + 1;
@@ -633,6 +638,20 @@ unsafe extern "C" fn set_environment_variable_wide(
         .declared_environment
         .insert(fold_env_name(&name), value);
     1
+}
+
+/// shlwapi StrCmpLogicalW: -1, 0 or 1 by the logical ordering (a null pointer as an empty
+/// string).
+unsafe extern "C" fn str_cmp_logical_wide(left: *const u16, right: *const u16) -> i32 {
+    let units = |text: *const u16| {
+        if text.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+            unsafe { wide_units(text) }
+        }
+    };
+    calcvba_runtime::string_compare::compare_logical_utf16(&units(left), &units(right)) as i32
 }
 
 /// The text of a ByVal String argument: VBA passes a NUL-terminated copy in the active code
@@ -1088,32 +1107,40 @@ unsafe extern "C" fn make_sure_directory_path_exists(
     }
 }
 
-/// WNetGetConnectionW (Win32 reference): a drive letter and colon naming a mapped drive is "not
-/// a redirected device" (ERROR_NOT_CONNECTED): the path map's drives are host folders. The
-/// buffer and its length are not touched. Any other name is refused until Excel answers it.
+/// WNetGetConnectionW as Excel 16.0.20625 answers wnet1.bas (vbe2): a drive letter and colon
+/// naming a drive of this PC is "not a redirected device" (ERROR_NOT_CONNECTED, 2250), in
+/// either case; a name of any other shape (a trailing backslash, a letter alone, a UNC share, an
+/// empty string) is ERROR_BAD_DEVICE (1200); the code is the last error too, and the buffer and
+/// its length are not touched. A letter no drive has, and a null name, had no answer and are
+/// refused.
 unsafe extern "C" fn wnet_get_connection_wide(
     host: *const StandardHostServices,
     local: *const u16,
     _remote: *mut u16,
     _length: *mut u32,
 ) -> u32 {
+    const ERROR_BAD_DEVICE: u32 = 1200;
     const ERROR_NOT_CONNECTED: u32 = 2250;
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
     let name = unsafe { wide_argument(local) };
-    let letter = match name.as_deref().map(str::as_bytes) {
-        Some([letter, b':']) if letter.is_ascii_alphabetic() => Some(char::from(*letter)),
-        _ => None,
+    let code = match name.as_deref().map(str::as_bytes) {
+        Some([letter, b':']) if letter.is_ascii_alphabetic() => host
+            .drive_is_mapped(char::from(*letter))
+            .then_some(ERROR_NOT_CONNECTED),
+        Some(_) => Some(ERROR_BAD_DEVICE),
+        None => None,
     };
-    if letter.is_some_and(|letter| host.drive_is_mapped(letter)) {
-        return ERROR_NOT_CONNECTED;
-    }
-    host.refuse_declare(host.unsupported(
-        crate::model::CapabilityId::FileSystemIo,
-        "declare_wnet_connection",
-    ));
-    0
+    let Some(code) = code else {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::FileSystemIo,
+            "declare_wnet_connection",
+        ));
+        return 0;
+    };
+    host.last_dll_error.set(code as i32);
+    code
 }
 
 /// A search handle as the Declare passed it: a Long's upper half is not defined, and the

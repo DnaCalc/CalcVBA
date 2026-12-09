@@ -934,8 +934,8 @@ fn faithful_declare_wnet_get_connection_reports_a_mapped_drive_as_local() {
     // Win32 reference (WNetGetConnectionW): the return value is the error code, and
     // ERROR_NOT_CONNECTED (2250) means "the device specified by lpLocalName is not a redirected
     // device". The path map's drives are host folders, never network redirections, so a mapped
-    // drive answers 2250 and leaves the buffer and its length alone. Other names are refused
-    // until Excel answers (dc-8svfs.7).
+    // drive answers 2250 and leaves the buffer and its length alone. Excel 16.0.20625 (vbe2,
+    // wnet1.bas): a UNC name is 1200 (ERROR_BAD_DEVICE), with no run-time error (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-wnet-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function WNetGetConnectionW Lib "mpr.dll" (ByVal lpszLocalName As LongPtr, ByVal lpszRemoteName As LongPtr, cbRemoteName As Long) As Long
@@ -949,7 +949,7 @@ Sub Main()
     Debug.Print WNetGetConnectionW(StrPtr("c:"), StrPtr(buffer), size)
     On Error Resume Next
     r = WNetGetConnectionW(StrPtr("\\server\share"), StrPtr(buffer), size)
-    Debug.Print Err.Number
+    Debug.Print r, Err.Number
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -965,7 +965,7 @@ End Sub
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
-            ["2250", "260", "True", "2250", "5"],
+            ["2250", "260", "True", "2250", "1200", "0"],
             "{backend}"
         );
     }

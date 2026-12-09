@@ -705,6 +705,15 @@ impl ComHal for StandardHostServices {
             return self.create_object_variant(Variant::from_string(class.to_string()));
         }
 
+        // `GetObject("New:{...}")` makes a new object of a class.
+        #[cfg(not(windows))]
+        if let (Some(path), None) = (path_text.as_deref(), class_name.as_deref())
+            && calcvba_com::platform::portable::BuiltinProgId::resolve(path)
+                == Some(calcvba_com::platform::portable::BuiltinProgId::DataObject)
+        {
+            return self.create_object_variant(pathname);
+        }
+
         if !self.supports(capability) && !self.policy.windows_faithful {
             return Err(self.unsupported(capability, "get_object"));
         }

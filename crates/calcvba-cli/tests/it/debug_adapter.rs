@@ -1228,6 +1228,72 @@ fn data_breakpoints_are_the_vbe_break_watches() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+const COUNTING: &str = "Attribute VB_Name = \"Counting\"\r\nPrivate counter As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 5\r\n        Bump\r\n    Next i\r\n    Debug.Print counter\r\nEnd Sub\r\nPrivate Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n";
+
+/// cvr1 06:00 finding 10: the Watch dialog's (All Procedures) context, a module with no
+/// procedure, is the data id `true:Module:expression` (and `changes:Module:expression`); the
+/// empty context is (All Modules). A module-level counter that reaches the Break When True
+/// threshold stops the run in the procedure that changed it, and Break When Value Changes on
+/// the module stops at each change.
+#[test]
+fn a_module_wide_break_watch_stops_the_run() {
+    let path = demo_file("module-watch");
+    std::fs::write(&path, COUNTING).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    let at_stop = |client: &mut Client| {
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        let value = client.request(
+            "evaluate",
+            json!({"expression": "counter", "frameId": top["id"], "context": "watch"}),
+        )["result"]
+            .clone();
+        (top["name"].as_str().unwrap_or_default().to_string(), value)
+    };
+    let set = client.request(
+        "setDataBreakpoints",
+        json!({"breakpoints": [{"dataId": "true:Counting:counter >= 3"}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    let id = set["breakpoints"][0]["id"].clone();
+    client.request("continue", json!({"threadId": 1}));
+    let stopped = client.event("stopped");
+    assert_eq!(stopped["reason"], "data breakpoint", "{stopped}");
+    assert_eq!(stopped["hitBreakpointIds"], json!([id]));
+    let (frame, value) = at_stop(&mut client);
+    assert!(frame.contains("Bump"), "{frame}");
+    assert_eq!(value, "3");
+    // Break When Value Changes for (All Procedures), and for (All Modules).
+    for data_id in ["changes:Counting:counter", "changes::counter"] {
+        let set = client.request(
+            "setDataBreakpoints",
+            json!({"breakpoints": [{"dataId": data_id}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{data_id}: {set}");
+        client.request("continue", json!({"threadId": 1}));
+        let stopped = client.event("stopped");
+        assert_eq!(stopped["reason"], "data breakpoint", "{data_id}: {stopped}");
+        assert_eq!(
+            at_stop(&mut client).1,
+            if data_id.contains("::") { "5" } else { "4" }
+        );
+    }
+    client.request("setDataBreakpoints", json!({"breakpoints": []}));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// A print list reaches the IDE as the host prints it (cvr1 0249 finding 13): every item in
 /// order, with the separators of the host's own Immediate output (`calcvba-cli run` writes
 /// Debug.Print to stderr), whether the items are joined by `;` or `,`, strings or numbers.

@@ -482,7 +482,9 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The break watches a DAP setDataBreakpoints names, one per breakpoint: `None` for a dataId
-    /// that is not `changes:Module.Procedure:expression` or `true:Module.Procedure:expression`.
+    /// that is not `changes:<context>:expression` or `true:<context>:expression`, the context
+    /// being the Watch dialog's: `Module.Procedure`, `Module` (All Procedures) or empty (All
+    /// Modules).
     fn break_watches(arguments: &Value) -> Vec<Option<BreakWatch>> {
         arguments
             .get("breakpoints")
@@ -1308,8 +1310,9 @@ impl<W: Write> Adapter<W> {
             let mut value = json!({"id": id, "verified": false});
             match watch {
                 None => {
-                    value["message"] =
-                        json!("not a CalcVBA data id (changes:Module.Procedure:expression)");
+                    value["message"] = json!(
+                        "not a CalcVBA data id (changes:Module.Procedure:expression, changes:Module:expression or changes::expression; true: for Break When Value Is True)"
+                    );
                 }
                 Some(_) => {
                     if let Some(state) = states.next() {

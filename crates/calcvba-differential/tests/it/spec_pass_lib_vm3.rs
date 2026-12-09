@@ -216,6 +216,36 @@ fn rnd_and_randomize_seed_like_vba() {
 }
 
 #[test]
+fn rnd_of_a_byte_date_or_boolean_variable_on_both_engines() {
+    // Rnd(b) with b As Boolean True is Rnd(-1), Rnd(y) with y As Byte 0 repeats it (documented:
+    // Rnd(0) is the most recent number), Rnd(t) with t As Date -1.1 is Rnd(-1.1). The JIT
+    // declined the module for a Byte, Date or Boolean argument.
+    let source = "Public result As String\nSub Main()\n    Dim b As Boolean, t As Date, y As Byte\n    b = True: t = -1.1: y = 0\n    result = CStr(Rnd(b)) & \" \" & CStr(Rnd(y)) & \" \" & CStr(Rnd(t))\nEnd Sub\n";
+    let mut answers = Vec::new();
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?} unsupported: {:?}",
+            outcome.unsupported
+        );
+        let got = outcome.result.ok().and_then(|values| {
+            values.iter().find_map(|v| match v {
+                Canon::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+        });
+        let got = got.unwrap_or_else(|| panic!("{executor:?} gave no result"));
+        let parts: Vec<&str> = got.split(' ').collect();
+        assert_eq!(parts.len(), 3, "{executor:?} {got}");
+        assert_eq!(parts[0], parts[1], "{executor:?} {got}");
+        assert_eq!(parts[2], "7.187074E-02", "{executor:?} {got}");
+        answers.push(got);
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[test]
 fn constants_added_from_the_spec() {
     check("TypeName(vbKeyReturn) & CStr(vbKeyReturn)", "Integer13");
     check(

@@ -8568,9 +8568,15 @@ impl<'a> LowerFunc<'a> {
         native_impl: NativeImplId,
     ) -> Result<bool, JitError> {
         match native_impl {
+            // A Byte, Date or Boolean variable goes to the library as a Variant of its type
+            // (Rnd(True) is Rnd(-1)), as on VM3.
             NativeImplId::Rnd | NativeImplId::Randomize => Ok(self
                 .is_supported_non_null_numeric_unary_extern_operand(operand)?
-                || self.is_supported_variant_extern_operand(operand)?),
+                || self.is_supported_variant_extern_operand(operand)?
+                || matches!(operand, CalcOperand::Use(place) if matches!(
+                    place_ty(self.program, self.func, *place)?,
+                    CalcTy::Byte | CalcTy::Date | CalcTy::Bool
+                ))),
             _ => Ok(false),
         }
     }

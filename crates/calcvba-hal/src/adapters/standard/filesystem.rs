@@ -1391,7 +1391,9 @@ impl FileSystemHal for StandardHostServices {
         let mode = mode_raw & 0xF;
         // Access Read (bits 4-5 = 1) on a Binary or Random file: read without a write handle.
         let read_only = matches!(mode, MODE_BINARY | MODE_RANDOM) && (mode_raw >> 4) & 3 == 1;
-        if mode != 0 && !read_only && !self.policy.allow_filesystem_mutation {
+        // Without file storage there is no file to read: such an open stays refused as before.
+        let reads_storage = read_only && self.file_storage_enabled();
+        if mode != 0 && !reads_storage && !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "open"));
         }
         if let Some(path_text) = path.as_bstr() {

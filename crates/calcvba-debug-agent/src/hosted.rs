@@ -47,8 +47,9 @@ pub struct Options {
     pub host: String,
     /// What the handshake names as the debuggee: the workbook or project.
     pub program: String,
-    /// The file each module was read from, by module name; a module without one is shown
-    /// by its source reference (a workbook's modules).
+    /// The file each module was read from, by module name (a referenced project's module as
+    /// `Project.Module`); a module without one is shown by its source reference (a workbook's
+    /// modules).
     pub paths: Vec<(String, String)>,
     /// Called on a transport thread when an adapter attaches or sends a request: the host
     /// wakes its owner thread, which calls [`SessionDebugger::idle`] when no VBA runs.
@@ -143,16 +144,21 @@ struct Installer {
     installed: Rc<RefCell<Installed>>,
 }
 
-/// The project's modules as the adapter sees them: the texts they compiled from, named as the
-/// source map names them (a module's `Attribute VB_Name` names it).
+/// The modules as the adapter sees them, of the project and of each project it references
+/// that was compiled for the debugger: the texts they compiled from, named as the source map
+/// names them (a module's `Attribute VB_Name` names it), with the file `paths` gives (a
+/// referenced project's module as `Project.Module`).
 fn project_sources(target: &DebugTarget<'_>, paths: &[(String, String)]) -> Vec<ModuleSource> {
-    let unit = target.compiler.unit();
-    let map = target.maps.get(unit).copied().flatten();
-    target
-        .compiler
-        .modules()
-        .iter()
-        .map(|module| {
+    let project = target.compiler.unit();
+    let mut sources = Vec::new();
+    for (unit, modules) in target.compiler.units() {
+        let map = target.maps.get(unit).copied().flatten();
+        let project_name = target
+            .programs
+            .get(unit)
+            .map(|program| program.unit_name.as_str())
+            .unwrap_or_default();
+        for module in modules {
             let revision = SourceRevision::of(&module.source);
             let name = map
                 .and_then(|map| {
@@ -172,18 +178,24 @@ fn project_sources(target: &DebugTarget<'_>, paths: &[(String, String)]) -> Vec<
                     || module.module_name.clone(),
                     |compiled| compiled.name.clone(),
                 );
+            let key = if unit == project {
+                name.clone()
+            } else {
+                format!("{project_name}.{name}")
+            };
             let path = paths
                 .iter()
-                .find(|(module, _)| module.eq_ignore_ascii_case(&name))
+                .find(|(module, _)| module.eq_ignore_ascii_case(&key))
                 .map(|(_, path)| path.clone());
-            ModuleSource {
+            sources.push(ModuleSource {
                 unit,
                 name,
                 path,
                 text: module.source.clone(),
-            }
-        })
-        .collect()
+            });
+        }
+    }
+    sources
 }
 
 impl DebugInstaller for Installer {

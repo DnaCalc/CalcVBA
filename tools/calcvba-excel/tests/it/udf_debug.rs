@@ -448,3 +448,91 @@ fn a_project_that_references_another_stops_in_its_own_function() {
     assert_eq!(x, "10");
     assert_eq!(value, XlValue::Num(2.5));
 }
+
+/// bd-jctdw: under the debugger a breakpoint in the referenced project stops there, as the
+/// VBE stops in any open project. The IDE breaks on `Half = x / 2` in MathLib's Lib.bas; the
+/// recalculation of =Quarter(10) stops in Half twice (x = 10, then 5), each frame named in the
+/// referenced project and shown from its file, with Quarter below it, and gives 2.5.
+/// Before, the referenced project ran without stopping.
+#[test]
+fn a_breakpoint_in_a_referenced_project_stops_there() {
+    let _one = ONE_DEBUGGER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-refstop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::udf_calls::write_app_and_lib(&dir);
+    let (host, paths) = UdfHost::load_file(
+        &dir.join("App.basproj"),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        None,
+        Run::Debugging,
+    )
+    .unwrap();
+    let lib = dir.join("Lib.bas").to_string_lossy().into_owned();
+    let app = dir.join("App.bas").to_string_lossy().into_owned();
+    assert!(
+        paths.contains(&("MathLib.LibCode".to_string(), lib.clone())),
+        "{paths:?}"
+    );
+    let (wake, woken) = mpsc::channel();
+    host.listen(DebugOptions {
+        program: dir.join("App.basproj").to_string_lossy().into_owned(),
+        paths,
+        wake: Some(Arc::new(move || {
+            let _ = wake.send(());
+        })),
+        pump: Some((Box::new(|| {}), Duration::from_millis(2))),
+    })
+    .unwrap();
+    let (ready, configured) = mpsc::channel();
+    let path = lib.clone();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": [{"line": 3}]}),
+        );
+        ide.request("configurationDone", json!({}));
+        ready.send(()).unwrap();
+        let mut stops = Vec::new();
+        for _ in 0..2 {
+            let stopped = ide.event("stopped");
+            let stack = ide.request("stackTrace", json!({"threadId": 1}));
+            let frames = stack["stackFrames"].clone();
+            let x = ide.request(
+                "evaluate",
+                json!({"expression": "x", "frameId": frames[0]["id"], "context": "watch"}),
+            )["result"]
+                .clone();
+            ide.request("continue", json!({"threadId": 1}));
+            stops.push((stopped, frames, x));
+        }
+        ide.request("disconnect", json!({}));
+        (set, stops)
+    });
+    idle_until(&host, &woken, || configured.try_recv().is_ok());
+    let value = host.call(0, &[XlValue::Num(10.0)]);
+    idle_until(&host, &woken, || ide.is_finished());
+    let (set, stops) = ide.join().unwrap();
+    host.stop_debugging().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    for ((stopped, frames, x), expected) in stops.iter().zip(["10", "5"]) {
+        assert_eq!(stopped["reason"], "breakpoint", "{stopped}");
+        assert_eq!(frames[0]["name"], "MathLib.LibCode.Half", "{frames}");
+        assert_eq!(frames[0]["line"], 3, "{frames}");
+        assert_eq!(frames[0]["source"]["path"], json!(lib), "{frames}");
+        // The VBE's Call Stack has a `[<Non-Basic Code>]` row below each VBA procedure's
+        // (jzs1 Q5b, Q6a).
+        assert_eq!(frames[1]["name"], "[<Non-Basic Code>]", "{frames}");
+        assert_eq!(frames[2]["name"], "VBAProject.AppCode.Quarter", "{frames}");
+        assert_eq!(frames[2]["source"]["path"], json!(app), "{frames}");
+        assert_eq!(x, expected);
+    }
+    assert_eq!(value, XlValue::Num(2.5));
+}

@@ -116,6 +116,10 @@ pub struct Module {
     /// What that compilation started from, to compile watch expressions and Immediate lines at
     /// a stop ([`FrameCompiler`]).
     debug_source: Option<debug::DebugSource>,
+    /// The referenced projects' source maps and debug sources, parallel to
+    /// `reference_programs`, when they were compiled for the debugger
+    /// ([`Module::load_project_graph_for_debugging`]).
+    reference_debug: Vec<Option<(calcvba_ir::source_map::SourceMap, debug::DebugSource)>>,
 }
 #[derive(Clone, Debug)]
 struct DocumentModule {
@@ -196,9 +200,9 @@ impl Module {
     }
 
     /// [`Self::load_project_graph_with_portability`] compiled for the debugger: `manifests`
-    /// holds the referenced projects first and the project last. The project is compiled as
-    /// [`Self::load_project_for_debugging`] compiles one; the projects it references are linked
-    /// as compiled for a run and run without stopping (their linked units have no source map).
+    /// holds the referenced projects first and the project last. Each is compiled as
+    /// [`Self::load_project_for_debugging`] compiles one, so a run stops in a referenced
+    /// project's procedures too, as the VBE stops in any open project.
     pub fn load_project_graph_for_debugging(
         manifests: &[sym::SymbolProjectManifest],
         resolver: Arc<dyn TypeLibResolver>,
@@ -209,16 +213,18 @@ impl Module {
         let (project, references) = manifests
             .split_last()
             .ok_or_else(|| Error::Compile("empty project closure".into()))?;
-        let reference_programs = references
-            .iter()
-            .map(|manifest| {
-                Self::load_project_unchecked(manifest, &*resolver, mode, None)
-                    .map(|module| module.program)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut reference_programs = Vec::with_capacity(references.len());
+        let mut reference_debug = Vec::with_capacity(references.len());
+        for manifest in references {
+            let module =
+                Self::load_project_unchecked(manifest, &*resolver, mode, Some(resolver.clone()))?;
+            reference_programs.push(module.program);
+            reference_debug.push(module.source_map.zip(module.debug_source));
+        }
         let mut module =
             Self::load_project_unchecked(project, &*resolver.clone(), mode, Some(resolver))?;
         module.reference_programs = reference_programs;
+        module.reference_debug = reference_debug;
         Ok(module)
     }
 
@@ -345,6 +351,7 @@ impl Module {
         Ok(Self {
             program,
             reference_programs: vec![],
+            reference_debug: vec![],
             procedures,
             host: HostBuilder::new().build(),
             documents,

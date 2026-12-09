@@ -41,31 +41,26 @@ pub(crate) struct DebugSource {
 }
 
 /// Compiles a watch expression or an Immediate line in a stopped procedure of the session's
-/// project, from the manifest and type libraries the project was compiled from and with the
-/// host's elaboration (`calcvba_bind::frame_code::compile_in_frame`), and an edited project the
-/// run continues with (edit and continue).
+/// project, or of a project it references that was compiled for the debugger, from the
+/// manifest and type libraries that project was compiled from and with the host's elaboration
+/// (`calcvba_bind::frame_code::compile_in_frame`), and an edited project the run continues
+/// with (edit and continue).
 pub struct FrameCompiler<'a> {
-    source: &'a DebugSource,
-    /// The project's linked unit (referenced projects come first and have no source map).
+    /// The linked units compiled for the debugger, in link order: the project last.
+    units: Vec<UnitSource<'a>>,
+}
+
+/// One linked unit compiled for the debugger: what it was compiled from.
+struct UnitSource<'a> {
     unit: usize,
+    source: &'a DebugSource,
     /// The project's text once the run took an edit.
     edited: Option<sym::SymbolProjectManifest>,
 }
 
-impl FrameCompiler<'_> {
+impl UnitSource<'_> {
     fn manifest(&self) -> &sym::SymbolProjectManifest {
         self.edited.as_ref().unwrap_or(&self.source.manifest)
-    }
-
-    /// The project's modules with the texts they compiled from (after an edit the run took,
-    /// the edited texts): the texts the source map's lines and revisions are of.
-    pub fn modules(&self) -> &[sym::ModuleUnit] {
-        &self.manifest().modules
-    }
-
-    /// The project's linked unit: referenced projects come before it.
-    pub fn unit(&self) -> usize {
-        self.unit
     }
 
     fn with_edits(&self, edits: &[(&str, &str)]) -> Result<sym::SymbolProjectManifest, String> {
@@ -81,6 +76,50 @@ impl FrameCompiler<'_> {
         Ok(manifest)
     }
 
+    /// `program` with the entry the compiler gave it: a compilation in it must leave the rest
+    /// of the program as compiled, before the host cleared its entry.
+    fn as_compiled<'p>(&self, program: &'p CalcProgram) -> std::borrow::Cow<'p, CalcProgram> {
+        if program.entry == self.source.entry {
+            std::borrow::Cow::Borrowed(program)
+        } else {
+            let mut compiled = program.clone();
+            compiled.entry = self.source.entry;
+            std::borrow::Cow::Owned(compiled)
+        }
+    }
+}
+
+impl FrameCompiler<'_> {
+    fn project(&self) -> &UnitSource<'_> {
+        self.units
+            .last()
+            .expect("the project is compiled for the debugger")
+    }
+
+    fn of(&self, unit: usize) -> Option<&UnitSource<'_>> {
+        self.units.iter().find(|source| source.unit == unit)
+    }
+
+    /// The project's modules with the texts they compiled from (after an edit the run took,
+    /// the edited texts): the texts the source map's lines and revisions are of.
+    pub fn modules(&self) -> &[sym::ModuleUnit] {
+        &self.project().manifest().modules
+    }
+
+    /// The project's linked unit: referenced projects come before it.
+    pub fn unit(&self) -> usize {
+        self.project().unit
+    }
+
+    /// Each linked unit compiled for the debugger, in link order (the project last), with its
+    /// modules as [`Self::modules`] gives the project's.
+    pub fn units(&self) -> Vec<(usize, &[sym::ModuleUnit])> {
+        self.units
+            .iter()
+            .map(|source| (source.unit, source.manifest().modules.as_slice()))
+            .collect()
+    }
+
     /// Compile the project of linked unit `unit` with `edits` (module name, whole text) in place
     /// of those modules' texts while `linked`, its running program, is stopped: the imports keep
     /// `linked`'s numbering, so `Vm3::debug_replace_program` can take the result. An error is
@@ -91,13 +130,13 @@ impl FrameCompiler<'_> {
         edits: &[(&str, &str)],
         linked: &CalcProgram,
     ) -> Result<(CalcProgram, SourceMap), String> {
-        if unit != self.unit {
-            return Err("a referenced project's modules have no source here".into());
-        }
-        let manifest = self.with_edits(edits)?;
+        let source = self
+            .of(unit)
+            .ok_or("a referenced project's modules have no source here")?;
+        let manifest = source.with_edits(edits)?;
         let core = calcvba_bind::bind_program_with_source_map_keeping_imports(
             &manifest,
-            &*self.source.typelibs,
+            &*source.source.typelibs,
             &linked.imports,
         )
         .map_err(|error| error.to_string())?;
@@ -117,10 +156,10 @@ impl FrameCompiler<'_> {
 
     /// The run took `edits`: later compilations start from these texts.
     pub fn edited(&mut self, unit: usize, edits: &[(&str, &str)]) {
-        if unit == self.unit
-            && let Ok(manifest) = self.with_edits(edits)
+        if let Some(source) = self.units.iter_mut().find(|source| source.unit == unit)
+            && let Ok(manifest) = source.with_edits(edits)
         {
-            self.edited = Some(manifest);
+            source.edited = Some(manifest);
         }
     }
 
@@ -134,25 +173,16 @@ impl FrameCompiler<'_> {
         func: FuncId,
         input: FrameInput<'_>,
     ) -> Result<FrameCode, FrameCompileError> {
-        if unit != self.unit {
+        let Some(source) = self.of(unit) else {
             return Err(FrameCompileError::Unsupported(
                 "a referenced project's procedure has no source here".into(),
             ));
-        }
-        // The input's compilation must leave the rest of the program as compiled: compare it
-        // with the program as the compiler built it, before the host cleared its entry.
-        let mut compiled;
-        let program = if program.entry == self.source.entry {
-            program
-        } else {
-            compiled = program.clone();
-            compiled.entry = self.source.entry;
-            &compiled
         };
+        let program = source.as_compiled(program);
         calcvba_bind::frame_code::compile_in_frame(
-            self.manifest(),
-            &*self.source.typelibs,
-            program,
+            source.manifest(),
+            &*source.source.typelibs,
+            &program,
             map,
             func,
             input,
@@ -174,24 +204,16 @@ impl FrameCompiler<'_> {
         program: &CalcProgram,
         input: FrameInput<'_>,
     ) -> Result<FrameCode, FrameCompileError> {
-        if unit != self.unit {
+        let Some(source) = self.of(unit) else {
             return Err(FrameCompileError::Unsupported(
                 "a referenced project has no source here".into(),
             ));
-        }
-        // As in `compile_in_frame`: compare with the program as the compiler built it.
-        let mut compiled;
-        let program = if program.entry == self.source.entry {
-            program
-        } else {
-            compiled = program.clone();
-            compiled.entry = self.source.entry;
-            &compiled
         };
+        let program = source.as_compiled(program);
         calcvba_bind::frame_code::compile_in_project(
-            self.manifest(),
-            &*self.source.typelibs,
-            program,
+            source.manifest(),
+            &*source.source.typelibs,
+            &program,
             input,
             &ElaborateOptions {
                 byref_references: false,
@@ -247,22 +269,38 @@ impl<'a> Session<'a> {
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
         let mut vm = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-        let maps: Vec<Option<&'a SourceMap>> = module
-            .reference_programs
-            .iter()
-            .map(|_| None)
+        let maps: Vec<Option<&'a SourceMap>> = (0..module.reference_programs.len())
+            .map(|unit| {
+                module
+                    .reference_debug
+                    .get(unit)
+                    .and_then(|debug| debug.as_ref().map(|(map, _)| map))
+            })
             .chain(std::iter::once(Some(map)))
+            .collect();
+        let units = module
+            .reference_debug
+            .iter()
+            .enumerate()
+            .filter_map(|(unit, debug)| {
+                debug.as_ref().map(|(_, source)| UnitSource {
+                    unit,
+                    source,
+                    edited: None,
+                })
+            })
+            .chain(std::iter::once(UnitSource {
+                unit: module.reference_programs.len(),
+                source,
+                edited: None,
+            }))
             .collect();
         let pause = vm.enable_debugging(&maps).map_err(vm_error)?;
         let install = installer.install(DebugTarget {
             programs: self.programs.clone(),
             maps,
             pause,
-            compiler: FrameCompiler {
-                source,
-                unit: module.reference_programs.len(),
-                edited: None,
-            },
+            compiler: FrameCompiler { units },
         });
         vm.set_debug_host(Some(install.host)).map_err(vm_error)?;
         *self.debugger.borrow_mut() = Some(DebugHooks {

@@ -720,8 +720,15 @@ impl<'a> ProcLower<'a> {
                     Some(binding) if is_property_route(&binding.route) => setter(self, recv.value),
                     // A field/method member → an l-value place store (handled upstream).
                     Some(_) => Ok(None),
-                    // An untyped/foreign receiver → a late-bound property put.
-                    None if self.binds_unknown_member_late(&recv.ty) => setter(self, recv.value),
+                    // An untyped/foreign receiver → a late-bound property put. The call
+                    // goes by the dispatch name; the name as written is the one a reader
+                    // points at.
+                    None if self.binds_unknown_member_late(&recv.ty) => {
+                        if let Some(collector) = self.g.collector {
+                            collector.link_late_bound(member);
+                        }
+                        setter(self, recv.value)
+                    }
                     None => Ok(None),
                 }
             }

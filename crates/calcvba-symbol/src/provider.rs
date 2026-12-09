@@ -374,10 +374,11 @@ impl ResolutionEnvironment {
     ) -> Option<Binding> {
         // The innermost scope that declares `name` wins (a parameter shadows a module-level
         // `Const` of the same name); within one scope, the namespace priority decides.
+        let name = self.symbols.lookup_name(name)?;
         let mut scope = Some(ctx.scope);
         while let Some(scope_id) = scope {
             for ns in NAMESPACE_PRIORITY {
-                if let Ok(Some(symbol)) = self.symbols.find_in_scope(scope_id, *ns, name)
+                if let Some(symbol) = self.symbols.find_interned_in_scope(scope_id, *ns, name)
                     && self.symbols.symbol(symbol).is_some_and(|s| accepts(s.kind))
                 {
                     return Some(self.binding_for_symbol(symbol));
@@ -426,6 +427,11 @@ impl ResolutionEnvironment {
 
     pub fn has_unavailable_type_libraries(&self) -> bool {
         !self.unavailable_type_libraries.is_empty()
+    }
+
+    /// Referenced libraries whose metadata is unavailable to this environment.
+    pub fn unavailable_type_libraries(&self) -> &[String] {
+        &self.unavailable_type_libraries
     }
 
     /// A declared type or activation target that failed to resolve with an

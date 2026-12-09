@@ -38,7 +38,7 @@ impl Solution {
     pub(crate) fn bound_at(&self, module: ModuleId, offset: u32) -> Option<Bound> {
         let project = self.module_project(module)?;
         let analysis = self.analysis(project);
-        let scanned = analysis.scanned_name(module)?.to_string();
+        let scanned = self.scanned_module_name(module);
         let model = analysis.semantic(self);
         let project_name = self.project_name(project);
         let on = |location: &SourceLocation| {
@@ -219,6 +219,14 @@ impl Solution {
                     .scanned_name(module)
                     .map(str::to_string)
             })
+            .or_else(|| {
+                let parse = self.module_parse(module)?;
+                calcvba_symbol::scanner::source_module_attributes(parse.parse.syntax()).vb_name
+            })
+            .or_else(|| {
+                let name = &self.module_state(module).ok()?.attributes.vb_name;
+                (!name.is_empty()).then(|| name.clone())
+            })
             .or_else(|| self.module_name(module).map(str::to_string))
             .unwrap_or_default()
     }
@@ -255,7 +263,7 @@ impl Solution {
     pub fn type_at(&self, module: ModuleId, offset: u32) -> Option<TypeInfo> {
         let project = self.module_project(module)?;
         let analysis = self.analysis(project);
-        let scanned = analysis.scanned_name(module)?.to_string();
+        let scanned = self.scanned_module_name(module);
         let project_name = self.project_name(project);
         let model = analysis.semantic(self);
         let innermost = model

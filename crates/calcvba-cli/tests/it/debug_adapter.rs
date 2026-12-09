@@ -432,7 +432,8 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     let canonical = path.canonicalize().unwrap();
     assert_eq!(
         loaded["sources"],
-        json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject"}])
+        json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject",
+            "adapterData": {"project": "VBAProject", "module": "Demo"}}])
     );
 
     // A new procedure needs a reset, as in the VBE (RUN-ON-WINDOWS Q8i).

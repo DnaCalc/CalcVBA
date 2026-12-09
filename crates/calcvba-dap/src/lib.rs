@@ -424,8 +424,16 @@ impl<W: Write> Adapter<W> {
             .unwrap_or(agent)
     }
 
-    /// A source's identity across hosts: its path, else its source reference, else its name.
-    fn source_key(source: &Value) -> String {
+    /// A source's identity across hosts: the module it names (one file can be a module of
+    /// several linked projects), else its path, else its source reference, else its name.
+    fn source_key(&self, source: &Value) -> String {
+        if let Ok(info) = self.resolve(source) {
+            return format!(
+                "module:{}.{}",
+                info.project.to_lowercase(),
+                info.name.to_lowercase()
+            );
+        }
         if let Some(path) = str_arg(source, "path") {
             let path = Path::new(path);
             return path
@@ -440,9 +448,9 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    /// The wire request for a DAP setBreakpoints, or `None` when the source is no module of
-    /// the program.
-    fn breakpoints_command(&self, arguments: &Value) -> Option<Command> {
+    /// The wire request for a DAP setBreakpoints, or why the source names no one module of the
+    /// program.
+    fn breakpoints_command(&self, arguments: &Value) -> Result<Command, String> {
         let source = arguments.get("source").cloned().unwrap_or(json!({}));
         let breakpoints: Vec<SourceBreakpoint> = arguments
             .get("breakpoints")
@@ -470,7 +478,7 @@ impl<W: Write> Adapter<W> {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let (module, revision) = self.module_of(&source)?;
-        Some(Command::SetBreakpoints {
+        Ok(Command::SetBreakpoints {
             module,
             revision: if modified {
                 "modified".into()
@@ -561,7 +569,7 @@ impl<W: Write> Adapter<W> {
             .map(|set| (set.arguments.clone(), set.ids.clone()))
             .collect();
         for (arguments, ids) in sets {
-            if let Some(wire) = self.breakpoints_command(&arguments) {
+            if let Ok(wire) = self.breakpoints_command(&arguments) {
                 self.internal(wire, arguments, Some(ids));
             }
         }
@@ -593,16 +601,21 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The DAP source for a module id: its file when it has one, else a `sourceReference`
-    /// equal to the id. A name another project also uses is qualified by the project.
+    /// equal to the id. A name another project also uses is qualified by the project. The
+    /// source names its module in `adapterData` (`{project, module}`), which a client hands
+    /// back unchanged: one file can be a module of several linked projects (cvr1 12:19 finding
+    /// 3), and the module identity outlives this host's module ids (a restart).
     fn source_of(&self, id: u64) -> Value {
         let Some(info) = self.info(id) else {
             return json!({"name": format!("module {id}"), "sourceReference": id});
         };
+        let identity = json!({"project": info.project, "module": info.name});
         if let Some(path) = &info.path {
             let name = Path::new(path)
                 .file_name()
                 .map_or_else(|| info.name.clone(), |n| n.to_string_lossy().into_owned());
-            return json!({"name": name, "path": path, "origin": info.project});
+            return json!({"name": name, "path": path, "origin": info.project,
+                "adapterData": identity});
         }
         let shared = self
             .modules
@@ -613,31 +626,66 @@ impl<W: Write> Adapter<W> {
         } else {
             info.name.clone()
         };
-        json!({"name": name, "sourceReference": id, "origin": info.project})
+        json!({"name": name, "sourceReference": id, "origin": info.project,
+            "adapterData": identity})
     }
 
-    /// The compiled module a DAP source names, and the revision of the text the client's lines
-    /// are in: the file on disk for a path, the compiled text for a `sourceReference` (the
-    /// client shows what `source` returned). A bare name binds only when one module has it.
-    fn module_of(&self, source: &Value) -> Option<(u64, String)> {
+    /// The compiled module a DAP source names: the module its `adapterData` names, else the
+    /// one module read from its path (`origin` choosing the project when several linked
+    /// projects include the file), else its `sourceReference`, else the one module with its
+    /// name. A path several modules share, with no project to choose one, names none.
+    fn resolve(&self, source: &Value) -> Result<&ModuleInfo, String> {
+        let named = source
+            .get("adapterData")
+            .and_then(|data| Some((str_arg(data, "project")?, str_arg(data, "module")?)));
+        if let Some((project, module)) = named {
+            return self
+                .modules
+                .iter()
+                .find(|info| {
+                    info.project.eq_ignore_ascii_case(project)
+                        && info.name.eq_ignore_ascii_case(module)
+                })
+                .ok_or_else(|| format!("no module {project}.{module} in the program"));
+        }
         if let Some(path) = str_arg(source, "path") {
-            let path = Path::new(path);
-            if let Some(info) = self.modules.iter().find(|info| {
-                info.path
-                    .as_deref()
-                    .is_some_and(|own| same_path(Path::new(own), path))
-            }) {
-                let revision = std::fs::read_to_string(path)
-                    .map_or_else(|_| info.revision.clone(), |text| revision_text(&text));
-                return Some((info.id, revision));
+            let mut read: Vec<&ModuleInfo> = self
+                .modules
+                .iter()
+                .filter(|info| {
+                    info.path
+                        .as_deref()
+                        .is_some_and(|own| same_path(Path::new(own), Path::new(path)))
+                })
+                .collect();
+            if read.len() > 1
+                && let Some(origin) = str_arg(source, "origin")
+                && read
+                    .iter()
+                    .any(|info| info.project.eq_ignore_ascii_case(origin))
+            {
+                read.retain(|info| info.project.eq_ignore_ascii_case(origin));
+            }
+            match read.as_slice() {
+                [info] => return Ok(info),
+                [] => {}
+                several => {
+                    let projects: Vec<&str> =
+                        several.iter().map(|info| info.project.as_str()).collect();
+                    return Err(format!(
+                        "{path} is a module of more than one linked project ({}): name the project in the source's origin",
+                        projects.join(", ")
+                    ));
+                }
             }
         }
         if let Some(reference) = source.get("sourceReference").and_then(Value::as_u64)
             && let Some(info) = self.info(reference)
         {
-            return Some((info.id, info.revision.clone()));
+            return Ok(info);
         }
-        let name = str_arg(source, "name")?;
+        let unknown = || "not a module of the program being debugged".to_string();
+        let name = str_arg(source, "name").ok_or_else(unknown)?;
         let stem = Path::new(name)
             .file_stem()
             .map_or(name.to_string(), |stem| stem.to_string_lossy().into_owned());
@@ -645,11 +693,24 @@ impl<W: Write> Adapter<W> {
             info.name.eq_ignore_ascii_case(&stem)
                 || format!("{}.{}", info.project, info.name).eq_ignore_ascii_case(&stem)
         });
-        let info = named.next()?;
-        named
-            .next()
-            .is_none()
-            .then(|| (info.id, info.revision.clone()))
+        let info = named.next().ok_or_else(unknown)?;
+        match named.next() {
+            None => Ok(info),
+            Some(_) => Err(format!(
+                "{name} names a module of more than one linked project: name the project"
+            )),
+        }
+    }
+
+    /// The compiled module a DAP source names ([`Self::resolve`]), and the revision of the
+    /// text the client's lines are in: the file on disk for a path, the compiled text for a
+    /// `sourceReference` (the client shows what `source` returned).
+    fn module_of(&self, source: &Value) -> Result<(u64, String), String> {
+        let info = self.resolve(source)?;
+        let revision = str_arg(source, "path")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or_else(|| info.revision.clone(), |text| revision_text(&text));
+        Ok((info.id, revision))
     }
 
     fn edits_of(&self, arguments: &Value) -> Result<Vec<ModuleEdit>, String> {
@@ -663,7 +724,7 @@ impl<W: Write> Adapter<W> {
                 let source = item.get("source").cloned().unwrap_or(json!({}));
                 let (module, _) = self
                     .module_of(&source)
-                    .ok_or_else(|| format!("unknown source {source}"))?;
+                    .map_err(|why| format!("unknown source {source}: {why}"))?;
                 let text = match str_arg(item, "text") {
                     Some(text) => text.to_string(),
                     None => {
@@ -743,8 +804,8 @@ impl<W: Write> Adapter<W> {
                 Err(error) => self.fail(seq, &command, &error)?,
             },
             "setBreakpoints" => match self.breakpoints_command(&arguments) {
-                Some(wire) => self.forward(seq, &command, arguments, wire)?,
-                None => {
+                Ok(wire) => self.forward(seq, &command, arguments, wire)?,
+                Err(message) => {
                     let unbound: Vec<Value> = arguments
                         .get("breakpoints")
                         .and_then(Value::as_array)
@@ -752,7 +813,7 @@ impl<W: Write> Adapter<W> {
                             list.iter()
                                 .map(|b| {
                                     json!({"verified": false, "line": b.get("line"),
-                                        "message": "not a module of the program being debugged"})
+                                        "message": message})
                                 })
                                 .collect()
                         })
@@ -772,7 +833,7 @@ impl<W: Write> Adapter<W> {
                     .and_then(Value::as_u64)
                     .and_then(|line| u32::try_from(line).ok());
                 match self.module_of(&source) {
-                    Some((module, revision)) => {
+                    Ok((module, revision)) => {
                         let wire = Command::BreakpointLocations {
                             module,
                             revision,
@@ -781,7 +842,7 @@ impl<W: Write> Adapter<W> {
                         };
                         self.forward(seq, &command, arguments, wire)?;
                     }
-                    None => self.respond(seq, &command, json!({"breakpoints": []}))?,
+                    Err(_) => self.respond(seq, &command, json!({"breakpoints": []}))?,
                 }
             }
             "setExceptionBreakpoints" => {
@@ -980,19 +1041,23 @@ impl<W: Write> Adapter<W> {
                 self.forward(seq, &command, arguments, wire)?;
             }
             "source" => {
-                let module = arguments
-                    .get("source")
-                    .and_then(|source| self.module_of(source))
-                    .map(|(module, _)| module)
-                    .or_else(|| {
-                        let reference = arguments.get("sourceReference")?.as_u64()?;
-                        self.info(reference).map(|info| info.id)
-                    });
+                let module = match arguments.get("source").map(|source| self.resolve(source)) {
+                    Some(Ok(info)) => Ok(info.id),
+                    named => arguments
+                        .get("sourceReference")
+                        .and_then(Value::as_u64)
+                        .and_then(|reference| self.info(reference))
+                        .map(|info| info.id)
+                        .ok_or_else(|| match named {
+                            Some(Err(why)) => why,
+                            _ => "unknown source".to_string(),
+                        }),
+                };
                 match module {
-                    Some(module) => {
+                    Ok(module) => {
                         self.forward(seq, &command, arguments, Command::Source { module })?;
                     }
-                    None => self.fail(seq, &command, "unknown source")?,
+                    Err(why) => self.fail(seq, &command, &why)?,
                 }
             }
             "continue" | "next" | "stepIn" | "stepOut" | "pause" => {
@@ -1403,7 +1468,7 @@ impl<W: Write> Adapter<W> {
                     }
                     return Ok(());
                 }
-                let key = Self::source_key(arguments.get("source").unwrap_or(&json!({})));
+                let key = self.source_key(arguments.get("source").unwrap_or(&json!({})));
                 self.breakpoint_sets.retain(|set| set.key != key);
                 self.breakpoint_sets.push(BreakpointSet {
                     key,
@@ -1738,5 +1803,47 @@ mod tests {
         adapter.run(receiver).unwrap();
         late.join().unwrap();
         assert_eq!(sent(&adapter), ["console: last\n", "exited"]);
+    }
+
+    /// cvr1 12:19 finding 3: Lib and Root both include Tools.bas. A source names its module
+    /// (`adapterData`), or its project (`origin`) when the path alone names two; breakpoints of
+    /// the two modules are kept apart for a restart.
+    #[test]
+    fn a_file_of_two_linked_projects_needs_the_project_its_source_names() {
+        let (mut adapter, _inputs, _agent) = launched();
+        let path = std::env::temp_dir().join(format!(
+            "calcvba-dap-shared-{}-Tools.bas",
+            std::process::id()
+        ));
+        let file = path.to_string_lossy().into_owned();
+        let info = |id: u64, project: &str| ModuleInfo {
+            id,
+            project: project.into(),
+            name: "Tools".into(),
+            path: Some(file.clone()),
+            revision: format!("{id}:1"),
+            lines: 1,
+        };
+        adapter.modules = vec![info(1, "Lib"), info(2, "Root")];
+        let id = |source: Value| adapter.module_of(&source).map(|(id, _)| id);
+        assert_eq!(id(adapter.source_of(2)), Ok(2));
+        assert_eq!(id(adapter.source_of(1)), Ok(1));
+        assert_eq!(id(json!({"path": file, "origin": "Root"})), Ok(2));
+        assert_eq!(id(json!({"path": file, "origin": "lib"})), Ok(1));
+        let bare = id(json!({"path": file}));
+        assert!(
+            bare.as_ref().is_err_and(|why| why.contains("Lib, Root")),
+            "{bare:?}"
+        );
+        assert!(id(json!({"name": "Tools.bas"})).is_err());
+        assert!(id(json!({"adapterData": {"project": "Other", "module": "Tools"}})).is_err());
+        assert_ne!(
+            adapter.source_key(&adapter.source_of(1)),
+            adapter.source_key(&adapter.source_of(2))
+        );
+        assert_eq!(
+            adapter.source_key(&json!({"path": file, "origin": "Root"})),
+            adapter.source_key(&adapter.source_of(2))
+        );
     }
 }

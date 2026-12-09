@@ -2453,7 +2453,8 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         let loaded = ide.request("loadedSources", json!({}));
         assert_eq!(
             loaded["sources"],
-            json!([{"name": "Mod1", "sourceReference": 1, "origin": "Proj"}])
+            json!([{"name": "Mod1", "sourceReference": 1, "origin": "Proj",
+                "adapterData": {"project": "Proj", "module": "Mod1"}}])
         );
         // A workbook module has no file: the IDE gets its text by source reference.
         let set = ide.request(
@@ -2471,7 +2472,8 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         assert_eq!(top["line"], 2);
         assert_eq!(
             top["source"],
-            json!({"name": "Mod1", "sourceReference": 1, "origin": "Proj"})
+            json!({"name": "Mod1", "sourceReference": 1, "origin": "Proj",
+                "adapterData": {"project": "Proj", "module": "Mod1"}})
         );
         let text = ide.request("source", json!({"sourceReference": 1}));
         assert_eq!(text["content"], CALLS);

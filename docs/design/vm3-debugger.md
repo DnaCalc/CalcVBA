@@ -486,7 +486,7 @@ control.
 | `initialize` | Adapter capabilities (see Capabilities) |
 | `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello; the rendezvous file names the port and token |
-| `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's |
+| `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's. A source names its module by its `adapterData` (`{project, module}`, as the adapter's sources carry it), else by its path, `origin` naming the project when several linked projects include the file (a path they share names no module without it), else by its reference or name. Breakpoints are kept per module |
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |
 | `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off; with several, the widest |
 | `exceptionInfo` | The adapter's copy of the stop's error: number, description, the VBE dialog's message |
@@ -501,7 +501,7 @@ control.
 | `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state; a host that links a fresh VM for that hands the debugger over (`Vm3::debug_hand_over`: breakpoints, watches, Error Trapping, front end, pause flag and edits move). A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |
-| `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project |
+| `source {sourceReference}`, `loadedSources` | The module text the host compiled; the reference is the module id. Every source has `origin`, its project, and `adapterData`, its module (`{project, module}`); `applyEdits`, `source` and `breakpointLocations` find a source's module as `setBreakpoints` does |
 | Events | `stopped` (entry, breakpoint, data breakpoint, step, pause, Stop statement, Debug.Assert, exception); `output` (`Debug.Print`); `continued`; `breakpoint` (changed, after a restart); `loadedSource`; `exited`/`terminated` from the host process or the closed connection |
 
 The wire tolerates peers of other revisions (DNA Calc pins CalcVBA by revision): a request an

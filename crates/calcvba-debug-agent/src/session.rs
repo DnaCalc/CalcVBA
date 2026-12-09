@@ -761,11 +761,13 @@ impl<'p> Session<'p> {
     }
 
     /// Set Next Statement (RUN-ON-WINDOWS Q8m): the statement on `line` (at `column`) of
-    /// module `module`, in the procedure the stop is in.
+    /// module `module`, in the procedure the stop is in. A line in a text of another
+    /// `revision` than the module's is none of its lines.
     fn set_next_statement(
         &mut self,
         vm: &mut Vm3<'_>,
         module: u64,
+        revision: Option<&str>,
         line: u32,
         column: Option<u32>,
     ) -> Result<Reply, (ErrorCode, String)> {
@@ -783,6 +785,14 @@ impl<'p> Session<'p> {
         let map = self.map(unit).ok_or_else(refused)?;
         let index = map.module_index(&source.name).ok_or_else(refused)?;
         let compiled = &map.modules[index as usize];
+        if revision
+            .is_some_and(|revision| !self.names_compiled(module, revision, compiled.revision))
+        {
+            return Err((
+                ErrorCode::BadRequest,
+                "the statement is in the module's text from before an edit".into(),
+            ));
+        }
         let resolution = match column {
             Some(column) if column > 1 => {
                 let start = compiled
@@ -894,10 +904,11 @@ impl<'p> Session<'p> {
             Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),
             Command::SetNextStatement {
                 module,
+                revision,
                 line,
                 column,
             } if paused => {
-                let result = self.set_next_statement(vm, module, line, column);
+                let result = self.set_next_statement(vm, module, revision.as_deref(), line, column);
                 if result.is_ok() {
                     self.respond(id, Ok(Reply::Done));
                     self.stopped = vm.debug_stopped();

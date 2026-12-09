@@ -1833,7 +1833,8 @@ fn a_dim_added_to_a_paused_caller_exists_back_in_it() {
 
 /// Q8m: Set Next Statement moves the stop to a line of the stopped procedure and the next F8
 /// runs that line, again if it had run; a line of another procedure gets the VBE's message and
-/// the stop stays.
+/// the stop stays. A line in another text than the module's (an edit came between, cvr1 15:29
+/// finding 11) is refused.
 #[test]
 fn set_next_statement_moves_the_stop_within_its_procedure() {
     let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
@@ -1849,9 +1850,16 @@ fn set_next_statement_moves_the_stop_within_its_procedure() {
         let Event::Stopped(_) = adapter.event() else {
             panic!("stopped")
         };
-        for line in [16, 18, 22] {
+        let before_an_edit = revision_text("Sub Main()\r\nEnd Sub\r\n");
+        for (line, revision) in [
+            (16, None),
+            (18, None),
+            (22, Some(before_an_edit)),
+            (22, Some(revision_text(DBG_LOCALS))),
+        ] {
             match adapter.call(Command::SetNextStatement {
                 module: 1,
+                revision,
                 line,
                 column: None,
             }) {
@@ -1896,6 +1904,7 @@ fn set_next_statement_moves_the_stop_within_its_procedure() {
         [
             format!("16: {refused}"),
             format!("18: {refused}"),
+            "22: the statement is in the module's text from before an edit".to_string(),
             "22: Goto at line 22".to_string(),
             // The step lands on the breakpoint.
             "Breakpoint at line 23: t = \"abc!!\"".to_string(),

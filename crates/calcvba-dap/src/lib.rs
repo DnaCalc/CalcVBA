@@ -67,6 +67,28 @@ struct Pending {
     internal: bool,
     /// A replayed setBreakpoints: the DAP ids the client already has for these breakpoints.
     replay: Option<Vec<u64>>,
+    /// An applyEdits: the files' documents once the run takes it.
+    documents: Documents,
+}
+
+/// Files and the text the client gives for them, or none: the file's own.
+type Documents = Vec<(PathBuf, Option<Document>)>;
+
+/// The text the client gave for a file in place of what the file holds: the launch's
+/// `sourceTexts`, or an edit the run took.
+struct Document {
+    text: String,
+    /// The revision of what the file held then. A file that holds something else now was
+    /// saved since, and is the newer text.
+    file: Option<String>,
+}
+
+/// A statement `gotoTargets` offered, in its module's text of `revision`.
+struct GotoTarget {
+    module: u64,
+    revision: String,
+    line: u32,
+    column: u32,
 }
 
 /// The client's last setBreakpoints for one source, to replay after a restart.
@@ -92,8 +114,10 @@ struct Adapter<W: Write> {
     frames: Vec<u64>,
     /// DAP variables reference `i + 1` is the agent's reference `references[i]`.
     references: Vec<u64>,
-    /// DAP goto target `i + 1` is the statement `(module, line, column)`; valid for one stop.
-    goto_targets: Vec<(u64, u32, u32)>,
+    /// DAP goto targets by id, valid for one stop and until an edit of their module. No id
+    /// is used twice.
+    goto_targets: HashMap<u64, GotoTarget>,
+    next_goto_target: u64,
     exited: bool,
     terminated: bool,
     agent_connected: bool,
@@ -108,9 +132,9 @@ struct Adapter<W: Write> {
     generation: u64,
     /// The launch request's arguments, for a restart.
     launched: Option<Value>,
-    /// The launch's `sourceTexts`: the editor's text of those files, which the host runs and
-    /// the client's lines are in; an edit the run takes replaces it.
-    source_texts: Vec<(PathBuf, String)>,
+    /// The files whose text the client gave, which the host runs and the client's lines are
+    /// in ([`Adapter::document`]).
+    documents: Vec<(PathBuf, Document)>,
     /// DAP breakpoint ids are the adapter's: agent id -> DAP id for the current host.
     breakpoint_ids: HashMap<u64, u64>,
     next_breakpoint: u64,
@@ -147,6 +171,16 @@ fn line_text(text: &str, line: u32) -> Option<&str> {
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments.get(name).and_then(Value::as_str)
+}
+
+/// The text of the file at `path`, read as the host reads a module's: UTF-8, else a character
+/// a byte.
+fn file_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(
+        String::from_utf8(bytes)
+            .unwrap_or_else(|error| error.into_bytes().iter().map(|&b| char::from(b)).collect()),
+    )
 }
 
 /// A file the adapter writes for the host it launches, removed when the launch is over.
@@ -207,7 +241,8 @@ impl<W: Write> Adapter<W> {
             pending: HashMap::new(),
             frames: Vec::new(),
             references: Vec::new(),
-            goto_targets: Vec::new(),
+            goto_targets: HashMap::new(),
+            next_goto_target: 0,
             exited: false,
             terminated: false,
             agent_connected: false,
@@ -217,7 +252,7 @@ impl<W: Write> Adapter<W> {
             paused: false,
             generation: 0,
             launched: None,
-            source_texts: Vec::new(),
+            documents: Vec::new(),
             breakpoint_ids: HashMap::new(),
             next_breakpoint: 0,
             breakpoint_sets: Vec::new(),
@@ -407,6 +442,7 @@ impl<W: Write> Adapter<W> {
                 arguments,
                 internal: false,
                 replay: None,
+                documents: Vec::new(),
             },
         );
         Ok(())
@@ -442,6 +478,7 @@ impl<W: Write> Adapter<W> {
                     arguments,
                     internal: true,
                     replay,
+                    documents: Vec::new(),
                 },
             );
         }
@@ -553,8 +590,8 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The VBE's Reset and a fresh run of the launch (dc-jz14k.6): end the host, start it again
-    /// on the files as they are now, then replay the client's exception filter and breakpoints
-    /// and let it run.
+    /// on the files as they are now, with the edits the run took that no file has been saved
+    /// over, then replay the client's exception filter and breakpoints and let it run.
     fn restart(&mut self, seq: i64, arguments: &Value) -> io::Result<()> {
         if self.mode != Some(Mode::Launch) {
             return self.fail(
@@ -567,8 +604,7 @@ impl<W: Write> Adapter<W> {
             .get("arguments")
             .filter(|launch| launch.get("program").is_some())
             .cloned()
-            .or_else(|| self.launched.clone())
-            .unwrap_or(json!({}));
+            .unwrap_or_else(|| self.launch_again());
         if let Some(agent) = self.agent.as_mut() {
             self.next_id += 1;
             let request = Request {
@@ -737,50 +773,118 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The compiled module a DAP source names ([`Self::resolve`]), and the revision of the
-    /// text the client's lines are in: the file on disk for a path, the compiled text for a
-    /// `sourceReference` (the client shows what `source` returned).
+    /// text the client's lines are in: its file's document, or the compiled text for a module
+    /// with no file (the client shows what `source` returned).
     fn module_of(&self, source: &Value) -> Result<(u64, String), String> {
         let info = self.resolve(source)?;
-        let revision = str_arg(source, "path")
+        let revision = Self::file_of(info, source)
             .and_then(|path| self.document(path))
             .map_or_else(|| info.revision.clone(), |text| revision_text(&text));
         Ok((info.id, revision))
     }
 
-    /// The text of the file at `path` as the client has it: the launch's `sourceTexts`, else
-    /// the file.
-    fn document(&self, path: &str) -> Option<String> {
-        self.source_texts
-            .iter()
-            .find(|(own, _)| same_path(own, Path::new(path)))
-            .map(|(_, text)| text.clone())
-            .or_else(|| std::fs::read_to_string(path).ok())
+    /// The file a DAP source for the module `info` is of: the source's path, else the
+    /// module's own file.
+    fn file_of<'a>(info: &'a ModuleInfo, source: &'a Value) -> Option<&'a Path> {
+        str_arg(source, "path")
+            .or(info.path.as_deref())
+            .map(Path::new)
     }
 
-    fn edits_of(&self, arguments: &Value) -> Result<Vec<ModuleEdit>, String> {
+    /// The text of the file at `path` as the client has it: the one the client gave (the
+    /// launch's `sourceTexts`, an edit the run took), unless the file has been saved since;
+    /// else what the file holds.
+    fn document(&self, path: &Path) -> Option<String> {
+        match self.given(path) {
+            Some(document) => Some(document.text.clone()),
+            None => file_text(path),
+        }
+    }
+
+    /// The text the client gave for the file at `path`, if the file has not been saved since.
+    fn given(&self, path: &Path) -> Option<&Document> {
+        let (_, document) = self
+            .documents
+            .iter()
+            .find(|(own, _)| same_path(own, path))?;
+        match file_text(path) {
+            Some(text) if document.file.as_deref() != Some(&*revision_text(&text)) => None,
+            _ => Some(document),
+        }
+    }
+
+    /// The client's text for the file at `path` from now on.
+    fn give(text: String, path: &Path) -> Document {
+        Document {
+            text,
+            file: file_text(path).map(|text| revision_text(&text)),
+        }
+    }
+
+    /// The edits of an applyEdits request, and the documents their files have once the run
+    /// takes them: an edit's text, or the file's own for an edit without text.
+    fn edits_of(&self, arguments: &Value) -> Result<(Vec<ModuleEdit>, Documents), String> {
         let items = arguments
             .get("edits")
             .and_then(Value::as_array)
             .ok_or("applyEdits needs edits")?;
-        items
+        let mut edits = Vec::with_capacity(items.len());
+        let mut documents = Vec::new();
+        for item in items {
+            let source = item.get("source").cloned().unwrap_or(json!({}));
+            let info = self
+                .resolve(&source)
+                .map_err(|why| format!("unknown source {source}: {why}"))?;
+            let file = Self::file_of(info, &source);
+            let text = match str_arg(item, "text") {
+                Some(text) => text.to_string(),
+                None => {
+                    let path = file.ok_or("an edit without text needs a source path")?;
+                    file_text(path).ok_or_else(|| format!("cannot read {}", path.display()))?
+                }
+            };
+            if let Some(path) = file {
+                let given = str_arg(item, "text").map(|text| Self::give(text.into(), path));
+                documents.push((path.to_path_buf(), given));
+            }
+            edits.push(ModuleEdit {
+                module: info.id,
+                text,
+            });
+        }
+        Ok((edits, documents))
+    }
+
+    /// Set the documents of an edit the run took.
+    fn edited_documents(&mut self, documents: Documents) {
+        for (path, document) in documents {
+            self.documents.retain(|(own, _)| !same_path(own, &path));
+            if let Some(document) = document {
+                self.documents.push((path, document));
+            }
+        }
+    }
+
+    /// The launch's arguments for a restart: the files' text is what the client last gave, or
+    /// saved since.
+    fn launch_again(&self) -> Value {
+        let mut launch = self.launched.clone().unwrap_or(json!({}));
+        let texts: Vec<Value> = self
+            .documents
             .iter()
-            .map(|item| {
-                let source = item.get("source").cloned().unwrap_or(json!({}));
-                let (module, _) = self
-                    .module_of(&source)
-                    .map_err(|why| format!("unknown source {source}: {why}"))?;
-                let text = match str_arg(item, "text") {
-                    Some(text) => text.to_string(),
-                    None => {
-                        let path = str_arg(&source, "path")
-                            .ok_or("an edit without text needs a source path")?;
-                        self.document(path)
-                            .ok_or_else(|| format!("cannot read {path}"))?
-                    }
-                };
-                Ok(ModuleEdit { module, text })
+            .filter_map(|(path, _)| {
+                let document = self.given(path)?;
+                Some(json!({"path": path, "text": document.text}))
             })
-            .collect()
+            .collect();
+        if texts.is_empty() {
+            if let Some(launch) = launch.as_object_mut() {
+                launch.remove("sourceTexts");
+            }
+        } else {
+            launch["sourceTexts"] = Value::Array(texts);
+        }
+        launch
     }
 
     fn handle_id(list: &mut Vec<u64>, agent: u64) -> u64 {
@@ -918,18 +1022,22 @@ impl<W: Write> Adapter<W> {
                 let target = arguments
                     .get("targetId")
                     .and_then(Value::as_u64)
-                    .and_then(|id| self.goto_targets.get((id as usize).checked_sub(1)?))
-                    .copied();
+                    .and_then(|id| self.goto_targets.get(&id));
                 match target {
-                    Some((module, line, column)) => {
+                    Some(target) => {
                         let wire = Command::SetNextStatement {
-                            module,
-                            line,
-                            column: Some(column),
+                            module: target.module,
+                            revision: Some(target.revision.clone()),
+                            line: target.line,
+                            column: Some(target.column),
                         };
                         self.forward(seq, &command, arguments, wire)?;
                     }
-                    None => self.fail(seq, &command, "unknown goto target")?,
+                    None => self.fail(
+                        seq,
+                        &command,
+                        "the goto target is from an earlier stop or before an edit: ask for the line's targets again",
+                    )?,
                 }
             }
             "setExceptionBreakpoints" => {
@@ -1158,11 +1266,16 @@ impl<W: Write> Adapter<W> {
                 self.forward(seq, &command, arguments, wire)?;
             }
             // Edit and continue, a CalcVBA request (DAP has none):
-            // `{edits: [{source, text?}]}`, the text of the file at the source's path when
-            // `text` is absent. After it the client sets the edited sources' breakpoints again.
+            // `{edits: [{source, text?}]}`, what the file at the source's path holds when `text`
+            // is absent. After it the client's lines are in the edited text: it sets those
+            // sources' breakpoints again.
             "applyEdits" => match self.edits_of(&arguments) {
-                Ok(edits) => {
+                Ok((edits, documents)) => {
                     self.forward(seq, &command, arguments, Command::ApplyEdits { edits })?;
+                    let id = self.next_id;
+                    if let Some(pending) = self.pending.get_mut(&id) {
+                        pending.documents = documents;
+                    }
                 }
                 Err(message) => self.fail(seq, &command, &message)?,
             },
@@ -1261,45 +1374,20 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    /// The run took an edit: a file the launch gave the text of now has the edit's text,
-    /// which a restart runs too.
-    fn edited_texts(&mut self, arguments: &Value) {
-        let edits = arguments.get("edits").and_then(Value::as_array);
-        for item in edits.into_iter().flatten() {
-            let path = item
-                .get("source")
-                .and_then(|source| str_arg(source, "path"));
-            if let (Some(path), Some(text)) = (path, str_arg(item, "text"))
-                && let Some((_, own)) = self
-                    .source_texts
-                    .iter_mut()
-                    .find(|(own, _)| same_path(own, Path::new(path)))
-            {
-                *own = text.to_string();
-            }
-        }
-        let texts: Vec<Value> = self
-            .source_texts
-            .iter()
-            .map(|(path, text)| json!({"path": path, "text": text}))
-            .collect();
-        if let Some(launched) = self.launched.as_mut()
-            && launched.get("sourceTexts").is_some()
-        {
-            launched["sourceTexts"] = Value::Array(texts);
-        }
-    }
-
     fn launch(&mut self, arguments: &Value) -> Result<(), String> {
         let program = str_arg(arguments, "program").ok_or("launch needs a program")?;
         self.launched = Some(arguments.clone());
-        self.source_texts = match arguments.get("sourceTexts") {
+        self.documents = match arguments.get("sourceTexts") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items
                 .iter()
                 .map(
                     |item| match (str_arg(item, "path"), str_arg(item, "text")) {
-                        (Some(path), Some(text)) => Ok((PathBuf::from(path), text.to_string())),
+                        (Some(path), Some(text)) => {
+                            let path = PathBuf::from(path);
+                            let document = Self::give(text.into(), &path);
+                            Ok((path, document))
+                        }
                         _ => Err("each of sourceTexts is {path, text}".to_string()),
                     },
                 )
@@ -1335,7 +1423,7 @@ impl<W: Write> Adapter<W> {
             process.arg("--stop-on-entry");
         }
         // The editor's texts reach the host in a file: a command line has a length limit.
-        let _texts = if self.source_texts.is_empty() {
+        let _texts = if self.documents.is_empty() {
             None
         } else {
             static LAUNCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1345,9 +1433,9 @@ impl<W: Write> Adapter<W> {
                 std::process::id()
             )));
             let texts: Vec<Value> = self
-                .source_texts
+                .documents
                 .iter()
-                .map(|(path, text)| json!({"path": path, "text": text}))
+                .map(|(path, document)| json!({"path": path, "text": document.text}))
                 .collect();
             std::fs::write(&file.0, Value::Array(texts).to_string())
                 .map_err(|error| format!("cannot write {}: {error}", file.0.display()))?;
@@ -1569,6 +1657,7 @@ impl<W: Write> Adapter<W> {
             arguments,
             internal,
             replay,
+            documents,
         } = pending;
         let body = match reply {
             Reply::Breakpoints { breakpoints } if command == "setDataBreakpoints" => {
@@ -1634,19 +1723,28 @@ impl<W: Write> Adapter<W> {
                 json!({"breakpoints": list})
             }
             Reply::Locations { ranges } if command == "gotoTargets" => {
-                let text = arguments
-                    .get("source")
-                    .and_then(|source| str_arg(source, "path"))
-                    .and_then(|path| self.document(path));
+                let text = arguments.get("source").and_then(|source| {
+                    let info = self.resolve(source).ok()?;
+                    self.document(Self::file_of(info, source)?)
+                });
                 let mut targets = Vec::new();
                 for range in ranges {
-                    self.goto_targets
-                        .push((range.module, range.line, range.column));
+                    let Some(revision) = self.info(range.module).map(|info| &info.revision) else {
+                        continue;
+                    };
+                    let target = GotoTarget {
+                        module: range.module,
+                        revision: revision.clone(),
+                        line: range.line,
+                        column: range.column,
+                    };
+                    self.next_goto_target += 1;
+                    self.goto_targets.insert(self.next_goto_target, target);
                     let label = text
                         .as_deref()
                         .and_then(|text| line_text(text, range.line))
                         .map_or_else(|| format!("Line {}", range.line), str::to_string);
-                    targets.push(json!({"id": self.goto_targets.len(), "label": label,
+                    targets.push(json!({"id": self.next_goto_target, "label": label,
                         "line": range.line, "column": range.column,
                         "endLine": range.end_line, "endColumn": range.end_column}));
                 }
@@ -1729,8 +1827,14 @@ impl<W: Write> Adapter<W> {
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
             Reply::Edited { changed, modules } => {
-                self.edited_texts(&arguments);
+                self.edited_documents(documents);
                 let before = std::mem::replace(&mut self.modules, modules);
+                let modules = &self.modules;
+                self.goto_targets.retain(|_, target| {
+                    modules
+                        .iter()
+                        .any(|info| info.id == target.module && info.revision == target.revision)
+                });
                 let changed_sources: Vec<Value> = self
                     .modules
                     .iter()

@@ -877,6 +877,166 @@ fn goto_is_the_vbe_set_next_statement() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// Set Next Statement never uses a target from before an accepted edit (cvr1 15:29 finding
+/// 11): the statement now on the target's line is another one. Its id is refused and names no
+/// later target, in this stop or the next.
+#[test]
+fn a_goto_target_from_before_an_edit_is_refused() {
+    let path = demo_file("goto-edit");
+    let source = json!({"path": path.to_str().unwrap()});
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "entry");
+    for _ in 0..2 {
+        client.request("next", json!({"threadId": 1}));
+        assert_eq!(client.event("stopped")["reason"], "step");
+    }
+    let line = |client: &mut Client| {
+        client.request("stackTrace", json!({"threadId": 1}))["stackFrames"][0]["line"].clone()
+    };
+    let target = |client: &mut Client, line: u32| {
+        let targets = client.request("gotoTargets", json!({"source": source, "line": line}));
+        assert_eq!(targets["targets"][0]["line"], line, "{targets}");
+        targets["targets"][0]["id"].clone()
+    };
+    let refused = |client: &mut Client, id: &Value| {
+        let goto = client.response("goto", json!({"threadId": 1, "targetId": id}));
+        assert_eq!(goto["success"], false, "{id}: {goto}");
+    };
+    assert_eq!(line(&mut client), 9);
+    let before = target(&mut client, 8);
+    // Line 8 is another statement now, at the same column; `r = 20` is on line 9.
+    let edited = DEMO.replace("    r = 20\r\n", "    r = 5\r\n    r = 20\r\n");
+    client.request(
+        "applyEdits",
+        json!({"edits": [{"source": source, "text": edited}]}),
+    );
+    assert_eq!(line(&mut client), 10);
+    refused(&mut client, &before);
+    assert_eq!(line(&mut client), 10);
+    let after = target(&mut client, 9);
+    assert_ne!(after, before);
+    refused(&mut client, &before);
+    client.request("goto", json!({"threadId": 1, "targetId": after}));
+    assert_eq!(client.event("stopped")["reason"], "goto");
+    assert_eq!(line(&mut client), 9);
+
+    // The next stop: the earlier stop's ids name none of its targets.
+    let next = target(&mut client, 8);
+    assert!(next != before && next != after, "{next}");
+    refused(&mut client, &after);
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// An accepted edit's text is where the client's lines are, also for a module the host read
+/// from its file (cvr1 15:29 finding 12): breakpoints bind in it, a restart runs it, and a file
+/// saved since is newer than both. An edit without text is the file's text.
+#[test]
+fn breakpoints_after_an_edit_of_a_saved_module_bind_in_the_edited_text() {
+    let folder = app_and_lib_projects("edit-saved");
+    let project = folder.join("App/App.basproj");
+    let main = folder.join("App/Main.bas");
+    let counter = folder.join("App/Counter.cls");
+    let file = |path: &PathBuf| json!({"path": path.to_str().unwrap()});
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request(
+        "launch",
+        json!({"program": project.to_str().unwrap(), "entry": "Main.Run"}),
+    );
+    client.event("initialized");
+    let breakpoint = |client: &mut Client, source: &Value, line: u32| {
+        client.request(
+            "setBreakpoints",
+            json!({"source": source, "breakpoints": [{"line": line}]}),
+        )["breakpoints"][0]["verified"]
+            .clone()
+    };
+    let top = |client: &mut Client| {
+        assert_eq!(client.event("stopped")["reason"], "breakpoint");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        (top["name"].clone(), top["line"].clone())
+    };
+    assert_eq!(breakpoint(&mut client, &file(&main), 4), true);
+    client.request("configurationDone", json!({}));
+    assert_eq!(top(&mut client), (json!("App.Main.Run"), json!(4)));
+
+    // Unsaved: Counter.Add gains a statement, and its old one moves to line 14.
+    let edit = |counter_line: &str| {
+        APP_COUNTER.replace(
+            "    Total = Total + n\r\n",
+            &format!("{counter_line}    Total = Total + n\r\n"),
+        )
+    };
+    let one = edit("    Total = Total + 100\r\n");
+    client.request(
+        "applyEdits",
+        json!({"edits": [{"source": file(&counter), "text": one}]}),
+    );
+    assert_eq!(breakpoint(&mut client, &file(&counter), 14), true);
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(top(&mut client), (json!("App.Counter.Add"), json!(14)));
+
+    // A restart runs the edit too, as the VBE's Reset keeps the code in its editor.
+    client.request("restart", json!({}));
+    assert_eq!(top(&mut client), (json!("App.Main.Run"), json!(4)));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(top(&mut client), (json!("App.Counter.Add"), json!(14)));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "flavor 2: 42 105\n");
+    client.event("terminated");
+    client.finish();
+
+    // An edit the client names by its module alone, then one of the text saved since.
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.request(
+        "launch",
+        json!({"program": project.to_str().unwrap(), "entry": "Main.Run",
+            "sourceTexts": [{"path": counter.to_str().unwrap(), "text": APP_COUNTER}]}),
+    );
+    client.event("initialized");
+    assert_eq!(breakpoint(&mut client, &file(&main), 4), true);
+    client.request("configurationDone", json!({}));
+    assert_eq!(top(&mut client), (json!("App.Main.Run"), json!(4)));
+    let module =
+        json!({"name": "Counter.cls", "adapterData": {"project": "App", "module": "Counter"}});
+    client.request(
+        "applyEdits",
+        json!({"edits": [{"source": module, "text": one}]}),
+    );
+    assert_eq!(breakpoint(&mut client, &file(&counter), 14), true);
+    assert_eq!(breakpoint(&mut client, &module, 14), true);
+    // The client saves other text: its lines are in that, which the run does not have.
+    let two = edit("    Total = Total + 1000\r\n    Total = Total + 1\r\n");
+    std::fs::write(&counter, &two).unwrap();
+    assert_eq!(breakpoint(&mut client, &file(&counter), 14), false);
+    client.request("applyEdits", json!({"edits": [{"source": file(&counter)}]}));
+    assert_eq!(breakpoint(&mut client, &file(&counter), 15), true);
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(top(&mut client), (json!("App.Counter.Add"), json!(15)));
+    client.request("restart", json!({}));
+    assert_eq!(top(&mut client), (json!("App.Main.Run"), json!(4)));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(top(&mut client), (json!("App.Counter.Add"), json!(15)));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "flavor 2: 42 1006\n");
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn a_compile_error_fails_the_launch_with_the_hosts_message() {
     let path = demo_file("broken");

@@ -191,9 +191,12 @@ pub enum Command {
     /// The VBE's Set Next Statement: the stopped procedure goes on at the statement on `line`
     /// (1-based) of `module`, at `column` for a line with several. Only a line of the
     /// procedure the stop is in; the next step or continue runs that statement, again if it
-    /// had run. A `Stopped` event with reason `Goto` follows the reply.
+    /// had run. A `Stopped` event with reason `Goto` follows the reply. With the revision of
+    /// the text the line is in, a module an edit has changed since refuses it.
     SetNextStatement {
         module: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
         line: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         column: Option<u32>,

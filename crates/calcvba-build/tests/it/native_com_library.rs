@@ -433,6 +433,83 @@ fn com_library_exports_only_the_in_process_server_entries() {
 }
 
 #[test]
+fn concurrent_class_factory_activation_uses_no_shared_entry_table() {
+    use object::{Object, ObjectSection};
+
+    let directory = Directory::new("concurrent_factory");
+    let project_path = directory.0.join("Probe.basproj");
+    std::fs::write(
+        &project_path,
+        r#"<Project Sdk="CalcVBA.Sdk/0.1.0">
+  <PropertyGroup><OutputType>ComLibrary</OutputType></PropertyGroup>
+  <ItemGroup><ClassModule Include="ProbeClass.cls"><Instancing>MultiUse</Instancing></ClassModule></ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.0.join("ProbeClass.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1\r\nEND\r\n\
+         Attribute VB_Name = \"ProbeClass\"\r\nAttribute VB_Creatable = True\r\n\
+         Attribute VB_Exposed = True\r\nPublic Function Answer() As Long\r\nAnswer = 42\r\nEnd Function\r\n",
+    )
+    .unwrap();
+    let output = build_native_com_library(&NativeLibraryBuildOptions {
+        project_path,
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    let bytes = std::fs::read(&output.dll_path).unwrap();
+    let image = object::File::parse(bytes.as_slice()).unwrap();
+    let writable = image.section_by_name(".cvbdata").unwrap();
+    assert_eq!(
+        writable.size(),
+        size_of::<calcvba_rt_abi::native_export::Context>() as u64,
+        "a project without globals needs only its context in writable image data"
+    );
+
+    let server = Server {
+        library: OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap(),
+        descriptor: serde_json::from_slice(
+            &std::fs::read(output.dll_path.with_extension("comserver.json")).unwrap(),
+        )
+        .unwrap(),
+    };
+    let activate = server.export("DllGetClassObject");
+    let clsid = server.clsid("ProbeClass");
+    let ready = std::sync::Barrier::new(2);
+    let statuses = std::thread::scope(|scope| {
+        let activate = || {
+            ready.wait();
+            let mut out = ptr::null_mut();
+            // SAFETY: the live image's export has the class-object ABI. The successful
+            // caller owns its returned reference.
+            unsafe {
+                let get = std::mem::transmute::<
+                    usize,
+                    extern "C" fn(*const Guid, *const Guid, *mut *mut c_void) -> i32,
+                >(activate);
+                let status = get(&clsid, &guid(IID_ICLASSFACTORY), &mut out);
+                if status == 0 {
+                    assert_eq!(release(out), 0);
+                } else {
+                    assert!(out.is_null());
+                }
+                status
+            }
+        };
+        let first = scope.spawn(activate);
+        let second = scope.spawn(activate);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert!(matches!(
+        statuses,
+        [0, E_WRONG_THREAD] | [E_WRONG_THREAD, 0]
+    ));
+    assert_eq!(server.can_unload(), 0);
+}
+
+#[test]
 fn live_class_factories_keep_the_image_loaded() {
     let directory = Directory::new("factory_lifetime");
     let server = build(&directory);

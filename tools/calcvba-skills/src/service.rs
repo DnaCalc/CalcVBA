@@ -93,6 +93,12 @@ impl ServiceConfig {
     }
 }
 
+/// This user's private folder: the service's endpoint (on Unix), its locks
+/// and log, and the lock edits write files under.
+pub(crate) fn private_dir() -> Result<PathBuf, String> {
+    platform::private_dir()
+}
+
 /// A short name for the service executable as built: its path, size and
 /// modification time.
 fn identity(exe: &Path) -> Result<String, String> {

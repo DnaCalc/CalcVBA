@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use calcvba_com::{
@@ -82,10 +83,11 @@ fn skills_call_runs_vbacli_commands_and_keeps_the_workspace_warm() {
 
 #[test]
 fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
-    struct HostCatalog;
+    struct HostCatalog(AtomicUsize);
 
     impl TypeLibResolver for HostCatalog {
         fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             if !matches!(request.reference_name.as_str(), "Inventory" | "Excel") {
                 return None;
             }
@@ -133,7 +135,8 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
         "Attribute VB_Name = \"Stock\"\nOption Explicit\nPublic Function ReadLimit() As Long\n    ReadLimit = stockLimit\nEnd Function\n",
     )
     .unwrap();
-    let mut server = Server::with_workspace(Workspace::with_type_libraries(Arc::new(HostCatalog)));
+    let catalog = Arc::new(HostCatalog(AtomicUsize::new(0)));
+    let mut server = Server::with_workspace(Workspace::with_type_libraries(catalog.clone()));
     let response = server.handle(r#"{"id": 0, "command": "initialize", "args": {}}"#);
     assert!(response.line.contains(r#""ok":true"#), "{}", response.line);
 
@@ -148,9 +151,31 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
             .get("unavailable_libraries")
             .is_none()
     );
-    let symbol = skills_call(
+    let diagnostics = skills_call(
         &mut server,
         2,
+        json!({"command_id": "diag.get_diagnostics", "input": {"workspace_path": project, "all": true}}),
+    );
+    assert_eq!(diagnostics["data"]["error_count"], 0, "{diagnostics:#}");
+    let resolves = catalog.0.load(Ordering::Relaxed);
+    let references = skills_call(
+        &mut server,
+        3,
+        json!({
+            "command_id": "nav.find_references",
+            "input": {"workspace_path": project, "symbol": "Stock.ReadLimit"},
+        }),
+    );
+    assert_eq!(references["ok"], true, "{references:#}");
+    assert_eq!(references["transport"]["workspace"], "warm");
+    assert_eq!(
+        catalog.0.load(Ordering::Relaxed),
+        resolves,
+        "navigation must reuse the semantic model built for editor diagnostics"
+    );
+    let symbol = skills_call(
+        &mut server,
+        4,
         json!({
             "command_id": "nav.find_symbol",
             "input": {"workspace_path": project, "file_path": "Stock.bas", "line": 4, "column": 18},
@@ -164,7 +189,7 @@ fn skills_call_uses_the_hosts_type_library_for_diagnostics_and_navigation() {
         .join("../calcvba-office/tests/formats/FormsWorkbook.xlsm");
     let office_info = skills_call(
         &mut server,
-        3,
+        5,
         json!({"command_id": "workspace.info", "input": {"workspace_path": workbook}}),
     );
     let unavailable = office_info["data"]["projects"][0]["unavailable_libraries"]

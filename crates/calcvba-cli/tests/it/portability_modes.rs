@@ -1064,3 +1064,37 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_guid_strings_parse_to_guid_records() {
+    // COM reference: IIDFromString and CLSIDFromString turn "{XXXXXXXX-XXXX-XXXX-XXXX-
+    // XXXXXXXXXXXX}" into a GUID and return S_OK. A ProgID (which CLSIDFromString looks up in
+    // the registry) or other text is refused here (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-guid-parse.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "0|20400|0|0|C0|46\n0|D452EE1|E08F|101A|85|B4\nTrue",
+            "{backend}"
+        );
+    }
+}

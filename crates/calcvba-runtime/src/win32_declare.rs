@@ -35,6 +35,7 @@ pub enum Win32Declare {
     SysFreeString,
     SysStringLen,
     SysReAllocString,
+    GuidFromString,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -94,6 +95,11 @@ impl Win32Declare {
                 bytes: GUID_BYTES,
                 nullable: false,
             }],
+            Self::GuidFromString => &[RecordParam {
+                index: 1,
+                bytes: GUID_BYTES,
+                nullable: false,
+            }],
             _ => &[],
         }
     }
@@ -136,6 +142,14 @@ impl Win32Declare {
                 ("CoCreateGuid", [("Any" | "Byte", true) | ("LongPtr", false)], Some("Long")) => {
                     Some(Self::CoCreateGuid)
                 }
+                (
+                    "IIDFromString" | "CLSIDFromString",
+                    [
+                        ("LongPtr", false),
+                        ("Any" | "Byte", true) | ("LongPtr", false),
+                    ],
+                    Some("Long"),
+                ) => Some(Self::GuidFromString),
                 _ => None,
             };
         }

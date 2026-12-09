@@ -24,6 +24,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::SetCurrentDirectoryWide
             | Win32Declare::GetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
+            | Win32Declare::GuidFromString
     )
 }
 
@@ -66,6 +67,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
         Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
+        Win32Declare::GuidFromString => guid_from_string as *const (),
     };
     address.expose_provenance()
 }
@@ -170,6 +172,56 @@ unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize 
         std::ptr::copy(src.cast::<u8>(), dest.cast::<u8>(), units * 2);
     }
     dest.expose_provenance()
+}
+
+/// IIDFromString and CLSIDFromString on "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (hex digits
+/// in either case): the GUID and S_OK. Other text (a ProgID, which CLSIDFromString looks up in
+/// the registry, or a malformed GUID) is refused: its result is not known here.
+unsafe extern "C" fn guid_from_string(
+    host: *const StandardHostServices,
+    text: *const u16,
+    output: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let units = (!text.is_null()).then(|| unsafe { wide_units(text) });
+    let Some(guid) = units.and_then(|units| parse_braced_guid(&units)) else {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::DynamicLinking,
+            "guid_from_string",
+        ));
+        return 0;
+    };
+    // SAFETY: the Declare plan checked the argument is a GUID-sized record.
+    unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
+    0
+}
+
+/// The 16 bytes of a braced GUID string: Data1, Data2 and Data3 little-endian, then Data4.
+fn parse_braced_guid(units: &[u16]) -> Option<[u8; 16]> {
+    let text = String::from_utf16(units).ok()?;
+    let inner = text.strip_prefix('{')?.strip_suffix('}')?;
+    let groups: Vec<&str> = inner.split('-').collect();
+    let [a, b, c, d, e] = groups.as_slice() else {
+        return None;
+    };
+    let lengths = [a.len(), b.len(), c.len(), d.len(), e.len()];
+    if lengths != [8, 4, 4, 4, 12] || !inner.chars().all(|c| c == '-' || c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut guid = [0u8; 16];
+    guid[..4].copy_from_slice(&u32::from_str_radix(a, 16).ok()?.to_le_bytes());
+    guid[4..6].copy_from_slice(&u16::from_str_radix(b, 16).ok()?.to_le_bytes());
+    guid[6..8].copy_from_slice(&u16::from_str_radix(c, 16).ok()?.to_le_bytes());
+    for (index, pair) in [d, e]
+        .iter()
+        .flat_map(|group| group.as_bytes().chunks(2))
+        .enumerate()
+    {
+        guid[8 + index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(guid)
 }
 
 /// SysAllocString: a new BSTR holding the string at `text`; NULL for a NULL pointer.

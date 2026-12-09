@@ -264,7 +264,8 @@ impl StandardHostServices {
         if !self.uses_windows_paths() || text.is_empty() {
             return Ok(PathBuf::from(text));
         }
-        if !matches!(operation, "dir" | "kill") && text.contains(['*', '?']) {
+        if !matches!(operation, "dir" | "kill" | "fso_wildcard_source") && text.contains(['*', '?'])
+        {
             return Err(self.invalid_windows_path(capability, operation));
         }
         self.windows_paths

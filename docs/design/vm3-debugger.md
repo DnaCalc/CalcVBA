@@ -43,8 +43,23 @@ lowered program equals an ordinary compilation's. Each procedure lists its
 parameters, `Me`, locals, implicit locals, Statics and result variable with
 their slots; standard modules list their variables. Module revisions are
 FNV-1a hashes of the source; lines blanked by conditional compilation are
-reported as inactive. Which lines the VBE stops on beyond statement starts
-(`Sub`, `End Sub`, `Next`, `Loop`, `Case`, `ElseIf`) is still to be observed.
+reported as inactive.
+
+A debug compilation stops where Excel's VBE stops (observed on Excel 16.0
+build 20625). Besides each statement, it stops on the procedure's declaration
+line on entry and on its `End` line, on `End If`, `End Select`, `End With`,
+on a taken `ElseIf`, `Else` or `Case` clause, on `Next` after each pass, on
+`Loop`/`Loop Until …`/`Wend` after each pass, and on a pre-test loop's
+`Do While`/`While` line before each test. A `For` line and a post-test `Do`
+line stop once. These lines are `StatementKind::Line` entries: a source mark
+and an effect-free statement, so the debug program differs from an ordinary
+one only by those statements. A pre-test loop's two entries share a span, and
+a breakpoint on one is set on both. A statement's span is the VBE's highlight:
+from the colon before it on its line (`: y = 2`), or from the line label
+(`10  y = 8`); a single-line `If`'s then-part runs to its `Else`. A
+continued statement's span covers its lines; the VBE does not highlight the
+continuation lines' indentation. Declarations (`Dim`, `Static`, module-level
+lines) take no breakpoint: the VBE says "Breakpoint not allowed on this line".
 
 ### Pause, continue and step
 
@@ -92,11 +107,12 @@ condition so a break decision can use it. [Statement binding](../../crates/calcv
 Built so far ([debug runtime](../../crates/calcvba-vm3/src/debug.rs)): each
 frame has an activation id, and Over and Out watch a list of live
 activations. A debug compilation binds `Stop` to an effect-free statement
-whose entry is a stop site. It binds `Debug.Assert` with a Boolean condition
-to the condition followed, when it is False, by an assert stop entry inside the
-statement (same span; not a statement for breakpoints), so the run suspends at
-the Assert line and goes on after it. Other arguments are evaluated and never
-stop until the VBE's coercion is observed. A pause also stops at a loop's back
+whose entry is a stop site. It binds `Debug.Assert x` to `If IIf(x, True,
+False) Then Else <assert stop>`: the VBE reads the argument as `IIf` reads its
+condition (Null, Empty, 0 and "False" stop, "abc" is error 13, `Nothing` does
+not compile). The assert stop entry is inside the statement (same span; not a
+statement for breakpoints), so the run suspends at the Assert line and goes on
+after it; an ordinary compilation evaluates the argument and never stops. A pause also stops at a loop's back
 edge when the loop body runs no statement; that stop is in the loop's statement
 but not at its entry. A front end handles stops in one of two ways. An
 in-place `DebugHost` is called at the stop in whatever dispatch loop reached
@@ -105,9 +121,9 @@ it (host entry, event handler, callback, `Class_Initialize`); it answers
 host, a `debug_call` invocation parks: its loop returns and `debug_resume`
 continues it. A pause request first asks the host's `attention`, so the owner
 thread can apply commands without stopping. Error stops follow the VBE's
-documented Error Trapping options and are taken before the raise. On resume,
-a handled error goes to its handler and an unhandled one runs its statement
-again. Typed scalar entries are switched off while debugging, so every call
+documented Error Trapping options. At the stop `Err` holds the error and no
+handler has run; a resume runs the statement again, as the VBE does, even
+when a handler would catch it (Break on All Errors). Typed scalar entries are switched off while debugging, so every call
 runs in frames.
 
 ### Call stack and locals

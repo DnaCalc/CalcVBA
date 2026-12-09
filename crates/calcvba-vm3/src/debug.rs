@@ -45,6 +45,20 @@ struct FuncSites {
     sites: Vec<Site>,
     /// The entry block of the statement whose code the block holds.
     statements: Vec<Option<BlockId>>,
+    /// Statement entries that share their source span with another entry (a pre-test loop's
+    /// repeated test): a breakpoint on one is a breakpoint on all of them.
+    same_line: Vec<Vec<BlockId>>,
+}
+
+impl FuncSites {
+    /// `block` and every other entry with the same span.
+    fn entries_like(&self, block: BlockId) -> Vec<BlockId> {
+        self.same_line
+            .iter()
+            .find(|group| group.contains(&block))
+            .cloned()
+            .unwrap_or_else(|| vec![block])
+    }
 }
 
 /// How a debug invocation continues.
@@ -80,8 +94,9 @@ pub enum StopReason {
 /// When a break watch stops: the VBE's Add Watch "Watch Type" options that break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchBreak {
-    /// Break When Value Is True: the expression is true or any nonzero value (not valid for a
-    /// string expression, which never breaks).
+    /// Break When Value Is True: the expression becomes true or any nonzero value (not valid
+    /// for a string expression, which never breaks). It breaks once, at the statement entry
+    /// after the change, and not again while the value stays true.
     WhenTrue,
     /// Break When Value Changes.
     WhenChanged,
@@ -90,9 +105,8 @@ pub enum WatchBreak {
 /// The VBE's Error Trapping option (Tools > Options > General), which decides the run-time
 /// errors that stop. `Off`, the default, never stops at an error.
 ///
-/// An error stop happens before the error is raised: `Err` still holds what it held. On
-/// resume, an error an active handler catches goes to that handler; an unhandled one runs
-/// the statement that raised it again.
+/// At an error stop `Err` holds the error and no handler has run. A resume (F5 or F8) runs
+/// the statement that raised it again, as the VBE does, even when a handler would catch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ErrorTrapping {
     #[default]
@@ -274,11 +288,9 @@ struct Current {
     base: usize,
 }
 
-/// An error stop: the fault not yet raised and how the run continues past it.
+/// An error stop: the fault, in `Err` but not routed, and the statement a resume runs again.
 struct ErrorStop {
     fault: Fault,
-    /// An active handler catches it.
-    handled: bool,
     /// The entry of the statement that raised it.
     statement: BlockId,
 }
@@ -354,6 +366,12 @@ impl Debugger<'_> {
             .unwrap_or(Site::None)
     }
 
+    /// `at` and the entries that share its line's statement (see [`FuncSites::same_line`]).
+    fn entries_like(&self, at: CodeLocation) -> Vec<BlockId> {
+        self.func_sites(at.unit, at.func)
+            .map_or_else(|| vec![at.block], |func| func.entries_like(at.block))
+    }
+
     fn statement_entry(&self, location: CodeLocation) -> Option<BlockId> {
         *self
             .func_sites(location.unit, location.func)?
@@ -396,6 +414,7 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             class_module: false,
             sites: vec![Site::None; blocks],
             statements: vec![None; blocks],
+            same_line: Vec::new(),
         };
         if let Some(map) = map
             && let Some(source) = map.func(FuncId(index))
@@ -407,12 +426,27 @@ fn unit_sites(program: &CalcProgram, map: Option<&SourceMap>) -> Vec<FuncSites> 
             for statement in &source.statements {
                 if let Some(site) = sites.sites.get_mut(statement.entry.0) {
                     *site = match statement.kind {
-                        StatementKind::Statement => Site::Statement,
+                        StatementKind::Statement | StatementKind::Line => Site::Statement,
                         StatementKind::Stop => Site::Stop,
                         StatementKind::Assert => Site::Assert,
                     };
                 }
             }
+            let mut by_span: Vec<(calcvba_ir::source_map::SourceSpan, Vec<BlockId>)> = Vec::new();
+            for statement in &source.statements {
+                if statement.kind == StatementKind::Assert {
+                    continue;
+                }
+                match by_span.iter_mut().find(|(span, _)| *span == statement.span) {
+                    Some((_, entries)) => entries.push(statement.entry),
+                    None => by_span.push((statement.span, vec![statement.entry])),
+                }
+            }
+            sites.same_line = by_span
+                .into_iter()
+                .filter(|(_, entries)| entries.len() > 1)
+                .map(|(_, entries)| entries)
+                .collect();
             for (block, statement) in source.block_statement.iter().enumerate() {
                 if let (Some(entry), Some(statement)) = (
                     sites.statements.get_mut(block),
@@ -609,7 +643,9 @@ impl<'h> Vm3<'h> {
         if debugger.site(at) == Site::None {
             return false;
         }
-        debugger.breakpoints.insert(at);
+        for block in debugger.entries_like(at) {
+            debugger.breakpoints.insert(CodeLocation { block, ..at });
+        }
         true
     }
 
@@ -621,9 +657,14 @@ impl<'h> Vm3<'h> {
     }
 
     pub fn clear_breakpoint(&mut self, at: CodeLocation) -> bool {
-        self.debugger
-            .as_mut()
-            .is_some_and(|debugger| debugger.breakpoints.remove(&at))
+        let Some(debugger) = self.debugger.as_mut() else {
+            return false;
+        };
+        let mut removed = false;
+        for block in debugger.entries_like(at) {
+            removed |= debugger.breakpoints.remove(&CodeLocation { block, ..at });
+        }
+        removed
     }
 
     pub fn clear_breakpoints(&mut self) {
@@ -707,13 +748,9 @@ impl<'h> Vm3<'h> {
         debugger.current = None;
         debugger.stop_watch = None;
         if let Some(error) = debugger.error.take() {
-            match self.continue_after_error(error) {
-                FaultRoute::Deliver(fault) => self.deliver_fault(fault)?,
-                FaultRoute::Rerun(entry) => {
-                    let top = self.frames.len() - 1;
-                    self.goto(top, entry);
-                }
-            }
+            let entry = self.continue_after_error(error);
+            let top = self.frames.len() - 1;
+            self.goto(top, entry);
         }
         self.debug_run()
     }
@@ -1111,30 +1148,30 @@ impl<'h> Vm3<'h> {
         if !stop {
             return Ok(FaultRoute::Deliver(fault));
         }
+        // The VBE shows the error in `Err` at the stop (Q5d) without routing it anywhere.
+        self.cur = location.unit;
+        self.exec
+            .err_engine
+            .raise(fault.clone(), self.cur_program().unit_name.clone());
+        self.exec.err_engine.pending_fault = None;
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.reason = Some(StopReason::Error);
-        debugger.error = Some(ErrorStop {
-            fault,
-            handled,
-            statement,
-        });
+        debugger.error = Some(ErrorStop { fault, statement });
         match self.debug_stop_in_place() {
             None => Err(Vm3Error::DebugBreak),
             Some(DebugResume::Terminate) => Err(Vm3Error::Halted),
             Some(DebugResume::Step(_)) => {
                 let debugger = self.debugger.as_mut().expect("checked above");
                 let error = debugger.error.take().expect("the stop's error");
-                Ok(self.continue_after_error(error))
+                Ok(FaultRoute::Rerun(self.continue_after_error(error)))
             }
         }
     }
 
-    /// How a run resumed from an error stop goes on: a handled error goes to its handler, an
-    /// unhandled one runs its statement again (without stopping at its entry).
-    fn continue_after_error(&mut self, error: ErrorStop) -> FaultRoute {
-        if error.handled {
-            return FaultRoute::Deliver(error.fault);
-        }
+    /// How a run resumed from an error stop goes on: it runs the statement that raised the
+    /// error again (without stopping at its entry), whether or not a handler would catch it
+    /// (Q5c: the handler does not run).
+    fn continue_after_error(&mut self, error: ErrorStop) -> BlockId {
         let frame = &self.frames[self.frames.len() - 1];
         let at = CodeLocation {
             unit: frame.prog,
@@ -1145,7 +1182,7 @@ impl<'h> Vm3<'h> {
         if let Some(debugger) = self.debugger.as_mut() {
             debugger.skip = Some((activation, at));
         }
-        FaultRoute::Rerun(error.statement)
+        error.statement
     }
 
     /// Run debugger input compiled in a stopped frame's scope (`calcvba_bind::frame_code`)
@@ -1409,7 +1446,11 @@ impl<'h> Vm3<'h> {
             let host = self.exec.host;
             let watch = &mut self.debugger.as_mut().expect("checked above").watches[index];
             let holds = match (watch.kind, &current) {
-                (WatchBreak::WhenTrue, Some(current)) => is_true(current, host),
+                // The VBE breaks once when the value becomes true, not again while it stays so.
+                (WatchBreak::WhenTrue, Some(current)) => {
+                    is_true(current, host)
+                        && !watch.last.as_ref().is_some_and(|last| is_true(last, host))
+                }
                 (WatchBreak::WhenChanged, Some(current)) => watch
                     .last
                     .as_ref()

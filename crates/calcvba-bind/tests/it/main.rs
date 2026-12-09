@@ -14,3 +14,4 @@ mod semantic_errors;
 mod semantic_links;
 mod semantic_samples;
 mod source_map;
+mod vbe_debugger;

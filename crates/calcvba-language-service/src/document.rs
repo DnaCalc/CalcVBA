@@ -43,16 +43,20 @@ pub enum DocumentTokenKind {
     Directive,
     /// A line of code in a branch that is not compiled.
     InactiveText,
+    /// A line of a class or form file's export header (`VERSION`, its
+    /// `BEGIN ... END` block), without its indentation and line break.
+    ExportHeader,
 }
 
 impl DocumentTokenKind {
     /// The kind as the service protocol spells it: the parser's kind name,
-    /// or `Directive` / `InactiveText`.
+    /// or `Directive` / `InactiveText` / `ExportHeader`.
     pub fn name(self) -> String {
         match self {
             DocumentTokenKind::Syntax(kind) => format!("{kind:?}"),
             DocumentTokenKind::Directive => "Directive".to_string(),
             DocumentTokenKind::InactiveText => "InactiveText".to_string(),
+            DocumentTokenKind::ExportHeader => "ExportHeader".to_string(),
         }
     }
 
@@ -133,6 +137,7 @@ fn split_token(
             let excluded_kind = match line.kind {
                 ExcludedKind::Directive => DocumentTokenKind::Directive,
                 ExcludedKind::Inactive => DocumentTokenKind::InactiveText,
+                ExcludedKind::Header => DocumentTokenKind::ExportHeader,
             };
             push(out, excluded_kind, start, end);
         }

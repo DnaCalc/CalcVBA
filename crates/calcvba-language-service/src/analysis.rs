@@ -1,7 +1,7 @@
 //! One project's analysis: the compiler's resolution environment and its
 //! compile result, built from the workspace's current texts.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use calcvba_bind::{BindError, LocatedBindError, SemanticModel};
 use calcvba_symbol::cond_comp;
@@ -20,7 +20,7 @@ pub(crate) struct ProjectAnalysis {
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
     compile: OnceLock<Option<CompileFailure>>,
-    semantic: OnceLock<SemanticModel>,
+    semantic: OnceLock<Arc<SemanticModel>>,
 }
 
 /// The compiler's first compile error for a project, and where it is.
@@ -109,13 +109,13 @@ impl ProjectAnalysis {
     }
 
     /// The binder's error-tolerant analysis of the original project text.
-    pub(crate) fn semantic(&self, ws: &Solution) -> &SemanticModel {
+    pub(crate) fn semantic(&self, ws: &Solution) -> &Arc<SemanticModel> {
         self.semantic.get_or_init(|| {
-            calcvba_bind::analyze_program(
+            Arc::new(calcvba_bind::analyze_program(
                 &self.manifest,
                 ws.typelibs(),
                 ws.portability_mode(self.project),
-            )
+            ))
         })
     }
 
@@ -134,15 +134,20 @@ impl ProjectAnalysis {
                 let range = errors.first().map(|e| TextRange::new(e.offset, e.offset));
                 (module, range)
             }
-            // A directive error names no module: the compiler stops at the
-            // first module, in project order, whose directives fail.
-            BindError::Symbol(SymbolModelError::Syntax(_)) => {
-                let module = ws.modules(self.project).into_iter().find(|m| {
-                    ws.module_parse(*m)
-                        .is_some_and(|p| p.directive_error.is_some())
-                });
-                (module, None)
-            }
+            // A directive error without a site: the compiler stops at the
+            // first module, in project order, whose directives fail, at the
+            // failing directive.
+            BindError::Symbol(SymbolModelError::Syntax(_)) => ws
+                .modules(self.project)
+                .into_iter()
+                .find_map(|m| {
+                    let parse = ws.module_parse(m)?;
+                    parse
+                        .directive_error
+                        .is_some()
+                        .then_some((Some(m), parse.directive_error_range))
+                })
+                .unwrap_or((None, None)),
             _ => (None, None),
         }
     }

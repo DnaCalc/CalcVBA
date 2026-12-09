@@ -225,15 +225,86 @@ fn faithful_mode_file_and_folder_objects_copy_move_rename_and_delete() {
 }
 
 #[test]
+fn faithful_mode_will_not_copy_or_move_a_file_onto_a_folder() {
+    // CopyFile and MoveFile (and File.Copy/Move) take a destination without a trailing
+    // separator as the file to create; "If destination is a directory, an error occurs" (VBA
+    // reference). Only a trailing separator copies into the folder (dc-8svfs.8).
+    assert_probe(
+        "fso-file-onto-folder",
+        include_str!("../fixtures/portable-fso-file-onto-folder.bas"),
+        "True:False|True:True|True:True|True:False|True",
+    );
+}
+
+#[test]
+fn faithful_mode_file_system_object_takes_wildcards_in_the_last_component() {
+    // CopyFile, MoveFile, CopyFolder, MoveFolder, DeleteFile and DeleteFolder take wildcards in
+    // the source's last path component; the destination is then the folder that receives each
+    // match, and a wildcard that matches nothing is an error (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-wildcards",
+        include_str!("../fixtures/portable-fso-wildcards.bas"),
+        "2:True:False|2|0:2|2|1|0|53|76|53",
+    );
+}
+
+#[test]
+fn faithful_mode_deletes_a_read_only_file_only_with_force() {
+    // DeleteFile and File.Delete: "force: True if files with the read-only attribute set are to
+    // be deleted; False (default) if they are not" (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-delete-read-only",
+        include_str!("../fixtures/portable-fso-delete-read-only.bas"),
+        "True:True|True:True|False|False",
+    );
+}
+
+#[test]
+fn faithful_mode_get_absolute_path_name_follows_the_reference_table() {
+    // GetAbsolutePathName (dc-8svfs.8): the VBA reference's table of pathspecs against a current
+    // directory, a drive-relative path taking that drive's current directory, `.` and `..`
+    // resolved but not past the root, wildcards kept, and a trailing separator only on a root.
+    assert_probe(
+        "fso-absolute-path",
+        include_str!("../fixtures/portable-fso-absolute-path.bas"),
+        "C:\\Data\\Reports|C:\\Data|C:\\|C:\\Data\\Reports\\*.*\\may97\
+         |C:\\Data\\Reports\\region1|C:\\Data|C:\\Data\\y",
+    );
+}
+
+#[test]
+fn faithful_mode_folder_size_root_and_file_times() {
+    // Folder.Size ("the size, in bytes, of all files and subfolders contained in the folder"),
+    // IsRootFolder, DateCreated and DateLastAccessed (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-entry-details",
+        include_str!("../fixtures/portable-fso-entry-details.bas"),
+        "8:Long|False:True:True|Date:Date:Date:True:True",
+    );
+}
+
+#[test]
+fn faithful_mode_file_opens_as_a_text_stream() {
+    // File.OpenAsTextStream is OpenTextFile on the file's path (VBA reference example; reading
+    // by default, ASCII when the format is omitted; dc-8svfs.8).
+    assert_probe(
+        "fso-open-as-text-stream",
+        include_str!("../fixtures/portable-fso-open-as-text-stream.bas"),
+        "Hello World|Hello World!|TextStream",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one
     // without names the copy, and an existing folder of that name receives the contents;
-    // Overwrite False stops at an existing file (58); moving onto an existing folder fails.
+    // Overwrite False stops at an existing file (58); moving onto an existing folder fails; a
+    // copy into the source's own subfolder is refused.
     assert_probe(
         "fso-copy-folder",
         include_str!("../fixtures/portable-fso-copy-folder.bas"),
-        "True|True|True|58|True|False:True|True|58:True",
+        "True|True|True|58|True|False:True|True|58:True|True:False",
     );
 }
 

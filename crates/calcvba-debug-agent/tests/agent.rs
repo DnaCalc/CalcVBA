@@ -439,7 +439,7 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
         log,
         [
             "bp true line 2 2:5-2:18",
-            "bp false Some(\"no executable statement on this line\")",
+            "bp false Some(\"Breakpoint not allowed on this line\")",
             "bp false Some(\"the module has 14 lines\")",
             "stopped at line 2",
             "frame Mod1.Twice line 2",
@@ -621,7 +621,8 @@ fn a_pause_request_stops_a_running_loop_and_terminate_ends_it() {
 
 #[test]
 fn a_pause_in_a_loop_with_no_statements_shows_the_loop_line() {
-    // cvr1 finding 6: the VM stops at the loop's back edge, a block that starts no statement.
+    // cvr1 finding 6: a loop whose body has no statement still stops for a pause, on one of the
+    // lines the VBE steps through in it: `Do While` before each test, `Loop` after each pass.
     const EMPTY_LOOP: &str =
         "Public n As Long\r\nSub Main()\r\n    Do While n = 0\r\n    Loop\r\nEnd Sub\r\n";
     let (lines, outcome) = debug(EMPTY_LOOP, |adapter| {
@@ -642,7 +643,10 @@ fn a_pause_in_a_loop_with_no_statements_shows_the_loop_line() {
         assert_eq!(adapter.call(Command::Terminate), Ok(Reply::Done));
         lines
     });
-    assert_eq!(lines, (Some(3), Some(3)));
+    assert!(
+        lines == (Some(3), Some(3)) || lines == (Some(4), Some(4)),
+        "{lines:?}"
+    );
     assert_eq!(outcome, RunOutcome::Terminated);
 }
 

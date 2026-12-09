@@ -49,6 +49,11 @@ pub enum StatementKind {
     /// `Debug.Assert` statement (same span), reached only when the condition is False. Not a
     /// statement of its own for breakpoints.
     Assert,
+    /// A line the VBE stops on that does nothing itself: a procedure's declaration line on
+    /// entry and its `End` line, `End If`, the taken `ElseIf`/`Else`/`Case` clause, `Next`,
+    /// `Loop`, `Wend`, `End Select`, `End With`, and a pre-test loop's line before each test
+    /// after the first (that entry has the loop statement's span).
+    Line,
 }
 
 /// A debug compilation's marker for the source statement that follows it.

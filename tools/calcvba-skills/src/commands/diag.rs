@@ -1,6 +1,5 @@
 //! Diagnostics: the compiler's own, in file coordinates.
 
-use calcvba_diagnostics::DiagnosticPhase;
 use calcvba_language_service::{Diagnostic, DiagnosticSeverity, ModuleId, ProjectId, TextRange};
 use serde_json::{Value, json};
 
@@ -16,7 +15,7 @@ pub(crate) struct Found {
 }
 
 /// A diagnostic as agents see it, located in file coordinates.
-fn found(
+pub(crate) fn found(
     session: &Session,
     project: ProjectId,
     module: Option<ModuleId>,
@@ -90,62 +89,17 @@ pub(crate) fn collect(session: &Session) -> Vec<Found> {
     out
 }
 
-/// Every compile error the binder finds in each project, past the first
-/// (`calcvba_bind::analyze_program`). A project with a syntax error reports
-/// its syntax errors only, as nothing past them binds.
+/// The editor diagnostics, including errors the binder finds after recovery.
 pub(crate) fn collect_all(session: &Session) -> Vec<Found> {
     let mut out = Vec::new();
     for project in &session.projects {
         let start = out.len();
-        collect_all_of(session, *project, &mut out);
+        for d in session.ws.diagnostics(*project) {
+            out.push(found(session, *project, d.module, d.range, &d.diagnostic));
+        }
         mark_library_names(session, *project, &mut out[start..]);
     }
     out
-}
-
-/// `collect_all` for one project.
-fn collect_all_of(session: &Session, project: ProjectId, out: &mut Vec<Found>) {
-    let first = session.ws.compile_diagnostics(project);
-    if first
-        .iter()
-        .any(|d| d.diagnostic.phase == DiagnosticPhase::Syntax)
-    {
-        for d in first {
-            out.push(found(session, project, d.module, d.range, &d.diagnostic));
-        }
-        return;
-    }
-    let model = session.model(project);
-    for error in &model.errors {
-        let (module, range) = match &error.site {
-            Some(site) => {
-                let module = session.ws.module_by_name(project, &site.module);
-                let range = module.map(|m| name_range(session, m, site.span.start, site.span.end));
-                (module, range)
-            }
-            None => (None, None),
-        };
-        out.push(found(
-            session,
-            project,
-            module,
-            range,
-            &error.to_diagnostic(),
-        ));
-    }
-}
-
-/// A site's span, or the name starting at an empty one.
-fn name_range(session: &Session, module: ModuleId, start: u32, end: u32) -> TextRange {
-    if end > start {
-        return TextRange::new(start, end);
-    }
-    let text = session.ws.module_text(module).unwrap_or("");
-    let rest = text.get(start as usize..).unwrap_or("");
-    let len = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    TextRange::new(start, start + len as u32)
 }
 
 /// `error_count`, `warning_count` and up to `max` diagnostics.
@@ -187,7 +141,7 @@ pub fn get_diagnostics(session: &mut Session, args: &Args) -> Result<Value, Comm
         .flat_map(|p| session.unavailable_libraries(*p))
         .collect();
     data["note"] = json!(if all {
-        "Every compile error the binder finds (all=true); the VBE's Debug > Compile stops at the first. A project with a syntax error lists its syntax errors only."
+        "Editor diagnostics (all=true) include recovered syntax and binding errors. Debug > Compile stops at the first compile error."
     } else {
         "Each module's syntax errors, then the first compile error of each project, as Debug > Compile stops at it; fix and re-run to see the next, or pass all=true."
     });

@@ -450,3 +450,199 @@ fn rename_lists_late_bound_calls_it_leaves_alone() {
     assert_eq!(late[0]["line"], 8);
     assert_eq!(late[0]["text"], "o.Bump");
 }
+
+/// Put `text` in `path` keeping its length and modification time, as a save
+/// can that lands after the session last looked at the file: the session's
+/// fingerprint of the folder does not move.
+fn save_unseen(path: &Path, text: &str) {
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), text.len() as u64);
+    std::fs::write(path, text).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn a_checked_edit_does_not_overwrite_a_save_it_did_not_read() {
+    let dir = sample_copy("unseen-save");
+    let pricing = dir.join("Pricing.bas");
+    let mut sessions = Sessions::default();
+    let window = ok(run(
+        &mut sessions,
+        &dir,
+        "ctx.read_window",
+        json!({"file_path": "Pricing", "start_line": 4, "end_line": 4}),
+    ));
+    let read_sha = window["sha256"].as_str().unwrap().to_string();
+    // The user saves while the tool's edit is under way.
+    let saved = read(&dir, "Pricing.bas").replace("= 0.2", "= 0.3");
+    save_unseen(&pricing, &saved);
+    let edit = run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({
+            "operations": [{"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"}],
+            "expected_file_hashes": {"Pricing": read_sha},
+        }),
+    );
+    assert_eq!(error_code(&edit), "hash_mismatch", "{edit:#}");
+    assert_eq!(
+        edit["errors"][0]["details"]["actual"],
+        json!(sha256_hex(saved.as_bytes()))
+    );
+    assert_eq!(read(&dir, "Pricing.bas"), saved);
+    // The next call reads the file again and edits the saved text.
+    let again = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({
+            "operations": [{"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"}],
+            "expected_file_hashes": {"Pricing": sha256_hex(saved.as_bytes())},
+        }),
+    ));
+    assert_eq!(again["applied"], true);
+    assert_eq!(
+        read(&dir, "Pricing.bas"),
+        saved.replace("' A net amount", "' The net amount")
+    );
+}
+
+#[test]
+fn an_edit_stages_its_own_temporary_files_and_leaves_none_behind() {
+    let dir = sample_copy("own-temp");
+    // Another writer's staged text, at the name a single shared temporary
+    // file would have.
+    let other = dir.join("Pricing.bas.vbacli-tmp");
+    std::fs::write(&other, "another writer's text").unwrap();
+    let mut sessions = Sessions::default();
+    let edit = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Pricing", "old_text": "' A net amount", "new_text": "' The net amount"},
+            {"kind": "replace_text", "file_path": "Main", "old_text": "' Builds two", "new_text": "' Makes two"},
+        ]}),
+    ));
+    assert_eq!(edit["applied"], true);
+    assert!(read(&dir, "Pricing.bas").contains("' The net amount"));
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "another writer's text"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Main.bas",
+            "Order.cls",
+            "Orders.basproj",
+            "Pricing.bas",
+            "Pricing.bas.vbacli-tmp"
+        ]
+    );
+}
+
+/// A transaction pretty-lists the text it gives as the VBE lists text given
+/// through `CodeModule` (dc-jz14k.5): keyword case and spacing on the lines
+/// it changed, a use spelled as the project spells the name, and a
+/// declaration re-casing the name in every module file, a class file's
+/// header and CRLF line ends kept. `pretty_list: false` writes the text as
+/// given.
+#[test]
+fn a_transaction_pretty_lists_the_text_it_gives() {
+    let dir = scratch("pretty-list");
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim counter As Long\r\nSub Main()\r\n    counter = 1\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Class1.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Class1\"\r\nPublic Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "insert_text", "file_path": "Module1", "anchor_text": "End Sub", "position": "before", "insert_text": "    debug.print COUNTER*2\n"},
+        ]}),
+    ));
+    assert_eq!(data["pretty_listed"], json!(["Module1"]), "{data:#}");
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim counter As Long\r\nSub Main()\r\n    counter = 1\r\n    Debug.Print counter * 2\r\nEnd Sub\r\n"
+    );
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "Dim counter As Long", "new_text": "dim COUNTER as long"},
+        ]}),
+    ));
+    assert_eq!(
+        data["pretty_listed"],
+        json!(["Class1", "Module1"]),
+        "{data:#}"
+    );
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim COUNTER As Long\r\nSub Main()\r\n    COUNTER = 1\r\n    Debug.Print COUNTER * 2\r\nEnd Sub\r\n"
+    );
+    assert_eq!(
+        read(&dir, "Class1.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Class1\"\r\nPublic Sub Bump()\r\n    COUNTER = COUNTER + 1\r\nEnd Sub\r\n"
+    );
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"pretty_list": false, "operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "Dim COUNTER As Long", "new_text": "dim counter as long"},
+        ]}),
+    ));
+    assert!(data.get("pretty_listed").is_none(), "{data:#}");
+    assert!(read(&dir, "Module1.bas").contains("\r\ndim counter as long\r\n"));
+    assert!(read(&dir, "Class1.cls").contains("COUNTER = COUNTER + 1"));
+}
+
+#[test]
+fn a_rename_that_adds_a_compile_error_is_refused_with_the_error_in_file_lines() {
+    let dir = scratch("rename-breaks");
+    let one = "Attribute VB_Name = \"One\"\nPublic Sub Foo()\nEnd Sub\n";
+    let two = "Attribute VB_Name = \"Two\"\nPublic Sub Bar()\nEnd Sub\n";
+    let caller = "Attribute VB_Name = \"Caller\"\nSub Main()\n    Foo\nEnd Sub\n";
+    std::fs::write(dir.join("One.bas"), one).unwrap();
+    std::fs::write(dir.join("Two.bas"), two).unwrap();
+    std::fs::write(dir.join("Caller.bas"), caller).unwrap();
+    let mut sessions = Sessions::default();
+    let envelope = run(
+        &mut sessions,
+        &dir,
+        "edit.rename_symbol",
+        json!({"symbol": "One.Foo", "new_name": "Bar", "apply": true}),
+    );
+    // `Foo` in Caller becomes a second `Bar`, which Two also declares.
+    assert_eq!(error_code(&envelope), "rename_refused", "{envelope:#}");
+    let details = &envelope["errors"][0]["details"];
+    assert_eq!(details["reason"], "breaks_compile", "{envelope:#}");
+    let new_errors = details["new_errors"].as_array().unwrap();
+    assert_eq!(new_errors.len(), 1, "{envelope:#}");
+    assert_eq!(new_errors[0]["module"], "Caller");
+    assert_eq!(new_errors[0]["line"], 3);
+    assert_eq!(new_errors[0]["line_text"], "Bar");
+    assert_eq!(read(&dir, "One.bas"), one);
+    assert_eq!(read(&dir, "Caller.bas"), caller);
+}

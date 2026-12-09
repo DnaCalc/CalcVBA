@@ -43,6 +43,25 @@ impl Solution {
         self.collect_diagnostics(project, false)
     }
 
+    /// What a host reports when it compiles `project` to run it: each
+    /// project of its [`Solution::project_closure`] in load order, referenced
+    /// projects first, as [`Self::compile_diagnostics`] reports it, up to
+    /// the first project that fails.
+    pub fn closure_compile_diagnostics(&self, project: ProjectId) -> Vec<WorkspaceDiagnostic> {
+        let mut out = Vec::new();
+        for unit in self.project_closure(project) {
+            let diagnostics = self.compile_diagnostics(unit);
+            let failed = diagnostics
+                .iter()
+                .any(|d| d.diagnostic.severity == calcvba_diagnostics::DiagnosticSeverity::Error);
+            out.extend(diagnostics);
+            if failed {
+                break;
+            }
+        }
+        out
+    }
+
     fn collect_diagnostics(&self, project: ProjectId, every: bool) -> Vec<WorkspaceDiagnostic> {
         let mut out = Vec::new();
         let analysis = self.analysis(project);
@@ -65,7 +84,7 @@ impl Solution {
                 if !compiler_reports_this {
                     out.push(WorkspaceDiagnostic {
                         module: Some(module),
-                        range: None,
+                        range: parse.directive_error_range,
                         diagnostic: calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(
                             error.clone(),
                         ))
@@ -132,14 +151,9 @@ impl Solution {
             return out;
         }
         // Report the additional broken lines from the tolerant binder. The
-        // initial pass already placed each module's first syntax diagnostic.
-        let analysis_errors = analysis.semantic(self).errors.iter().filter(|error| {
-            !matches!(
-                error.error,
-                calcvba_bind::BindError::Symbol(SymbolModelError::Syntax(_))
-            )
-        });
-        for error in analysis_errors {
+        // initial pass already placed each module's first syntax diagnostic;
+        // the binder places every failing directive at its site.
+        for error in &analysis.semantic(self).errors {
             let (module, range) = analysis.locate(self, error);
             let range = marked(module, range);
             if matches!(
@@ -157,7 +171,15 @@ impl Solution {
                 range,
                 diagnostic: error.to_diagnostic(),
             };
-            if first.as_ref() != Some(&diagnostic) && !out.contains(&diagnostic) {
+            // A diagnostic already listed (the first directive error of a
+            // module, the compiler's own error) is not listed again.
+            let listed = |d: &WorkspaceDiagnostic| {
+                d.module == diagnostic.module
+                    && d.range == diagnostic.range
+                    && d.diagnostic.code == diagnostic.diagnostic.code
+                    && d.diagnostic.message == diagnostic.diagnostic.message
+            };
+            if !first.iter().chain(&out).any(listed) {
                 out.push(diagnostic);
             }
         }

@@ -1,7 +1,7 @@
 //! High-level `.basproj` loading: parse XML, resolve filesystem, produce `ProjectManifest`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::BasProjError;
 use crate::manifest::{
@@ -28,6 +28,18 @@ pub struct LoadedProject {
     pub entry_point: Option<String>,
     /// Per-class metadata keyed by module name (instancing, prog_id, description).
     pub class_module_metadata: BTreeMap<String, ClassModuleMetadata>,
+    /// The files the project's modules were read from, in load order.
+    pub module_files: Vec<ModuleSourceFile>,
+}
+
+/// A module's source file as the loader read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSourceFile {
+    /// The module the file holds (its `Attribute VB_Name`, else the file's stem).
+    pub module_name: String,
+    pub path: PathBuf,
+    /// The file's text as read, export header and line breaks as they are.
+    pub text: String,
 }
 
 const STARTUP_ENTRY_SHIM_MODULE_PREFIX: &str = "__OxVbaStartupEntryShim";
@@ -117,11 +129,12 @@ pub(crate) fn build_loaded_project(
         .unwrap_or_default();
 
     // Load modules
+    let mut module_files = Vec::new();
     let mut modules = if basproj.modules.is_empty() {
         // Auto-discovery mode
-        discover_modules(project_dir)?
+        discover_modules(project_dir, &mut module_files)?
     } else {
-        load_explicit_modules(&basproj.modules, project_dir)?
+        load_explicit_modules(&basproj.modules, project_dir, &mut module_files)?
     };
     for module in &modules {
         if matches!(
@@ -283,6 +296,7 @@ pub(crate) fn build_loaded_project(
             .unwrap_or_else(|| "Application".to_string()),
         entry_point: effective_entry_point,
         class_module_metadata,
+        module_files,
     })
 }
 
@@ -994,6 +1008,9 @@ fn collect_import_paths(xml: &str) -> Result<Vec<String>, BasProjError> {
     Ok(paths)
 }
 
+/// The module text the compiler compiles for a class, document or form file:
+/// the text after its export header ([`export_header_len`]), lines joined
+/// with LF. Other files, and files without a header, are compiled as read.
 fn normalize_loaded_module_source(module_kind: ModuleKind, source: String) -> String {
     if !matches!(
         module_kind,
@@ -1001,26 +1018,54 @@ fn normalize_loaded_module_source(module_kind: ModuleKind, source: String) -> St
     ) {
         return source;
     }
-
-    let lines = source.lines().collect::<Vec<_>>();
-    if lines.is_empty() {
-        return source;
+    match export_header_len(&source) {
+        0 => source,
+        header => source[header..].lines().collect::<Vec<_>>().join("\n"),
     }
+}
 
-    let first = lines[0].trim().to_ascii_lowercase();
-    if first.starts_with("version ")
-        && let Some(at) = lines.iter().position(|line| {
-            line.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("attribute vb_name")
-        })
-    {
-        return lines[at..].join("\n");
-    }
-    if !(first.starts_with("version ") && first.ends_with(" class")) {
-        return source;
-    }
+/// The loader's form of a module file's text: what [`load_basproj`] and the
+/// project closure compile for a file of `kind` that reads `text`.
+pub fn loaded_module_source(kind: calcvba_symbol::manifest::ModuleKind, text: &str) -> String {
+    use calcvba_symbol::manifest::ModuleKind as Kind;
+    let kind = match kind {
+        Kind::Procedural => ModuleKind::Procedural,
+        Kind::Class => ModuleKind::Class,
+        Kind::Document => ModuleKind::Document,
+        Kind::Form => ModuleKind::Form,
+        Kind::Extension => ModuleKind::Extension,
+    };
+    normalize_loaded_module_source(kind, text.to_string())
+}
 
+/// The length in bytes of the export header a class or form file starts
+/// with, which the compiler does not compile: from a first line `VERSION ...`
+/// to the `Attribute VB_Name` line (for a `VERSION ... CLASS` file without
+/// one, the `VERSION` line and a `BEGIN ... END` block after it). 0 when the
+/// text has no such header.
+pub fn export_header_len(text: &str) -> usize {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(first) = lines.first() else {
+        return 0;
+    };
+    let first = first.trim().to_ascii_lowercase();
+    if !first.starts_with("version ") {
+        return 0;
+    }
+    let mut offset = 0;
+    for line in &lines {
+        if line
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("attribute vb_name")
+        {
+            return offset;
+        }
+        offset += line.len();
+    }
+    if !first.ends_with(" class") {
+        return 0;
+    }
     let mut idx = 1;
     if idx < lines.len() && lines[idx].trim().eq_ignore_ascii_case("BEGIN") {
         idx += 1;
@@ -1031,16 +1076,19 @@ fn normalize_loaded_module_source(module_kind: ModuleKind, source: String) -> St
             idx += 1;
         }
     }
-
-    lines[idx..].join("\n")
+    lines[..idx].iter().map(|line| line.len()).sum()
 }
 
 /// Auto-discover `.bas` and `.cls` files in a project directory.
-fn discover_modules(project_dir: &Path) -> Result<Vec<ModuleUnit>, BasProjError> {
+fn discover_modules(
+    project_dir: &Path,
+    files: &mut Vec<ModuleSourceFile>,
+) -> Result<Vec<ModuleUnit>, BasProjError> {
     let mut modules = Vec::new();
-    discover_modules_recursive(project_dir, project_dir, &mut modules)?;
+    discover_modules_recursive(project_dir, project_dir, &mut modules, files)?;
     // Sort for deterministic ordering
     modules.sort_by(|a, b| a.module_name.cmp(&b.module_name));
+    files.sort_by(|a, b| a.module_name.cmp(&b.module_name));
     Ok(modules)
 }
 
@@ -1048,6 +1096,7 @@ fn discover_modules_recursive(
     _base_dir: &Path,
     dir: &Path,
     modules: &mut Vec<ModuleUnit>,
+    files: &mut Vec<ModuleSourceFile>,
 ) -> Result<(), BasProjError> {
     let entries = std::fs::read_dir(dir).map_err(|e| BasProjError::Io {
         path: dir.display().to_string(),
@@ -1060,7 +1109,7 @@ fn discover_modules_recursive(
         })?;
         let path = entry.path();
         if path.is_dir() {
-            discover_modules_recursive(_base_dir, &path, modules)?;
+            discover_modules_recursive(_base_dir, &path, modules, files)?;
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let module_kind = match ext.to_ascii_lowercase().as_str() {
                 "bas" => Some(ModuleKind::Procedural),
@@ -1079,6 +1128,7 @@ fn discover_modules_recursive(
                     source: e,
                 })?;
                 let header_instancing = source_class_header_instancing(kind, &source);
+                let text = source.clone();
                 let source = normalize_loaded_module_source(kind, source);
                 let mut unit =
                     module_unit_from_source(&module_name, kind, source).map_err(|err| {
@@ -1088,6 +1138,11 @@ fn discover_modules_recursive(
                         }
                     })?;
                 unit.attributes.instancing = header_instancing;
+                files.push(ModuleSourceFile {
+                    module_name: unit.module_name.clone(),
+                    path,
+                    text,
+                });
                 modules.push(unit);
             }
         }
@@ -1099,6 +1154,7 @@ fn discover_modules_recursive(
 fn load_explicit_modules(
     basproj_modules: &[BasProjModule],
     project_dir: &Path,
+    files: &mut Vec<ModuleSourceFile>,
 ) -> Result<Vec<ModuleUnit>, BasProjError> {
     let mut modules = Vec::new();
     for bm in basproj_modules {
@@ -1117,6 +1173,7 @@ fn load_explicit_modules(
             BasProjModuleKind::FormModule => ModuleKind::Form,
         };
         let header_instancing = source_class_header_instancing(module_kind, &source);
+        let text = source.clone();
         let source = normalize_loaded_module_source(module_kind, source);
         let mut unit =
             module_unit_from_source(&module_name, module_kind, source).map_err(|err| {
@@ -1129,6 +1186,11 @@ fn load_explicit_modules(
             .instancing
             .map(project_manifest_instancing)
             .or(header_instancing);
+        files.push(ModuleSourceFile {
+            module_name: unit.module_name.clone(),
+            path: source_path,
+            text,
+        });
         modules.push(unit);
     }
     Ok(modules)
@@ -1359,9 +1421,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("calcvba_upper_ext_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         std::fs::write(dir.join("Module1.BAS"), "Public Sub A()\nEnd Sub\n").expect("write");
-        let modules = discover_modules(&dir).expect("discover");
+        let mut files = Vec::new();
+        let modules = discover_modules(&dir, &mut files).expect("discover");
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(modules.len(), 1, "uppercase .BAS skipped");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].module_name, "Module1");
+        assert_eq!(files[0].text, "Public Sub A()\nEnd Sub\n");
+    }
+
+    #[test]
+    fn the_export_header_runs_to_the_vb_name_attribute() {
+        let class = "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"C\"\r\nOption Explicit\r\n";
+        let header = export_header_len(class);
+        assert_eq!(
+            &class[header..],
+            "Attribute VB_Name = \"C\"\r\nOption Explicit\r\n"
+        );
+        assert_eq!(
+            normalize_loaded_module_source(ModuleKind::Class, class.to_string()),
+            "Attribute VB_Name = \"C\"\nOption Explicit"
+        );
+        let form = "VERSION 5.00\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} F\n   Caption = \"F\"\nEnd\nAttribute VB_Name = \"F\"\n";
+        assert_eq!(
+            &form[export_header_len(form)..],
+            "Attribute VB_Name = \"F\"\n"
+        );
+        // A class header without a VB_Name line: VERSION and BEGIN ... END.
+        let bare = "VERSION 1.0 CLASS\nBEGIN\nEND\nOption Explicit\n";
+        assert_eq!(&bare[export_header_len(bare)..], "Option Explicit\n");
+        assert_eq!(export_header_len("Attribute VB_Name = \"M\"\r\n"), 0);
+        assert_eq!(export_header_len("VERSION 5.00\nOption Explicit\n"), 0);
+        assert_eq!(export_header_len(""), 0);
     }
 
     #[test]

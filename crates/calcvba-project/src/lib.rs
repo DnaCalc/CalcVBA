@@ -30,11 +30,14 @@ pub mod parse;
 pub mod vbp;
 pub mod workspace_target;
 
-pub use closure::{load_project_closure, load_project_closure_with_entry};
+pub use closure::{
+    ClosureProject, load_project_closure, load_project_closure_files,
+    load_project_closure_with_entry,
+};
 pub use error::BasProjError;
 pub use load::{
-    LoadedProject, infer_project_name_from_path, load_basproj, load_basproj_from_str,
-    override_loaded_project_entry_point,
+    LoadedProject, ModuleSourceFile, export_header_len, infer_project_name_from_path, load_basproj,
+    load_basproj_from_str, loaded_module_source, override_loaded_project_entry_point,
 };
 pub use manifest::{
     DeclareParamType, ExportKind, ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind,

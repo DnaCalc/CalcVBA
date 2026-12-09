@@ -4,8 +4,11 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use calcvba_com::{TypeLibMetadataBlob, TypeLibResolveRequest};
 use calcvba_skills::Sessions;
+use calcvba_symbol::TypeLibResolver;
 use common::*;
 use serde_json::{Value, json};
 
@@ -26,8 +29,16 @@ fn module_file(book: &Path, module: &str) -> String {
 
 #[test]
 fn an_xlsm_lists_its_modules_and_the_libraries_it_cannot_load() {
+    struct NoTypeLibraries;
+
+    impl TypeLibResolver for NoTypeLibraries {
+        fn resolve(&self, _: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            None
+        }
+    }
+
     let book = workbook("FormsWorkbook.xlsm", "office-info");
-    let mut sessions = Sessions::default();
+    let mut sessions = Sessions::with_type_libraries(Arc::new(NoTypeLibraries));
     let info = ok(run(&mut sessions, &book, "workspace.info", json!({})));
     assert_eq!(info["kind"], "office_file");
     let project = &info["projects"][0];
@@ -158,4 +169,34 @@ fn an_attribute_line_in_an_xlsm_stays_as_it_is() {
     );
     assert_eq!(error_code(&refused), "not_editable");
     assert_eq!(std::fs::read(&book).unwrap(), before);
+}
+
+#[test]
+fn an_edit_does_not_overwrite_a_workbook_save_it_did_not_read() {
+    let book = workbook("FormsWorkbook.xlsm", "office-unseen-save");
+    let form = module_file(&book, "ExampleForm.frm");
+    let mut sessions = Sessions::default();
+    ok(run(
+        &mut sessions,
+        &book,
+        "ctx.read_window",
+        json!({"file_path": form, "start_line": 1, "end_line": 12}),
+    ));
+    // Excel saves the workbook (a sheet, not the VBA project) while the
+    // tool's edit is under way: same length, same modification time.
+    let mut saved = std::fs::read(&book).unwrap();
+    let modified = std::fs::metadata(&book).unwrap().modified().unwrap();
+    let last = saved.len() - 1;
+    saved[last] ^= 1;
+    std::fs::write(&book, &saved).unwrap();
+    let file = std::fs::File::options().write(true).open(&book).unwrap();
+    file.set_modified(modified).unwrap();
+    let edit = run(
+        &mut sessions,
+        &book,
+        "edit.transaction",
+        json!({"operations": [{"kind": "replace_text", "file_path": form, "old_text": "Answer = 42", "new_text": "Answer = 43"}], "apply": true}),
+    );
+    assert_eq!(error_code(&edit), "hash_mismatch", "{edit:#}");
+    assert_eq!(std::fs::read(&book).unwrap(), saved);
 }

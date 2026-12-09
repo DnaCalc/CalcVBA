@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use calcvba_language_service::pretty::changed_range;
 use calcvba_language_service::{
     CompletionItem, Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind,
     Location, ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit,
@@ -82,11 +83,12 @@ impl Server {
 
     /// A server over `ws` (a workspace with its own type library resolver).
     pub fn with_workspace(ws: Workspace) -> Self {
+        let skills = calcvba_skills::Sessions::with_type_libraries(ws.type_libraries());
         Self {
             ws,
             runner: Runner::default(),
             client: Client::default(),
-            skills: calcvba_skills::Sessions::default(),
+            skills,
         }
     }
 
@@ -273,6 +275,7 @@ impl Server {
             "type.info" => self.type_info(args),
             "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
+            "edit.pretty_list" => self.pretty_list(args, snapshot),
             "skills.call" => self.skills_call(args),
             "compile" => self.compile(args),
             "run" => self.run(args),
@@ -352,16 +355,27 @@ impl Server {
             Some(Value::String(cwd)) if Path::new(cwd).is_absolute() => Some(Path::new(cwd)),
             Some(_) => return Err(fail(codes::INVALID_ARGS, "`cwd` is an absolute path")),
         };
+        // A project open here is read from this workspace's snapshot, and
+        // the texts the call writes to their files come back to it.
+        let base = self.ws.snapshot();
+        self.skills.share(self.ws.current_solution());
         let skills = &mut self.skills;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             calcvba_skills::session::in_folder(folder, || {
                 calcvba_skills::run(skills, command, input, "service")
             })
         }));
+        if ran.is_ok()
+            && let Some(written) = self.skills.finish_shared()
+        {
+            self.ws
+                .try_apply(base, written)
+                .map_err(workspace_failure)?;
+        }
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
             // changed: load the workspaces again on the next call.
-            self.skills = calcvba_skills::Sessions::default();
+            self.skills = calcvba_skills::Sessions::with_type_libraries(self.ws.type_libraries());
             let message = panic
                 .downcast_ref::<String>()
                 .map(String::as_str)
@@ -460,7 +474,8 @@ impl Server {
             .ws
             .add_module(project, name, kind, text)
             .map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, TextRange::new(0, text.len() as u32))?;
+        Ok(self.with_changes(self.module_info(module), listed))
     }
 
     fn module_remove(&mut self, args: &Value) -> Outcome {
@@ -473,10 +488,12 @@ impl Server {
         let module = self.module_arg(args)?;
         let text = str_arg(args, "text")?;
         let version = self.next_version(module, args);
+        let before = self.ws.module_text(module).unwrap_or("").to_string();
         self.ws
             .set_module_text(module, text, version)
             .map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, changed_range(&before, text))?;
+        Ok(self.with_changes(self.module_info(module), listed))
     }
 
     fn module_change(&mut self, args: &Value) -> Outcome {
@@ -498,8 +515,45 @@ impl Server {
                 .with_text_change(module, range, text, version)
                 .map_err(workspace_failure)?;
         }
+        let before = self.ws.module_text(module).unwrap_or("").to_string();
+        let given = changed_range(&before, next.module_text(module).unwrap_or(""));
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, given)?;
+        Ok(self.with_changes(self.module_info(module), listed))
+    }
+
+    /// With `pretty_list: true`, pretty-list the lines of `module` that
+    /// `given` (the text a module command gave) touches, as the VBE does
+    /// text given through `AddFromString`, `InsertLines` or `ReplaceLine`.
+    /// Returns the edits, ranges in the text the command left.
+    fn list_given(
+        &mut self,
+        args: &Value,
+        module: ModuleId,
+        given: TextRange,
+    ) -> Result<Option<Vec<Value>>, Failure> {
+        if !args
+            .get("pretty_list")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let read = self.ws.current_solution();
+        let (after, edits) = read.with_pretty_listing(module, given);
+        let changes = self.changes_json(&read, &edits);
+        self.ws
+            .try_apply(read.snapshot(), after)
+            .map_err(workspace_failure)?;
+        Ok(Some(changes))
+    }
+
+    /// `info` with the pretty listing's `changes`, when there was one.
+    fn with_changes(&self, mut info: Value, changes: Option<Vec<Value>>) -> Value {
+        if let Some(changes) = changes {
+            info["changes"] = json!(changes);
+        }
+        info
     }
 
     // ---- Syntax ------------------------------------------------------------
@@ -529,6 +583,7 @@ impl Server {
                             "kind": match line.kind {
                                 ExcludedKind::Directive => "directive",
                                 ExcludedKind::Inactive => "inactive",
+                                ExcludedKind::Header => "header",
                             },
                         })
                     })
@@ -671,9 +726,11 @@ impl Server {
         Ok(json!({"diagnostics": self.diagnostics_json(&diagnostics)}))
     }
 
+    /// `compile`: what `run` compiles, the project and the projects it
+    /// references, referenced projects first, up to the first that fails.
     fn compile(&self, args: &Value) -> Outcome {
         let project = self.project_arg(args)?;
-        let diagnostics = self.ws.compile_diagnostics(project);
+        let diagnostics = self.ws.closure_compile_diagnostics(project);
         let ok = !diagnostics
             .iter()
             .any(|d| d.diagnostic.severity == DiagnosticSeverity::Error);
@@ -934,13 +991,56 @@ impl Server {
             self.position_arg(args)?
         };
         let read = self.ws.current_solution();
-        let edits = read
-            .rename(module, offset, new_name)
-            .map_err(|error| match error {
+        let plan = read
+            .rename_plan(module, offset, new_name)
+            .map_err(|error| match &error {
                 RenameError::NotRenamable => rename_refused("not_renamable", &error.to_string()),
                 RenameError::InvalidName(_) => rename_refused("invalid_name", &error.to_string()),
                 RenameError::Conflict(_) => rename_refused("conflict", &error.to_string()),
+                RenameError::BreaksCompile { new_errors, .. } => Failure {
+                    code: codes::RENAME_REFUSED,
+                    message: error.to_string(),
+                    details: Some(json!({
+                        "reason": "breaks_compile",
+                        "new_errors": self.diagnostics_json(new_errors),
+                    })),
+                },
             })?;
+        let edits = plan.edits;
+        let changes = self.changes_json(&read, &edits);
+        *snapshot = Some(read.snapshot());
+        let mut data = json!({"changes": changes});
+        if !plan.late_bound.is_empty() {
+            data["late_bound_uses"] = json!(
+                plan.late_bound
+                    .iter()
+                    .map(|l| self.location_json(*l))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if apply {
+            let after = read.with_edits(&edits);
+            let applied = self
+                .ws
+                .try_apply(read.snapshot(), after)
+                .map_err(workspace_failure)?;
+            data["snapshot_after"] = json!(applied);
+        }
+        Ok(data)
+    }
+
+    /// `edit.pretty_list`: the edits that pretty-list the lines `range`
+    /// touches (the whole module without one), as the VBE does to a line it
+    /// takes in; made on the workspace with `apply`.
+    fn pretty_list(&mut self, args: &Value, snapshot: &mut Option<u64>) -> Outcome {
+        let module = self.module_arg(args)?;
+        let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+        let read = self.ws.current_solution();
+        let range = match args.get("range") {
+            Some(range) => self.range_in(&read, module, range)?,
+            None => TextRange::new(0, read.module_text(module).map_or(0, |t| t.len() as u32)),
+        };
+        let edits = read.pretty_list(module, range);
         let changes = self.changes_json(&read, &edits);
         *snapshot = Some(read.snapshot());
         let mut data = json!({"changes": changes});
@@ -1259,7 +1359,9 @@ const OFFICE_EXTENSIONS: &[&str] = &[
 
 fn workspace_failure(error: WorkspaceError) -> Failure {
     match error {
-        WorkspaceError::DuplicateProject(_) => fail(codes::DUPLICATE_PROJECT, error.to_string()),
+        WorkspaceError::DuplicateProject(_) | WorkspaceError::ProjectNameTaken { .. } => {
+            fail(codes::DUPLICATE_PROJECT, error.to_string())
+        }
         WorkspaceError::DuplicateModule(_) => fail(codes::DUPLICATE_MODULE, error.to_string()),
         WorkspaceError::UnknownModule => fail(codes::MODULE_NOT_FOUND, error.to_string()),
         WorkspaceError::UnknownProject => fail(codes::PROJECT_NOT_FOUND, error.to_string()),

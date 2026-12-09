@@ -1,0 +1,789 @@
+//! Pretty listing, as the VBE does it to the lines it takes in.
+//!
+//! The VBE pretty-lists every line it is given: a line typed into a code
+//! pane, and text given through `CodeModule.AddFromString`, `InsertLines` or
+//! `ReplaceLine` alike. What it does, as observed in Excel 365's VBE (build
+//! 20625, 2026-12-09, lane vbe1; the recorded cases are this crate's tests in
+//! `tests/it/pretty.rs`):
+//!
+//! - A keyword takes its own case (`dim` -> `Dim`, `#end if` -> `#End If`)
+//!   and `endif` becomes `End If`.
+//! - Spaces go where it puts them: around a binary operator (`x=x-1` ->
+//!   `x = x - 1`), after `,`, `;` and a `:` that ends a statement; none after
+//!   `(` or around `.`, and none before `(` after a name or before `)`, `,`,
+//!   `;` or `:`. A run of spaces after a declaration's keyword becomes one
+//!   (`dim  counter` -> `Dim counter`); a run before a later token keeps that
+//!   token's column (`counter   as long` keeps `As` where it was).
+//! - Indentation is kept, and the lines keep their text otherwise.
+//!
+//! Spacing the VBE was not seen to change is left as written: a space is
+//! inserted only where it was seen to insert one, and removed only where it
+//! was seen to remove one.
+//!
+//! One spelling per name, across the project: a name declared on the lines
+//! (by `Dim`, `Const`, a procedure, a parameter, a `Type` or `Enum`, a field,
+//! a member or a label) gives that spelling to every use of the name in the
+//! project, also where the name means something else. Any other name takes
+//! the spelling the project already has for it (its declaration's, else the
+//! VBA library's, else its uses'), and a name new to the project keeps its
+//! own.
+
+use std::collections::{HashMap, HashSet};
+
+use calcvba_symbol::model::fold_identifier;
+use calcvba_syntax::{SyntaxKind, SyntaxNode};
+
+use crate::rename::TextEdit;
+use crate::text::TextRange;
+use crate::workspace::{ModuleId, Solution};
+
+impl Solution {
+    /// The edits that pretty-list the lines of `module` that `range` touches
+    /// (each extended over its line continuations), as the VBE does to lines
+    /// it takes in: on those lines and, for a name they declare, across the
+    /// module's project. Ranges are this snapshot's; none when nothing
+    /// changes.
+    pub fn pretty_list(&self, module: ModuleId, range: TextRange) -> Vec<TextEdit> {
+        let (Some(text), Some(project)) = (self.module_text(module), self.module_project(module))
+        else {
+            return Vec::new();
+        };
+        let region = logical_lines(text, range);
+        let modules = self.modules(project);
+        let declared: HashMap<ModuleId, HashSet<u32>> = modules
+            .iter()
+            .map(|m| (*m, self.declaration_offsets(*m)))
+            .collect();
+
+        // What the project spells each name as, apart from these lines: its
+        // own and its modules' names, the referenced libraries' names, then
+        // its declarations and uses.
+        let mut existing = Spellings::default();
+        for name in std::iter::once(self.project_name(project))
+            .chain(modules.iter().filter_map(|m| self.module_name(*m)))
+        {
+            existing.library(name);
+        }
+        if let Ok(env) = &self.analysis(project).env {
+            for name in env.library_spellings() {
+                existing.library(&name);
+            }
+        }
+        for m in &modules {
+            let Some(module_text) = self.module_text(*m) else {
+                continue;
+            };
+            let skip = (*m == module).then_some(region);
+            for name in names(module_text, 0, &declared[m]) {
+                if skip.is_none_or(|r| !r.contains_range(name.range)) {
+                    existing.note(&name);
+                }
+            }
+        }
+
+        // These lines' names, in order: a declaration sets its name's spelling,
+        // a name new to the project keeps the spelling it first has.
+        let start = region.start as usize;
+        let lines = &text[start..region.end as usize];
+        let mut here = Spellings::default();
+        let mut recased = HashSet::new();
+        for name in names(lines, region.start, &declared[&module]) {
+            if name.declared {
+                recased.insert(name.folded.clone());
+                here.note(&name);
+            } else if existing.spelling(&name.folded, false).is_none()
+                && library_spelling(&name.text).is_none()
+            {
+                here.note(&name);
+            }
+        }
+        let spell = |folded: &str, member: bool| -> Option<(bool, String)> {
+            here.declared(folded)
+                .map(|s| (true, s))
+                .or_else(|| existing.spelling(folded, member))
+                .or_else(|| here.spelling(folded, member))
+        };
+
+        let mut edits: Vec<TextEdit> = list_lines(lines, &spell)
+            .into_iter()
+            .map(|(range, new_text)| TextEdit {
+                module,
+                range: TextRange::new(range.start + region.start, range.end + region.start),
+                new_text,
+            })
+            .collect();
+
+        // A declaration on these lines re-cases its name everywhere.
+        for m in &modules {
+            let Some(module_text) = self.module_text(*m) else {
+                continue;
+            };
+            for name in names(module_text, 0, &declared[m]) {
+                if !recased.contains(&name.folded)
+                    || (*m == module && region.contains_range(name.range))
+                {
+                    continue;
+                }
+                if let Some(spelling) = here.declared(&name.folded)
+                    && spelling != name.text
+                {
+                    edits.push(TextEdit {
+                        module: *m,
+                        range: name.range,
+                        new_text: spelling,
+                    });
+                }
+            }
+        }
+        edits.sort();
+        edits
+    }
+
+    /// This solution with [`pretty_list`](Self::pretty_list)'s edits made,
+    /// and the edits.
+    pub fn with_pretty_listing(
+        &self,
+        module: ModuleId,
+        range: TextRange,
+    ) -> (Solution, Vec<TextEdit>) {
+        let edits = self.pretty_list(module, range);
+        if edits.is_empty() {
+            return (self.clone(), edits);
+        }
+        (self.with_edits(&edits), edits)
+    }
+
+    /// Where `module` declares a name: the offset of each declared name.
+    fn declaration_offsets(&self, module: ModuleId) -> HashSet<u32> {
+        let mut out = HashSet::new();
+        if let Some(parse) = self.module_parse(module) {
+            declaration_names(parse.parse.syntax(), &mut out);
+        }
+        out
+    }
+}
+
+/// The part of `new` that is not `old`: the range in `new` between the text
+/// the two start with and the text they end with (empty where text was only
+/// removed).
+pub fn changed_range(old: &str, new: &str) -> TextRange {
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(prefix) || !old.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(new.len() - suffix) || !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    TextRange::new(prefix as u32, (new.len() - suffix) as u32)
+}
+
+/// The whole lines `range` touches, extended over line continuations, up to
+/// the last line's break. A range that ends at a line's start does not
+/// take that line.
+fn logical_lines(text: &str, range: TextRange) -> TextRange {
+    let bytes = text.as_bytes();
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = |at: usize| {
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        if end > 0 && bytes.get(end - 1) == Some(&b'\r') {
+            end - 1
+        } else {
+            end
+        }
+    };
+    let continues = |end: usize| text[..end].trim_end_matches([' ', '\t']).ends_with(" _");
+    let mut start = line_start((range.start as usize).min(text.len()));
+    while start > 0 {
+        let previous = line_start(start - 1);
+        let previous_end = line_end(previous);
+        if continues(previous_end) {
+            start = previous;
+        } else {
+            break;
+        }
+    }
+    let mut last = (range.end as usize).min(text.len()).max(start);
+    if range.end > range.start && last > start && bytes[last - 1] == b'\n' {
+        last -= 1;
+    }
+    let mut end = line_end(last);
+    while continues(end) && end < text.len() {
+        let next = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+        if next >= text.len() {
+            end = text.len();
+            break;
+        }
+        end = line_end(next);
+    }
+    TextRange::new(start as u32, end as u32)
+}
+
+/// One name in a text: an identifier, or a keyword a declaration uses as a
+/// name or that names a member.
+struct Name {
+    range: TextRange,
+    text: String,
+    folded: String,
+    declared: bool,
+}
+
+/// The names in `text` (whose first byte is at `base` in its module), given
+/// the module offsets where names are declared.
+fn names(text: &str, base: u32, declared: &HashSet<u32>) -> Vec<Name> {
+    let mut out = Vec::new();
+    let mut offset = base;
+    let mut after_dot = false;
+    for (kind, token) in calcvba_syntax::lexer::tokenize(text) {
+        let start = offset;
+        offset += token.len() as u32;
+        if matches!(
+            kind,
+            SyntaxKind::Whitespace | SyntaxKind::LineContinuation | SyntaxKind::Eof
+        ) {
+            continue;
+        }
+        let is_declared = declared.contains(&start);
+        let name_like = kind == SyntaxKind::Ident
+            || (kind.is_contextual_name_keyword() && (is_declared || after_dot));
+        if name_like && !token.eq_ignore_ascii_case("endif") {
+            out.push(Name {
+                range: TextRange::new(start, offset),
+                text: token.to_string(),
+                folded: fold_identifier(token),
+                declared: is_declared,
+            });
+        }
+        after_dot = matches!(kind, SyntaxKind::Dot | SyntaxKind::Bang);
+    }
+    out
+}
+
+/// The offsets of the names `node` declares.
+fn declaration_names(node: SyntaxNode<'_>, out: &mut HashSet<u32>) {
+    let name = match node.kind() {
+        SyntaxKind::SubDecl
+        | SyntaxKind::FunctionDecl
+        | SyntaxKind::PropertyDecl
+        | SyntaxKind::DeclareStmt => node.proc_name_token(),
+        SyntaxKind::VarDeclarator | SyntaxKind::TypeField | SyntaxKind::EnumMember => {
+            node.declarator_name()
+        }
+        SyntaxKind::Param => node.child_tokens().into_iter().find(|t| {
+            matches!(t.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent)
+                || t.kind.is_contextual_name_keyword()
+        }),
+        SyntaxKind::TypeBlock
+        | SyntaxKind::EnumBlock
+        | SyntaxKind::EventDecl
+        | SyntaxKind::LabelStmt => node
+            .child_tokens()
+            .into_iter()
+            .find(|t| matches!(t.kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent)),
+        _ => None,
+    };
+    if let Some(name) = name {
+        out.insert(name.offset);
+    }
+    for child in node.child_nodes() {
+        declaration_names(child, out);
+    }
+}
+
+/// Where a spelling comes from, weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Used,
+    Library,
+    Declared,
+}
+
+/// One spelling per folded name, the strongest seen first.
+#[derive(Default)]
+struct Spellings {
+    names: HashMap<String, (Source, String)>,
+}
+
+impl Spellings {
+    fn note(&mut self, name: &Name) {
+        let source = if name.declared {
+            Source::Declared
+        } else {
+            Source::Used
+        };
+        self.set(&name.folded, source, &name.text);
+    }
+
+    fn library(&mut self, name: &str) {
+        self.set(&fold_identifier(name), Source::Library, name);
+    }
+
+    /// A declaration replaces any spelling; otherwise the first of the
+    /// strongest source stays.
+    fn set(&mut self, folded: &str, source: Source, text: &str) {
+        match self.names.get(folded) {
+            Some((held, _)) if *held > source => {}
+            Some((held, _)) if *held == source && source != Source::Declared => {}
+            _ => {
+                self.names
+                    .insert(folded.to_string(), (source, text.to_string()));
+            }
+        }
+    }
+
+    fn declared(&self, folded: &str) -> Option<String> {
+        self.names
+            .get(folded)
+            .filter(|(source, _)| *source == Source::Declared)
+            .map(|(_, text)| text.clone())
+    }
+
+    /// The spelling of a name, and whether a declaration gives it: a
+    /// declaration's, else the library's or a keyword's, else a use's.
+    fn spelling(&self, folded: &str, member: bool) -> Option<(bool, String)> {
+        if let Some(declared) = self.declared(folded) {
+            return Some((true, declared));
+        }
+        let held = self.names.get(folded);
+        if let Some((Source::Library, text)) = held {
+            return Some((false, text.clone()));
+        }
+        if let Some(library) = library_spelling(folded) {
+            return Some((false, library.to_string()));
+        }
+        if !member && let Some(keyword) = keyword_name_spelling(folded) {
+            return Some((false, keyword.to_string()));
+        }
+        held.map(|(_, text)| (false, text.clone()))
+    }
+}
+
+/// A name's spelling in the VBA library: its functions, objects, classes,
+/// constants and members, and the conditional compilation constants.
+fn library_spelling(name: &str) -> Option<&'static str> {
+    crate::resolve::vba_library_spelling(name)
+        .or_else(|| {
+            crate::resolve::VBA_LIBRARY_MEMBERS
+                .iter()
+                .copied()
+                .find(|m| m.eq_ignore_ascii_case(name))
+        })
+        .or_else(|| {
+            ["VBA6", "VBA7", "Win16", "Win32", "Win64", "Mac"]
+                .into_iter()
+                .find(|m| m.eq_ignore_ascii_case(name))
+        })
+}
+
+/// Words the parser reads as identifiers that the VBA language reference
+/// spells as keywords and that are never names: the built-in types and the
+/// declaration modifiers.
+fn reserved_identifier(name: &str) -> Option<&'static str> {
+    [
+        "Boolean", "Byte", "Currency", "Date", "Decimal", "Double", "Integer", "Long", "LongLong",
+        "LongPtr", "Object", "PtrSafe", "Single", "String", "Variant",
+    ]
+    .into_iter()
+    .find(|k| k.eq_ignore_ascii_case(name))
+}
+
+/// Words the VBA language reference spells as keywords that may also be
+/// names: a name of the project spells them first.
+fn keyword_name_spelling(name: &str) -> Option<&'static str> {
+    [
+        "Any", "Database", "Global", "Module", "Text", "Unlock", "Put", "Seek", "Width", "Spc",
+        "Tab", "Len",
+    ]
+    .into_iter()
+    .find(|k| k.eq_ignore_ascii_case(name))
+}
+
+/// The VBA language reference's spelling of a keyword.
+fn keyword_spelling(kind: SyntaxKind) -> Option<&'static str> {
+    use SyntaxKind::*;
+    Some(match kind {
+        KwSub => "Sub",
+        KwFunction => "Function",
+        KwEnd => "End",
+        KwIf => "If",
+        KwThen => "Then",
+        KwElse => "Else",
+        KwElseIf => "ElseIf",
+        KwFor => "For",
+        KwTo => "To",
+        KwStep => "Step",
+        KwNext => "Next",
+        KwDo => "Do",
+        KwLoop => "Loop",
+        KwWhile => "While",
+        KwWend => "Wend",
+        KwUntil => "Until",
+        KwSelect => "Select",
+        KwCase => "Case",
+        KwWith => "With",
+        KwDim => "Dim",
+        KwConst => "Const",
+        KwPublic => "Public",
+        KwPrivate => "Private",
+        KwStatic => "Static",
+        KwFriend => "Friend",
+        KwSet => "Set",
+        KwLet => "Let",
+        KwLSet => "LSet",
+        KwRSet => "RSet",
+        KwAs => "As",
+        KwNew => "New",
+        KwNothing => "Nothing",
+        KwByRef => "ByRef",
+        KwByVal => "ByVal",
+        KwOptional => "Optional",
+        KwParamArray => "ParamArray",
+        KwProperty => "Property",
+        KwGet => "Get",
+        KwDeclare => "Declare",
+        KwLib => "Lib",
+        KwAlias => "Alias",
+        KwType => "Type",
+        KwEnum => "Enum",
+        KwEvent => "Event",
+        KwRaiseEvent => "RaiseEvent",
+        KwWithEvents => "WithEvents",
+        KwImplements => "Implements",
+        KwGoTo => "GoTo",
+        KwGoSub => "GoSub",
+        KwReturn => "Return",
+        KwCall => "Call",
+        KwExit => "Exit",
+        KwOn => "On",
+        KwError => "Error",
+        KwResume => "Resume",
+        KwErase => "Erase",
+        KwReDim => "ReDim",
+        KwPreserve => "Preserve",
+        KwOption => "Option",
+        KwExplicit => "Explicit",
+        KwBase => "Base",
+        KwCompare => "Compare",
+        KwAttribute => "Attribute",
+        KwMe => "Me",
+        KwTrue => "True",
+        KwFalse => "False",
+        KwEmpty => "Empty",
+        KwNull => "Null",
+        KwNot => "Not",
+        KwAnd => "And",
+        KwOr => "Or",
+        KwXor => "Xor",
+        KwMod => "Mod",
+        KwLike => "Like",
+        KwIs => "Is",
+        KwTypeOf => "TypeOf",
+        KwAddressOf => "AddressOf",
+        KwImp => "Imp",
+        KwEqv => "Eqv",
+        KwDebug => "Debug",
+        KwStop => "Stop",
+        KwEach => "Each",
+        KwIn => "In",
+        KwPrint => "Print",
+        KwOpen => "Open",
+        KwClose => "Close",
+        KwInput => "Input",
+        KwOutput => "Output",
+        KwAppend => "Append",
+        KwBinary => "Binary",
+        KwRandom => "Random",
+        KwAccess => "Access",
+        KwRead => "Read",
+        KwWrite => "Write",
+        KwLock => "Lock",
+        KwShared => "Shared",
+        KwLine => "Line",
+        KwName => "Name",
+        _ => return None,
+    })
+}
+
+fn is_binary_operator(kind: SyntaxKind) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        kind,
+        Plus | Minus
+            | Star
+            | Slash
+            | Backslash
+            | Caret
+            | Ampersand
+            | Eq
+            | Lt
+            | Gt
+            | LtEq
+            | GtEq
+            | LtGt
+    )
+}
+
+fn is_literal(kind: SyntaxKind) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        kind,
+        IntLiteral | FloatLiteral | HexLiteral | OctLiteral | StringLiteral | DateLiteral
+    )
+}
+
+fn is_word(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::Ident | SyntaxKind::BracketedIdent)
+        || kind.is_keyword()
+        || is_literal(kind)
+}
+
+/// Whether a token ends an operand, so that `-` after it subtracts and `(`
+/// after it indexes or calls. A keyword that may be a name (`Print`, `Name`)
+/// is one only as a member name.
+fn ends_operand(previous: Previous) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        previous.kind,
+        Ident
+            | BracketedIdent
+            | TypeSuffix
+            | RParen
+            | KwMe
+            | KwTrue
+            | KwFalse
+            | KwNothing
+            | KwEmpty
+            | KwNull
+    ) || is_literal(previous.kind)
+        || (previous.kind.is_contextual_name_keyword() && previous.member)
+}
+
+/// The space the VBE puts between two tokens of a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Space {
+    /// None: a space written there is left (it was not seen to remove one).
+    None,
+    /// One space: inserted where there is none.
+    One,
+    /// Not observed: as written.
+    AsWritten,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Previous {
+    kind: SyntaxKind,
+    unary: bool,
+    /// The statement's first token.
+    first: bool,
+    /// A name after `.` or `!`.
+    member: bool,
+}
+
+fn space_between(previous: Previous, next: SyntaxKind, next_unary: bool) -> Space {
+    use SyntaxKind::*;
+    let prev = previous.kind;
+    if next == TypeSuffix || matches!(prev, Hash | LParen | Dot | Bang) {
+        return Space::None;
+    }
+    if matches!(next, Comma | Semicolon | RParen | Colon) {
+        return Space::None;
+    }
+    if next == ColonEq || prev == ColonEq {
+        return Space::AsWritten;
+    }
+    if previous.unary {
+        return Space::None;
+    }
+    if (is_binary_operator(next) && !next_unary) || is_binary_operator(prev) {
+        return Space::One;
+    }
+    if matches!(prev, Comma | Semicolon | Colon) {
+        return Space::One;
+    }
+    if matches!(next, Dot | Bang | LParen) {
+        return if (ends_operand(previous) || prev.is_contextual_name_keyword())
+            && !(next == LParen && is_literal(prev))
+        {
+            Space::None
+        } else {
+            Space::AsWritten
+        };
+    }
+    if (is_word(prev) || prev == RParen || prev == TypeSuffix) && is_word(next) {
+        return Space::One;
+    }
+    Space::AsWritten
+}
+
+/// Whether a run of spaces after `previous` becomes one: after the keyword
+/// that starts a declaration.
+fn collapses_after(previous: Previous) -> bool {
+    use SyntaxKind::*;
+    previous.first
+        && matches!(
+            previous.kind,
+            KwDim | KwStatic | KwPublic | KwPrivate | KwConst
+        )
+}
+
+/// A name's spelling, and whether a declaration gives it, from the folded
+/// name and whether it names a member.
+type Speller<'a> = dyn Fn(&str, bool) -> Option<(bool, String)> + 'a;
+
+/// The pretty-listed form of `lines` (whole lines), as edits of `lines`:
+/// each a range of `lines` and its new text.
+fn list_lines(lines: &str, spell: &Speller<'_>) -> Vec<(TextRange, String)> {
+    let mut edits: Vec<(TextRange, String)> = Vec::new();
+    let mut push = |start: usize, end: usize, original: &str, new_text: String| {
+        if original == new_text {
+            return;
+        }
+        match edits.last_mut() {
+            Some((range, text)) if range.end as usize == start => {
+                range.end = end as u32;
+                text.push_str(&new_text);
+            }
+            _ => edits.push((TextRange::new(start as u32, end as u32), new_text)),
+        }
+    };
+    let tokens = calcvba_syntax::lexer::tokenize(lines);
+    let mut offset = 0usize;
+    // Columns (in characters) in the original and in the listed text.
+    let mut column = 0usize;
+    let mut out_column = 0usize;
+    let mut previous: Option<Previous> = None;
+    let mut statement_start = true;
+    let mut after_dot = false;
+    // The whitespace since the last token: its start offset and text.
+    let mut pending: Option<(usize, &str)> = None;
+    // A line break, comment or continuation since the last token: the
+    // whitespace before the next stays as written.
+    let mut verbatim = true;
+
+    let advance = |column: &mut usize, text: &str| match text.rfind('\n') {
+        Some(i) => *column = text[i + 1..].chars().count(),
+        None => *column += text.chars().count(),
+    };
+
+    for (index, &(kind, text)) in tokens.iter().enumerate() {
+        let start = offset;
+        offset += text.len();
+        match kind {
+            SyntaxKind::Whitespace => {
+                pending = Some((start, text));
+                advance(&mut column, text);
+                continue;
+            }
+            SyntaxKind::Eof => break,
+            SyntaxKind::Newline | SyntaxKind::Comment | SyntaxKind::LineContinuation => {
+                if let Some((_, ws)) = pending.take() {
+                    advance(&mut out_column, ws);
+                }
+                advance(&mut column, text);
+                advance(&mut out_column, text);
+                verbatim = true;
+                if kind != SyntaxKind::LineContinuation {
+                    previous = None;
+                    statement_start = true;
+                    after_dot = false;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let token_column = column;
+        advance(&mut column, text);
+        // A sign: `-` where no operand ends before it, or written as an
+        // argument's (`Foo -1`, `Debug.Print -1`: a space after a name and
+        // none after the sign).
+        let unary = matches!(kind, SyntaxKind::Plus | SyntaxKind::Minus)
+            && previous.is_none_or(|p| {
+                p.unary
+                    || !ends_operand(p)
+                    || (pending.is_some()
+                        && (matches!(p.kind, SyntaxKind::Ident | SyntaxKind::TypeSuffix)
+                            || p.kind.is_contextual_name_keyword())
+                        && tokens
+                            .get(index + 1)
+                            .is_some_and(|(next, _)| *next != SyntaxKind::Whitespace))
+            });
+
+        // The space before the token.
+        let written = pending.take();
+        let space = match (previous, verbatim) {
+            (Some(p), false) => {
+                let given = written.map_or("", |(_, ws)| ws);
+                // A run of spaces keeps the column of the token after it.
+                let keep_column = || {
+                    if given.contains('\t') || given.len() <= 1 || token_column <= out_column {
+                        given.to_string()
+                    } else {
+                        " ".repeat(token_column - out_column)
+                    }
+                };
+                match space_between(p, kind, unary) {
+                    Space::None if given.is_empty() => String::new(),
+                    Space::One if given.is_empty() || given == " " => " ".to_string(),
+                    Space::One if collapses_after(p) && !given.contains('\t') => " ".to_string(),
+                    Space::AsWritten => given.to_string(),
+                    Space::One | Space::None => keep_column(),
+                }
+            }
+            _ => written.map_or(String::new(), |(_, ws)| ws.to_string()),
+        };
+        match written {
+            Some((ws_start, ws)) => push(ws_start, start, ws, space.clone()),
+            None if !space.is_empty() => push(start, start, "", space.clone()),
+            None => {}
+        }
+        advance(&mut out_column, &space);
+
+        // The token.
+        let folded = fold_identifier(text);
+        let member = after_dot;
+        let new_text = if kind == SyntaxKind::Ident && !member && folded == "endif" {
+            "End If".to_string()
+        } else if kind == SyntaxKind::Ident {
+            reserved_identifier(text)
+                .filter(|_| !member)
+                .map(str::to_string)
+                .or_else(|| spell(&folded, member).map(|(_, s)| s))
+                .unwrap_or_else(|| text.to_string())
+        } else if kind.is_contextual_name_keyword() {
+            // A keyword that may be a name: a declaration's spelling, a
+            // member name's, else the keyword's.
+            match spell(&folded, member) {
+                Some((declared, spelling)) if declared || member => spelling,
+                _ => keyword_spelling(kind).unwrap_or(text).to_string(),
+            }
+        } else if let Some(keyword) = keyword_spelling(kind) {
+            keyword.to_string()
+        } else {
+            text.to_string()
+        };
+        advance(&mut out_column, &new_text);
+        push(start, offset, text, new_text);
+
+        previous = Some(Previous {
+            kind,
+            unary,
+            first: statement_start,
+            member,
+        });
+        statement_start = kind == SyntaxKind::Colon;
+        after_dot = matches!(kind, SyntaxKind::Dot | SyntaxKind::Bang);
+        verbatim = false;
+    }
+    edits
+}

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
@@ -12,6 +12,8 @@ use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
 use crate::adapters::standard::StandardHostServices;
+use crate::adapters::standard::filesystem::{VB_READONLY, expand_host_wildcard_paths};
+use crate::adapters::standard::time::system_time_to_local_vba_serial;
 use crate::traits::FileSystemHal;
 use crate::{CapabilityId, HalResult};
 
@@ -89,6 +91,10 @@ pub(super) fn path_text(
             let [path] = ordered_arguments(host, args, ["path"])?;
             parent_folder_name(&text(host, path)?)
         }
+        "getabsolutepathname" => {
+            let [path] = ordered_arguments(host, args, ["pathspec"])?;
+            absolute_path_name(host, &text(host, path)?)?
+        }
         "getdrivename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
@@ -101,6 +107,84 @@ pub(super) fn path_text(
         _ => return Ok(None),
     };
     Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+/// `GetAbsolutePathName`, as the VBA reference's table has it: a path without a drive or root
+/// starts at the current directory, a drive-relative one (`C:..`) at that drive's current
+/// directory; `.` and `..` resolve without passing the root, wildcards stay, and only a root
+/// keeps its trailing separator. Nothing is checked on disk.
+fn absolute_path_name(host: &StandardHostServices, spec: &[u16]) -> HalResult<Vec<u16>> {
+    let windows = host.uses_windows_paths();
+    let current = |drive: Option<u16>| -> HalResult<Vec<u16>> {
+        let drive = drive.map_or_else(Variant::empty, |letter| {
+            Variant::from_utf16_units(&[letter])
+        });
+        let dir = host.cur_dir_variant(drive)?;
+        Ok(variant_to_vba_string(&dir)
+            .map_err(|_| fault(host, 13))?
+            .payload_units()
+            .to_vec())
+    };
+    // (root, rest): the root is `C:`, `\\server\share` or empty (a Unix `/`).
+    let split_root = |path: &[u16]| -> (Vec<u16>, Vec<u16>) {
+        if windows && has_drive(path) {
+            (path[..2].to_vec(), path[2..].to_vec())
+        } else if windows && path.len() > 1 && is_separator(path[0]) && is_separator(path[1]) {
+            let mut parts = 0;
+            let end = path
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|&(_, &unit)| {
+                    parts += usize::from(is_separator(unit));
+                    parts == 2
+                })
+                .map_or(path.len(), |(index, _)| index);
+            (path[..end].to_vec(), path[end..].to_vec())
+        } else {
+            (Vec::new(), path.to_vec())
+        }
+    };
+    let (root, rest) = split_root(spec);
+    let rooted = rest.first().copied().is_some_and(is_separator) || root.len() > 2;
+    let (root, base) = if rooted && (!root.is_empty() || !windows) {
+        (root, Vec::new())
+    } else if !windows && root.is_empty() {
+        (Vec::new(), current(None)?)
+    } else {
+        // A path from the current directory: of the named drive, or of the current drive.
+        let named = root.first().copied().filter(|_| root.len() == 2);
+        let dir = current(named)?;
+        let (dir_root, dir_rest) = split_root(&dir);
+        if rooted {
+            (dir_root, Vec::new())
+        } else {
+            (dir_root, dir_rest)
+        }
+    };
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in base
+        .split(|&unit| is_separator(unit))
+        .chain(rest.split(|&unit| is_separator(unit)))
+    {
+        match part {
+            [] | [DOT] => {}
+            [DOT, DOT] => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let separator = separator(host);
+    let mut result = root;
+    if parts.is_empty() {
+        result.push(separator);
+    }
+    for part in parts {
+        result.push(separator);
+        result.extend_from_slice(part);
+    }
+    Ok(result)
 }
 
 /// `GetParentFolderName`: `C:\Data\` gives `C:\` (ww33 fso1 GP2).
@@ -165,75 +249,63 @@ pub(super) fn entries(
         .collect()
 }
 
+/// The paths a source or filespec names: each match of wildcards in its last component (files
+/// or folders, by `folders`), or the path itself. The flag says whether it had wildcards.
+fn matching(
+    host: &StandardHostServices,
+    op: &'static str,
+    spec: Option<&Variant>,
+    folders: bool,
+    write: bool,
+) -> HalResult<(Vec<PathBuf>, bool)> {
+    let shown = text(host, spec)?;
+    let wild = |unit: &u16| *unit == u16::from(b'*') || *unit == u16::from(b'?');
+    let last = shown
+        .iter()
+        .rposition(|&unit| is_separator(unit))
+        .map_or(0, |index| index + 1);
+    if !shown[last..].iter().any(wild) {
+        return Ok((vec![com_file_path(host, spec, op, write)?], false));
+    }
+    // Wildcards are allowed in the last component only (VBA reference); a folder named with
+    // one cannot exist.
+    if shown[..last].iter().any(wild) {
+        return Err(fault(host, 76));
+    }
+    let pattern = com_file_path(host, spec, "fso_wildcard_source", write)?;
+    let found: Vec<PathBuf> =
+        expand_host_wildcard_paths(&host.files, &pattern, host.uses_windows_paths())
+            .map_err(|error| com_file_error(host, op, &pattern, error))?
+            .into_iter()
+            .filter(|path| path.is_dir() == folders)
+            .collect();
+    if found.is_empty() {
+        // "An error occurs if no matching files are found" (DeleteFile), "... folders"
+        // (DeleteFolder, CopyFolder, MoveFolder).
+        let kind = if folders {
+            io::ErrorKind::NotADirectory
+        } else {
+            io::ErrorKind::NotFound
+        };
+        return Err(com_file_error(host, op, &pattern, kind.into()));
+    }
+    Ok((found, true))
+}
+
 pub(super) fn file_operation(
     host: &StandardHostServices,
     member: &str,
     args: &[DynamicCallArg],
 ) -> HalResult<Option<Variant>> {
     match member {
-        "copyfile" | "movefile" => {
-            let copy = member == "copyfile";
-            let op = if copy {
-                "fso_copy_file"
-            } else {
-                "fso_move_file"
-            };
-            let [source, destination, overwrite] =
-                ordered_arguments(host, args, ["source", "destination", "overwrite_or_unused"])?;
-            let overwrite = match overwrite {
-                Some(value) if copy => {
-                    calcvba_runtime::coerce::coerce_to(value, calcvba_runtime::VarType::Boolean)
-                        .map_err(|_| fault(host, 13))?
-                        .as_bool()
-                        .unwrap_or(true)
-                }
-                _ => true,
-            };
-            let from = com_file_path(host, source, op, copy)?;
-            let mut to = com_file_path(host, destination, op, true)?;
-            let dest_text = text(host, destination)?;
-            if dest_text.last().copied().is_some_and(is_separator) || to.is_dir() {
-                to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
-            }
-            if !from.is_file() {
-                return Err(com_file_error(
-                    host,
-                    op,
-                    &from,
-                    io::ErrorKind::NotFound.into(),
-                ));
-            }
-            if !overwrite && to.exists() || (!copy && to.exists()) {
-                return Err(com_file_error(
-                    host,
-                    op,
-                    &to,
-                    io::ErrorKind::AlreadyExists.into(),
-                ));
-            }
-            // Excel copies a file onto itself without an error and leaves it as it was (ww33
-            // fso1 CopySelf, Size 5 afterwards); fs::copy would empty it first.
-            if copy
-                && matches!(
-                    (fs::canonicalize(&from), fs::canonicalize(&to)),
-                    (Ok(from), Ok(to)) if from == to
-                )
-            {
-                return Ok(Some(Variant::empty()));
-            }
-            let done = if copy {
-                fs::copy(&from, &to).map(|_| ())
-            } else {
-                fs::rename(&from, &to)
-            };
-            done.map_err(|error| com_file_error(host, op, &to, error))?;
-        }
-        "copyfolder" | "movefolder" => {
-            let copy = member == "copyfolder";
-            let op = if copy {
-                "fso_copy_folder"
-            } else {
-                "fso_move_folder"
+        "copyfile" | "movefile" | "copyfolder" | "movefolder" => {
+            let copy = member.starts_with("copy");
+            let folder = member.ends_with("folder");
+            let op = match member {
+                "copyfile" => "fso_copy_file",
+                "movefile" => "fso_move_file",
+                "copyfolder" => "fso_copy_folder",
+                _ => "fso_move_folder",
             };
             let [source, destination, overwrite] =
                 ordered_arguments(host, args, ["source", "destination", "overwrite_or_unused"])?;
@@ -244,45 +316,27 @@ pub(super) fn file_operation(
                     .unwrap_or(true),
                 _ => true,
             };
-            let from = com_file_path(host, source, op, !copy)?;
-            let mut to = com_file_path(host, destination, op, true)?;
-            // A destination ending in a separator is the folder that receives the source by
-            // name; otherwise it names the copy (VBA reference, CopyFolder and MoveFolder).
-            if text(host, destination)?
-                .last()
-                .copied()
-                .is_some_and(is_separator)
-            {
-                to.push(from.file_name().ok_or_else(|| fault(host, 76))?);
-            }
-            if !from.is_dir() {
-                return Err(com_file_error(
-                    host,
-                    op,
-                    &from,
-                    io::ErrorKind::NotADirectory.into(),
-                ));
-            }
-            // A file of the destination's name stops either; an existing folder stops a move
-            // and receives a copy's contents.
-            if to.is_file() || (!copy && to.exists()) {
-                return Err(com_file_error(
-                    host,
-                    op,
-                    &to,
-                    io::ErrorKind::AlreadyExists.into(),
-                ));
-            }
-            if copy {
-                if matches!(
-                    (fs::canonicalize(&from), fs::canonicalize(&to)),
-                    (Ok(from), Ok(to)) if to.starts_with(&from)
-                ) {
-                    return Err(fault(host, 5));
+            let target = com_file_path(host, destination, op, true)?;
+            let (sources, wildcards) = matching(host, op, source, folder, !copy)?;
+            // With wildcards in the source, or a destination ending in a separator, the
+            // destination is the folder that receives each source by name; otherwise it names
+            // the copy (VBA reference, CopyFile, MoveFile, CopyFolder, MoveFolder).
+            let into = wildcards
+                || text(host, destination)?
+                    .last()
+                    .copied()
+                    .is_some_and(is_separator);
+            // The first error stops the rest; nothing done before it is undone.
+            for from in sources {
+                let mut to = target.clone();
+                if into {
+                    to.push(from.file_name().ok_or_else(|| fault(host, 76))?);
                 }
-                copy_tree(host, op, &from, &to, overwrite)?;
-            } else {
-                fs::rename(&from, &to).map_err(|error| com_file_error(host, op, &to, error))?;
+                if folder {
+                    transfer_folder(host, op, copy, &from, &to, overwrite)?;
+                } else {
+                    transfer_file(host, op, copy, &from, &to, overwrite)?;
+                }
             }
         }
         "deletefile" | "deletefolder" => {
@@ -292,30 +346,178 @@ pub(super) fn file_operation(
             } else {
                 "fso_delete_folder"
             };
-            let [spec, _force] = ordered_arguments(host, args, ["filespec", "force"])?;
-            let path = com_file_path(host, spec, op, true)?;
-            let result = if file {
-                // DeleteFile of a folder deletes nothing and raises nothing (ww33 fso1
-                // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
-                if path.is_dir() {
-                    return Ok(Some(Variant::empty()));
-                }
-                fs::remove_file(&path)
-            } else if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                return Err(com_file_error(
-                    host,
-                    op,
-                    &path,
-                    io::ErrorKind::NotADirectory.into(),
-                ));
+            let [spec, force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let force = match force {
+                Some(value) => coerce_to(value, VarType::Boolean)
+                    .map_err(|_| fault(host, 13))?
+                    .as_bool()
+                    .unwrap_or(false),
+                None => false,
             };
-            result.map_err(|error| com_file_error(host, op, &path, error))?;
+            let (paths, _) = matching(host, op, spec, !file, true)?;
+            for path in paths {
+                let result = if file {
+                    // DeleteFile of a folder deletes nothing and raises nothing (ww33 fso1
+                    // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
+                    if path.is_dir() {
+                        continue;
+                    }
+                    // "force: True if files with the read-only attribute set are to be
+                    // deleted; False (default) if they are not" (VBA reference). The error's
+                    // number is not yet observed (shm1 fso3 probe).
+                    if !force
+                        && host
+                            .file_attributes(&path)
+                            .is_ok_and(|bits| bits & VB_READONLY != 0)
+                    {
+                        return Err(com_file_error(
+                            host,
+                            op,
+                            &path,
+                            io::ErrorKind::PermissionDenied.into(),
+                        ));
+                    }
+                    fs::remove_file(&path)
+                } else if path.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    return Err(com_file_error(
+                        host,
+                        op,
+                        &path,
+                        io::ErrorKind::NotADirectory.into(),
+                    ));
+                };
+                result.map_err(|error| com_file_error(host, op, &path, error))?;
+            }
         }
         _ => return Ok(None),
     }
     Ok(Some(Variant::empty()))
+}
+
+/// CopyFile or MoveFile of one file `from` as `to`.
+fn transfer_file(
+    host: &StandardHostServices,
+    op: &'static str,
+    copy: bool,
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+) -> HalResult<()> {
+    // "If destination is a directory, an error occurs" (VBA reference, CopyFile and
+    // MoveFile). The error's number is not yet observed (shm1 fso4 probe).
+    if to.is_dir() {
+        return Err(com_file_error(
+            host,
+            op,
+            to,
+            io::ErrorKind::PermissionDenied.into(),
+        ));
+    }
+    if !from.is_file() {
+        return Err(com_file_error(
+            host,
+            op,
+            from,
+            io::ErrorKind::NotFound.into(),
+        ));
+    }
+    if !overwrite && to.exists() || (!copy && to.exists()) {
+        return Err(com_file_error(
+            host,
+            op,
+            to,
+            io::ErrorKind::AlreadyExists.into(),
+        ));
+    }
+    // Excel copies a file onto itself without an error and leaves it as it was (ww33 fso1
+    // CopySelf, Size 5 afterwards); fs::copy would empty it first.
+    if copy
+        && matches!(
+            (fs::canonicalize(from), fs::canonicalize(to)),
+            (Ok(from), Ok(to)) if from == to
+        )
+    {
+        return Ok(());
+    }
+    let done = if copy {
+        fs::copy(from, to).map(|_| ())
+    } else {
+        fs::rename(from, to)
+    };
+    done.map_err(|error| com_file_error(host, op, to, error))
+}
+
+/// CopyFolder or MoveFolder of one folder `from` as `to`.
+fn transfer_folder(
+    host: &StandardHostServices,
+    op: &'static str,
+    copy: bool,
+    from: &Path,
+    to: &Path,
+    overwrite: bool,
+) -> HalResult<()> {
+    if !from.is_dir() {
+        return Err(com_file_error(
+            host,
+            op,
+            from,
+            io::ErrorKind::NotADirectory.into(),
+        ));
+    }
+    // A file of the destination's name stops either; an existing folder stops a move and
+    // receives a copy's contents.
+    if to.is_file() || (!copy && to.exists()) {
+        return Err(com_file_error(
+            host,
+            op,
+            to,
+            io::ErrorKind::AlreadyExists.into(),
+        ));
+    }
+    if !copy {
+        return fs::rename(from, to).map_err(|error| com_file_error(host, op, to, error));
+    }
+    // A copy into the source's own subfolder would copy itself without end: refused before
+    // anything is copied. A new destination is compared through its nearest existing folder.
+    let mut known = to.to_path_buf();
+    let mut below = Vec::new();
+    let canonical_to = loop {
+        if let Ok(found) = fs::canonicalize(&known) {
+            break Some(found.join(below.iter().rev().collect::<PathBuf>()));
+        }
+        match (known.file_name().map(ToOwned::to_owned), known.parent()) {
+            (Some(name), Some(parent)) => {
+                below.push(name);
+                known = parent.to_path_buf();
+            }
+            _ => break None,
+        }
+    };
+    if let (Ok(from), Some(to)) = (fs::canonicalize(from), canonical_to)
+        && to.starts_with(&from)
+    {
+        return Err(fault(host, 5));
+    }
+    copy_tree(host, op, from, to, overwrite)
+}
+
+/// The bytes of every file below `folder`; linked folders are not followed.
+fn tree_size(folder: &Path) -> io::Result<u64> {
+    let mut total = 0;
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            total += tree_size(&item.path())?;
+        } else if let Ok(meta) = fs::metadata(item.path())
+            && meta.is_file()
+        {
+            total += meta.len();
+        }
+    }
+    Ok(total)
 }
 
 /// CopyFolder's copy of `from` as `to`: creates `to` when missing and copies every file and
@@ -491,6 +693,18 @@ pub(super) fn entry_method(
             let operation = if folder { "copyfolder" } else { "copyfile" };
             file_operation(host, operation, &delegated)
         }
+        // "The same functionality as the OpenTextFile method" (VBA reference): reading by
+        // default, never creating, ASCII when the format is omitted.
+        "openastextstream" if !folder => {
+            let [mode, format] = ordered_arguments(host, args, ["iomode", "format"])?;
+            let delegated = [
+                positional(current),
+                positional(mode.cloned().unwrap_or_else(|| Variant::from_i32(1))),
+                positional(Variant::from_bool(false)),
+                positional(format.cloned().unwrap_or_else(|| Variant::from_i32(0))),
+            ];
+            super::TextStream::open(host, &delegated).map(Some)
+        }
         "move" => {
             let [destination] = ordered_arguments(host, args, ["destination"])?;
             let destination = destination.ok_or_else(|| fault(host, 449))?;
@@ -502,9 +716,9 @@ pub(super) fn entry_method(
             let from = com_file_path(host, Some(&current), op, true)?;
             let mut to = com_file_path(host, Some(destination), op, true)?;
             let mut shown = text(host, Some(destination))?;
-            // A folder moves into an existing folder only when named with a trailing
-            // separator (MoveFolder); a file also moves into an existing folder (MoveFile).
-            let into = shown.last().copied().is_some_and(is_separator) || (!folder && to.is_dir());
+            // Either moves into an existing folder only when it is named with a trailing
+            // separator (MoveFile, MoveFolder).
+            let into = shown.last().copied().is_some_and(is_separator);
             let name = windows_file_name(&path.borrow()).to_vec();
             if into {
                 to.push(from.file_name().ok_or_else(|| fault(host, 53))?);
@@ -637,17 +851,34 @@ pub(super) fn entry_property(
             .retain(host)
             .map(Some);
         }
-        "size" if !folder => {
-            let mapped = com_file_path(
-                host,
-                Some(&Variant::from_utf16_units(path)),
-                "fso_file_size",
-                false,
-            )?;
-            let length = fs::metadata(&mapped)
-                .map_err(|error| com_file_error(host, "fso_file_size", &mapped, error))?
-                .len();
+        // A folder's size is "the size, in bytes, of all files and subfolders contained in
+        // the folder" (VBA reference).
+        "size" => {
+            const OPERATION: &str = "fso_size";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let length = if folder {
+                tree_size(&mapped)
+            } else {
+                fs::metadata(&mapped).map(|meta| meta.len())
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
             Variant::from_i32(i32::try_from(length).map_err(|_| fault(host, 6))?)
+        }
+        "isrootfolder" if folder => Variant::from_bool(parent_folder_name(path).is_empty()),
+        // Local times, as DateLastModified (FileDateTime) reads them. A file system that keeps
+        // no birth time gives the modification time for DateCreated.
+        "datecreated" | "datelastaccessed" => {
+            const OPERATION: &str = "fso_file_times";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let meta = fs::metadata(&mapped)
+                .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            let time = if member == "datecreated" {
+                meta.created().or_else(|_| meta.modified())
+            } else {
+                meta.accessed()
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            Variant::from_date_f64(system_time_to_local_vba_serial(time))
         }
         _ => return Ok(None),
     }))

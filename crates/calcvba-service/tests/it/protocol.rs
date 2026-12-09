@@ -59,7 +59,7 @@ impl Session {
         let response: Value = serde_json::from_str(&reply.line).unwrap();
         assert_eq!(response["id"], json!(self.next));
         assert_eq!(response["command"], json!(command));
-        assert_eq!(response["protocol"], json!("1.1"));
+        assert_eq!(response["protocol"], json!("1.2"));
         assert!(response["timings"]["execute_ms"].as_f64().is_some());
         assert!(response["timings"]["total_ms"].as_f64().is_some());
         response
@@ -110,7 +110,7 @@ fn malformed_lines_and_the_handshake() {
         json!("protocol_mismatch")
     );
     let data = session.ok("initialize", json!({"protocol": "1.2"}));
-    assert_eq!(data["protocol"], json!("1.1"));
+    assert_eq!(data["protocol"], json!("1.2"));
     assert_eq!(data["server"]["name"], json!("calcvba-service"));
     assert_eq!(data["position_encoding"], json!("utf-16"));
     assert_eq!(data["commands"], json!(COMMANDS));
@@ -463,6 +463,96 @@ fn rename_returns_checked_edits_and_applies_on_request() {
     assert_eq!(session.ok("compile", json!({}))["ok"], json!(true));
 }
 
+/// Pretty listing as the VBE does it (dc-jz14k.5): `edit.pretty_list`
+/// lists lines when asked (an editor, when the caret leaves a line), and
+/// `pretty_list: true` lists the text a module command gives, as
+/// `AddFromString`, `InsertLines` and `ReplaceLine` do.
+#[test]
+fn pretty_listing_of_lines_and_of_given_text() {
+    let mut session = Session::started();
+    let end_sub = at(MODULE1, "End Sub", 0);
+    session.ok(
+        "module.change",
+        json!({"module": "Module1", "changes": [{"range": {"start": end_sub, "end": end_sub}, "text": "    total=twice(1)+1\r\n"}]}),
+    );
+    let typed = MODULE1.replacen("End Sub\r\n", "    total=twice(1)+1\r\nEnd Sub\r\n", 1);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(typed)
+    );
+    let line = json!({"start": end_sub, "end": end_sub});
+    let data = session.ok(
+        "edit.pretty_list",
+        json!({"module": "Module1", "range": line}),
+    );
+    assert_eq!(data["changes"][0]["module"], json!("Module1"));
+    assert_eq!(data["changes"][0]["edits"].as_array().unwrap().len(), 4);
+    assert!(data.get("snapshot_after").is_none());
+    let applied = session.ok(
+        "edit.pretty_list",
+        json!({"module": "Module1", "range": line, "apply": true}),
+    );
+    assert!(applied["snapshot_after"].as_u64().is_some());
+    let listed = typed.replace("total=twice(1)+1", "total = Twice(1) + 1");
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed)
+    );
+
+    // A new module given its text: listed, and its declaration of TOTAL
+    // re-cases `total` across the project.
+    let info = session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Probe2", "kind": "standard", "pretty_list": true,
+               "text": "Sub other()\r\ndim TOTAL as long\r\ntwice 3\r\nend sub"}),
+    );
+    assert_eq!(info["name"], json!("Probe2"));
+    let changed: Vec<&Value> = info["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["module"])
+        .collect();
+    assert_eq!(changed, vec![&json!("Module1"), &json!("Probe2")]);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("Sub other()\r\nDim TOTAL As Long\r\nTwice 3\r\nEnd Sub")
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed.replace("total", "TOTAL"))
+    );
+
+    // ReplaceLine through module.change: only the changed line is listed.
+    let line2 = at("Sub other()\r\nDim TOTAL As Long", "Dim", 0);
+    let line2_end = json!({"line": 2, "column": 18});
+    let info = session.ok(
+        "module.change",
+        json!({"module": "Probe2", "pretty_list": true,
+               "changes": [{"range": {"start": line2, "end": line2_end}, "text": "dim Total as long"}]}),
+    );
+    assert_eq!(info["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("Sub other()\r\nDim Total As Long\r\nTwice 3\r\nEnd Sub")
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed.replace("total", "Total"))
+    );
+
+    // Without pretty_list a module command keeps the text as given.
+    let info = session.ok(
+        "module.set_text",
+        json!({"module": "Probe2", "text": "sub other()\r\nend sub"}),
+    );
+    assert!(info.get("changes").is_none());
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("sub other()\r\nend sub")
+    );
+}
+
 // cvr1 finding 13: the editor's list has every compile error; `compile`
 // stops at the first, as Debug > Compile does.
 #[test]
@@ -490,6 +580,64 @@ fn diagnostics_list_every_compile_error_and_compile_the_first() {
     assert_eq!(compiled["ok"], json!(false));
     assert_eq!(compiled["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(compiled["diagnostics"][0], listed["diagnostics"][0]);
+}
+
+// cvr1 finding 18: a conditional-compilation error is placed at its
+// directive, in `diagnostics`, `compile` and the events, for every module
+// whose directives fail.
+#[test]
+fn directive_errors_are_placed_at_their_directive() {
+    let open_if = "Option Explicit\r\n#If Win64 Then\r\nSub A()\r\nEnd Sub\r\n";
+    let stray_else = "Sub B()\r\nEnd Sub\r\n  #Else\r\n#End If\r\n";
+    let mut session = Session::new();
+    session.ok("initialize", json!({"events": ["diagnostics"]}));
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "A", "text": open_if},
+            {"name": "B", "text": stray_else},
+        ]}}),
+    );
+    let placed = |diagnostics: &Value, module: &str| -> Value {
+        let found = diagnostics
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["module"] == json!(module))
+            .unwrap_or_else(|| panic!("no diagnostic in {module}: {diagnostics}"));
+        assert_eq!(found["severity"], json!("error"), "{found}");
+        found["range"].clone()
+    };
+    let at_open_if = json!({
+        "start": {"line": 2, "column": 1, "offset": 17},
+        "end": {"line": 2, "column": 15, "offset": 31},
+    });
+    let at_else = json!({
+        "start": {"line": 3, "column": 3, "offset": 20},
+        "end": {"line": 3, "column": 8, "offset": 25},
+    });
+    let listed = session.ok("diagnostics", json!({}))["diagnostics"].clone();
+    assert_eq!(placed(&listed, "A"), at_open_if);
+    assert_eq!(placed(&listed, "B"), at_else);
+    let module_b = session.ok("diagnostics", json!({"module": "B"}))["diagnostics"].clone();
+    assert_eq!(placed(&module_b, "B"), at_else);
+    // The editor's list has each failing directive of a module.
+    let lines: Vec<_> = module_b
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["range"]["start"]["line"].clone())
+        .collect();
+    assert_eq!(lines, [json!(3), json!(4)], "{module_b}");
+    let compiled = session.ok("compile", json!({}));
+    assert_eq!(compiled["ok"], json!(false));
+    assert_eq!(compiled["diagnostics"][0]["module"], json!("A"));
+    assert_eq!(compiled["diagnostics"][0]["range"], at_open_if);
+    let events = take_events(&mut session);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let evented = &events[0]["data"]["diagnostics"];
+    assert_eq!(placed(evented, "A"), at_open_if);
+    assert_eq!(placed(evented, "B"), at_else);
 }
 
 // cvr1 finding 15: the tree keeps directives and inactive code; the
@@ -613,9 +761,11 @@ fn an_office_file_opens_and_a_project_closes() {
     let name = projects[0]["name"].as_str().unwrap().to_string();
     let status = session.ok("workspace.status", json!({}));
     assert_eq!(status["projects"].as_array().unwrap().len(), 1);
-    // The second open of the same project is refused.
-    let error = session.error("workspace.open", json!({"path": path}));
-    assert_eq!(error["code"], json!("duplicate_project"));
+    // The second open of the same file is the project already open.
+    let again = session.ok("workspace.open", json!({"path": path}));
+    assert_eq!(again["projects"], opened["projects"]);
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 1);
 
     assert_eq!(
         session.ok("workspace.close", json!({"project": name})),
@@ -733,7 +883,7 @@ fn diagnostics_events_follow_the_responses_that_change_them() {
     let events = take_events(&mut session);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["event"], json!("diagnostics"));
-    assert_eq!(events[0]["protocol"], json!("1.1"));
+    assert_eq!(events[0]["protocol"], json!("1.2"));
     assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
     assert_eq!(events[0]["data"]["diagnostics"], json!([]));
     let snapshot = events[0]["snapshot"].as_u64().unwrap();
@@ -780,4 +930,70 @@ fn take_events(session: &mut Session) -> Vec<Value> {
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+// cvr1 finding 24: the IDE's rename is vbacli's: a member's `Attribute
+// Name.VB_...` line is one of its sites, a type-declaration character
+// stays, a keyword is not a valid name, and two names that would become
+// one are a conflict.
+#[test]
+fn rename_renames_attribute_lines_and_keeps_type_characters() {
+    let shapes = "Option Explicit\r
+Public Function Area(ByVal w As Double) As Double\r
+Attribute Area.VB_Description = \"The area\"\r
+    Area = w * w\r
+End Function\r
+Sub Main()\r
+    Dim s$\r
+    s$ = \"x\"\r
+    Debug.Print s, Area(2)\r
+End Sub\r
+Sub Other()\r
+    Dim a As Long, b As Long\r
+    a = 1\r
+    b = 2\r
+End Sub\r
+";
+    let mut session = Session::new();
+    session.ok("initialize", json!({}));
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [{"name": "Shapes", "text": shapes}]}}),
+    );
+    session.ok(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(shapes, "Area(ByVal", 0), "new_name": "Surface", "apply": true}),
+    );
+    session.ok(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(shapes, "s$\r", 0), "new_name": "t", "apply": true}),
+    );
+    let text = session.ok("module.text", json!({"module": "Shapes"}));
+    let renamed = shapes
+        .replace("Area", "Surface")
+        .replace("Dim s$", "Dim t$")
+        .replace("s$ = ", "t$ = ")
+        .replace("Print s,", "Print t,");
+    assert_eq!(text["text"], json!(renamed));
+    let keyword = session.error(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(&renamed, "w As", 0), "new_name": "Next"}),
+    );
+    assert_eq!(
+        keyword["details"]["reason"],
+        json!("invalid_name"),
+        "{keyword}"
+    );
+    let merged = session.error(
+        "edit.rename",
+        json!({"module": "Shapes", "position": at(&renamed, "a = 1", 0), "new_name": "b"}),
+    );
+    assert_eq!(merged["details"]["reason"], json!("conflict"), "{merged}");
+    assert!(
+        merged["message"]
+            .as_str()
+            .unwrap()
+            .contains("already declared"),
+        "{merged}"
+    );
 }

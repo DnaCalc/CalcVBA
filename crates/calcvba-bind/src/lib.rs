@@ -1883,6 +1883,12 @@ struct ProcLower<'a> {
     source_module: Option<u32>,
     /// Debug compilations: the span of the statement being bound (`Debug.Assert` marks it).
     statement_span: Option<calcvba_bundle::source::SourceSpan>,
+    /// Debug compilations: the end of the `Else` keyword of the single-line `If` whose
+    /// then-part is bound next; the VBE's highlight of its last statement runs to it.
+    then_part_end: Option<u32>,
+    /// Debug compilations: the `:` before the first statement of the block bound next, when
+    /// it is outside that block (a one-line procedure's `Sub F(): x = 1`).
+    block_lead: Option<u32>,
 }
 
 struct LowerContext {

@@ -269,7 +269,8 @@ jit typed-shape typed-shape.13236
 
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
-# vbTuesday and vbFirstFourDays, CDate and CVDate of NaN, CVar of infinities.
+# vbTuesday and vbFirstFourDays, CDate and CVDate of NaN, CVar of infinities (the questions are
+# the unanswered sets conv-text-edges and week-shape).
 # conv-edges 41/41; date-edges 1/1; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195

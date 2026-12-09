@@ -628,6 +628,102 @@ def conv_edges():
     return [(f"conv-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
+def conv_text_edges():
+    """Questions behind conv-edges' open rows (dc-759hh.4): &H and &O text of every width into
+    every numeric target (Excel reads "&H100000000" as 0 into an Integer and Byte, 6 into a Long,
+    and "&HFFFFFFFFFFFFFFFF" as -1 into a Double but 13 into a Single); decimal text on and beside
+    the ties between neighbouring Doubles at 16 to 40 significant digits (Excel reads
+    "2.4703282292062328e-324" as 0 and CDbl("9007199254740993.0000001") as 9007199254740992, Val
+    as ...994); the one-letter time designators; NaN, infinities and the Date range edges from a
+    Variant into a Date."""
+    from decimal import Decimal, getcontext
+    getcontext().prec = 1200
+    calls = []
+    radix = []
+    for n in range(1, 18):
+        radix += ["&H" + "F" * n, "&H1" + "0" * (n - 1)]
+    for n in range(1, 17):
+        radix += ["&H7" + "F" * (n - 1), "&H8" + "0" * (n - 1)]
+    radix += ["&H" + "0" * k + "1" for k in (15, 16, 19)]
+    radix += ["&H100000001", "&HFFFFFFFF00000000", "&H00000000FFFFFFFF", "&H0000FFFFFFFFFFFF", "&H00000000FFFF",
+              "&HFFFFFFFF0", "-&H1", "-&HFFFF", "-&H100000000", "&h7fffffffffffffff"]
+    for n in range(1, 24):
+        radix += ["&O" + "7" * n, "&O1" + "0" * (n - 1)]
+    radix += ["&O37777777777", "&O40000000000", "&O1777777777777777777777", "&O2000000000000000000000",
+              "&O777777777777777777777", "&O177777", "&O100000", "&O77777"]
+    radix = list(dict.fromkeys(radix))
+    targets = ["CByte", "CInt", "CLng", "CLngLng", "CSng", "CDbl", "CCur", "CDate", "CBool", "Val", "IsNumeric",
+               "LetByte", "LetInteger", "LetLong", "LetLongLong", "LetSingle", "LetDouble", "LetCurrency", "LetDate",
+               "LetBoolean"]
+    for fn in targets:
+        calls += [(fn, bstr(s)) for s in radix]
+    calls += [("+", bstr(s) + " i2:0001") for s in radix]
+
+    def sig(d, n, up):
+        """`d` (a positive Decimal) to `n` significant digits, cut toward zero or away."""
+        e = d.adjusted()
+        q = Decimal(1).scaleb(e - n + 1)
+        r = d.quantize(q, rounding="ROUND_UP" if up else "ROUND_DOWN")
+        return format(r, "E").replace("E+", "E")
+
+    bases = [1.0, 0.1, 1 / 3, 2.0 / 3, 123456.789, 9007199254740992.0, 1e15, 1e16, 1e17, 1e22, 1e23,
+             9.2233720368547758e18, 1.7976931348623157e308, 8.98846567431158e307, 1e300, 1e-300,
+             2.2250738585072014e-308, 2.2250738585072009e-308, 1e-310, 5e-324, 1e-323, 4.4501477170144028e-308,
+             0.5, 2.5, 922337203685477.5, 3.4028234663852886e38, 1.1754943508222875e-38, 0.0001, 65535.0,
+             2147483647.0, 4294967296.0, 1e-5, 6.02214076e23, 299792458.0, 1.4142135623730951]
+    texts = []
+    for x in bases:
+        lo = Decimal(x)
+        up = next_up(x)
+        # Past the largest Double, the tie is half an ulp above it (the overflow threshold).
+        hi = Decimal(up) if math.isfinite(up) else lo + (lo - Decimal(struct.unpack("<d", struct.pack("<Q", bits(x) - 1))[0]))
+        mid = (lo + hi) / 2
+        for n in (16, 17, 18, 19, 20, 21, 25, 30, 40):
+            texts += [sig(mid, n, False), sig(mid, n, True)]
+        exact = format(mid.normalize(), "E").replace("E+", "E")
+        if len(exact) <= 60:
+            texts.append(exact)
+    texts += ["0." + "0" * 30 + "1", "0" * 25 + "1", "1" + "0" * 30 + "1", "1." + "0" * 40 + "1",
+              "123456789012345678901234567890E-10", "9007199254740993", "9007199254740993" + "0" * 10 + "1E-10",
+              "4.9406564584124654E-324", "2.4703282292062327E-324", "2.4703282292062328E-324",
+              "2.47032822920623272E-324", "2.470328229206232720882E-324", "1.7976931348623158E308",
+              "1.79769313486231580793728971405E308", "1.7976931348623157999E308"]
+    texts = list(dict.fromkeys(texts))
+    for fn in ("CDbl", "Val", "LetDouble", "CSng", "CCur", "CDate"):
+        calls += [(fn, bstr(s)) for s in texts]
+    times = ["1:30 a", "1:30 p", "1:30a", "1:30p", "1:30 A", "1:30 P", "13:30 a", "13:30 p", "0:30 a", "0:30 p",
+             "12:30 a", "12:30 p", "1 a", "1 p", "1:30:15 a", "1:30:15 p", "2020/01/02 1:30 a", "2020/01/02 1:30 p",
+             "2020/01/02 1 p", "1:30 am", "1:30 x", "a", "p", "1:30 a.m.", "1:30 aa", "1:30 ap", "1:30 pa",
+             "1:30  a", "1.30 p", "1:30 a 2020/01/02", "Jan 5 1:30 p", "5 a", "25 a", "1:30 m"]
+    for fn in ("CDate", "CVDate", "IsDate", "TimeValue", "DateValue", "LetDate"):
+        calls += [(fn, bstr(s)) for s in times]
+    variants = ["r8:7ff8000000000000", "r8:fff8000000000000", "r8:7ff0000000000000", "r8:fff0000000000000",
+                "r4:7fc00000", "r4:7f800000", r8(-657434.5), r8(-657434.99999999), r8(-657435.0),
+                r8(2958465.99999999), r8(2958466.0), r8(2958466.0 - 2 ** -20), cy(2 ** 63 - 1), cy(-(2 ** 63)),
+                "i8:7fffffffffffffff", "i4:7fffffff", r4(3.4e38), "bool:ffff", bstr("1E300")]
+    for fn in ("CDate", "CVDate", "LetDate", "IsDate"):
+        calls += [(fn, v) for v in variants]
+    return [(f"conv-text-edges.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
+def week_shape():
+    """Week numbers around each year end (dc-759hh.4): Format "ww" and DatePart "ww" for 24
+    December to 8 January of 2009/10 to 2029/30, every first day of the week and first week of
+    the year (Excel: Format(#2019-12-31#, "ww", vbTuesday, vbFirstFourDays) is 53, DatePart 1)."""
+    calls = []
+    epoch = datetime.date(1899, 12, 30)
+    days = []
+    for year in range(2009, 2030):
+        start = datetime.date(year, 12, 24)
+        days += [(start + datetime.timedelta(days=k) - epoch).days for k in range(16)]
+    for serial in days:
+        for fdw in range(1, 8):
+            for fw in range(1, 4):
+                calls.append(("Format", " ".join([date(float(serial)), bstr("ww"), i4(fdw), i4(fw)])))
+                calls.append(("DatePart", " ".join([bstr("ww"), date(float(serial)), i4(fdw), i4(fw)])))
+    return [(f"week-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
+
+
 FORMAT_MASKS = ["0", "0.0", "0.00", "0.000", "#", "#.##", "#,##0", "#,##0.00", "0.00%", "0%", "0.00E+00",
                 "0.000E-00", "##0.0E+0", "0.0e+0", "$#,##0.00;($#,##0.00)", "0;-0;\"zero\"", "0.00;;\"z\"",
                 "#,##0,", "#,##0,,", "0.0000000000", "0." + "0" * 20, "#." + "#" * 20, "00000", "000.000",
@@ -1114,6 +1210,10 @@ def cmd_rows():
     write_rows("typed-shape", typed_shape(),
                "operators on typed variables: String with each numeric type both ways, each type with itself;"
                " functions of typed variables; logical operators; arithmetic Let back into a typed variable")
+    write_rows("conv-text-edges", conv_text_edges(),
+               "conversion questions: &H/&O text of every width into every target, decimal text beside Double ties"
+               " at 16-40 digits, one-letter time designators, NaN and range edges from a Variant into a Date")
+    write_rows("week-shape", week_shape(), "Format and DatePart ww around 21 year ends, every week option")
     write_rows("logic-edges", logic_edges(),
                "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
                " IsObject IsMissing of every cell")

@@ -452,6 +452,25 @@ error of the member come back as `DISP_E_EXCEPTION` with the error's HRESULT in
 arrives while a member is running (the member's own code called out) runs
 through the same invoker.
 
+A member calls an object its client gave it as VBA calls any `Object`: late
+bound, on the object's own `IDispatch` (`calcvba-com` `late_dispatch.rs`; a
+GNU/Linux image has no system COM to ask). One `GetIDsOfNames` names the member
+and the named arguments, then one `Invoke`: `DISPATCH_METHOD |
+DISPATCH_PROPERTYGET` for a call or a value, `DISPATCH_PROPERTYPUT` or
+`DISPATCH_PROPERTYPUTREF` with the value named `DISPID_PROPERTYPUT` for `Let`
+and `Set`. Arguments go last first with the named ones in front. A by-value
+argument is a copy of the cell that the callee must not free; a ByRef argument
+is `VT_BYREF | VT_VARIANT` to a cell of the call, and what the callee leaves
+there is converted back to the variable's type. The result and those cells
+move into the runtime (error 458 for a cell VBA does not hold, 13 for a
+record). A failure is the VBA error of its `EXCEPINFO` (`wCode`, else `scode`)
+or of its HRESULT, with the object's source and description, and it is the
+member's own error when the member does not handle it. A record, an array of
+records or an engine object without COM interfaces as an argument is error 13.
+Strings are BSTRs of the process allocator with the 4-byte length prefix, as
+`CalcVbaFreeBstr` frees them. A call through a type library's interface (early
+bound on a foreign object) is not compiled on GNU/Linux: error 430.
+
 Other failures are `DISP_E_MEMBERNOTFOUND`, `DISP_E_BADPARAMCOUNT`,
 `DISP_E_PARAMNOTOPTIONAL`, `DISP_E_PARAMNOTFOUND` and `DISP_E_UNKNOWNNAME`.
 The first thread to call the library owns it. Calls from other threads return

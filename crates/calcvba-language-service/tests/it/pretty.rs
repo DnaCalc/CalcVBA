@@ -208,6 +208,28 @@ fn only_the_changed_lines_are_listed() {
     );
 }
 
+/// Pretty listing finds the changed lines and the lines it lists at CRLF,
+/// LF and CR alike: in a CR-only module one change listed every line
+/// (cvr1 12:19 finding 10's family).
+#[test]
+fn only_the_changed_lines_are_listed_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let before = "sub a()\r\nx=1\r\ny=2\r\nz=3+ _\r\n4\r\nend sub\r\n".replace("\r\n", eol);
+        let after = "sub a()\r\nx=10\r\ny=2\r\nz=3+ _\r\n40\r\nend sub\r\n".replace("\r\n", eol);
+        let (ws, project) = workspace(&[("M", &before)]);
+        let m = module_id(&ws, project, "M");
+        let changed = changed_ranges(&before, &after);
+        assert_eq!(changed.len(), 2, "{eol:?}: {changed:?}");
+        let next = ws.with_module_text(m, &after, 2).unwrap();
+        let (next, _) = next.with_pretty_listing(m, &changed);
+        assert_eq!(
+            next.module_text(m).unwrap(),
+            "sub a()\r\nx = 10\r\ny=2\r\nz = 3 + _\r\n40\r\nend sub\r\n".replace("\r\n", eol),
+            "{eol:?}"
+        );
+    }
+}
+
 #[test]
 fn changed_ranges_are_the_lines_a_line_diff_finds_new() {
     let r = TextRange::new;

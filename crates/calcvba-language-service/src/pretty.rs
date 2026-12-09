@@ -209,15 +209,21 @@ pub fn changed_ranges(old: &str, new: &str) -> Vec<TextRange> {
     out
 }
 
-/// Each line of `text`: its start and its content without the line break.
+/// Each line of `text`: its start and its content without the line break
+/// (CRLF, CR or LF); text that ends in a break ends in an empty line.
 fn line_spans(text: &str) -> Vec<(usize, &str)> {
+    use calcvba_syntax::lines::{line_end, next_line_start};
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
-    for line in text.split('\n') {
-        out.push((start, line.strip_suffix('\r').unwrap_or(line)));
-        start += line.len() + 1;
+    loop {
+        let end = line_end(bytes, start);
+        out.push((start, &text[start..end]));
+        if end == text.len() {
+            return out;
+        }
+        start = next_line_start(bytes, end);
     }
-    out
 }
 
 /// For each line of `b`, whether a longest common subsequence of `a` and
@@ -275,39 +281,29 @@ fn regions(text: &str, ranges: &[TextRange]) -> Vec<TextRange> {
 /// the last line's break. A range that ends at a line's start does not
 /// take that line.
 fn logical_lines(text: &str, range: TextRange) -> TextRange {
+    use calcvba_syntax::lines::{line_end, line_start, next_line_start, previous_line_start};
     let bytes = text.as_bytes();
-    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = |at: usize| {
-        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-        if end > 0 && bytes.get(end - 1) == Some(&b'\r') {
-            end - 1
-        } else {
-            end
-        }
-    };
     let continues = |end: usize| text[..end].trim_end_matches([' ', '\t']).ends_with(" _");
-    let mut start = line_start((range.start as usize).min(text.len()));
-    while start > 0 {
-        let previous = line_start(start - 1);
-        let previous_end = line_end(previous);
-        if continues(previous_end) {
+    let mut start = line_start(bytes, range.start as usize);
+    while let Some(previous) = previous_line_start(bytes, start) {
+        if continues(line_end(bytes, previous)) {
             start = previous;
         } else {
             break;
         }
     }
     let mut last = (range.end as usize).min(text.len()).max(start);
-    if range.end > range.start && last > start && bytes[last - 1] == b'\n' {
+    if range.end > range.start && last > start && matches!(bytes[last - 1], b'\r' | b'\n') {
         last -= 1;
     }
-    let mut end = line_end(last);
+    let mut end = line_end(bytes, line_start(bytes, last));
     while continues(end) && end < text.len() {
-        let next = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+        let next = next_line_start(bytes, end);
         if next >= text.len() {
             end = text.len();
             break;
         }
-        end = line_end(next);
+        end = line_end(bytes, next);
     }
     TextRange::new(start as u32, end as u32)
 }

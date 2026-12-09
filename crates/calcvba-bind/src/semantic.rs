@@ -1448,8 +1448,8 @@ impl TextMap {
         if own == bound {
             return None;
         }
-        let own_lines: Vec<&str> = own.split_inclusive('\n').collect();
-        let bound_lines: Vec<&str> = bound.split_inclusive('\n').collect();
+        let own_lines: Vec<&str> = calcvba_syntax::lines::split_inclusive(own).collect();
+        let bound_lines: Vec<&str> = calcvba_syntax::lines::split_inclusive(bound).collect();
         if own_lines.len() != bound_lines.len() {
             return None;
         }
@@ -1784,5 +1784,29 @@ impl SemanticModel {
             .retain_mut(|call| map_location(project, maps, &mut call.location));
         self.default_dispatches
             .retain_mut(|call| map_location(project, maps, &mut call.location));
+    }
+}
+
+#[cfg(test)]
+mod text_map_tests {
+    use super::TextMap;
+
+    /// The map from rewritten (bound) text back to the module aligns line by
+    /// line, at CRLF, LF and CR alike: a CR-only module was one line too long
+    /// to align, so a position between two rewrites lost its place.
+    #[test]
+    fn positions_between_rewrites_map_back_at_any_line_break() {
+        for eol in ["\r\n", "\n", "\r"] {
+            let filler: Vec<String> = (0..200).map(|i| format!("x{i} = {i}")).collect();
+            let own = format!(
+                "Dim a As Scripting.Dictionary{eol}{}{eol}Dim b As Scripting.Dictionary{eol}",
+                filler.join(eol)
+            );
+            let bound = own.replace("Scripting.Dictionary", "DnaScriptingDictionary");
+            let map = TextMap::between(&own, &bound).unwrap();
+            let at = bound.find("x100 = 100").unwrap() as u32;
+            let own_at = own.find("x100 = 100").unwrap() as u32;
+            assert_eq!(map.span(at, at + 4), (own_at, own_at + 4), "{eol:?}");
+        }
     }
 }

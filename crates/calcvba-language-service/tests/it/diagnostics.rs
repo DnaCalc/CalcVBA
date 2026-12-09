@@ -257,6 +257,33 @@ fn a_syntax_error_does_not_hide_the_rest_of_its_module_at_any_line_break() {
     }
 }
 
+/// Each further line that does not parse is reported once, at its own line,
+/// at CRLF, LF and CR alike: a CR-only module counted every error on its
+/// first line and reported only one (cvr1 12:19 finding 10's family).
+#[test]
+fn each_line_that_does_not_parse_is_reported_at_any_line_break() {
+    for eol in ["\r\n", "\n", "\r"] {
+        let source = [
+            "Sub A()",
+            "    x = (1 + 2",
+            "End Sub",
+            "Sub B()",
+            "    y = (3 + 4",
+            "End Sub",
+            "",
+        ]
+        .join(eol);
+        let (ws, project) = workspace(&[("Module1", &source)]);
+        let index = ws.line_index(module_id(&ws, project, "Module1")).unwrap();
+        let lines: Vec<_> = ws
+            .diagnostics(project)
+            .into_iter()
+            .map(|d| index.position(d.range.unwrap().start).line)
+            .collect();
+        assert_eq!(lines, [1, 4], "{eol:?}");
+    }
+}
+
 #[test]
 fn a_syntax_error_does_not_hide_compile_errors_elsewhere() {
     let (ws, project) = workspace(&[

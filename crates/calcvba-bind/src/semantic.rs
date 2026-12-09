@@ -345,11 +345,9 @@ fn located_symbol_errors(located: LocatedSymbolError) -> Vec<LocatedBindError> {
     else {
         return vec![located_symbol_error(located)];
     };
-    let line_of = |offset: u32| {
-        source_text
-            .get(..offset as usize)
-            .map_or(0, |before| before.matches('\n').count())
-    };
+    // A line is known by its start; lines end at CRLF, CR or LF.
+    let line_of =
+        |offset: u32| calcvba_syntax::lines::line_start(source_text.as_bytes(), offset as usize);
     let mut lines = std::collections::HashSet::new();
     let mut more = Vec::new();
     for (index, error) in errors.iter().enumerate() {

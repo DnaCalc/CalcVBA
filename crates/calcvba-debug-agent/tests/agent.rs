@@ -1300,6 +1300,67 @@ fn set_next_statement_moves_the_stop_within_its_procedure() {
     );
 }
 
+const MODULE_WATCH: &str = "Public total As Long\r\nSub Main()\r\n    Dim i As Long\r\n    For i = 1 To 2\r\n        total = total + i\r\n    Next i\r\n    Bump\r\nEnd Sub\r\nSub Bump()\r\n    total = total + 100\r\nEnd Sub\r\n";
+
+/// Q7f: a break watch whose context is a module (the Watch dialog's Module, All Procedures)
+/// breaks in any procedure; a procedure's variable is not defined in that context.
+#[test]
+fn a_watch_in_a_module_context_breaks_in_any_procedure() {
+    let (log, outcome) = debug(MODULE_WATCH, |adapter| {
+        let mut log = Vec::new();
+        let watch = |expression: &str| calcvba_debug_wire::BreakWatch {
+            procedure: "Mod1".into(),
+            expression: expression.into(),
+            kind: calcvba_debug_wire::WatchKind::WhenChanged,
+        };
+        let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+            watches: vec![watch("total"), watch("i")],
+        }) else {
+            panic!("watches")
+        };
+        for placed in breakpoints {
+            log.push(format!("{} {:?}", placed.verified, placed.message));
+        }
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        loop {
+            match adapter.event() {
+                Event::Stopped(stopped) => {
+                    let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                        expression: "total".into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    }) else {
+                        panic!("evaluate")
+                    };
+                    log.push(format!(
+                        "line {}: total = {}",
+                        stopped.location.unwrap().line,
+                        value.value
+                    ));
+                    assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                }
+                Event::Exited { outcome } => {
+                    adapter.events.insert(0, Event::Exited { outcome });
+                    break;
+                }
+                _ => {}
+            }
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "true None",
+            "false Some(\"<Expression not defined in context>\")",
+            "line 6: total = 1",
+            "line 6: total = 3",
+            "line 11: total = 103",
+        ]
+    );
+}
+
 const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
 
 /// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only

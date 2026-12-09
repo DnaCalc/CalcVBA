@@ -517,8 +517,11 @@ pipes and loopback TCP.
 - The DNA Kode DAP client (`dc-jz14k.13`); DNA Calc's host (`dc-jz14k.16`); the LSP adapter over
   `calcvba-service` (`dc-jz14k.6`, later). The Excel XLL host has no bead
   yet.
-- Break watches in the Watch window's Module and All Procedures contexts: a watch compiles in one
-  procedure's frame (`dc-jz14k.3`).
+- Break watches in the Watch window's (All Modules) context, and the Watch window's display of
+  contexts (`<Out of context>`, the Context column) (`dc-jz14k.3`). A Module context watch
+  (`BreakWatch.procedure` naming a module) is evaluated after each statement of any procedure
+  with no frame's variables; a name the module does not declare is `<Expression not defined in
+  context>` (Q7f).
 - VBE behaviour the adapter follows until the visible VBE answers: F9 extents (jzs1 Q3), the
   initial Error Trapping option (jzs1 Q5e), a module variable a local hides, Locals edits and data
   tips (dap1 P2, P3, P4).

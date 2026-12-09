@@ -1387,22 +1387,39 @@ fn watch_stops(
     expression: &str,
     kind: calcvba_vm3::debug::WatchBreak,
 ) -> Vec<(String, i32, usize)> {
+    watch_stops_in(func, func, false, expression, kind)
+}
+
+/// [`watch_stops`] running `run`, the watch compiled in `context`, or in `context`'s module
+/// (the Watch dialog's Module context) when `module`.
+fn watch_stops_in(
+    run: &str,
+    context: &str,
+    module_context: bool,
+    expression: &str,
+    kind: calcvba_vm3::debug::WatchBreak,
+) -> Vec<(String, i32, usize)> {
     let compiled = module(WATCH_PROGRAM);
     let services = NullHostServices::new(HostPolicy::default());
     let mut vm = Vm3::link(&[&compiled.program], &services).unwrap();
     vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
-    let func = compiled.func(func);
+    let context = compiled.func(context);
+    let func = compiled.func(run);
     let code = calcvba_bind::frame_code::compile_in_frame(
         &compiled.manifest,
         &NullTypeLibs,
         &compiled.program,
         &compiled.map,
-        func,
+        context,
         calcvba_bind::frame_code::FrameInput::Watch(expression),
         &ElaborateOptions::default(),
     )
     .unwrap();
-    let id = vm.add_break_watch(0, func, code, kind).unwrap();
+    let id = if module_context {
+        vm.add_module_break_watch(0, context, code, kind).unwrap()
+    } else {
+        vm.add_break_watch(0, context, code, kind).unwrap()
+    };
     let mut outcome = vm
         .debug_call(0, func, Vec::new(), DebugStep::Continue)
         .unwrap();
@@ -1469,6 +1486,18 @@ fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
             ("End Sub", 200, 2),
             ("End Sub", 201, 1)
         ])
+    );
+}
+
+/// The VBE (Q7f): a watch with a Module context is evaluated whatever procedure runs.
+#[test]
+fn a_module_watch_is_evaluated_in_every_procedure() {
+    use calcvba_vm3::debug::WatchBreak;
+    // Main2 is not on the stack: its watch has no context while Bump runs.
+    assert!(watch_stops_in("Bump", "Main2", false, "total", WatchBreak::WhenChanged).is_empty());
+    assert_eq!(
+        watch_stops_in("Bump", "Main2", true, "total", WatchBreak::WhenChanged),
+        stops(&[("total = total + 100", 100, 1), ("End Sub", 200, 1)])
     );
 }
 

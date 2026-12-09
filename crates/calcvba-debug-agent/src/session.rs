@@ -1890,6 +1890,14 @@ impl<'p> Session<'p> {
     }
 
     fn add_break_watch(&mut self, vm: &mut Vm3<'_>, watch: &BreakWatch) -> Result<u64, String> {
+        if let Some(module) = self
+            .sources
+            .iter()
+            .find(|source| source.name.eq_ignore_ascii_case(watch.procedure.trim()))
+        {
+            let (unit, name) = (module.unit, module.name.clone());
+            return self.add_module_watch(vm, unit, &name, watch);
+        }
         let (unit, func) = (0..self.programs.len())
             .flat_map(|unit| (0..self.programs[unit].funcs.len()).map(move |f| (unit, FuncId(f))))
             .find(|&(unit, func)| {
@@ -1922,6 +1930,78 @@ impl<'p> Session<'p> {
             WatchKind::WhenChanged => WatchBreak::WhenChanged,
         };
         vm.add_break_watch(unit, func, code, kind)
+            .map_err(|error| error.to_string())
+    }
+
+    /// A break watch with the Watch dialog's Module context (RUN-ON-WINDOWS Q7f): compiled in a
+    /// procedure of module `name` that declares none of the names it uses, so it sees the
+    /// module's variables and the project's public ones.
+    fn add_module_watch(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        unit: usize,
+        name: &str,
+        watch: &BreakWatch,
+    ) -> Result<u64, String> {
+        let map = self.map(unit).ok_or("the module has no source")?;
+        let module = map
+            .module_index(name)
+            .ok_or_else(|| format!("no module {name}"))?;
+        let expression = watch.expression.trim();
+        let mut procedures = (0..self.programs[unit].funcs.len())
+            .map(FuncId)
+            .filter_map(|func| Some((func, map.func(func)?)))
+            .filter(|(_, source)| source.module() == module)
+            .peekable();
+        if procedures.peek().is_none() {
+            return Err(format!(
+                "module {name} has no procedure to evaluate a watch in"
+            ));
+        }
+        let func = procedures
+            .find(|(_, source)| {
+                let names: Vec<String> = source
+                    .proc
+                    .variables
+                    .iter()
+                    .map(|variable| variable.name.clone())
+                    .collect();
+                !names_any(expression, &names)
+            })
+            .map(|(func, _)| func)
+            .ok_or("<Expression not defined in context>")?;
+        let program = self.programs[unit].clone();
+        let compiler = self
+            .compiler
+            .as_mut()
+            .ok_or("this host compiles no watches")?;
+        let code = compiler
+            .compile_in_frame(unit, &program, &map, func, FrameInput::Watch(expression))
+            .map_err(|error| match error {
+                FrameCompileError::Compile(error) => format!("Compile error: {error}"),
+                FrameCompileError::Unsupported(what) => what,
+            })?;
+        // A name the module does not declare compiled as an implicit variable of the
+        // procedure: not defined in the module's context.
+        let declared = &program.funcs[func.0].locals;
+        let implicit = code.program.funcs[code.func.0]
+            .locals
+            .iter()
+            .enumerate()
+            .any(|(index, local)| {
+                Some(index) != code.value
+                    && !declared
+                        .iter()
+                        .any(|other| other.name.eq_ignore_ascii_case(&local.name))
+            });
+        if implicit {
+            return Err("<Expression not defined in context>".into());
+        }
+        let kind = match watch.kind {
+            WatchKind::WhenTrue => WatchBreak::WhenTrue,
+            WatchKind::WhenChanged => WatchBreak::WhenChanged,
+        };
+        vm.add_module_break_watch(unit, func, code, kind)
             .map_err(|error| error.to_string())
     }
 

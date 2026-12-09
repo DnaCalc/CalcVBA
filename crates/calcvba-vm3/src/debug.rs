@@ -320,6 +320,9 @@ struct BreakWatch {
     id: u64,
     unit: usize,
     func: FuncId,
+    /// The Watch dialog's Module context: evaluated whatever procedure runs, with no frame's
+    /// variables (`code` is compiled in `func`, a procedure of the module).
+    module: bool,
     kind: WatchBreak,
     code: FrameCode,
     /// `code.program` lives here while the watch exists.
@@ -1491,6 +1494,30 @@ impl<'h> Vm3<'h> {
         code: FrameCode,
         kind: WatchBreak,
     ) -> Result<u64, Vm3Error> {
+        self.add_watch(unit, func, false, code, kind)
+    }
+
+    /// [`Vm3::add_break_watch`] with the Watch dialog's Module context (RUN-ON-WINDOWS Q7f):
+    /// `code` is compiled in procedure `func` of the module and names none of its variables.
+    /// It is evaluated after each statement of any procedure, without a frame's variables.
+    pub fn add_module_break_watch(
+        &mut self,
+        unit: usize,
+        func: FuncId,
+        code: FrameCode,
+        kind: WatchBreak,
+    ) -> Result<u64, Vm3Error> {
+        self.add_watch(unit, func, true, code, kind)
+    }
+
+    fn add_watch(
+        &mut self,
+        unit: usize,
+        func: FuncId,
+        module: bool,
+        code: FrameCode,
+        kind: WatchBreak,
+    ) -> Result<u64, Vm3Error> {
         if self.debugger.is_none() {
             return Err(malformed("debugging is not enabled"));
         }
@@ -1499,6 +1526,9 @@ impl<'h> Vm3<'h> {
             .value
             .ok_or_else(|| malformed("the frame code is not a watch expression"))?;
         let mut code = code;
+        if module {
+            code.aliases.clear();
+        }
         let program = Box::new(std::mem::take(&mut code.program));
         let debugger = self.debugger.as_mut().expect("checked above");
         debugger.next_watch += 1;
@@ -1507,6 +1537,7 @@ impl<'h> Vm3<'h> {
             id,
             unit,
             func,
+            module,
             kind,
             code,
             program,
@@ -1549,11 +1580,14 @@ impl<'h> Vm3<'h> {
             let debugger = self.debugger.as_ref().expect("checked above");
             let watch = &debugger.watches[index];
             let (unit, func) = (watch.unit, watch.func);
-            let Some(paused) = self
-                .frames
-                .iter()
-                .rposition(|frame| frame.prog == unit && frame.func == func)
-            else {
+            let paused = if watch.module {
+                self.frames.len().checked_sub(1)
+            } else {
+                self.frames
+                    .iter()
+                    .rposition(|frame| frame.prog == unit && frame.func == func)
+            };
+            let Some(paused) = paused else {
                 self.debugger.as_mut().expect("checked above").watches[index].last = None;
                 continue;
             };

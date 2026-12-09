@@ -93,6 +93,24 @@ fn unchanged_modules_share_their_parse() {
 }
 
 #[test]
+fn snapshots_share_their_semantic_model_until_the_project_changes() {
+    let (mut ws, project) = workspace(&[("Module1", MODULE1), ("Module2", MODULE2)]);
+    let m1 = module_id(&ws, project, "Module1");
+    let before = ws.current_solution();
+    let model = before.semantic_model(project);
+    assert!(Arc::ptr_eq(&model, &ws.semantic_model(project)));
+    assert!(model.errors.is_empty());
+
+    ws.set_module_text(m1, &MODULE1.replace("Twice", "Double"), 1)
+        .unwrap();
+    let after = ws.semantic_model(project);
+    assert!(!Arc::ptr_eq(&model, &after));
+    assert!(!after.errors.is_empty());
+    assert!(Arc::ptr_eq(&model, &before.semantic_model(project)));
+    assert!(model.errors.is_empty());
+}
+
+#[test]
 fn try_apply_refuses_a_change_made_against_an_old_snapshot() {
     let (mut ws, project) = workspace(&[("Module1", MODULE1)]);
     let m1 = module_id(&ws, project, "Module1");

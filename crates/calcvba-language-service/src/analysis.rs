@@ -109,12 +109,7 @@ impl ProjectAnalysis {
     }
 
     /// The binder's error-tolerant analysis of the original project text.
-    pub(crate) fn semantic(&self, ws: &Solution) -> &SemanticModel {
-        self.semantic_model(ws)
-    }
-
-    /// [`Self::semantic`], shared.
-    pub(crate) fn semantic_model(&self, ws: &Solution) -> &Arc<SemanticModel> {
+    pub(crate) fn semantic(&self, ws: &Solution) -> &Arc<SemanticModel> {
         self.semantic.get_or_init(|| {
             Arc::new(calcvba_bind::analyze_program(
                 &self.manifest,

@@ -254,7 +254,7 @@ impl Solution {
         let key = format!("*.{}", fold_identifier(name));
         let mut out = Vec::new();
         for project in self.projects() {
-            let model = self.analysis(project).semantic_model(self).clone();
+            let model = self.semantic_model(project);
             for reference in &model.references {
                 if reference.symbol.as_str() == key
                     && reference
@@ -277,7 +277,7 @@ impl Solution {
     fn bound_names(&self) -> BTreeMap<(ModuleId, u32), String> {
         let mut out = BTreeMap::new();
         for project in self.projects() {
-            let model = self.analysis(project).semantic_model(self).clone();
+            let model = self.semantic_model(project);
             for reference in &model.references {
                 if reference
                     .location

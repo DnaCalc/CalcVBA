@@ -648,7 +648,7 @@ fn edits_to_one_file_shared_by_two_projects_agree_or_write_nothing() {
         &mut server,
         6,
         json!({"command_id": "edit.transaction", "input": {"workspace_path": app,
-            "operations": [replace_in("App.Util", "Base = 2"), replace_in("Lib.Util", "Base = 2")]}}),
+            "operations": [replace_in("App.Util", "Base=2"), replace_in("Lib.Util", "Base=2")]}}),
     );
     assert_eq!(agreed["ok"], json!(true), "{agreed}");
     let two = SHARED_UTIL.replace("Base = 1", "Base = 2");
@@ -1522,6 +1522,155 @@ fn an_ide_that_opens_a_project_another_ide_edited_hears_its_unsaved_text() {
     second.call("shutdown", json!({}));
     assert!(second.exit().success());
     assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 15:29 finding 7: what another client sees of an edit to a file two
+// projects include. With one `module.set_text` and `linked: true` both
+// modules' texts come in one snapshot, as events and as answers; with a
+// write per module, as a client of a service before 1.5 makes, the observer
+// hears of a snapshot with the new text in one project only.
+#[test]
+fn an_observer_sees_a_linked_edit_in_one_snapshot() {
+    let config = config("ide-linked");
+    let (app, _, util) = shared_file_projects("ide-linked-projects");
+    let mut editor = Ide::start(&config.endpoint);
+    editor.call("initialize", json!({"events": ["module_text"]}));
+    editor.call("workspace.open", json!({"path": app}));
+    let mut observer = Ide::start(&config.endpoint);
+    observer.call("initialize", json!({"events": ["module_text"]}));
+    observer.call("workspace.open", json!({"path": app}));
+
+    let text = |n: u32| SHARED_UTIL.replace("Base = 1", &format!("Base = {n}"));
+    let mut edit = |observer: &mut Ide, text: &str| {
+        let made = editor.call(
+            "module.set_text",
+            json!({"module": "App.Util", "text": text, "linked": true}),
+        );
+        assert_eq!(editor.skipped, 0, "events for the editor's own edit");
+        let heard = [observer.line(), observer.line()];
+        let mut projects: Vec<&str> = Vec::new();
+        for event in &heard {
+            assert_eq!(event["event"], json!("module_text"), "{event}");
+            assert_eq!(event["snapshot"], made["snapshot"], "{event}");
+            assert_eq!(event["data"]["text"], json!(text), "{event}");
+            projects.push(event["data"]["project"].as_str().unwrap());
+        }
+        projects.sort();
+        assert_eq!(projects, ["App", "Lib"]);
+        for module in ["App.Util", "Lib.Util"] {
+            let answer = observer.call("module.text", json!({"module": module}));
+            assert_eq!(answer["snapshot"], made["snapshot"], "{answer}");
+            assert_eq!(answer["data"]["text"], json!(text), "{answer}");
+        }
+    };
+    edit(&mut observer, &text(2));
+    edit(&mut observer, &text(3));
+    // An editor closed without saving: its file's text again.
+    edit(&mut observer, &std::fs::read_to_string(&util).unwrap());
+
+    // A write per module: the observer hears of each on its own.
+    let mut made = Vec::new();
+    for module in ["App.Util", "Lib.Util"] {
+        let one = editor.call(
+            "module.set_text",
+            json!({"module": module, "text": text(4)}),
+        );
+        made.push(one["snapshot"].clone());
+    }
+    let heard = [observer.line(), observer.line()];
+    assert_eq!(
+        heard.map(|event| event["snapshot"].clone()).to_vec(),
+        made,
+        "an event for each of the two writes"
+    );
+    assert_ne!(made[0], made[1]);
+
+    editor.call("shutdown", json!({}));
+    assert!(editor.exit().success());
+    observer.call("shutdown", json!({}));
+    assert!(observer.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 15:29 finding 7: a file has one text in the workspace. A project
+// opened while another client holds unsaved text of a file they both
+// include takes that text, not the disk's, and its opener hears of it as of
+// the unsaved text in a project already open. Read from disk, its next
+// linked edit would have put the disk's text over the other client's.
+#[test]
+fn a_project_opened_beside_unsaved_text_of_a_file_it_includes_takes_that_text() {
+    let config = config("ide-linked-open");
+    let (app, lib, util) = shared_file_projects("ide-linked-open-projects");
+    let mut first = Ide::start(&config.endpoint);
+    first.call("initialize", json!({"events": ["module_text"]}));
+    first.call("workspace.open", json!({"path": lib}));
+    let unsaved = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    first.call(
+        "module.set_text",
+        json!({"module": "Lib.Util", "text": unsaved, "version": 5, "linked": true}),
+    );
+
+    // App, which references Lib and includes Util.bas itself.
+    let mut second = Ide::start(&config.endpoint);
+    second.call("initialize", json!({"events": ["module_text"]}));
+    let opened = second.call("workspace.open", json!({"path": app}));
+    let mut heard = Vec::new();
+    for _ in 0..2 {
+        let event = second.line();
+        assert_eq!(event["event"], json!("module_text"), "{event}");
+        assert_eq!(event["data"]["module"], json!("Util"), "{event}");
+        assert_eq!(event["data"]["text"], json!(unsaved), "{event}");
+        assert_eq!(event["data"]["version"], json!(5), "{event}");
+        heard.push(event["data"]["project"].as_str().unwrap().to_string());
+    }
+    heard.sort();
+    assert_eq!(heard, ["App", "Lib"]);
+    for project in opened["data"]["projects"].as_array().unwrap() {
+        assert_eq!(project["modules"][0]["version"], json!(5), "{opened}");
+    }
+    assert_eq!(first.skipped, 0);
+
+    // The file itself is as it was, and a save from either project writes
+    // the one text.
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), SHARED_UTIL);
+    second.call("module.save", json!({"module": "App.Util"}));
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), unsaved);
+
+    first.call("shutdown", json!({}));
+    assert!(first.exit().success());
+    second.call("shutdown", json!({}));
+    assert!(second.exit().success());
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 15:29 finding 7: unsaved text a newly opened project takes was made
+// from the file as the service read it before, so a file another program
+// has changed since refuses its save there too.
+#[test]
+fn unsaved_text_a_project_opens_with_does_not_save_over_a_changed_file() {
+    let (app, lib, util) = shared_file_projects("linked-open-changed");
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": lib}));
+    let unsaved = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    request(
+        &mut server,
+        2,
+        "module.set_text",
+        json!({"module": "Lib.Util", "text": unsaved}),
+    );
+    let theirs = SHARED_UTIL.replace("Base = 1", "Base = 3");
+    std::fs::write(&util, &theirs).unwrap();
+    request(&mut server, 3, "workspace.open", json!({"path": app}));
+    let text = request(&mut server, 4, "module.text", json!({"module": "App.Util"}));
+    assert_eq!(text["data"]["text"], json!(unsaved), "{text}");
+    let save = json!({"id": 5, "command": "module.save", "args": {"module": "App.Util"}});
+    let refused: Value = serde_json::from_str(&server.handle(&save.to_string()).line).unwrap();
+    assert_eq!(
+        refused["errors"][0]["code"],
+        json!("hash_mismatch"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), theirs);
 }
 
 // cvr1 0249 finding 8: an IDE on the shared service that asks for

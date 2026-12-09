@@ -1132,8 +1132,17 @@ fn pretty_list(session: &Session, texts: &mut BTreeMap<ModuleId, String>) -> Vec
             next = with_text;
         }
     }
+    let mut done: Vec<ModuleId> = Vec::new();
     for (module, ranges) in changed {
-        next = next.with_pretty_listing(module, &ranges).0;
+        // A file two projects include is listed once, for each module of it
+        // with the same text.
+        let listed = next.linked_modules(module).iter().any(|other| {
+            done.contains(other) && next.module_text(*other) == next.module_text(module)
+        });
+        if !listed {
+            next = next.with_pretty_listing(module, &ranges).0;
+        }
+        done.push(module);
     }
     let mut listed = Vec::new();
     for (module, file) in &session.files {

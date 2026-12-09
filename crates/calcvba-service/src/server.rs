@@ -2,7 +2,7 @@
 //! line out.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use calcvba_language_service::pretty::changed_ranges;
@@ -631,7 +631,72 @@ impl Server {
                 }
             }
         }
+        self.take_unsaved_texts(&ids, &live)?;
         Ok(json!({"projects": self.project_infos(&ids)}))
+    }
+
+    /// Give each module of the projects `opened` that were not `live` the
+    /// unsaved text another client gave its file in a live project (a file
+    /// two projects include has one text, cvr1 15:29 finding 7): the one
+    /// text the live modules of the file have, when the file was not read
+    /// so. The client, which reads the files, hears of it.
+    fn take_unsaved_texts(
+        &mut self,
+        opened: &[ProjectId],
+        live: &[ProjectId],
+    ) -> Result<(), Failure> {
+        let read = self.ws.current_solution();
+        let file_of = |module: ModuleId| {
+            read.module_file(module)
+                .map(calcvba_skills::commands::write_destination)
+        };
+        let mut read_from: BTreeMap<PathBuf, Vec<ModuleId>> = BTreeMap::new();
+        for module in live.iter().flat_map(|project| read.modules(*project)) {
+            if let Some(file) = file_of(module) {
+                read_from.entry(file).or_default().push(module);
+            }
+        }
+        let mut next = read.clone();
+        let mut taken = Vec::new();
+        for module in opened
+            .iter()
+            .filter(|project| !live.contains(project))
+            .flat_map(|project| read.modules(*project))
+        {
+            let Some([first, rest @ ..]) = file_of(module)
+                .and_then(|file| read_from.get(&file))
+                .map(Vec::as_slice)
+            else {
+                continue;
+            };
+            let Some(text) = read.module_text(*first) else {
+                continue;
+            };
+            let one_text = rest.iter().all(|m| read.module_text(*m) == Some(text));
+            let Some(base) = self.saved.get(first).cloned() else {
+                continue;
+            };
+            let unsaved = sha256_hex(text.as_bytes()) != base;
+            if one_text && unsaved && read.module_text(module) != Some(text) {
+                let version = read.module_version(*first).unwrap_or(0);
+                next = next
+                    .with_module_text(module, text, version)
+                    .map_err(workspace_failure)?;
+                // What the text was made from: a file changed since refuses
+                // its save here too.
+                self.saved.insert(module, base);
+                taken.push(module);
+            }
+        }
+        if !taken.is_empty() {
+            self.ws
+                .try_apply(read.snapshot(), next)
+                .map_err(workspace_failure)?;
+            if self.client.text_events {
+                self.client.owed.extend(taken);
+            }
+        }
+        Ok(())
     }
 
     /// Close a project, unless another connected client opened it: then
@@ -715,7 +780,7 @@ impl Server {
             .ws
             .add_module(project, name, kind, text)
             .map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &[], &[TextRange::new(0, text.len() as u32)])?;
+        let listed = self.list_given(args, module, &[TextRange::new(0, text.len() as u32)])?;
         Ok(self.with_changes(self.module_info(module), listed))
     }
 
@@ -739,7 +804,7 @@ impl Server {
             .map_err(workspace_failure)?;
         next = with_linked_text(next, module, &linked, version)?;
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &linked, &changed_ranges(&before, text))?;
+        let listed = self.list_given(args, module, &changed_ranges(&before, text))?;
         Ok(self.with_linked(self.with_changes(self.module_info(module), listed), &linked))
     }
 
@@ -941,7 +1006,7 @@ impl Server {
         }
         next = with_linked_text(next, module, &linked, version)?;
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        let listed = self.list_given(args, module, &linked, &given)?;
+        let listed = self.list_given(args, module, &given)?;
         Ok(self.with_linked(self.with_changes(self.module_info(module), listed), &linked))
     }
 
@@ -953,7 +1018,6 @@ impl Server {
         &mut self,
         args: &Value,
         module: ModuleId,
-        linked: &[ModuleId],
         given: &[TextRange],
     ) -> Result<Option<Vec<Value>>, Failure> {
         if !args
@@ -965,8 +1029,6 @@ impl Server {
         }
         let read = self.ws.current_solution();
         let (after, edits) = read.with_pretty_listing(module, given);
-        let version = after.module_version(module).unwrap_or(0);
-        let after = with_linked_text(after, module, linked, version)?;
         let changes = self.changes_json(&read, &edits);
         self.ws
             .try_apply(read.snapshot(), after)
@@ -1720,9 +1782,6 @@ impl Server {
     }
 }
 
-/// The ranges `given` after the text at `range` became `len` bytes of new
-/// text, with that text's range; a given range the change touches is taken
-/// into it.
 /// `solution` with each of `linked` holding the text `module` has there.
 fn with_linked_text(
     mut solution: Solution,
@@ -1745,6 +1804,9 @@ fn with_linked_text(
     Ok(solution)
 }
 
+/// The ranges `given` after the text at `range` became `len` bytes of new
+/// text, with that text's range; a given range the change touches is taken
+/// into it.
 fn given_after(given: &[TextRange], range: TextRange, len: u32) -> Vec<TextRange> {
     let shift = |at: u32| at - (range.end - range.start) + len;
     let mut taken = TextRange::new(range.start, range.start + len);

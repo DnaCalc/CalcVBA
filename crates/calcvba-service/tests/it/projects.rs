@@ -680,6 +680,87 @@ fn a_linked_write_gives_every_module_of_the_file_its_text_in_one_snapshot() {
     assert_eq!(lib["text"], json!(changed), "{lib}");
 }
 
+// cvr1 15:29 finding 7: pretty listing changes a file two projects include
+// in every module it is, the lines listed and, for a name they declare, its
+// uses in another such file; before, only in the project of the module
+// named, so each listing left the file with a text in each project.
+#[test]
+fn a_listing_in_a_file_two_projects_include_lists_every_module_of_it() {
+    let dir = scratch("linked-listing");
+    let rates =
+        "Attribute VB_Name = \"Rates\"\r\nOption Explicit\r\nPublic Const rate As Long = 3\r\n";
+    let uses = "Attribute VB_Name = \"Uses\"\r\nOption Explicit\r\nPublic Function Twice() As Long\r\n    Twice = 2 * rate\r\nEnd Function\r\n";
+    write(&dir, "Common/Rates.bas", rates);
+    write(&dir, "Common/Uses.bas", uses);
+    let items = r#"<Module Include="../Common/Rates.bas"/><Module Include="../Common/Uses.bas"/>"#;
+    let root = write(&dir, "Root/Root.basproj", &basproj("Root", items));
+    let lib = write(&dir, "Lib/Lib.basproj", &basproj("Lib", items));
+    let mut session = Session::started();
+    session.open(&root);
+    session.open(&lib);
+    let texts = |session: &mut Session, module: &str| -> [Value; 2] {
+        ["Root", "Lib"].map(|project| {
+            session.ok("module.text", json!({"project": project, "module": module}))["text"].clone()
+        })
+    };
+
+    // The text an editor gives, listed: `Rate` is the name's new spelling.
+    let given = rates.replace("Const rate As Long", "const Rate as long");
+    let listed = given.replace("const Rate as long", "Const Rate As Long");
+    let recased = uses.replace("2 * rate", "2 * Rate");
+    let response = session.ok(
+        "module.set_text",
+        json!({"project": "Root", "module": "Rates", "text": given, "linked": true, "pretty_list": true}),
+    );
+    assert_eq!(texts(&mut session, "Rates"), [json!(listed), json!(listed)]);
+    assert_eq!(
+        texts(&mut session, "Uses"),
+        [json!(recased), json!(recased)]
+    );
+    // Each module the listing changed is a change of its own, as a rename's.
+    for module in ["Rates", "Uses"] {
+        let root_edits = rename_edits(&response["changes"], "Root", module);
+        assert!(!root_edits.is_empty(), "{module}: {response}");
+        assert_eq!(
+            rename_edits(&response["changes"], "Lib", module),
+            root_edits,
+            "{module}: {response}"
+        );
+    }
+
+    // The same for the lines of `edit.pretty_list`, as the caret leaves one.
+    session.ok(
+        "module.set_text",
+        json!({"project": "Lib", "module": "Rates", "text": rates, "linked": true}),
+    );
+    let line = listed.replace("Const Rate As Long = 3", "const Rate as long=4");
+    session.ok(
+        "module.set_text",
+        json!({"project": "Lib", "module": "Rates", "text": line, "linked": true}),
+    );
+    session.ok(
+        "edit.pretty_list",
+        json!({"project": "Lib", "module": "Rates", "apply": true,
+            "range": {"start": at(&line, "Public const"), "end": at(&line, "as long=4")}}),
+    );
+    let listed = listed.replace("= 3", "= 4");
+    assert_eq!(texts(&mut session, "Rates"), [json!(listed), json!(listed)]);
+
+    // A module of the file with text of its own is not listed.
+    let own = listed.replace("= 4", "= 5");
+    session.ok(
+        "module.set_text",
+        json!({"project": "Lib", "module": "Rates", "text": own}),
+    );
+    let line = listed.replace("Const Rate As Long = 4", "const Rate as long = 6");
+    session.ok(
+        "module.set_text",
+        json!({"project": "Root", "module": "Rates", "text": line, "pretty_list": true}),
+    );
+    let listed = listed.replace("= 4", "= 6");
+    assert_eq!(texts(&mut session, "Rates"), [json!(listed), json!(own)]);
+}
+
 /// The ranges a rename's `changes` give for `project`.`module`, as
 /// `(start offset, end offset, new_text)`.
 fn rename_edits(changes: &Value, project: &str, module: &str) -> Vec<(u64, u64, String)> {

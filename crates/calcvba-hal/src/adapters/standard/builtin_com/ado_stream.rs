@@ -240,13 +240,7 @@ impl Charset {
                 Ok((units, data.len(), None))
             }
             Self::CodePage(page) => {
-                let text = ansi::decode_codepage(data, page, false).unwrap_or_default();
-                let units: Vec<u16> = text.encode_utf16().take(limit).collect();
-                let used = if limit < text.encode_utf16().count() {
-                    self.encode(&units).len().min(data.len())
-                } else {
-                    data.len()
-                };
+                let (units, used) = ansi::decode_codepage_prefix(data, page, limit).ok_or(())?;
                 Ok((units, used, None))
             }
         }

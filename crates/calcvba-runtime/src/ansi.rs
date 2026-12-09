@@ -46,6 +46,24 @@ pub fn decode_codepage(bytes: &[u8], codepage: u16, strict: bool) -> Option<Stri
     }
 }
 
+/// Decode up to `limit` UTF-16 units and return the number of input bytes consumed.
+/// Supports single-byte pages and the Windows double-byte tables in this module.
+pub fn decode_codepage_prefix(
+    bytes: &[u8],
+    codepage: u16,
+    limit: usize,
+) -> Option<(Vec<u16>, usize)> {
+    if let Some(page) = windows_page(codepage) {
+        return page.decode_prefix(bytes, limit, false);
+    }
+    if codepage != DEFAULT_CODEPAGE && !configured::encoding_for(codepage)?.is_single_byte() {
+        return None;
+    }
+    let used = bytes.len().min(limit);
+    let text = decode_codepage(&bytes[..used], codepage, false)?;
+    Some((text.encode_utf16().collect(), used))
+}
+
 /// Encode an explicit Windows code page and report whether a replacement was used.
 pub fn encode_codepage(
     text: &str,
@@ -275,39 +293,47 @@ impl WindowsPage {
         }
     }
 
-    /// Strict decoding refuses a lead byte without a trail byte and a pair that is no
-    /// character of the page; otherwise the page's default character stands for them.
     fn decode_units(self, bytes: &[u8], strict: bool) -> Option<Vec<u16>> {
+        self.decode_prefix(bytes, usize::MAX, strict)
+            .map(|(units, _)| units)
+    }
+
+    /// Strict decoding refuses a lead byte without a trail byte and a pair that is no
+    /// character of the page. Otherwise the page's default character stands for them.
+    fn decode_prefix(self, bytes: &[u8], limit: usize, strict: bool) -> Option<(Vec<u16>, usize)> {
         let page = match self {
             WindowsPage::Single(page) => {
-                return Some(bytes.iter().map(|&byte| page.decode_byte(byte)).collect());
+                let used = bytes.len().min(limit);
+                let units = bytes[..used]
+                    .iter()
+                    .map(|&byte| page.decode_byte(byte))
+                    .collect();
+                return Some((units, used));
             }
             WindowsPage::Double(page) => page,
         };
-        let mut units = Vec::with_capacity(bytes.len());
-        let mut rest = bytes.iter().copied().peekable();
-        while let Some(byte) = rest.next() {
+        let mut units = Vec::with_capacity(bytes.len().min(limit));
+        let mut used = 0;
+        while used < bytes.len() && units.len() < limit {
+            let byte = bytes[used];
+            used += 1;
             if !page.is_lead(byte) {
                 units.push(page.single[usize::from(byte)]);
-            } else if rest.peek() == Some(&0) {
-                // Windows does not take a NUL for a trail byte: the lead byte reads as the
-                // default character and the NUL on its own (MultiByteToWideChar, Windows 11).
-                if strict {
-                    return None;
-                }
-                units.push(page.default_unit);
-            } else if let Some(trail) = rest.next() {
+            } else if let Some(trail) = bytes.get(used).copied().filter(|&byte| byte != 0) {
                 if strict && !page.pair_is_character(byte, trail) {
                     return None;
                 }
+                used += 1;
                 units.push(page.decode_pair(byte, trail));
             } else if strict {
                 return None;
             } else {
+                // Windows leaves a NUL after a lead byte for the next unit to decode
+                // (MultiByteToWideChar, Windows 11).
                 units.push(page.default_unit);
             }
         }
-        Some(units)
+        Some((units, used))
     }
 }
 

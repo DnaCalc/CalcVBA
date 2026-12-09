@@ -600,6 +600,15 @@ fn faithful_mode_adodb_stream_charsets_lines_and_errors() {
 }
 
 #[test]
+fn faithful_mode_adodb_stream_advances_past_the_original_bytes() {
+    assert_probe(
+        "ado-stream-partial",
+        include_str!("../fixtures/portable-adodb-stream-partial.bas"),
+        "?|2\nA|3\nB|4\n?|2\nA|3",
+    );
+}
+
+#[test]
 fn faithful_mode_wscript_network_answers_the_session_identity() {
     // WSH reference: WshNetwork's UserName, ComputerName and UserDomain name the user, the
     // computer and the user's domain: the session's USERNAME, COMPUTERNAME and USERDOMAIN, as

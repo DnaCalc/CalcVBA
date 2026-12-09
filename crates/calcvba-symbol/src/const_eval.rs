@@ -6,8 +6,8 @@
 //! both the project's own binder and any referrer. Relocated from `calcvba-bind`
 //! (`expr.rs`/`ids.rs`/`date.rs`) and re-expressed against the `SymbolTable` (the
 //! `ResolutionEnvironment` does not exist yet when the surface is synthesized): name
-//! references resolve through the scope chain + the static VBA-library constant
-//! table, not through providers.
+//! references resolve through the scope chain, published project surfaces, and
+//! the same library providers the binder uses.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,11 +16,13 @@ use calcvba_bundle::{ProjectMemberKind, StringCompareMode};
 use calcvba_runtime::CurrencyValue;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::binding::DispatchRoute;
 use crate::cond_comp::{ConditionalCompilationPointerWidth, ConditionalCompilationTarget};
 use crate::model::{
     ScopeId, ScopeKind, SymbolId, SymbolImpl, SymbolKind, SymbolModelError, SymbolNamespace,
     SymbolTable, Visibility,
 };
+use crate::provider::Provider;
 use crate::providers::vba_library;
 use crate::scanner::{normalize_identifier_token, parameter_name_token};
 use crate::signature::{BuiltinType, SignatureId, VarTypeRef};
@@ -49,6 +51,57 @@ pub struct FoldedOptionalDefaults {
     pub by_signature: HashMap<(SignatureId, usize), CoreConst>,
 }
 
+/// Project surfaces and imported library constants visible during folding.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ExternalConstants<'a> {
+    pub(crate) projects: &'a [ExternalConstProject],
+    pub(crate) libraries: &'a [Box<dyn Provider>],
+    pub(crate) library_enums: &'a [String],
+    pub(crate) library_scope: Option<ScopeId>,
+}
+
+impl ExternalConstants<'_> {
+    fn library_constant(
+        self,
+        symbols: &SymbolTable,
+        scope: ScopeId,
+        parts: &[&str],
+    ) -> Option<CoreConst> {
+        if self.libraries.is_empty()
+            || self.library_scope != current_project_scope(symbols, scope)
+            || (parts.len() > 1 && module_qualifier_shadowed(symbols, scope, parts[0]))
+        {
+            return None;
+        }
+        for provider in self.libraries {
+            let binding = match parts {
+                [name] => {
+                    if provider.has_ambiguous_unqualified_name(name) {
+                        return None;
+                    }
+                    provider.resolve(name)
+                }
+                _ => provider.resolve_qualified(parts),
+            };
+            if let Some(binding) = binding {
+                return match binding.route {
+                    DispatchRoute::ConstValue(value) => Some(value),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    fn is_library_enum(self, symbols: &SymbolTable, scope: ScopeId, name: &str) -> bool {
+        self.library_scope == current_project_scope(symbols, scope)
+            && self
+                .library_enums
+                .iter()
+                .any(|ty| ty.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Fold every `Const` and `Enum` member reachable from the given module roots into
 /// a `SymbolId → value` map. Module- *and* proc-level consts are included (the
 /// binder reads proc-level consts too). Unresolvable dependencies are absent so a
@@ -66,7 +119,10 @@ pub fn fold_const_values(
         symbols,
         module_roots,
         target,
-        external_projects,
+        ExternalConstants {
+            projects: external_projects,
+            ..ExternalConstants::default()
+        },
         EnumInitializerPolicy::RejectInvalid,
         &mut InvalidConsts::default(),
     )
@@ -78,14 +134,14 @@ pub(crate) fn fold_const_values_noting(
     symbols: &SymbolTable,
     module_roots: &[(ScopeId, SyntaxNode<'_>)],
     target: ConditionalCompilationTarget,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     invalid: &mut InvalidConsts,
 ) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
     fold_const_values_with_enum_policy(
         symbols,
         module_roots,
         target,
-        external_projects,
+        external,
         EnumInitializerPolicy::RejectInvalid,
         invalid,
     )
@@ -95,14 +151,14 @@ pub(crate) fn fold_const_values_deferring_enum_diagnostics(
     symbols: &SymbolTable,
     module_roots: &[(ScopeId, SyntaxNode<'_>)],
     target: ConditionalCompilationTarget,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     invalid: &mut InvalidConsts,
 ) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
     fold_const_values_with_enum_policy(
         symbols,
         module_roots,
         target,
-        external_projects,
+        external,
         EnumInitializerPolicy::DeferInvalid,
         invalid,
     )
@@ -143,7 +199,7 @@ fn fold_const_values_with_enum_policy(
     symbols: &SymbolTable,
     module_roots: &[(ScopeId, SyntaxNode<'_>)],
     target: ConditionalCompilationTarget,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     enum_policy: EnumInitializerPolicy,
     invalid: &mut InvalidConsts,
 ) -> Result<HashMap<SymbolId, CoreConst>, SymbolModelError> {
@@ -166,7 +222,7 @@ fn fold_const_values_with_enum_policy(
         &const_syms,
         &module_modes,
         target,
-        external_projects,
+        external,
         &mut values,
         invalid,
     )?;
@@ -186,7 +242,7 @@ fn fold_const_values_with_enum_policy(
                 *module_scope,
                 *root,
                 &mut values,
-                external_projects,
+                external,
                 mode,
                 EnumInitializerPolicy::DeferInvalid,
                 invalid,
@@ -198,7 +254,7 @@ fn fold_const_values_with_enum_policy(
             &const_syms,
             &module_modes,
             target,
-            external_projects,
+            external,
             &mut values,
             invalid,
         )?;
@@ -216,7 +272,7 @@ fn fold_const_values_with_enum_policy(
             *module_scope,
             *root,
             &mut values,
-            external_projects,
+            external,
             mode,
             enum_policy,
             invalid,
@@ -230,7 +286,7 @@ fn fold_const_values_with_enum_policy(
         &const_syms,
         &module_modes,
         target,
-        external_projects,
+        external,
         &mut values,
         invalid,
     )?;
@@ -295,7 +351,10 @@ pub fn fold_optional_defaults(
         symbols,
         module_roots,
         values,
-        external_projects,
+        ExternalConstants {
+            projects: external_projects,
+            ..ExternalConstants::default()
+        },
         target,
         false,
         &mut found,
@@ -314,7 +373,7 @@ pub(crate) fn fold_optional_defaults_located(
     symbols: &SymbolTable,
     module_roots: &[(ScopeId, SyntaxNode<'_>)],
     values: &HashMap<SymbolId, CoreConst>,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     target: ConditionalCompilationTarget,
     collect: bool,
     errors: &mut Vec<RootError>,
@@ -334,7 +393,7 @@ pub(crate) fn fold_optional_defaults_located(
             symbols,
             module_scope: *module_scope,
             values,
-            external_projects,
+            external,
             mode,
             target,
         }
@@ -354,7 +413,7 @@ struct OptionalDefaultFoldContext<'a> {
     symbols: &'a SymbolTable,
     module_scope: ScopeId,
     values: &'a HashMap<SymbolId, CoreConst>,
-    external_projects: &'a [ExternalConstProject],
+    external: ExternalConstants<'a>,
     mode: StringCompareMode,
     target: ConditionalCompilationTarget,
 }
@@ -389,7 +448,7 @@ impl OptionalDefaultFoldContext<'_> {
                             self.module_scope,
                             def,
                             self.values,
-                            self.external_projects,
+                            self.external,
                             self.mode,
                         ),
                     };
@@ -400,6 +459,7 @@ impl OptionalDefaultFoldContext<'_> {
                             *param,
                             c,
                             self.target,
+                            self.external,
                         ),
                         ConstEval::Pending | ConstEval::Unresolvable => None,
                     };
@@ -560,6 +620,7 @@ fn coerce_param_default_value(
     param: SyntaxNode<'_>,
     value: CoreConst,
     target: ConditionalCompilationTarget,
+    external: ExternalConstants<'_>,
 ) -> Option<CoreConst> {
     let Some(scope) = proc_scope else {
         return Some(value);
@@ -570,7 +631,7 @@ fn coerce_param_default_value(
     let Ok(Some(sym)) = symbols.find_in_scope(scope, SymbolNamespace::Parameter, name.text) else {
         return Some(value);
     };
-    coerce_declared_param_default_value(symbols, scope, sym, value, target)
+    coerce_declared_param_default_value(symbols, scope, sym, value, target, external)
 }
 
 fn coerce_declared_param_default_value(
@@ -579,6 +640,7 @@ fn coerce_declared_param_default_value(
     sym: SymbolId,
     value: CoreConst,
     target: ConditionalCompilationTarget,
+    external: ExternalConstants<'_>,
 ) -> Option<CoreConst> {
     let Some(symbol) = symbols.symbol(sym) else {
         return Some(value);
@@ -589,7 +651,8 @@ fn coerce_declared_param_default_value(
     // An `Enum` is carried as `Object(name)`: test it first, because the object rule below folds a
     // zero default to `Nothing` (a `Long` enum member `= 0` then raised error 91 when omitted).
     if let VarTypeRef::Object(name) = ty
-        && is_declared_enum_type(symbols, scope, name)
+        && (is_declared_enum_type(symbols, scope, name)
+            || external.is_library_enum(symbols, scope, name))
     {
         return coerce_const_to_declared_type(
             value,
@@ -678,7 +741,7 @@ fn fold_enums(
     module_scope: ScopeId,
     node: SyntaxNode<'_>,
     values: &mut HashMap<SymbolId, CoreConst>,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     mode: StringCompareMode,
     enum_policy: EnumInitializerPolicy,
     invalid: &mut InvalidConsts,
@@ -698,32 +761,27 @@ fn fold_enums(
                 continue;
             };
             let value = match member.first_expr_child() {
-                Some(init) => match eval_const_expr(
-                    symbols,
-                    module_scope,
-                    init,
-                    values,
-                    external_projects,
-                    mode,
-                ) {
-                    ConstEval::Value(c) => match as_i32(&c) {
-                        Some(value) => value,
-                        None => match enum_policy {
+                Some(init) => {
+                    match eval_const_expr(symbols, module_scope, init, values, external, mode) {
+                        ConstEval::Value(c) => match as_i32(&c) {
+                            Some(value) => value,
+                            None => match enum_policy {
+                                EnumInitializerPolicy::DeferInvalid => break,
+                                EnumInitializerPolicy::RejectInvalid => {
+                                    invalid.reject(symbols, sym)?;
+                                    break;
+                                }
+                            },
+                        },
+                        ConstEval::Pending | ConstEval::Unresolvable => match enum_policy {
                             EnumInitializerPolicy::DeferInvalid => break,
                             EnumInitializerPolicy::RejectInvalid => {
                                 invalid.reject(symbols, sym)?;
                                 break;
                             }
                         },
-                    },
-                    ConstEval::Pending | ConstEval::Unresolvable => match enum_policy {
-                        EnumInitializerPolicy::DeferInvalid => break,
-                        EnumInitializerPolicy::RejectInvalid => {
-                            invalid.reject(symbols, sym)?;
-                            break;
-                        }
-                    },
-                },
+                    }
+                }
                 None => next,
             };
             values.insert(sym, CoreConst::I32(value));
@@ -736,7 +794,7 @@ fn fold_enums(
             module_scope,
             child,
             values,
-            external_projects,
+            external,
             mode,
             enum_policy,
             invalid,
@@ -796,7 +854,7 @@ fn resolve_const_worklist(
     const_syms: &HashSet<SymbolId>,
     module_modes: &HashMap<ScopeId, StringCompareMode>,
     target: ConditionalCompilationTarget,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     values: &mut HashMap<SymbolId, CoreConst>,
     invalid: &mut InvalidConsts,
 ) -> Result<(), SymbolModelError> {
@@ -809,15 +867,7 @@ fn resolve_const_worklist(
                 continue;
             }
             let mode = mode_for_scope(symbols, scope, module_modes);
-            match eval_const_expr_syms(
-                symbols,
-                scope,
-                init,
-                values,
-                const_syms,
-                external_projects,
-                mode,
-            ) {
+            match eval_const_expr_syms(symbols, scope, init, values, const_syms, external, mode) {
                 ConstEval::Value(v) => {
                     let Some(v) = coerce_declared_const_value(symbols, sym, v, target) else {
                         invalid.reject(symbols, sym)?;
@@ -925,7 +975,7 @@ fn eval_const_expr_syms(
     node: SyntaxNode<'_>,
     values: &HashMap<SymbolId, CoreConst>,
     const_syms: &HashSet<SymbolId>,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     mode: StringCompareMode,
 ) -> ConstEval {
     eval_inner(
@@ -934,7 +984,7 @@ fn eval_const_expr_syms(
         node,
         values,
         Some(const_syms),
-        external_projects,
+        external,
         mode,
     )
 }
@@ -946,10 +996,10 @@ fn eval_const_expr(
     scope: ScopeId,
     node: SyntaxNode<'_>,
     values: &HashMap<SymbolId, CoreConst>,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     mode: StringCompareMode,
 ) -> ConstEval {
-    eval_inner(symbols, scope, node, values, None, external_projects, mode)
+    eval_inner(symbols, scope, node, values, None, external, mode)
 }
 
 fn eval_inner(
@@ -958,7 +1008,7 @@ fn eval_inner(
     node: SyntaxNode<'_>,
     values: &HashMap<SymbolId, CoreConst>,
     const_syms: Option<&HashSet<SymbolId>>,
-    external_projects: &[ExternalConstProject],
+    external: ExternalConstants<'_>,
     mode: StringCompareMode,
 ) -> ConstEval {
     match node.kind() {
@@ -967,33 +1017,18 @@ fn eval_inner(
             None => ConstEval::Unresolvable,
         },
         SyntaxKind::ParenExpr => match node.paren_inner() {
-            Some(inner) => eval_inner(
-                symbols,
-                scope,
-                inner,
-                values,
-                const_syms,
-                external_projects,
-                mode,
-            ),
+            Some(inner) => eval_inner(symbols, scope, inner, values, const_syms, external, mode),
             None => ConstEval::Unresolvable,
         },
         SyntaxKind::UnaryExpr => {
             let Some(operand) = node.unary_operand() else {
                 return ConstEval::Unresolvable;
             };
-            let inner = match eval_inner(
-                symbols,
-                scope,
-                operand,
-                values,
-                const_syms,
-                external_projects,
-                mode,
-            ) {
-                ConstEval::Value(c) => c,
-                other => return other,
-            };
+            let inner =
+                match eval_inner(symbols, scope, operand, values, const_syms, external, mode) {
+                    ConstEval::Value(c) => c,
+                    other => return other,
+                };
             match node.unary_op_token().map(|t| t.kind) {
                 Some(SyntaxKind::Plus) => ConstEval::Value(inner),
                 Some(SyntaxKind::Minus) => opt(negate_const(inner)),
@@ -1022,28 +1057,28 @@ fn eval_inner(
                 }
             }
             if let Some(value) =
-                resolve_external_const_by_name(symbols, scope, external_projects, tok.text)
+                resolve_external_const_by_name(symbols, scope, external.projects, tok.text)
             {
                 return ConstEval::Value(value);
             }
-            match vba_library::library_constant(tok.text) {
-                Some(v) => ConstEval::Value(v),
-                None => ConstEval::Unresolvable,
-            }
+            opt(vba_library::library_constant(tok.text)
+                .or_else(|| external.library_constant(symbols, scope, &[tok.text])))
         }
         SyntaxKind::MemberExpr => {
             if let Some(sym) = resolve_qualified_const_symbol(symbols, scope, node) {
                 return eval_resolved_const(sym, values, const_syms);
             }
+            let Some(parts) = qualified_ident_parts(node) else {
+                return ConstEval::Unresolvable;
+            };
             if let Some(value) =
-                resolve_external_qualified_const(symbols, scope, external_projects, node)
+                resolve_external_qualified_const(symbols, scope, external.projects, &parts)
             {
                 return ConstEval::Value(value);
             }
             // `VBA.vbTextCompare` (or `VBA.VbCompareMethod.vbTextCompare`): a library constant
             // named through its library, unless a project module of that name shadows it.
-            if let Some(parts) = qualified_ident_parts(node)
-                && let [library, .., member] = parts.as_slice()
+            if let [library, .., member] = parts.as_slice()
                 && parts.len() <= 3
                 && library.eq_ignore_ascii_case("VBA")
                 && !module_qualifier_shadowed(symbols, scope, library)
@@ -1051,7 +1086,7 @@ fn eval_inner(
             {
                 return ConstEval::Value(value);
             }
-            ConstEval::Unresolvable
+            opt(external.library_constant(symbols, scope, &parts))
         }
         SyntaxKind::BinaryExpr => {
             let (Some(op_tok), Some(lhs_n), Some(rhs_n)) =
@@ -1063,24 +1098,8 @@ fn eval_inner(
                 return ConstEval::Unresolvable;
             };
             match (
-                eval_inner(
-                    symbols,
-                    scope,
-                    lhs_n,
-                    values,
-                    const_syms,
-                    external_projects,
-                    mode,
-                ),
-                eval_inner(
-                    symbols,
-                    scope,
-                    rhs_n,
-                    values,
-                    const_syms,
-                    external_projects,
-                    mode,
-                ),
+                eval_inner(symbols, scope, lhs_n, values, const_syms, external, mode),
+                eval_inner(symbols, scope, rhs_n, values, const_syms, external, mode),
             ) {
                 (ConstEval::Pending, _) | (_, ConstEval::Pending) => ConstEval::Pending,
                 (ConstEval::Value(l), ConstEval::Value(r)) => {
@@ -1138,10 +1157,9 @@ fn resolve_external_qualified_const(
     symbols: &SymbolTable,
     scope: ScopeId,
     external_projects: &[ExternalConstProject],
-    node: SyntaxNode<'_>,
+    parts: &[&str],
 ) -> Option<CoreConst> {
-    let parts = qualified_ident_parts(node)?;
-    match parts.as_slice() {
+    match parts {
         [owner, member] if !module_qualifier_shadowed(symbols, scope, owner) => {
             resolve_external_enum_member(symbols, scope, external_projects, None, owner, member)
         }

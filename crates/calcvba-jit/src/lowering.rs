@@ -7680,7 +7680,10 @@ impl<'a> LowerFunc<'a> {
                 Ok(())
             }
             NativeImplId::CreateObject | NativeImplId::GetObject => {
-                self.validate_call_extern_variant_destination(dst, shape)?;
+                // Called as a statement, either makes the object and drops it.
+                if dst.is_some() {
+                    self.validate_call_extern_variant_destination(dst, shape)?;
+                }
                 let minimum = usize::from(native_impl == NativeImplId::CreateObject);
                 if !(minimum..=2).contains(&args.len()) {
                     return Err(JitError::unsupported(format!(

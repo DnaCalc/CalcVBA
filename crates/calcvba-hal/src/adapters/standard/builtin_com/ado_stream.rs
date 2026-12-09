@@ -1,6 +1,3 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-
 use calcvba_com::DynamicCallArg;
 use calcvba_com::call::ComFault;
 use calcvba_runtime::{ObjectRefExt, VarType, Variant, ansi, variant_to_vba_string};
@@ -11,6 +8,7 @@ use super::{
 };
 use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
+use crate::adapters::standard::local_fs::Opening;
 use crate::error::HalError;
 use crate::model::CapabilityId;
 
@@ -433,7 +431,7 @@ impl AdoStream {
             ("loadfromfile", false) => {
                 let [filename] = ordered_arguments(host, args, ["filename"])?;
                 let path = com_file_path(host, filename, "ado_stream_load", false)?;
-                let contents = fs::read(&path).map_err(|_| ado_error(host, 3002))?;
+                let contents = host.files.read(&path).map_err(|_| ado_error(host, 3002))?;
                 if contents.len() > i32::MAX as usize {
                     return Err(fault(host, 3734));
                 }
@@ -443,20 +441,14 @@ impl AdoStream {
             ("savetofile", false) => {
                 let [filename, options] = ordered_arguments(host, args, ["filename", "options"])?;
                 let path = com_file_path(host, filename, "ado_stream_save", true)?;
-                let mut file_options = OpenOptions::new();
-                file_options.write(true);
-                match long_arg(host, options, 1)? {
-                    1 => {
-                        file_options.create_new(true);
-                    }
-                    2 => {
-                        file_options.create(true).truncate(true);
-                    }
+                let opening = match long_arg(host, options, 1)? {
+                    1 => Opening::New,
+                    2 => Opening::Start { create: true },
                     _ => return Err(ado_error(host, 3001)),
-                }
-                file_options
-                    .open(&path)
-                    .and_then(|mut file| file.write_all(&self.contents))
+                };
+                host.files
+                    .open_stream(&path, opening, host.file_time())
+                    .and_then(|mut file| file.write(&self.contents, host.file_time()))
                     .map_err(|_| ado_error(host, 3004))?;
                 self.position = 0;
             }

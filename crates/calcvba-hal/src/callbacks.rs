@@ -9,6 +9,11 @@ use crate::project::{
 pub trait HostCallbacks {
     /// Called when VBA executes `MsgBox`. Returns the button code.
     fn on_msg_box(&self, prompt: &str, style: i32) -> i32;
+    /// Called when VBA shows a `WScript.Shell` `Popup`, a message box with a title that answers -1
+    /// when nobody has in `seconds` (0: it waits). Without this it is a message box that waits.
+    fn on_popup(&self, prompt: &str, _title: &str, style: i32, _seconds: i32) -> i32 {
+        self.on_msg_box(prompt, style)
+    }
     /// Called when VBA executes `InputBox`. Returns the user input string.
     fn on_input_box(&self, prompt: &str, default: &str) -> String;
     /// Local date and time as a VBA serial for browser hosts.

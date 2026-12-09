@@ -1,8 +1,87 @@
 #![cfg(target_os = "linux")]
 
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::Command,
+    sync::{Arc, Mutex},
+};
 
+/// Runs a probe on both backends here and in a browser worker, which has a C: drive of its own.
 fn assert_probe(case: &str, source: &str, expected: &str) {
+    assert_desktop_probe(case, source, expected);
+    assert_eq!(browser_output(source).trim(), expected, "browser");
+}
+
+/// What a probe prints in a browser worker whose C: drive holds `Data\Note.txt`.
+fn browser_output(source: &str) -> String {
+    use calcvba_hal::{callbacks::HostCallbacks, model};
+    use calcvba_symbol::manifest;
+
+    #[derive(Default)]
+    struct Page(Mutex<Vec<String>>);
+    impl HostCallbacks for Page {
+        fn on_msg_box(&self, _prompt: &str, style: i32) -> i32 {
+            style.max(1)
+        }
+        fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+            default.to_string()
+        }
+        fn on_status_bar(&self, _text: &str) {}
+        fn on_debug_print(&self, text: &str) {
+            self.0.lock().unwrap().push(text.to_string());
+        }
+        fn on_local_time_serial(&self) -> Option<f64> {
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+            Some(25569.0 + now.as_secs_f64() / 86_400.0)
+        }
+    }
+
+    let manifest = manifest::SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: manifest::ProjectKind::Source,
+        modules: vec![manifest::ModuleUnit {
+            module_name: "Probe".into(),
+            module_kind: manifest::ModuleKind::Procedural,
+            attributes: manifest::ModuleAttributes::named("Probe"),
+            source: source.into(),
+        }],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let (core, procedures) = calcvba_bind::bind_program_with_procedures(
+        &manifest,
+        &calcvba_symbol::CatalogTypeLibResolver,
+    )
+    .unwrap();
+    let program = calcvba_ir::elaborate::elaborate(&core).unwrap();
+    let entry = procedures.iter().find(|proc| proc.name == "Main").unwrap();
+    let page = Arc::new(Page::default());
+    let host = calcvba_hal::adapters::BrowserWorkerHost::new(
+        model::HostPolicy {
+            allow_interaction: true,
+            windows_faithful: true,
+            ui_virtualization: model::UiVirtualizationMode::HostCallback,
+            ..model::HostPolicy::native()
+        },
+        page.clone(),
+        None,
+    )
+    .unwrap()
+    .with_files([("C:\\Data\\Note.txt".into(), Some(b"portable".to_vec()))].into())
+    .unwrap();
+    let mut vm = calcvba_vm3::Vm3::activate(&program, host.services()).unwrap();
+    let ran = vm.invoke_function_values(calcvba_ir::FuncId(entry.index), Vec::new());
+    let mut printed = std::mem::take(&mut *page.0.lock().unwrap());
+    if let Err(error) = ran {
+        printed.push(error.to_string());
+    }
+    printed.join("\n")
+}
+
+fn assert_desktop_probe(case: &str, source: &str, expected: &str) {
     let root = std::env::temp_dir().join(format!("calcvba-{case}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let dir = root.join("Data");
@@ -154,6 +233,16 @@ fn early_bound_script_host_code_runs_on_the_portable_shell() {
     );
 }
 
+#[test]
+fn early_bound_dotnet_code_runs_on_the_portable_classes() {
+    assert_project_probe(
+        "mscorlib-early",
+        ("mscorlib", "BED7F4EA-1A96-11D2-8F08-00A0C9A6186D", 2),
+        include_str!("../fixtures/portable-mscorlib-early-bound.bas"),
+        "3|az|True|True|False|13|438|16|429",
+    );
+}
+
 /// The classes of a library that the engine does not serve are unavailable, as all of the
 /// library is when the engine serves none of it.
 #[test]
@@ -265,11 +354,18 @@ fn faithful_mode_file_system_object_uses_mapped_paths() {
 }
 
 #[test]
-fn browser_report_refuses_dom_document_without_a_com_adapter() {
+fn browser_report_serves_the_classes_that_need_no_files() {
     let root = std::env::temp_dir().join(format!("calcvba-browser-xml-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let path = root.join("Probe.bas");
-    fs::write(&path, include_str!("../fixtures/portable-xml.bas")).unwrap();
+    fs::write(
+        &path,
+        concat!(
+            include_str!("../fixtures/portable-xml.bas"),
+            "Private Sub Files()\nDebug.Print CreateObject(\"Scripting.FileSystemObject\") Is Nothing\nEnd Sub\n"
+        ),
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
         .args(["check", "--portability", "--host", "browser"])
         .arg(&path)
@@ -279,12 +375,16 @@ fn browser_report_refuses_dom_document_without_a_com_adapter() {
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let findings = report["findings"].as_array().unwrap();
-    for feature in ["CreateObject", "GetObject"] {
+    for (feature, verdict) in [
+        ("CreateObject", "replace"),
+        ("GetObject", "replace"),
+        ("CreateObject", "reject"),
+    ] {
         assert!(
             findings
                 .iter()
-                .any(|finding| { finding["feature"] == feature && finding["verdict"] == "reject" }),
-            "{report}"
+                .any(|finding| finding["feature"] == feature && finding["verdict"] == verdict),
+            "{feature} {verdict}: {report}"
         );
     }
 }
@@ -505,7 +605,7 @@ fn faithful_mode_wscript_network_answers_the_session_identity() {
     // computer and the user's domain: the session's USERNAME, COMPUTERNAME and USERDOMAIN, as
     // Environ and the GetUserNameW/GetComputerNameW shims answer them. Mapping drives and
     // printers is refused (dc-8svfs.8).
-    assert_probe(
+    assert_desktop_probe(
         "wscript-network",
         include_str!("../fixtures/portable-wscript-network.bas"),
         "True|True|True|True\nTrue",
@@ -514,10 +614,16 @@ fn faithful_mode_wscript_network_answers_the_session_identity() {
 
 #[test]
 fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
-    assert_probe(
+    assert_desktop_probe(
         "wscript-environment",
         include_str!("../fixtures/portable-wscript-shell.bas"),
-        "True|True\nTrue",
+        "True|True\nTrue\nTrue|True|0|True\n\
+         [calcvba-hal] linux-stdio msg_box prompt=finished style=68\n\
+         [calcvba-hal] linux-stdio msg_box prompt=finished style=1\n68|1\nFalse\nTrue\nTrue",
+    );
+    assert_eq!(
+        browser_output(include_str!("../fixtures/portable-wscript-shell.bas")),
+        "True|True\nTrue\nTrue|True|0|True\n68|1\nFalse\nTrue\nTrue",
     );
 }
 

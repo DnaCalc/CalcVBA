@@ -38,6 +38,11 @@ Each run starts with a fresh virtual C drive. Pass `files` with absolute C drive
 paths as keys and `Uint8Array` contents or `null` for empty directories.
 `onFiles` receives the resulting files and directories in the same format.
 
+`CreateObject` makes CalcVBA's own classes: `Scripting.Dictionary` and
+`Scripting.FileSystemObject`, `VBScript.RegExp`, `ADODB.Stream`, MSXML's DOM,
+the .NET hash, text and list classes, and MSForms's `DataObject`. Files are
+those of the virtual drive.
+
 A dialog handler receives a `message` with prompt and VBA style, or an `input`
 with prompt and default value. Return the selected VBA button number for a
 message and the entered text for input. An optional time zone takes an IANA

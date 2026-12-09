@@ -67,11 +67,14 @@ pub fn check_source_projects(
     let mut report = calcvba_symbol::portability::check_project(projects, host)?;
     if report.analysis_complete
         && let Ok(units) = crate::bind_projects_with_source_procedures(projects, &SourceTypes)
-        && let Ok(programs) = units
+        && let Ok(mut programs) = units
             .iter()
             .map(|unit| calcvba_ir::elaborate::elaborate(&unit.core))
             .collect::<Result<Vec<_>, _>>()
     {
+        for (program, project) in programs.iter_mut().zip(projects) {
+            program.mac_dialect = calcvba_symbol::portability::is_mac_dialect(project);
+        }
         let programs: Vec<_> = programs.iter().collect();
         let bound = check_programs(&programs, host, BrowserServices::default());
         let mut originals = HashMap::new();
@@ -164,6 +167,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
                 result,
                 desc.ordinal_alias,
                 host,
+                program.mac_dialect,
             );
             let detail = format!("{}!{entry}", desc.library);
             declares.insert(
@@ -190,7 +194,14 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
         for class in &program.classes {
             for field in &class.as_new_fields {
                 if let CalcAsNew::ComClass { prog_id } = &field.binding {
-                    let support = com_activation_support(false, Some(prog_id), true, host);
+                    let support = com_activation_support(
+                        false,
+                        Some(prog_id),
+                        true,
+                        host,
+                        browser,
+                        program.mac_dialect,
+                    );
                     record(
                         &mut report,
                         project,
@@ -210,7 +221,7 @@ pub fn check_programs(programs: &[&CalcProgram], host: Host, browser: BrowserSer
             let ComInterface::Com(meta) = interface else {
                 continue;
             };
-            let support = if host == Host::Windows {
+            let support = if host == Host::Windows && !program.mac_dialect {
                 Support::Native
             } else {
                 Support::Reject
@@ -690,6 +701,7 @@ fn check_builtin(
     args: &[CallArgView],
     host: Host,
     browser: BrowserServices,
+    mac_dialect: bool,
 ) {
     use NativeImplId::*;
     let path = || args.first().and_then(CallArgView::path);
@@ -718,10 +730,11 @@ fn check_builtin(
                 None | Some(CallArgView::Omitted) => Some(!is_get),
                 Some(arg) => arg.literal().map(str::is_empty),
             };
-            let support =
-                com_activation_support(is_get, prog_id, can_activate.unwrap_or(false), host);
-            let conditional_activation = can_activate.is_none()
-                && support != com_activation_support(is_get, prog_id, true, host);
+            let support_if = |can_activate| {
+                com_activation_support(is_get, prog_id, can_activate, host, browser, mac_dialect)
+            };
+            let support = support_if(can_activate.unwrap_or(false));
+            let conditional_activation = can_activate.is_none() && support != support_if(true);
             let label = if id == GetObject {
                 "GetObject"
             } else {
@@ -1298,6 +1311,7 @@ fn check_inst(
             &call.arguments(values),
             host,
             browser,
+            program.mac_dialect,
         );
     }
     match inst {
@@ -1327,7 +1341,14 @@ fn check_inst(
             binding: CalcAsNew::ComClass { prog_id },
             ..
         } => {
-            let support = com_activation_support(false, Some(prog_id), true, host);
+            let support = com_activation_support(
+                false,
+                Some(prog_id),
+                true,
+                host,
+                browser,
+                program.mac_dialect,
+            );
             record(
                 report,
                 project,

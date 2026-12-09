@@ -109,3 +109,39 @@ End Function
         );
     }
 }
+
+#[test]
+fn creation_functions_run_as_statements() {
+    let source = r#"
+Option Explicit
+Public result As String
+Sub Main()
+    Dim class As String
+    class = "Scripting." & "Dictionary"
+    CreateObject class
+    CreateObject "Scripting.Dictionary"
+    GetObject "", class
+    On Error Resume Next
+    CreateObject "No.Such"
+    result = CStr(Err.Number <> 0)
+    Err.Clear
+    GetObject , "No.Such"
+    result = result & "," & (Err.Number <> 0)
+End Sub
+"#;
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let outcome = run(executor, source);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?}: {:?}",
+            outcome.unsupported
+        );
+        let values = outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?}: {e}"));
+        assert!(
+            values.contains(&Canon::Str("True,True".into())),
+            "{executor:?}: {values:?}"
+        );
+    }
+}

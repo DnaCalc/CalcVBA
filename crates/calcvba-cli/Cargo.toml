@@ -24,5 +24,9 @@ calcvba-debug-wire.workspace = true
 calcvba-dap.workspace = true
 calcvba-host.workspace = true
 calcvba-language-service.workspace = true
+
+[dev-dependencies]
+calcvba-vm3.workspace = true
+
 [lints]
 workspace = true

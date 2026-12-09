@@ -187,10 +187,10 @@ impl Drop for StandardHostServices {
 }
 
 /// Services and settings state for one invocation on a browser worker.
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(not(windows))]
 pub struct BrowserWorkerHost(StandardHostServices);
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(not(windows))]
 impl BrowserWorkerHost {
     /// A present snapshot enables VBA settings. An empty snapshot starts a new store.
     pub fn new(
@@ -2295,6 +2295,43 @@ mod tests {
 
         let line = crate::traits::ConsoleHal::line_input_variant(&host).expect("line input");
         assert_eq!(line.as_bstr(), Some(BStr::from("line text")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_wsh_popup_reaches_the_host_with_its_title_and_time_limit() {
+        struct Popups(Mutex<Vec<String>>);
+        impl HostCallbacks for Popups {
+            fn on_msg_box(&self, _prompt: &str, _style: i32) -> i32 {
+                panic!("a popup is the host's own")
+            }
+            fn on_popup(&self, prompt: &str, title: &str, style: i32, seconds: i32) -> i32 {
+                let shown = format!("{prompt}|{title}|{style}|{seconds}");
+                self.0.lock().expect("popups lock").push(shown);
+                -1
+            }
+            fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+                default.to_string()
+            }
+            fn on_status_bar(&self, _text: &str) {}
+            fn on_debug_print(&self, _text: &str) {}
+        }
+        let callbacks = Arc::new(Popups(Mutex::default()));
+        let host = StandardHostServices::new(
+            HalProfileId::Linux,
+            HostPolicy {
+                allow_interaction: true,
+                ui_virtualization: UiVirtualizationMode::HostCallback,
+                ..HostPolicy::default()
+            },
+        )
+        .with_callbacks(callbacks.clone());
+        let answer = host.popup(&Variant::from_string("done"), "title", 64, 2);
+        assert_eq!(answer.expect("popup"), Variant::from_i32(-1));
+        assert_eq!(
+            callbacks.0.lock().expect("popups lock").as_slice(),
+            ["done|title|64|2"]
+        );
     }
 
     #[test]

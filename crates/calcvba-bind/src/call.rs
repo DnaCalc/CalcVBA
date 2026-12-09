@@ -197,8 +197,7 @@ impl<'a> ProcLower<'a> {
     ) -> Result<Bound, BindError> {
         self.reject_sub_in_value_context(name, binding)?;
         let bound = self.bind_call_route_any(name, binding, arglist)?;
-        let bound = self.preserve_typed_abs_result(bound, arglist)?;
-        self.mark_text_to_longlong(bound, arglist)
+        self.preserve_typed_abs_result(bound, arglist)
     }
 
     /// Lower a resolved statement-position call. Unlike value context, this may
@@ -210,8 +209,7 @@ impl<'a> ProcLower<'a> {
         arglist: Option<SyntaxNode<'_>>,
     ) -> Result<Bound, BindError> {
         let bound = self.bind_call_route_any(name, binding, arglist)?;
-        let bound = self.preserve_typed_abs_result(bound, arglist)?;
-        self.mark_text_to_longlong(bound, arglist)
+        self.preserve_typed_abs_result(bound, arglist)
     }
 
     fn bind_call_route_any(
@@ -334,6 +332,9 @@ impl<'a> ProcLower<'a> {
                     ));
                 }
                 self.inject_option_compare(member, &mut args);
+                if unit.eq_ignore_ascii_case("VBA") {
+                    self.literal_radix_text_into_long_long(member, &mut args);
+                }
                 // CByte expressions use checked Byte arithmetic (P_TypeName.49).
                 let ty = if unit.eq_ignore_ascii_case("VBA")
                     && owner.eq_ignore_ascii_case("Conversion")
@@ -592,37 +593,6 @@ impl<'a> ProcLower<'a> {
         )))
     }
 
-    /// `CLngLng` and `CLngPtr` read 32 bits of hex text in a String as unsigned, and in a
-    /// Variant as a Long (Excel): a second argument tells the library of a String.
-    fn mark_text_to_longlong(
-        &mut self,
-        mut bound: Bound,
-        arglist: Option<SyntaxNode<'_>>,
-    ) -> Result<Bound, BindError> {
-        if !["CLngLng", "CLngPtr"]
-            .iter()
-            .any(|name| self.is_vba_library_call(&bound.value, "Conversion", name))
-        {
-            return Ok(bound);
-        }
-        let Some(ArgItem::Positional(expr, _) | ArgItem::Named { value: expr, .. }) =
-            arglist.and_then(|args| args.arg_items().into_iter().next())
-        else {
-            return Ok(bound);
-        };
-        let is_text = matches!(
-            self.bind_expr(expr)?.ty,
-            VarTypeRef::Builtin(BuiltinType::String) | VarTypeRef::FixedString(_)
-        );
-        if is_text
-            && let CoreValue::Call { args, .. } = &mut bound.value
-            && args.len() == 1
-        {
-            args.push(CoreArg::ByVal(CoreValue::Const(CoreConst::Bool(true))));
-        }
-        Ok(bound)
-    }
-
     fn preserve_typed_abs_result(
         &mut self,
         bound: Bound,
@@ -787,6 +757,19 @@ impl<'a> ProcLower<'a> {
         }
         args.extend(extra);
         Ok(args)
+    }
+
+    /// `CLngLng` and `CLngPtr` of a string literal read up to 32 bits of hex or octal text as
+    /// unsigned, unlike a Variant holding it (Excel 16.0.20625, P_CLngLng.17 and P_CLngPtr.10).
+    fn literal_radix_text_into_long_long(&self, member: &str, args: &mut [CoreArg]) {
+        if (member.eq_ignore_ascii_case("CLngLng") || member.eq_ignore_ascii_case("CLngPtr"))
+            && self.g.type_ctx.longptr_is_64()
+            && let [CoreArg::ByVal(CoreValue::Const(literal))] = args
+            && let CoreConst::Str(text) = literal
+            && let Some(number) = calcvba_runtime::coerce::unsigned_radix_text(text)
+        {
+            *literal = CoreConst::I64(number.into());
+        }
     }
 
     /// Inject the module's `Option Compare` as the trailing `compare` argument of
@@ -1952,7 +1935,7 @@ impl<'a> ProcLower<'a> {
         if let DispatchRoute::Value = binding.route
             && let Some(sym) = binding.symbol
             && let ty @ VarTypeRef::Object(_) = self.symbol_type(sym)
-            && self.is_late_bound_receiver(&ty)
+            && self.binds_unknown_member_late(&ty)
         {
             let mut args = self.bind_args(target.index_arg_list(), None)?;
             args.push(CoreArg::ByVal(rhs.clone()));

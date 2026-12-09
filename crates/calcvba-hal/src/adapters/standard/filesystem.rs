@@ -939,32 +939,6 @@ impl StandardHostServices {
         Ok(Ok(()))
     }
 
-    /// A full path (`X:\\...`) a path Declare names, mapped; `None` for anything else (relative,
-    /// UNC, wildcards, a trailing separator), which the shims refuse.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn declare_full_path(
-        &self,
-        text: Option<&str>,
-        operation: &'static str,
-        write: bool,
-    ) -> Option<(char, PathBuf)> {
-        let text = text?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() > 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/'])
-            && !text.ends_with('\\');
-        if !full {
-            return None;
-        }
-        let path = self
-            .map_path(text, CapabilityId::FileSystemIo, operation, write)
-            .ok()?;
-        Some((char::from(bytes[0].to_ascii_uppercase()), path))
-    }
-
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn declare_path_ready(&self, operation: &'static str, write: bool) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
@@ -1185,97 +1159,157 @@ impl StandardHostServices {
         }))
     }
 
-    /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
-    /// folder of the path up to its last backslash is created if it does not exist, beginning
-    /// with the root; what follows that backslash is a file name and is not created. A drive the
-    /// map does not have, a file in the way, a relative name and `.`, `..`, empty, trailing-dot
-    /// or trailing-space folder names are refused, before anything is created: the reference
-    /// does not give those answers. A folder that exists is only read, so one in a read-only
-    /// mount is there; one to create needs writing where it goes.
+    /// MakeSureDirectoryPathExists through the Windows path map: every folder of the path up to
+    /// its last backslash is created if it does not exist, beginning with the root; what follows
+    /// that backslash is a file name and is not created (Win32 reference). As Excel 16.0.20625
+    /// answered mkpath1.bas (vbe2): `Ok(Ok(made))` says whether a folder was made; a name
+    /// relative to the current directory, `..`, a doubled backslash and a folder name ending in
+    /// a dot or a space are made as Windows names them, and a forward slash is no separator;
+    /// `Ok(Err(Some(87)))` for an empty name, `Ok(Err(None))` (no error code) for a file in
+    /// the way. `Err` for what Excel was not asked: a null name, a wildcard, a UNC name, a
+    /// forward slash among the folders, a drive the map does not have.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
+    pub(super) fn declare_make_sure_directory_path(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<bool, Option<i32>>> {
         const OPERATION: &str = "declare_make_sure_directory_path";
         self.declare_path_ready(OPERATION, true)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/']);
-        if !full {
-            return Err(refused());
+        if text.is_empty() {
+            return Ok(Err(Some(87)));
         }
-        let last = text.rfind('\\').unwrap_or(2);
-        let folders: Vec<&str> = if last > 2 {
-            text[3..last].split('\\').collect()
-        } else {
-            Vec::new()
-        };
-        if folders
-            .iter()
-            .any(|name| matches!(*name, "" | "." | "..") || name.ends_with(['.', ' ']))
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with("\\\\")
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
         {
             return Err(refused());
         }
-        // The root first, also for a root-level file name, which has no folder to create.
-        let drive = self
-            .map_path(&text[..3], CapabilityId::FileSystemIo, OPERATION, false)
-            .map_err(|_| refused())?;
-        if !self.files.is_dir(&drive) {
-            return Err(refused());
-        }
-        let mut missing = Vec::new();
-        for end in 1..=folders.len() {
-            let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
-            let path = self
-                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, false)
-                .map_err(|_| refused())?;
-            if !self.files.entry_exists(&path) {
-                let path = self
-                    .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
-                    .map_err(|_| refused())?;
-                missing.push(path);
-            } else if !self.files.is_dir(&path) {
+        let mut made = false;
+        for (at, _) in text.match_indices('\\') {
+            let prefix = &text[..at];
+            // The root, or the folder a doubled backslash has just named.
+            if prefix.is_empty() || prefix.ends_with([':', '\\']) {
+                continue;
+            }
+            if prefix.contains('/') {
                 return Err(refused());
             }
-        }
-        for path in missing {
+            // Windows drops a folder name's one trailing period, and every trailing period and
+            // space of the name a path ends with.
+            let mut names: Vec<&str> = prefix.split('\\').collect();
+            for name in &mut names {
+                if !matches!(*name, "." | "..") && name.ends_with('.') && !name.ends_with("..") {
+                    *name = &name[..name.len() - 1];
+                }
+            }
+            if let Some(last) = names.last_mut()
+                && !matches!(*last, "." | "..")
+            {
+                *last = last.trim_end_matches(['.', ' ']);
+            }
+            let names: Vec<&str> = names
+                .into_iter()
+                .enumerate()
+                .filter(|(index, name)| *index == 0 || !name.is_empty())
+                .map(|(_, name)| name)
+                .collect();
+            let folder = names.join("\\");
+            let path = self
+                .map_path(&folder, capability, OPERATION, false)
+                .map_err(|_| refused())?;
+            if self.files.is_dir(&path) {
+                continue;
+            }
+            let parent_is_folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            if self.files.entry_exists(&path) || !parent_is_folder {
+                return Ok(Err(None));
+            }
+            let path = self
+                .map_path(&folder, capability, OPERATION, true)
+                .map_err(|_| refused())?;
             self.files
                 .mkdir(&path, self.file_time())
                 .map_err(|_| refused())?;
+            made = true;
         }
-        Ok(())
+        Ok(Ok(made))
     }
 
-    /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
-    /// names, so an existing file or folder's path comes back as given (Win32 reference: "the
-    /// call will succeed, but will return the long-name path instead"). A missing entry, a
-    /// spelling whose case differs from the entry's, and `.`, `..`, empty or trailing-dot or
-    /// trailing-space components are refused: the reference does not give those answers.
+    /// GetShortPathNameW through the Windows path map, as Excel 16.0.20625 answered short1.bas
+    /// (vbe2): each name of the path that is not an 8.3 name is replaced by the one Windows
+    /// generates for the entry; an 8.3 name, `.`, `..`, an empty name and the separators (either
+    /// slash) stay as the caller spelt them. `Ok(Err(code))`: 3 for an empty path or a missing
+    /// folder, 2 for a missing last name. `Err` for what Excel was not asked or the published
+    /// rules do not answer: a null path, a wildcard, a UNC name, a drive the map does not have,
+    /// a file used as a folder, an entry whose 8.3 name is `ShortName::Unknown`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<String> {
+    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<Result<String, i32>> {
+        use super::windows_paths::{ShortName, short_name};
         const OPERATION: &str = "declare_short_path";
         self.declare_path_ready(OPERATION, false)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let (_, path) = self
-            .declare_full_path(Some(text), OPERATION, false)
-            .ok_or_else(refused)?;
-        let names: Vec<&str> = text[3..].split('\\').collect();
-        let plain = names
-            .iter()
-            .all(|name| !matches!(*name, "" | "." | "..") && !name.ends_with(['.', ' ']));
-        let spelled = path
-            .components()
-            .rev()
-            .zip(names.iter().rev())
-            .all(|(component, name)| component.as_os_str() == std::ffi::OsStr::new(name));
-        if !plain || !spelled || !self.files.entry_exists(&path) {
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with(['\\', '/']) && text[1..].starts_with(['\\', '/'])
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
+        {
             return Err(refused());
         }
-        Ok(text.to_string())
+        let mut at = if drive.is_some() { 2 } else { 0 };
+        let mut short = String::from(&text[..at]);
+        while at < text.len() {
+            let end = text[at..]
+                .find(['\\', '/'])
+                .map_or(text.len(), |offset| at + offset);
+            let name = &text[at..end];
+            let mut answer = name.to_string();
+            if !matches!(name, "" | "." | "..") {
+                let folder = if at == 0 { "." } else { &text[..at] };
+                let map = |text: &str| {
+                    self.map_path(text, capability, OPERATION, false)
+                        .map_err(|_| refused())
+                };
+                let (folder, path) = (map(folder)?, map(&text[..end])?);
+                let more = text[end..].contains(|c| !matches!(c, '\\' | '/'));
+                if !self.files.entry_exists(&path) {
+                    return Ok(Err(if more { 3 } else { 2 }));
+                }
+                if more && !self.files.is_dir(&path) {
+                    return Err(refused());
+                }
+                // A mount is not an entry of the folder it appears in: it has the name given.
+                let listed = path.parent() == Some(folder.as_path());
+                let (entry, names) = match path.file_name() {
+                    Some(entry) if listed => (
+                        entry.to_string_lossy().into_owned(),
+                        self.files.names(&folder).map_err(|_| refused())?,
+                    ),
+                    _ => (name.trim_end_matches(['.', ' ']).to_string(), Vec::new()),
+                };
+                match short_name(&entry, &names) {
+                    ShortName::Same => {}
+                    ShortName::Generated(generated) => answer = generated,
+                    ShortName::Unknown => return Err(refused()),
+                }
+            }
+            short.push_str(&answer);
+            short.push_str(text.get(end..end + 1).unwrap_or_default());
+            at = end + 1;
+        }
+        Ok(Ok(short))
     }
 
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
@@ -1308,11 +1342,15 @@ impl StandardHostServices {
             .map_err(|_| refused())
     }
 
-    /// An initialization file's text in the active code page; `Ok(None)` when it does not exist
-    /// in an existing folder. A byte-order mark (a Unicode file), a folder, a missing folder or
-    /// bytes the code page does not map are refused.
+    /// An initialization file's text and whether it is a Unicode file (UTF-16 with its byte
+    /// order mark; otherwise the active code page reads it, a UTF-8 mark too, as Excel
+    /// 16.0.20625 answered ini1v.bas). `Ok(Ok(None))` when the file does not exist,
+    /// `Ok(Err(3))` when its folder does not.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_profile_read(&self, path: &Path) -> HalResult<Option<String>> {
+    pub(super) fn declare_profile_read(
+        &self,
+        path: &Path,
+    ) -> HalResult<Result<Option<(String, bool)>, i32>> {
         const OPERATION: &str = "declare_profile_read";
         let capability = CapabilityId::FileSystemIo;
         let refused = || self.unsupported(capability, OPERATION);
@@ -1320,29 +1358,41 @@ impl StandardHostServices {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(None) } else { Err(refused()) };
+            return Ok(if folder { Ok(None) } else { Err(3) });
         }
         if !self.files.is_file(path) {
             return Err(refused());
         }
         let bytes = self.files.read(path).map_err(|_| refused())?;
-        if bytes.starts_with(&[0xFF, 0xFE])
-            || bytes.starts_with(&[0xFE, 0xFF])
-            || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-        {
+        if let Some(wide) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+            if wide.len() % 2 != 0 {
+                return Err(refused());
+            }
+            let units: Vec<u16> = wide
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            return Ok(Ok(Some((String::from_utf16_lossy(&units), true))));
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
             return Err(refused());
         }
         let codepage = calcvba_runtime::ansi::active_codepage()
             .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
         calcvba_runtime::ansi::decode_codepage(&bytes, codepage, true)
-            .map(Some)
+            .map(|text| Ok(Some((text, false))))
             .ok_or_else(refused)
     }
 
-    /// Replace an initialization file's text, in the active code page. A read-only or open file
-    /// and text the code page cannot hold are refused.
+    /// Replace an initialization file's text, in the active code page; a character the page
+    /// does not have is written as a question mark, and a read-only file is `Ok(Err(5))`
+    /// (Excel 16.0.20625, ini1v.bas). A file VBA has open is refused.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_profile_write(&self, path: &Path, text: &str) -> HalResult<()> {
+    pub(super) fn declare_profile_write(
+        &self,
+        path: &Path,
+        text: &str,
+    ) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_profile_write";
         let capability = CapabilityId::FileSystemIo;
         if !self.policy.allow_filesystem_mutation {
@@ -1354,7 +1404,7 @@ impl StandardHostServices {
                 .file_attributes(path)
                 .is_ok_and(|bits| bits & VB_READONLY != 0)
         {
-            return Err(refused());
+            return Ok(Err(5));
         }
         let open = self
             .borrow_fs(capability, OPERATION)?
@@ -1371,13 +1421,11 @@ impl StandardHostServices {
         }
         let codepage = calcvba_runtime::ansi::active_codepage()
             .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
-        let (bytes, replaced) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
+        let (bytes, _) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
             .ok_or_else(refused)?;
-        if replaced {
-            return Err(refused());
-        }
         self.files
             .write(path, &bytes, self.file_time())
+            .map(Ok)
             .map_err(|_| refused())
     }
 
@@ -3399,14 +3447,87 @@ pub(super) fn dir_listing(
         && pattern.parent().is_some_and(|folder| files.is_dir(folder))
     {
         let last = last.to_string_lossy();
+        // A drive's root has neither (Excel 16.0.20625, find1v.bas).
+        let root = case_insensitive
+            && raw.as_bytes().get(1) == Some(&b':')
+            && raw.rfind(['\\', '/']) == Some(2);
         for dots in [".", ".."] {
-            if wildcard_match(&last, dots, case_insensitive) {
+            let listed = if case_insensitive {
+                !root && windows_wildcard_match(&last, dots)
+            } else {
+                wildcard_match(&last, dots, case_insensitive)
+            };
+            if listed {
                 names.push(dots.to_string());
             }
         }
     }
-    names.sort_by_cached_key(|name| ntfs_name_key(name));
+    // `.` and `..` come first, whatever sorts before a period (Excel 16.0.20625, find1v.bas).
+    names.sort_by_cached_key(|name| (!matches!(name.as_str(), "." | ".."), ntfs_name_key(name)));
     Ok(names)
+}
+
+/// Whether a name is in a Win32 search pattern as FindFirstFile, and so Dir, matches it: the
+/// pattern becomes a file-system expression (`?` is DOS_QM, a period before a wildcard DOS_DOT,
+/// a final `*.` DOS_STAR; .NET documents the translation under MatchType.Win32) that is matched
+/// as [MS-FSA] 2.1.4.4 defines. So `*.*` takes every name, `*.` the names with no period, and
+/// `?` also the end of a name part (Excel 16.0.20625, find1v.bas). Letter case is not compared.
+pub(super) fn windows_wildcard_match(pattern: &str, name: &str) -> bool {
+    fn at(e: &[char], n: &[char], i: usize, j: usize, seen: &mut [Option<bool>]) -> bool {
+        let key = i * (n.len() + 1) + j;
+        if let Some(known) = seen[key] {
+            return known;
+        }
+        let answer = match e.get(i) {
+            None => j == n.len(),
+            Some('*') => (j..=n.len()).any(|next| at(e, n, i + 1, next, seen)),
+            // DOS_STAR: characters up to and including the name's last period.
+            Some('<') => {
+                let limit = n[j..]
+                    .iter()
+                    .rposition(|&c| c == '.')
+                    .map_or(n.len(), |dot| j + dot + 1);
+                (j..=limit).any(|next| at(e, n, i + 1, next, seen))
+            }
+            // DOS_QM: one character, or nothing at a period or the end of the name.
+            Some('>') => {
+                if j < n.len() && n[j] != '.' {
+                    at(e, n, i + 1, j + 1, seen)
+                } else {
+                    let run = e[i..].iter().take_while(|&&c| c == '>').count();
+                    at(e, n, i + run, j, seen)
+                }
+            }
+            // DOS_DOT: a period, or nothing at the end of the name.
+            Some('"') => {
+                if j == n.len() {
+                    at(e, n, i + 1, j, seen)
+                } else {
+                    n[j] == '.' && at(e, n, i + 1, j + 1, seen)
+                }
+            }
+            Some(&c) => j < n.len() && n[j] == c && at(e, n, i + 1, j + 1, seen),
+        };
+        seen[key] = Some(answer);
+        answer
+    }
+    let fold = |text: &str| text.to_lowercase().chars().collect::<Vec<char>>();
+    let (pattern, name) = (fold(pattern), fold(name));
+    let mut expression = Vec::with_capacity(pattern.len());
+    for (index, &c) in pattern.iter().enumerate() {
+        let next = pattern.get(index + 1);
+        match c {
+            '.' if next.is_none() && expression.last() == Some(&'*') => {
+                expression.pop();
+                expression.push('<');
+            }
+            '.' if matches!(next, Some('*' | '?')) => expression.push('"'),
+            '?' => expression.push('>'),
+            c => expression.push(c),
+        }
+    }
+    let mut seen = vec![None; (expression.len() + 1) * (name.len() + 1)];
+    at(&expression, &name, 0, 0, &mut seen)
 }
 
 /// The order NTFS lists names in, which Dir and the FileSystemObject's collections give: by
@@ -3552,9 +3673,23 @@ fn expand_host_wildcard_components(
                     base.clone()
                 };
                 let mut names = BTreeMap::new();
-                for entry_name in files.names(&dir)? {
-                    let entry_path = dir.join(&entry_name);
-                    if !wildcard_match(&text, &entry_name.to_string_lossy(), case_insensitive) {
+                let all = files.names(&dir)?;
+                for entry_name in &all {
+                    let entry_path = dir.join(entry_name);
+                    let name = entry_name.to_string_lossy();
+                    // A Windows search matches an entry's 8.3 name too: `*.htm` finds
+                    // page.html, whose 8.3 name is PAGE~1.HTM (Excel 16.0.20625, find1v.bas).
+                    let matched = if case_insensitive {
+                        use super::windows_paths::{ShortName, generated_short_name, short_name};
+                        windows_wildcard_match(&text, &name)
+                            || generated_short_name(&name).flatten().is_some_and(|short| {
+                                windows_wildcard_match(&text, &short)
+                                    && short_name(&name, &all) != ShortName::Unknown
+                            })
+                    } else {
+                        wildcard_match(&text, &name, case_insensitive)
+                    };
+                    if !matched {
                         continue;
                     }
                     if case_insensitive

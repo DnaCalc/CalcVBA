@@ -10,7 +10,9 @@ use calcvba_syntax::{Parse, SyntaxKind, SyntaxNode};
 
 use crate::binding::{Binding, DispatchRoute};
 use crate::cond_comp;
-use crate::const_eval::{ExternalConstProject, ExternalConstValue, FoldedOptionalDefaults};
+use crate::const_eval::{
+    ExternalConstProject, ExternalConstValue, ExternalConstants, FoldedOptionalDefaults,
+};
 use crate::manifest::{ModuleKind, ProjectReference, SymbolProjectManifest};
 use crate::model::{
     ScopeId, ScopeKind, SymbolId, SymbolImpl, SymbolKind, SymbolModelError, SymbolNamespace,
@@ -372,10 +374,11 @@ impl ResolutionEnvironment {
     ) -> Option<Binding> {
         // The innermost scope that declares `name` wins (a parameter shadows a module-level
         // `Const` of the same name); within one scope, the namespace priority decides.
+        let name = self.symbols.lookup_name(name)?;
         let mut scope = Some(ctx.scope);
         while let Some(scope_id) = scope {
             for ns in NAMESPACE_PRIORITY {
-                if let Ok(Some(symbol)) = self.symbols.find_in_scope(scope_id, *ns, name)
+                if let Some(symbol) = self.symbols.find_interned_in_scope(scope_id, *ns, name)
                     && self.symbols.symbol(symbol).is_some_and(|s| accepts(s.kind))
                 {
                     return Some(self.binding_for_symbol(symbol));
@@ -424,6 +427,11 @@ impl ResolutionEnvironment {
 
     pub fn has_unavailable_type_libraries(&self) -> bool {
         !self.unavailable_type_libraries.is_empty()
+    }
+
+    /// Referenced libraries whose metadata is unavailable to this environment.
+    pub fn unavailable_type_libraries(&self) -> &[String] {
+        &self.unavailable_type_libraries
     }
 
     /// A declared type or activation target that failed to resolve with an
@@ -920,6 +928,128 @@ fn request_from(reference: &ProjectReference) -> Option<calcvba_com::TypeLibReso
             lcid_hint: *lcid,
         }),
         _ => None,
+    }
+}
+
+struct ImportedLibraries {
+    providers: Vec<Box<dyn Provider>>,
+    enum_types: Vec<String>,
+    unavailable: Vec<String>,
+}
+
+fn imported_libraries(
+    manifest: &SymbolProjectManifest,
+    typelibs: &dyn TypeLibResolver,
+    used_type_names: &HashSet<String>,
+) -> ImportedLibraries {
+    let mut library_requests: HashMap<String, calcvba_com::TypeLibResolveRequest> = HashMap::new();
+    let mut type_library_roots = Vec::new();
+    let mut host_roots = Vec::new();
+    for reference in &manifest.references {
+        if let Some(request) = request_from(reference) {
+            library_requests
+                .entry(fold_identifier(&request.reference_name))
+                .or_insert_with(|| request.clone());
+            type_library_roots.push(request);
+        }
+        if let ProjectReference::HostInjected {
+            referenced_project_name,
+        } = reference
+        {
+            // A host-injected reference that names a registered typelib contributes
+            // the host object model (Application/ThisWorkbook) via the same path.
+            let (reference_name, requested_coclass) = referenced_project_name
+                .rsplit_once('.')
+                .map(|(library, coclass)| (library.to_string(), Some(coclass.to_string())))
+                .unwrap_or_else(|| (referenced_project_name.clone(), None));
+            host_roots.push(calcvba_com::TypeLibResolveRequest {
+                reference_name,
+                requested_coclass,
+                importlib_hint: None,
+                libid_hint: None,
+                major_version_hint: None,
+                minor_version_hint: None,
+                lcid_hint: None,
+            });
+        }
+    }
+    let (com_providers, mut unavailable_type_libraries) = resolve_typelib_provider_closures(
+        typelibs,
+        type_library_roots,
+        &library_requests,
+        used_type_names,
+    );
+    // VBScript_RegExp_55 and the libraries of the portable classes, with no registered type
+    // library and where the engine serves the classes, are the engine's.
+    let mut regexp_libraries = Vec::new();
+    let mut portable_libraries = Vec::new();
+    if typelibs.dictionary_source() == DictionarySource::Engine {
+        for reference in &manifest.references {
+            let ProjectReference::TypeLibrary {
+                name,
+                guid,
+                version_major,
+                ..
+            } = reference
+            else {
+                continue;
+            };
+            if !unavailable_type_libraries
+                .iter()
+                .any(|missing| missing.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            let guid = guid.as_deref();
+            if guid.map_or_else(
+                || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
+                |guid| {
+                    guid.trim()
+                        .trim_matches(['{', '}'])
+                        .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
+                },
+            ) {
+                regexp_libraries.push(name.clone());
+            } else if let Some(library) = portable_library::find(name, guid, *version_major) {
+                portable_libraries.push((library, name.clone()));
+            }
+        }
+    }
+    // A library the engine serves part of is still unavailable to code that names the rest.
+    unavailable_type_libraries.retain(|missing| {
+        !regexp_libraries
+            .iter()
+            .chain(
+                portable_libraries
+                    .iter()
+                    .filter(|(library, _)| library.is_complete())
+                    .map(|(_, name)| name),
+            )
+            .any(|name| name.eq_ignore_ascii_case(missing))
+    });
+    let (host_blobs, _) =
+        resolve_typelib_provider_closures(typelibs, host_roots, &library_requests, used_type_names);
+
+    let enum_types = portable_libraries
+        .iter()
+        .flat_map(|(library, name)| library.enum_type_aliases(name))
+        .chain(com_providers.iter().flat_map(|com| com.enum_type_aliases()))
+        .collect();
+    let mut providers: Vec<Box<dyn Provider>> = Vec::new();
+    for library in regexp_libraries {
+        providers.push(Box::new(RegExpLibraryProvider::new(library)));
+    }
+    for (library, name) in portable_libraries {
+        providers.push(Box::new(PortableLibraryProvider::new(library, name)));
+    }
+    providers.push(Box::new(HostProvider::from_providers(host_blobs)));
+    for com in com_providers {
+        providers.push(Box::new(com));
+    }
+    ImportedLibraries {
+        providers,
+        enum_types,
+        unavailable: unavailable_type_libraries,
     }
 }
 
@@ -2113,7 +2243,7 @@ fn build_environment(
         &symbols,
         &roots,
         active_target,
-        &[],
+        ExternalConstants::default(),
         &mut preliminary_invalid,
     )
     .map_err(|error| invalid_const(&symbols, error, preliminary_invalid.found.last()))?;
@@ -2150,6 +2280,20 @@ fn build_environment(
                 .collect(),
         })
         .collect();
+    let mut used_type_names = collect_type_ref_names(&module_csts);
+    for module in &manifest.modules {
+        if let Some(host) = &module.attributes.host_document_type {
+            used_type_names.insert(fold_identifier(host));
+        }
+    }
+
+    let libraries = imported_libraries(manifest, typelibs, &used_type_names);
+    let external_constants = ExternalConstants {
+        projects: &external_const_projects,
+        libraries: &libraries.providers,
+        library_enums: &libraries.enum_types,
+        library_scope: Some(project_scope),
+    };
     let mut invalid = crate::const_eval::InvalidConsts {
         collect,
         ..Default::default()
@@ -2158,7 +2302,7 @@ fn build_environment(
         &symbols,
         &roots,
         active_target,
-        &external_const_projects,
+        external_constants,
         &mut invalid,
     )
     .map_err(|error| invalid_const(&symbols, error, invalid.found.last()))?;
@@ -2180,7 +2324,7 @@ fn build_environment(
         &symbols,
         &roots,
         &const_values,
-        &external_const_projects,
+        external_constants,
         active_target,
         collect,
         &mut default_errors,
@@ -2194,13 +2338,6 @@ fn build_environment(
     validate_optional_udt_parameter_types(&module_csts, &type_index.udt_fields, collect, errors)?;
     validate_public_object_module_data_member_types(&module_csts, collect, errors)?;
     validate_public_object_module_signature_member_types(&module_csts, collect, errors)?;
-    let mut used_type_names = collect_type_ref_names(&module_csts);
-    for module in &manifest.modules {
-        if let Some(host) = &module.attributes.host_document_type {
-            used_type_names.insert(fold_identifier(host));
-        }
-    }
-
     // Each referenced project's public surface — a referencing call binds through
     // the same COM contract a compiled component would present.
     let referenced_surfaces: Vec<ProjectExportSurface> = manifest
@@ -2248,105 +2385,9 @@ fn build_environment(
     let project_provider =
         ProjectProvider::build(&manifest.project_name, &symbols, &active_scans, &[]);
 
-    let mut library_requests: HashMap<String, calcvba_com::TypeLibResolveRequest> = HashMap::new();
-    let mut type_library_roots = Vec::new();
-    let mut host_roots = Vec::new();
-    for reference in &manifest.references {
-        if let Some(request) = request_from(reference) {
-            library_requests
-                .entry(fold_identifier(&request.reference_name))
-                .or_insert_with(|| request.clone());
-            type_library_roots.push(request);
-        }
-        if let ProjectReference::HostInjected {
-            referenced_project_name,
-        } = reference
-        {
-            // A host-injected reference that names a registered typelib contributes
-            // the host object model (Application/ThisWorkbook) via the same path.
-            let (reference_name, requested_coclass) = referenced_project_name
-                .rsplit_once('.')
-                .map(|(library, coclass)| (library.to_string(), Some(coclass.to_string())))
-                .unwrap_or_else(|| (referenced_project_name.clone(), None));
-            host_roots.push(calcvba_com::TypeLibResolveRequest {
-                reference_name,
-                requested_coclass,
-                importlib_hint: None,
-                libid_hint: None,
-                major_version_hint: None,
-                minor_version_hint: None,
-                lcid_hint: None,
-            });
-        }
-    }
-    let (com_providers, mut unavailable_type_libraries) = resolve_typelib_provider_closures(
-        typelibs,
-        type_library_roots,
-        &library_requests,
-        &used_type_names,
-    );
-    // VBScript_RegExp_55 and the libraries of the portable classes, with no registered type
-    // library and where the engine serves the classes, are the engine's.
-    let mut regexp_libraries = Vec::new();
-    let mut portable_libraries = Vec::new();
-    if typelibs.dictionary_source() == DictionarySource::Engine {
-        for reference in &manifest.references {
-            let ProjectReference::TypeLibrary {
-                name,
-                guid,
-                version_major,
-                ..
-            } = reference
-            else {
-                continue;
-            };
-            if !unavailable_type_libraries
-                .iter()
-                .any(|missing| missing.eq_ignore_ascii_case(name))
-            {
-                continue;
-            }
-            let guid = guid.as_deref();
-            if guid.map_or_else(
-                || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
-                |guid| {
-                    guid.trim()
-                        .trim_matches(['{', '}'])
-                        .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
-                },
-            ) {
-                regexp_libraries.push(name.clone());
-            } else if let Some(library) = portable_library::find(name, guid, *version_major) {
-                portable_libraries.push((library, name.clone()));
-            }
-        }
-    }
-    // A library the engine serves part of is still unavailable to code that names the rest.
-    unavailable_type_libraries.retain(|missing| {
-        !regexp_libraries
-            .iter()
-            .chain(
-                portable_libraries
-                    .iter()
-                    .filter(|(library, _)| library.is_complete())
-                    .map(|(_, name)| name),
-            )
-            .any(|name| name.eq_ignore_ascii_case(missing))
-    });
-    let (host_blobs, _) = resolve_typelib_provider_closures(
-        typelibs,
-        host_roots,
-        &library_requests,
-        &used_type_names,
-    );
-
     // Chain order: active project → referenced-project surfaces → VBA library →
     // host → COM typelibs. Active names shadow referenced ones (active-wins on a
     // collision); a referenced project's surface is consulted before the library.
-    let portable_enum_aliases: Vec<String> = portable_libraries
-        .iter()
-        .flat_map(|(library, name)| library.enum_type_aliases(name))
-        .collect();
     let mut providers: Vec<Box<dyn Provider>> = Vec::new();
     providers.push(Box::new(project_provider));
     for surface in &referenced_surfaces {
@@ -2356,32 +2397,17 @@ fn build_environment(
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
-    if manifest.conditional_compilation_target.host == cond_comp::ConditionalCompilationHost::Mac {
+    if crate::portability::is_mac_dialect(manifest) {
         providers.push(Box::new(MacLibraryProvider));
     }
-    for library in regexp_libraries {
-        providers.push(Box::new(RegExpLibraryProvider::new(library)));
-    }
-    for (library, name) in portable_libraries {
-        providers.push(Box::new(PortableLibraryProvider::new(library, name)));
-    }
-    providers.push(Box::new(HostProvider::from_providers(host_blobs)));
-    let com_enum_aliases: Vec<String> = com_providers
-        .iter()
-        .flat_map(|com| com.enum_type_aliases())
-        .collect();
-    for com in com_providers {
-        providers.push(Box::new(com));
-    }
+    providers.extend(libraries.providers);
 
     let external_project_names = external_project_surfaces
         .iter()
         .map(|surface| fold_identifier(&surface.project_name))
         .collect();
     let mut enum_types = type_index.enum_types;
-    for com in com_enum_aliases.iter().chain(&portable_enum_aliases) {
-        enum_types.insert(com.clone());
-    }
+    enum_types.extend(libraries.enum_types);
 
     Ok(ResolutionEnvironment {
         symbols,
@@ -2398,7 +2424,7 @@ fn build_environment(
         enum_types,
         ambiguous_type_names,
         external_project_names,
-        unavailable_type_libraries,
+        unavailable_type_libraries: libraries.unavailable,
     })
 }
 

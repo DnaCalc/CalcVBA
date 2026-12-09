@@ -175,17 +175,24 @@ unsafe extern "C" fn get_last_error(host: *const StandardHostServices) -> u32 {
 }
 
 const CRYPT_STRING_BASE64: u32 = 1;
+const CRYPT_STRING_BASE64URI: u32 = 0x0d;
 const CRYPT_STRING_NOCRLF: u32 = 0x4000_0000;
+const CRYPT_STRING_NOCR: u32 = 0x8000_0000;
+const ERROR_INVALID_DATA: i32 = 13;
+const ERROR_MORE_DATA: i32 = 234;
 
 fn refuse_crypt(host: &StandardHostServices, operation: &'static str) -> i32 {
     host.refuse_declare(host.unsupported(crate::model::CapabilityId::DynamicLinking, operation));
     0
 }
 
-/// CryptBinaryToStringW with CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF (the Win32 reference): a
-/// NULL output stores the length including the NUL; otherwise the string and its NUL are written
-/// and the length without the NUL stored. The reference does not give the line length used
-/// without CRYPT_STRING_NOCRLF, nor what an empty input or a short buffer gives: refused.
+/// CryptBinaryToStringW with CRYPT_STRING_BASE64 (the Win32 reference): a NULL output stores
+/// the length including the NUL; otherwise the string and its NUL are written and the length
+/// without the NUL stored. Excel 16.0.20625 (vbe2, b64.bas): lines of 64 characters each end
+/// with CR LF, with LF alone under CRYPT_STRING_NOCR, and there are none under
+/// CRYPT_STRING_NOCRLF; no bytes is 0 with ERROR_INVALID_PARAMETER; a buffer with room for the
+/// text but not its NUL is 0 with ERROR_MORE_DATA and the size stored, a smaller one the same
+/// with the count left as passed; neither is written to. Success leaves the last error alone.
 unsafe extern "C" fn crypt_binary_to_string_wide(
     host: *const StandardHostServices,
     binary: *const u8,
@@ -197,16 +204,26 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
     const OPERATION: &str = "crypt_binary_to_string";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    if flags != CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
-        || binary.is_null()
-        || count == 0
-        || length.is_null()
-    {
+    let line_break = match flags ^ CRYPT_STRING_BASE64 {
+        0 => Some("\r\n"),
+        CRYPT_STRING_NOCR => Some("\n"),
+        CRYPT_STRING_NOCRLF => None,
+        _ => return refuse_crypt(host, OPERATION),
+    };
+    if binary.is_null() || length.is_null() {
         return refuse_crypt(host, OPERATION);
+    }
+    if count == 0 {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
     }
     // SAFETY: the Declare caller supplies `count` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(binary, count as usize) };
-    let text: Vec<u16> = super::base64::encode(bytes).encode_utf16().collect();
+    let text = match line_break {
+        Some(line_break) => super::base64::encode_lines(bytes, line_break),
+        None => super::base64::encode(bytes),
+    };
+    let text: Vec<u16> = text.encode_utf16().collect();
     let Ok(needed) = u32::try_from(text.len() + 1) else {
         return refuse_crypt(host, OPERATION);
     };
@@ -216,8 +233,14 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
         return 1;
     }
     // SAFETY: the caller supplies a readable DWORD.
-    if unsafe { length.read_unaligned() } < needed {
-        return refuse_crypt(host, OPERATION);
+    let room = unsafe { length.read_unaligned() };
+    if room < needed {
+        if room == needed - 1 {
+            // SAFETY: the caller supplies a writable DWORD.
+            unsafe { length.write_unaligned(needed) };
+        }
+        host.last_dll_error.set(ERROR_MORE_DATA);
+        return 0;
     }
     for (index, unit) in text.iter().copied().chain([0]).enumerate() {
         // SAFETY: the caller's DWORD says the buffer holds `needed` UTF-16 units.
@@ -230,8 +253,11 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
 
 /// CryptStringToBinaryW with CRYPT_STRING_BASE64 (the Win32 reference): cchString 0 reads to
 /// the NUL; a NULL output stores the bytes needed; pdwSkip reads 0 (no header) and pdwFlags the
-/// format used. Text other than a canonical padded encoding, and a short buffer (whose
-/// out-parameters the reference leaves open), are refused.
+/// format used. Excel 16.0.20625 (vbe2, b64.bas): an empty text is 0 with
+/// ERROR_INVALID_PARAMETER and nothing stored; invalid text and a buffer too small are 0 with
+/// ERROR_INVALID_DATA, pdwSkip and pdwFlags 0, and the count and the buffer as they were; a
+/// text in the URL-safe alphabet decodes with pdwFlags CRYPT_STRING_BASE64URI. Success leaves
+/// the last error alone. What `Decoded::Unknown` covers is refused.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn crypt_string_to_binary_wide(
     host: *const StandardHostServices,
@@ -243,6 +269,7 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     skip: *mut u32,
     used: *mut u32,
 ) -> i32 {
+    use super::base64::Decoded;
     const OPERATION: &str = "crypt_string_to_binary";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
@@ -256,8 +283,29 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
         // SAFETY: the caller supplies `count` readable UTF-16 units.
         unsafe { std::slice::from_raw_parts(text, count as usize) }.to_vec()
     };
-    let Some(bytes) = super::base64::decode(&units) else {
-        return refuse_crypt(host, OPERATION);
+    if units.is_empty() {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    let store = |skipped: u32, format: u32| {
+        // SAFETY: the caller supplies writable DWORDs or NULL.
+        unsafe {
+            if !skip.is_null() {
+                skip.write_unaligned(skipped);
+            }
+            if !used.is_null() {
+                used.write_unaligned(format);
+            }
+        }
+    };
+    let (bytes, url_safe) = match super::base64::decode(&units) {
+        Decoded::Bytes(bytes, url_safe) => (bytes, url_safe),
+        Decoded::Invalid => {
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
+        }
+        Decoded::Unknown => return refuse_crypt(host, OPERATION),
     };
     let Ok(needed) = u32::try_from(bytes.len()) else {
         return refuse_crypt(host, OPERATION);
@@ -265,21 +313,23 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     if !binary.is_null() {
         // SAFETY: the caller supplies a readable DWORD.
         if unsafe { size.read_unaligned() } < needed {
-            return refuse_crypt(host, OPERATION);
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
         }
         // SAFETY: the caller's DWORD says the buffer holds `needed` bytes.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), binary, bytes.len()) };
     }
-    // SAFETY: the caller supplies writable DWORDs; skip and used may be NULL.
-    unsafe {
-        size.write_unaligned(needed);
-        if !skip.is_null() {
-            skip.write_unaligned(0);
-        }
-        if !used.is_null() {
-            used.write_unaligned(CRYPT_STRING_BASE64);
-        }
-    }
+    // SAFETY: the caller supplies a writable DWORD.
+    unsafe { size.write_unaligned(needed) };
+    store(
+        0,
+        if url_safe {
+            CRYPT_STRING_BASE64URI
+        } else {
+            CRYPT_STRING_BASE64
+        },
+    );
     1
 }
 
@@ -832,14 +882,17 @@ fn delete_file(host: &StandardHostServices, text: Option<String>) -> i32 {
 }
 
 /// GetPrivateProfileString's answer for decoded arguments: the file's value, the default, or
-/// the section or key names (Win32 reference). A missing file leaves LastDllError 2.
+/// the section or key names (Win32 reference), with the last error the lookup leaves. Excel
+/// 16.0.20625 (vbe2, ini1v.bas): 2 when the default is the answer (a missing key, section or
+/// file), 3 when the file's folder is missing. A name without a path is a file of the Windows
+/// directory (Win32 reference).
 fn private_profile_answer(
     host: &StandardHostServices,
     section: Option<String>,
     key: Option<String>,
     default: Option<String>,
     file: Option<String>,
-) -> Result<super::win32_profile::Answer, crate::HalError> {
+) -> Result<(super::win32_profile::Answer, Option<i32>), crate::HalError> {
     use super::win32_profile::{Profile, missing_file_lookup};
     let refused = || {
         host.unsupported(
@@ -847,22 +900,35 @@ fn private_profile_answer(
             "get_private_profile_string",
         )
     };
-    let path = host.declare_profile_path(file.as_deref(), false)?;
-    let (section, key, default) = (section.as_deref(), key.as_deref(), default.as_deref());
-    match host.declare_profile_read(&path)? {
-        Some(text) => Profile::parse(&text)
-            .and_then(|profile| profile.lookup(section, key, default))
-            .ok_or_else(refused),
-        None => {
-            let answer = missing_file_lookup(section, key, default).ok_or_else(refused)?;
-            host.last_dll_error.set(2);
-            Ok(answer)
+    let file = file.ok_or_else(refused)?;
+    let read = if file.contains(['\\', '/', ':']) {
+        let path = host.declare_profile_path(Some(&file), false)?;
+        host.declare_profile_read(&path)?
+    } else {
+        let windows = format!("C:\\Windows\\{file}");
+        match host.declare_profile_path(Some(&windows), false) {
+            Ok(path) => Ok(host.declare_profile_read(&path)?.unwrap_or(None)),
+            Err(_) => Ok(None),
         }
+    };
+    let (section, key, default) = (section.as_deref(), key.as_deref(), default.as_deref());
+    match read {
+        Ok(Some((text, _))) => Profile::parse(&text)
+            .and_then(|profile| profile.lookup(section, key, default))
+            .map(|(answer, found)| (answer, (!found).then_some(2)))
+            .ok_or_else(refused),
+        Ok(None) => missing_file_lookup(section, key, default)
+            .map(|answer| (answer, Some(2)))
+            .ok_or_else(refused),
+        Err(code) => missing_file_lookup(section, key, default)
+            .map(|answer| (answer, Some(code)))
+            .ok_or_else(refused),
     }
 }
 
 /// GetPrivateProfileStringA: the answer in the active code page, truncated as the reference
-/// counts (a truncation that would split a non-ASCII character is refused).
+/// counts (a truncation that would split a non-ASCII character is refused); an answer cut
+/// short leaves ERROR_MORE_DATA (Excel 16.0.20625, ini1v.bas).
 unsafe extern "C" fn get_private_profile_string_ansi(
     host: *const StandardHostServices,
     section: *const std::ffi::c_char,
@@ -884,40 +950,33 @@ unsafe extern "C" fn get_private_profile_string_ansi(
         )
     };
     let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
-    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
-        let refused = || {
-            host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "get_private_profile_string",
-            )
-        };
-        if buffer.is_null() {
-            return Err(refused());
-        }
-        let ascii = match &answer {
-            super::win32_profile::Answer::Text(text) => text.is_ascii(),
-            super::win32_profile::Answer::Names(names) => names.iter().all(|n| n.is_ascii()),
-        };
-        let encode = |text: &str| {
-            encode_codepage(text, codepage, false, b"?").map_or_else(Vec::new, |(bytes, _)| bytes)
-        };
-        let (bytes, count) =
-            super::win32_profile::fill(&answer, size as usize, encode, 0u8).ok_or_else(refused)?;
-        let whole = match &answer {
-            super::win32_profile::Answer::Text(text) => encode(text).len() < size as usize,
-            super::win32_profile::Answer::Names(names) => {
-                names.iter().map(|n| encode(n).len() + 1).sum::<usize>() < size as usize
+    let filled =
+        private_profile_answer(host, section, key, default, file).and_then(|(answer, code)| {
+            let ascii = match &answer {
+                super::win32_profile::Answer::Text(text) => text.is_ascii(),
+                super::win32_profile::Answer::Names(names) => names.iter().all(|n| n.is_ascii()),
+            };
+            let encode = |text: &str| {
+                encode_codepage(text, codepage, false, b"?")
+                    .map_or_else(Vec::new, |(bytes, _)| bytes)
+            };
+            let (bytes, count, cut) =
+                super::win32_profile::fill(&answer, size as usize, encode, 0u8);
+            if buffer.is_null() || (cut && !ascii) {
+                return Err(host.unsupported(
+                    crate::model::CapabilityId::FileSystemIo,
+                    "get_private_profile_string",
+                ));
             }
-        };
-        if !whole && !ascii {
-            return Err(refused());
-        }
-        Ok((bytes, count))
-    });
+            Ok((bytes, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+        });
     match filled {
-        Ok((bytes, count)) => {
+        Ok((bytes, count, code)) => {
             // SAFETY: the caller's nSize says the buffer holds `size` bytes; `bytes` is no longer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
+            }
             count as u32
         }
         Err(error) => {
@@ -948,30 +1007,31 @@ unsafe extern "C" fn get_private_profile_string_wide(
             wide_argument(file),
         )
     };
-    let filled = private_profile_answer(host, section, key, default, file).and_then(|answer| {
-        let refused = || {
-            host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "get_private_profile_string",
-            )
-        };
-        if buffer.is_null() {
-            return Err(refused());
-        }
-        super::win32_profile::fill(
-            &answer,
-            size as usize,
-            |text| text.encode_utf16().collect(),
-            0u16,
-        )
-        .ok_or_else(refused)
-    });
+    let filled =
+        private_profile_answer(host, section, key, default, file).and_then(|(answer, code)| {
+            if buffer.is_null() {
+                return Err(host.unsupported(
+                    crate::model::CapabilityId::FileSystemIo,
+                    "get_private_profile_string",
+                ));
+            }
+            let (units, count, cut) = super::win32_profile::fill(
+                &answer,
+                size as usize,
+                |text| text.encode_utf16().collect(),
+                0u16,
+            );
+            Ok((units, count, if cut { Some(ERROR_MORE_DATA) } else { code }))
+        });
     match filled {
-        Ok((units, count)) => {
+        Ok((units, count, code)) => {
             for (index, unit) in units.into_iter().enumerate() {
                 // SAFETY: the caller's nSize says the buffer holds `size` units; `units` is no
                 // longer.
                 unsafe { buffer.add(index).write_unaligned(unit) };
+            }
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
             }
             count as u32
         }
@@ -982,18 +1042,20 @@ unsafe extern "C" fn get_private_profile_string_wide(
     }
 }
 
-/// WritePrivateProfileString for decoded arguments (Win32 reference): NULL section, key and
-/// string flush the cache and return zero; a NULL key deletes the section, a NULL string the
-/// key; a missing file is created (ANSI) when `create` allows it.
+/// WritePrivateProfileString for decoded arguments (Win32 reference): a NULL key deletes the
+/// section, a NULL string the key; a missing file is created, in the active code page. Excel
+/// 16.0.20625 (vbe2, ini1v.bas): NULL section, key and string (the cache flush) return zero
+/// with ERROR_FILE_NOT_FOUND; a deletion in a file that does not exist creates it empty; a
+/// read-only file is zero with 5 and a missing folder zero with 3. A file that would not change
+/// is not written. A Unicode file and a name without a full path are refused.
 fn write_private_profile(
     host: &StandardHostServices,
     section: Option<String>,
     key: Option<String>,
     value: Option<String>,
     file: Option<String>,
-    create: bool,
 ) -> i32 {
-    use super::win32_profile::Profile;
+    use super::win32_profile::{Profile, create};
     let refused = || {
         host.unsupported(
             crate::model::CapabilityId::FileSystemIo,
@@ -1001,26 +1063,35 @@ fn write_private_profile(
         )
     };
     if section.is_none() && key.is_none() && value.is_none() && file.is_some() {
+        host.last_dll_error.set(2);
         return 0;
     }
     let result = (|| {
         let section = section.ok_or_else(refused)?;
+        let (key, value) = (key.as_deref(), value.as_deref());
         let path = host.declare_profile_path(file.as_deref(), true)?;
         let text = match host.declare_profile_read(&path)? {
-            Some(text) => Profile::parse(&text)
-                .and_then(|profile| profile.write(&section, key.as_deref(), value.as_deref()))
-                .ok_or_else(refused)?,
-            None => match (create, key, value) {
-                (true, Some(key), Some(value)) => {
-                    super::win32_profile::create(&section, &key, &value).ok_or_else(refused)?
+            Err(code) => return Ok(Err(code)),
+            Ok(Some((_, true))) => return Err(refused()),
+            Ok(Some((text, false))) => {
+                let new = Profile::parse(&text)
+                    .and_then(|profile| profile.write(&section, key, value))
+                    .ok_or_else(refused)?;
+                if new == text {
+                    return Ok(Ok(()));
                 }
-                _ => return Err(refused()),
-            },
+                new
+            }
+            Ok(None) => create(&section, key, value).ok_or_else(refused)?,
         };
         host.declare_profile_write(&path, &text)
     })();
     match result {
-        Ok(()) => 1,
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0
@@ -1046,11 +1117,11 @@ unsafe extern "C" fn write_private_profile_string_ansi(
             ansi_argument(file),
         )
     };
-    write_private_profile(host, section, key, value, file, true)
+    write_private_profile(host, section, key, value, file)
 }
 
-/// WritePrivateProfileStringW: as the ANSI form on an existing ANSI file. Whether a new file is
-/// written in ANSI or Unicode is not in the reference: creating one is refused.
+/// WritePrivateProfileStringW: as the ANSI form; a file it creates is in the active code page
+/// too (Excel 16.0.20625, ini1v.bas).
 unsafe extern "C" fn write_private_profile_string_wide(
     host: *const StandardHostServices,
     section: *const u16,
@@ -1069,7 +1140,7 @@ unsafe extern "C" fn write_private_profile_string_wide(
             wide_argument(file),
         )
     };
-    write_private_profile(host, section, key, value, file, false)
+    write_private_profile(host, section, key, value, file)
 }
 
 /// MoveFileExW: nonzero on success, 0 with the last error Excel read for the failure.
@@ -1152,8 +1223,12 @@ unsafe extern "C" fn get_file_attributes_wide(
 }
 
 /// GetShortPathNameW (Win32 reference): the path's length without its terminator, or the size
-/// needed with the terminator when the buffer is NULL with size 0 or too small. The output may
-/// be the input's buffer: the input is read before anything is written.
+/// needed with the terminator when the buffer is NULL or too small. The output may be the
+/// input's buffer: the input is read before anything is written. Excel 16.0.20625 (vbe2,
+/// short1.bas): success leaves LastDllError 0, also straight after SetLastError 5; a missing
+/// name returns 0 with 2 or 3; a NULL buffer answers the size whatever size is passed; a buffer
+/// too small is written to (Excel showed only that its first character changed: the start of
+/// the path that fits, with a terminator, is what goes there here).
 unsafe extern "C" fn get_short_path_name_wide(
     host: *const StandardHostServices,
     path: *const u16,
@@ -1165,12 +1240,9 @@ unsafe extern "C" fn get_short_path_name_wide(
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
     let text = unsafe { wide_argument(path) };
     let path = match host.declare_short_path(text.as_deref()) {
-        Ok(path) if !output.is_null() || capacity == 0 => path,
-        Ok(_) => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "declare_short_path",
-            ));
+        Ok(Ok(path)) => path,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
             return 0;
         }
         Err(error) => {
@@ -1178,17 +1250,25 @@ unsafe extern "C" fn get_short_path_name_wide(
             return 0;
         }
     };
+    host.last_dll_error.set(0);
     let units: Vec<u16> = path.encode_utf16().collect();
     let length = units.len() as u32;
-    if output.is_null() || capacity <= length {
+    if output.is_null() {
         return length + 1;
     }
-    // SAFETY: the buffer holds `capacity` units, more than the path and its terminator.
-    unsafe {
-        std::ptr::copy(units.as_ptr(), output, units.len());
-        output.add(units.len()).write_unaligned(0);
+    let fits = units.len().min((capacity as usize).saturating_sub(1));
+    if capacity > 0 {
+        // SAFETY: the buffer holds `capacity` units, more than `fits`.
+        unsafe {
+            std::ptr::copy(units.as_ptr(), output, fits);
+            output.add(fits).write_unaligned(0);
+        }
     }
-    length
+    if capacity <= length {
+        length + 1
+    } else {
+        length
+    }
 }
 
 /// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.
@@ -1201,7 +1281,19 @@ unsafe extern "C" fn make_sure_directory_path_exists(
     // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
     let text = unsafe { ansi_argument(path) };
     match host.declare_make_sure_directory_path(text.as_deref()) {
-        Ok(()) => 1,
+        // Excel 16.0.20625 (vbe2, mkpath1.bas): LastDllError 2 after a call that made a folder.
+        Ok(Ok(made)) => {
+            if made {
+                host.last_dll_error.set(2);
+            }
+            1
+        }
+        Ok(Err(code)) => {
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
+            }
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0
@@ -1259,7 +1351,7 @@ unsafe extern "C" fn find_first_file_ansi(
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
-    host.declare_find_first(unsafe { ansi_argument(name) }, data, false)
+    host.declare_find_first(unsafe { ansi_argument(name) }, data, false, false)
 }
 
 unsafe extern "C" fn find_first_file_wide(
@@ -1270,12 +1362,13 @@ unsafe extern "C" fn find_first_file_wide(
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
-    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true, false)
 }
 
-/// FindFirstFileExW with FindExInfoStandard or FindExInfoBasic (no short names either way),
-/// FindExSearchNameMatch, no filter and no flags but FIND_FIRST_EX_LARGE_FETCH; other
-/// arguments are refused.
+/// FindFirstFileExW with FindExInfoStandard or FindExInfoBasic (which leaves the 8.3 names
+/// out), FindExSearchNameMatch or FindExSearchLimitToDirectories (advisory in the Win32
+/// reference; Excel 16.0.20625 listed every entry, find1v.bas), no filter and no flags but
+/// FIND_FIRST_EX_LARGE_FETCH; other arguments are refused.
 unsafe extern "C" fn find_first_file_ex_wide(
     host: *const StandardHostServices,
     name: *const u16,
@@ -1287,7 +1380,7 @@ unsafe extern "C" fn find_first_file_ex_wide(
 ) -> isize {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    if !matches!(level, 0 | 1) || search != 0 || !filter.is_null() || flags & !2 != 0 {
+    if !matches!(level, 0 | 1) || !matches!(search, 0 | 1) || !filter.is_null() || flags & !2 != 0 {
         host.refuse_declare(host.unsupported(
             crate::model::CapabilityId::FileSystemIo,
             "declare_find_file",
@@ -1295,7 +1388,7 @@ unsafe extern "C" fn find_first_file_ex_wide(
         return -1;
     }
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
-    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true, level == 1)
 }
 
 unsafe extern "C" fn find_next_file_ansi(
@@ -1741,8 +1834,9 @@ unsafe fn converted(
 const FILE_TIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
 /// FileTimeToSystemTime: the UTC date and time, weekday included, of a count of 100-nanosecond
-/// intervals since 1601. A value from 0x8000000000000000 up fails (Win32 reference) and one past
-/// SYSTEMTIME's year 30827 is outside its range; both are refused until Excel answers.
+/// intervals since 1601. Excel 16.0.20625 (vbe2, time1.bas): the last positive count is
+/// 30828-09-14 02:48:05.477; one from 0x8000000000000000 up returns 0 with LastDllError 87 and
+/// leaves the SYSTEMTIME alone.
 unsafe extern "C" fn file_time_to_system_time(
     host: *const StandardHostServices,
     file_time: *const u8,
@@ -1754,7 +1848,7 @@ unsafe extern "C" fn file_time_to_system_time(
     let ticks = u64::from_le_bytes(unsafe { file_time.cast::<[u8; 8]>().read_unaligned() });
     let time = i64::try_from(ticks)
         .ok()
-        .and_then(|ticks| SystemTime::from_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
+        .and_then(|ticks| SystemTime::at_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
     match time {
         Some(time) => {
             // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
@@ -1762,17 +1856,17 @@ unsafe extern "C" fn file_time_to_system_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_file_time_to_system_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }
 }
 
-/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference); a date or time outside
-/// SYSTEMTIME's ranges fails with an error the reference does not give, so it is refused.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
+/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference). Excel 16.0.20625 (vbe2,
+/// time1.bas): a year outside 1601 to 30827, a day the month lacks or a field out of range
+/// returns 0 with LastDllError 87 and leaves the FILETIME alone.
 unsafe extern "C" fn system_time_to_file_time(
     host: *const StandardHostServices,
     system: *const u8,
@@ -1794,10 +1888,7 @@ unsafe extern "C" fn system_time_to_file_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_system_time_to_file_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }

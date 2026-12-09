@@ -47,6 +47,8 @@ pub(super) enum BuiltinObject {
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
+    /// The process's environment variables, as WshShell's `Environment` gives them.
+    WshEnvironment,
     WshNetwork,
     /// A Scriptlet.TypeLib, by the GUID text it made.
     ScriptletTypeLib(Vec<u16>),
@@ -70,6 +72,7 @@ impl BuiltinObject {
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "IWshShell3",
+            Self::WshEnvironment => "IWshEnvironment",
             Self::WshNetwork => "IWshNetwork2",
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
@@ -92,7 +95,7 @@ impl BuiltinObject {
     fn default_member(&self) -> Option<&'static str> {
         Some(match self {
             Self::Entry { .. } | Self::Drive(_) => "path",
-            Self::Entries { .. } | Self::Drives => "item",
+            Self::Entries { .. } | Self::Drives | Self::WshEnvironment => "item",
             Self::Xml(object) => return object.default_member(),
             Self::DotNet(object) => object.default_member(),
             _ => return None,
@@ -102,8 +105,10 @@ impl BuiltinObject {
     pub(super) fn create(host: &StandardHostServices, prog_id: &str) -> HalResult<Option<Variant>> {
         use calcvba_com::platform::portable::BuiltinProgId;
         let object = match BuiltinProgId::resolve(prog_id) {
-            Some(BuiltinProgId::FileSystemObject) if host.native_fs_enabled() => Self::FileSystem,
-            Some(BuiltinProgId::AdoStream) if host.native_fs_enabled() => {
+            Some(BuiltinProgId::FileSystemObject) if host.file_storage_enabled() => {
+                Self::FileSystem
+            }
+            Some(BuiltinProgId::AdoStream) if host.file_storage_enabled() => {
                 Self::AdoStream(RefCell::default())
             }
             Some(BuiltinProgId::WshShell) if host.policy.windows_faithful => Self::WshShell,
@@ -313,6 +318,7 @@ impl BuiltinObject {
             Self::TextStream(stream) if !put => stream.borrow_mut().call(host, member, args),
             Self::AdoStream(stream) => stream.borrow_mut().call(host, member, put, args),
             Self::WshShell => wsh_shell::call(host, member, put, args),
+            Self::WshEnvironment => wsh_shell::process_environment(host, member, put, args),
             Self::WshNetwork => wsh_shell::network(host, member, put, args),
             Self::ScriptletTypeLib(guid) if !put && member == "guid" && args.is_empty() => {
                 Ok(Variant::from_utf16_units(guid))
@@ -344,12 +350,11 @@ impl BuiltinObject {
                         false,
                     )
                     .ok()
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .is_some_and(|entry| {
+                    .is_some_and(|path| {
                         if file {
-                            entry.is_file()
+                            host.files.is_file(&path)
                         } else {
-                            entry.is_dir()
+                            host.files.is_dir(&path)
                         }
                     });
                 Ok(Variant::from_bool(found))
@@ -469,7 +474,7 @@ fn com_file_path(
     write: bool,
 ) -> HalResult<PathBuf> {
     let capability = CapabilityId::FileSystemIo;
-    if !host.native_fs_enabled() || !host.supports(capability) {
+    if !host.file_storage_enabled() || !host.supports(capability) {
         return Err(host.unsupported(capability, operation));
     }
     if write && !host.policy.allow_filesystem_mutation {
@@ -488,9 +493,9 @@ fn com_file_error(
 ) -> HalError {
     let code = match error.kind() {
         io::ErrorKind::NotFound
-            if path
-                .parent()
-                .is_some_and(|parent| !parent.as_os_str().is_empty() && !parent.is_dir()) =>
+            if path.parent().is_some_and(|parent| {
+                !parent.as_os_str().is_empty() && !host.files.is_dir(parent)
+            }) =>
         {
             76
         }

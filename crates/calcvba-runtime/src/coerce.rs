@@ -217,8 +217,6 @@ pub enum RadixTarget {
     /// Double, and what converts through one: Date, Boolean, IsNumeric and the operators.
     Double,
     LongLong,
-    /// `CLngLng` and `CLngPtr` of a String: 32 bits are unsigned ("&HFFFFFFFF" is 4294967295).
-    LongLongFromString,
     Currency,
 }
 
@@ -229,7 +227,7 @@ impl RadixTarget {
             Self::Long => 11,
             Self::Integer | Self::Single => 12,
             Self::Double => 20,
-            Self::LongLong | Self::LongLongFromString | Self::Currency => 21,
+            Self::LongLong | Self::Currency => 21,
         }
     }
 }
@@ -237,8 +235,7 @@ impl RadixTarget {
 /// Hex or octal text (`&HFF`, `&O17`) as a conversion to `target` reads it; `None` for any other
 /// text. Up to 16 bits an Integer reads the Integer of that width ("&HFFFF" is -1 where CLng
 /// gives 65535); wider, an Integer keeps the low 32 bits as a Long ("&H100000001" is 1), and the
-/// other targets but LongLongFromString read up to 32 bits as a Long and up to 64 as a LongLong,
-/// more being Overflow.
+/// other targets read up to 32 bits as a Long and up to 64 as a LongLong, more being Overflow.
 /// A minus sign, or more significant digits than the target's limit, is a type mismatch; Currency
 /// overflows past 15 (Excel VBA, vra1's conv-edges and wfx1's conv-text-edges).
 pub fn radix_text(text: &str, target: RadixTarget) -> Option<Result<i64, NumberTextError>> {
@@ -267,10 +264,20 @@ pub fn radix_text(text: &str, target: RadixTarget) -> Option<Result<i64, NumberT
             i64::from(magnitude as u16 as i16)
         }
         RadixTarget::Integer => as_long(magnitude),
-        RadixTarget::LongLongFromString => magnitude as i64,
         _ if magnitude <= u64::from(u32::MAX) => as_long(magnitude),
         _ => magnitude as i64,
     }))
+}
+
+/// Hex or octal text of up to 32 bits as an unsigned number, as Excel's `CLngLng` and `CLngPtr`
+/// read a string literal: "&HFFFFFFFF" is 4294967295 (P_CLngLng.17), where a Variant holding the
+/// text is -1 ([`radix_text`]; wfx1's conv-text-edges.405).
+pub fn unsigned_radix_text(text: &str) -> Option<u32> {
+    let (negative, radix, digits, rest) = radix_text_parts(text.trim())?;
+    if negative || !rest.trim().is_empty() {
+        return None;
+    }
+    u32::from_str_radix(digits, radix).ok()
 }
 
 /// The sign, radix, digits and remaining text of a `&H`/`&O`/`&` prefixed number.

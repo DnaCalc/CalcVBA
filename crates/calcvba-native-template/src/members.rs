@@ -27,6 +27,64 @@ fn fault(number: i32) -> TypedFault {
     }
 }
 
+/// An object this image's runtime did not make and the host does not stand for: a COM object
+/// of the image's client.
+#[cfg(not(windows))]
+fn foreign(object: &ObjectRef) -> bool {
+    !object.is_compat_object() && calcvba_host_api::HostObject::from_object_ref(object).is_none()
+}
+
+/// Where there is no system COM, a client's object takes a late-bound call on its own
+/// `IDispatch`: `None` when the host takes the call.
+///
+/// # Safety
+/// Receiver is a live COM object of this thread.
+#[cfg(not(windows))]
+unsafe fn own_dispatch(
+    receiver: &ObjectRef,
+    call: &DynamicMemberCall,
+    values: &mut [Variant],
+    context: &mut TypedContext,
+) -> Option<Result<Variant, TypedFault>> {
+    foreign(receiver)
+        // SAFETY: inherited; the object is a client's own COM object.
+        .then(|| unsafe { calcvba_com::late_dispatch::invoke(receiver, call, values, context) })
+}
+
+/// Windows COM takes every late-bound call on a foreign object.
+#[cfg(windows)]
+unsafe fn own_dispatch(
+    _: &ObjectRef,
+    _: &DynamicMemberCall,
+    _: &mut [Variant],
+    _: &mut TypedContext,
+) -> Option<Result<Variant, TypedFault>> {
+    None
+}
+
+/// Where there is no system COM, `For Each` over a client's object reads that object's own
+/// enumerator: `None` when the host enumerates it.
+///
+/// # Safety
+/// Context is the active frame's; object is a live COM object of this thread.
+#[cfg(not(windows))]
+pub(super) unsafe fn own_enumeration(
+    context: *mut Context,
+    object: &ObjectRef,
+) -> Option<Result<Vec<Variant>, i32>> {
+    foreign(object).then(|| {
+        // SAFETY: inherited; a failure is published as the frame's error.
+        unsafe {
+            calcvba_com::late_dispatch::enumerate(object, &mut *context.cast::<TypedContext>())
+                .map_err(|fault| {
+                    super::execution::typed_fault(context, fault)
+                        .err()
+                        .unwrap_or(5)
+                })
+        }
+    })
+}
+
 /// # Safety
 /// Array owns an initialized Variant; kinds/indices span rank native cells. Value is an
 /// initialized native cell of kind, writable for a get and borrowed for a store.
@@ -262,6 +320,13 @@ pub unsafe extern "C" fn cvb_variant_index(
                 .map_err(fault)?
             } else if receiver.is_project_instance() {
                 return Err(fault(438));
+            } else if let Some(result) = own_dispatch(
+                &receiver,
+                &call,
+                &mut actuals,
+                &mut *context.cast::<TypedContext>(),
+            ) {
+                result?
             } else {
                 let host = super::services::host(context);
                 let prepared = host
@@ -723,6 +788,10 @@ unsafe fn invoke(
                     .map_err(fault)
                 } else if receiver.is_project_instance() {
                     Err(fault(438))
+                } else if let Some(result) =
+                    own_dispatch(&receiver, &dynamic, actuals, typed_context)
+                {
+                    result
                 } else {
                     let prepared =
                         host.com()

@@ -13,6 +13,42 @@ pub(super) struct LocalFileSystem {
     pub(super) virtual_tree: Option<Rc<RefCell<VirtualFileSystem>>>,
 }
 
+/// How a file is opened for writing.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opening {
+    /// It must not exist yet.
+    New,
+    /// Emptied, or created when it does not exist and `create` allows it.
+    Start { create: bool },
+    /// Added to.
+    End { create: bool },
+}
+
+/// A file that takes bytes at its end.
+#[cfg(not(windows))]
+pub(super) enum WriteStream {
+    Host(fs::File),
+    Virtual(Rc<RefCell<VirtualFileSystem>>, PathBuf),
+}
+
+#[cfg(not(windows))]
+impl WriteStream {
+    pub(super) fn write(&mut self, bytes: &[u8], modified: f64) -> io::Result<()> {
+        match self {
+            Self::Host(file) => io::Write::write_all(file, bytes),
+            Self::Virtual(tree, path) => tree.borrow_mut().append(path, bytes, modified),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> io::Result<bool> {
+        Ok(match self {
+            Self::Host(file) => file.metadata()?.len() == 0,
+            Self::Virtual(tree, path) => tree.borrow().len(path)? == 0,
+        })
+    }
+}
+
 impl LocalFileSystem {
     pub(super) fn is_virtual(&self) -> bool {
         self.virtual_tree.is_some()
@@ -98,6 +134,52 @@ impl LocalFileSystem {
             return tree.borrow_mut().write(path, bytes, modified);
         }
         fs::write(path, bytes)
+    }
+
+    /// Opens the file `path` to be written from its start or its end.
+    #[cfg(not(windows))]
+    pub(super) fn open_stream(
+        &self,
+        path: &Path,
+        opening: Opening,
+        modified: f64,
+    ) -> io::Result<WriteStream> {
+        let (create, truncate) = match opening {
+            Opening::New => (true, true),
+            Opening::Start { create } => (create, true),
+            Opening::End { create } => (create, false),
+        };
+        if let Some(tree) = &self.virtual_tree {
+            let mut entries = tree.borrow_mut();
+            let exists = entries.exists(path);
+            if exists && opening == Opening::New {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if !exists && !create {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            entries.open_write(path, truncate, modified)?;
+            return Ok(WriteStream::Virtual(tree.clone(), path.to_path_buf()));
+        }
+        let mut options = OpenOptions::new();
+        if opening == Opening::New {
+            options.create_new(true);
+        } else {
+            options.create(create);
+        }
+        options
+            .write(true)
+            .truncate(truncate && opening != Opening::New)
+            .append(!truncate)
+            .open(path)
+            .map(WriteStream::Host)
+    }
+
+    /// Whether `path` itself is a link. The virtual tree has none.
+    #[cfg(not(windows))]
+    pub(super) fn is_link(&self, path: &Path) -> bool {
+        !self.is_virtual()
+            && fs::symlink_metadata(path).is_ok_and(|entry| entry.file_type().is_symlink())
     }
 
     pub(super) fn mkdir(&self, path: &Path, modified: f64) -> io::Result<()> {

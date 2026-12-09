@@ -21,7 +21,8 @@ fn excel(case: &str) -> String {
         .unwrap_or_else(|| panic!("no Excel answer for {case}"))
 }
 
-/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own.
+/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own. An
+/// `env` value that begins `./` names a folder below it, which is created.
 fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -60,13 +61,23 @@ fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
         .env("TMPDIR", root.join("tmp"))
         .env_remove("TMP")
         .env_remove("TEMP")
-        .envs(env.iter().copied())
+        .envs(
+            env.iter()
+                .map(|(name, value)| match value.strip_prefix("./") {
+                    Some(folder) => {
+                        fs::create_dir_all(root.join(folder)).unwrap();
+                        (*name, root.join(folder).into_os_string())
+                    }
+                    None => (*name, value.into()),
+                }),
+        )
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{case} {backend}: {stderr}");
     fs::remove_dir_all(&root).unwrap();
-    stderr.trim().to_string()
+    // The answers file separates its columns with tabs, so a tab in an answer is `\t` there.
+    stderr.trim().replace('\t', "\\t")
 }
 
 /// The fields of a probe line, in order: a `name=value` after a comma, or a row between bars
@@ -238,4 +249,68 @@ fn temp1v_temp_path_ansi_answers_as_excel() {
 #[test]
 fn wnet1_network_connection_answers_as_excel() {
     assert_matches_excel("wnet1", &[], &["unusedFound"]);
+}
+
+/// FileTimeToSystemTime: the last positive FILETIME is in year 30828; one with the top bit set
+/// fails with 87 and leaves the SYSTEMTIME alone. SystemTimeToFileTime: a year outside
+/// 1601-30827 or a field out of range fails with 87 and leaves the FILETIME alone. A success
+/// straight after `SetLastError 5` leaves 5.
+#[test]
+fn time1_file_time_conversions_answer_as_excel() {
+    assert_matches_excel("time1", &[], &[]);
+}
+
+/// MakeSureDirectoryPathExists: 1 with LastDllError 2 when it made a folder and 0 when all
+/// were there; what follows the last backslash is not made, and a forward slash is no
+/// separator; `..`, a doubled backslash, a trailing dot or space and a relative name are made
+/// as Windows names them; a file in the way returns 0 with no error code, an empty name 0 with
+/// 87; a drive alone is fine.
+#[test]
+fn mkpath1_make_sure_directory_path_answers_as_excel() {
+    assert_matches_excel("mkpath1", &[], &[]);
+}
+
+/// GetShortPathNameW: a name that is no 8.3 name comes back as the one Windows generates
+/// (`LONGFI~1.TEX`), whatever case the caller used; an 8.3 name, `..`, a doubled backslash, a
+/// trailing dot and a forward slash stay as spelt; a missing name is 0 with 2, a missing folder
+/// or an empty path 0 with 3; success reads LastDllError 0; a NULL buffer and one too small
+/// answer the size needed. The probe prints lengths that take in the temporary folder's short
+/// path, so CalcVBA gets one as long as Excel's (36 characters, of 8.3 names).
+#[test]
+fn short1_short_path_names_answer_as_excel() {
+    let temp = [("TMPDIR", "./Users/PERSON~1/AppData/Local/Temp")];
+    assert_matches_excel("short1", &temp, &[]);
+}
+
+/// CryptBinaryToStringW and CryptStringToBinaryW with CRYPT_STRING_BASE64: lines of 64
+/// characters ending CR LF (LF under NOCR, none under NOCRLF); no bytes is 0 with 87; a short
+/// string buffer is 0 with 234; white space and missing padding decode; a decode buffer too
+/// small and URL-safe text with padding are 0 with 13; URL-safe text without padding decodes
+/// with pdwFlags 13; an empty text is 0 with 87.
+#[test]
+fn b64_base64_conversions_answer_as_excel() {
+    assert_matches_excel("b64", &[], &[]);
+}
+
+/// GetPrivateProfileString and WritePrivateProfileString (A and W): the default with
+/// LastDllError 2 for a missing key, section or file (3 for a missing folder), also for the
+/// keys of a missing section and the sections of a missing file; 234 for an answer cut short;
+/// blanks around names and values, comments, lines without an equals sign, repeated keys and
+/// sections, LF files and UTF-16 files read as Excel read them; a new key goes after the
+/// section's last line, a new section to the end; deleting what is not there changes nothing,
+/// and creates an empty file when there was none; a read-only file is 0 with 5.
+#[test]
+fn ini1v_profile_strings_answer_as_excel() {
+    assert_matches_excel("ini1v", &[], &[]);
+}
+
+/// FindFirstFile, FindNextFile and FindClose (A, W and Ex): `.` and `..` come first and the
+/// rest in NTFS order; `*.*` lists every name and `*.` those with no period; `*.htm` finds
+/// page.html through its 8.3 name, which cAlternateFileName gives; a name ending in a
+/// separator is -1 with 2, a missing folder or empty name -1 with 3; a drive's root has no `.`
+/// or `..`. Dir lists the same names. Open: `createdDuring`, where Excel listed one of two files
+/// made after FindFirstFile and reported error 53.
+#[test]
+fn find1v_file_searches_answer_as_excel() {
+    assert_matches_excel("find1v", &[], &["createdDuring"]);
 }

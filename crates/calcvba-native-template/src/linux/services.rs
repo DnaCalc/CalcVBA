@@ -148,6 +148,8 @@ pub unsafe extern "C" fn cvb_iter_init(
                 } else if let Some(object) = source.as_object_ref() {
                     if let Some(values) = object.native_collection_snapshot() {
                         values
+                    } else if let Some(values) = super::members::own_enumeration(context, &object) {
+                        values?
                     } else {
                         (*runtime(context))
                             ._host

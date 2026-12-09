@@ -192,5 +192,39 @@ Public Function Relay(ByVal peer As Object, ByVal amount As Long) As String
     For Each part In got
         listed = listed & CStr(part) & ","
     Next
-    Relay = peer.Echo("relay") & ":" & CStr(peer.Add(amount, 1)) & ":" & CStr(entry.Amount) & ":" & CStr(entry.Owner Is peer) & ":" & listed & CStr(peer.Count(got)) & ":" & CStr(peer.Count(Array(7, 8)))
+    Relay = peer.Echo("relay") & ":" & CStr(peer.Add(amount, 1)) & ":" & CStr(entry.Amount) & ":" & CStr(entry.Owner Is peer) & ":" & listed & CStr(peer.Count(got)) & ":" & CStr(peer.Count(Array(7, 8))) & ":" & peer.Describe()
+End Function
+Public Function Given(ByVal source As Object) As String
+    Dim v As Variant
+    v = source.Give(1): Given = TypeName(v)
+    v = source.Give(2): Given = Given & ":" & TypeName(v)
+    v = source.Give(3): Given = Given & ":" & TypeName(v)
+    v = source.Give(4): Given = Given & ":" & TypeName(v) & CStr(v)
+    v = source.Give(5): Given = Given & ":" & TypeName(v) & CStr(v)
+    v = source.Give(6): Given = Given & ":" & TypeName(v) & CStr(v)
+    Given = Given & ":" & CStr(source.Give(7) Is Nothing)
+    v = source.Give(8): Given = Given & ":" & TypeName(v) & CStr(IsError(v))
+End Function
+Public Function Caught(ByVal source As Object) As String
+    On Error Resume Next
+    source.Fail
+    Caught = CStr(Err.Number) & ":" & Err.Source & ":" & Err.Description
+    Err.Clear
+    Caught = Caught & "|" & CStr(source.Answer(2)) & ":" & CStr(Err.Number)
+End Function
+Public Function Stored(ByVal source As Object) As String
+    Dim bag As Collection, slots(1 To 2) As Object, item As Variant
+    Dim word As String, other As Object, v As Variant
+    Set bag = New Collection
+    bag.Add source
+    bag.Add source
+    Set slots(2) = source
+    For Each item In bag
+        Stored = Stored & CStr(item.Answer(1)) & ","
+    Next
+    Stored = Stored & CStr(slots(2).Answer(3)) & "," & CStr(bag(2) Is source) & "," & CStr(slots(1) Is Nothing)
+    word = "in"
+    source.Swap word, v, other
+    Stored = Stored & "|" & word & ":" & TypeName(v) & CStr(v) & ":" & CStr(other Is source)
+    Stored = Stored & "|" & CStr(source.Count2(, 5))
 End Function

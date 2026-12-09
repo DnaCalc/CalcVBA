@@ -217,10 +217,6 @@ End Function
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "Linux: native class call arity refusal with the engine Dictionary in the image"
-)]
 fn variant_array_and_project_default_indexing_share_compiled_routes() {
     let directory = Directory::new();
     let support = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/native_members");
@@ -450,10 +446,6 @@ fn dynamic_project_names_have_source_refusals() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "Linux: native class call arity refusal with the engine Dictionary in the image"
-)]
 fn temporary_arrays_character_input_and_nullable_fields_agree() {
     let directory = Directory::new();
     let support = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/native_members");

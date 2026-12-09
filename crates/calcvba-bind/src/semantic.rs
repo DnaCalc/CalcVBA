@@ -870,7 +870,7 @@ impl Collector {
             }
         }
         let mut types: Vec<_> = types.into_iter().collect();
-        types.sort_by(|a, b| a.0.cmp(&b.0));
+        types.sort_by_key(|entry| entry.0);
         model.expression_types = types
             .into_iter()
             .map(|((module, start, end), ty)| ExpressionType {

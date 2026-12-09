@@ -860,11 +860,13 @@ impl<'a> ProcLower<'a> {
         for token in node.child_tokens() {
             match token.kind {
                 SyntaxKind::KwNext => after_next = true,
-                SyntaxKind::Ident | SyntaxKind::BracketedIdent if after_next => {
-                    if self.resolve(token.text).is_none() && self.is_implicit_local(token.text) {
-                        // An implicit loop variable: the same implicit local.
-                        let _ = self.implicit_local(token.text);
-                    }
+                SyntaxKind::Ident | SyntaxKind::BracketedIdent
+                    if after_next
+                        && self.resolve(token.text).is_none()
+                        && self.is_implicit_local(token.text) =>
+                {
+                    // An implicit loop variable: the same implicit local.
+                    let _ = self.implicit_local(token.text);
                 }
                 _ => {}
             }

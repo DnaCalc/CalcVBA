@@ -1,12 +1,16 @@
 //! `--listen <endpoint>`: local connections, each a client session over the
 //! one workspace. A Unix domain socket on Linux and macOS; a named pipe
-//! (`\\.\pipe\<name>`) on Windows.
+//! (`\\.\pipe\<name>`) on Windows, open to this user only.
 //!
-//! A thread accepts connections and a thread per connection reads its
-//! lines; every request is handled on the thread that called [`listen`],
-//! one at a time in arrival order, so the workspace and any `run` stay on
-//! that thread. After each request every connection gets the events it
-//! asked for.
+//! A thread accepts connections, and each connection has a thread that
+//! reads its lines and one that writes its output. Every request is handled
+//! on the thread that called [`listen`], one at a time in arrival order, so
+//! the workspace and any `run` stay on that thread. After each request
+//! every connection gets the events it asked for.
+//!
+//! Output goes to a connection through a bounded queue, so a client that
+//! stops reading never holds up the others: once [`QUEUE_LINES`] lines wait
+//! for it, the service closes that connection.
 //!
 //! With an idle time ([`listen_until_idle`]) the service exits once it has
 //! had no connection and no request for that long: it first stops taking
@@ -14,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -23,8 +27,17 @@ use crate::server::{Client, Server};
 type Reader = Box<dyn Read + Send>;
 type Writer = Box<dyn Write + Send>;
 
+/// The lines a connection's output queue holds. A client that lets this
+/// many responses and events wait unread has stopped reading, and the
+/// service closes its connection.
+const QUEUE_LINES: usize = 1024;
+
+/// How long the service waits, when it shuts down, for the response to
+/// `shutdown` to reach the client that asked.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(5);
+
 enum Message {
-    Connected(u64, Writer),
+    Connected(u64, Output),
     Line(u64, String),
     Closed(u64),
     Failed(io::Error),
@@ -32,7 +45,51 @@ enum Message {
 
 struct Connection {
     client: Client,
-    writer: Writer,
+    output: Output,
+}
+
+/// A connection's output: the queue its writer thread drains, and a way to
+/// end the connection from the service's side.
+struct Output {
+    queue: SyncSender<String>,
+    closer: platform::Closer,
+    /// Disconnected when the writer thread ends.
+    done: Receiver<()>,
+}
+
+impl Output {
+    fn new(writer: Writer, closer: platform::Closer) -> Self {
+        let (queue, lines) = mpsc::sync_channel(QUEUE_LINES);
+        let (finished, done) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            write_lines(writer, &lines);
+            drop(finished);
+        });
+        Self {
+            queue,
+            closer,
+            done,
+        }
+    }
+
+    /// Queue `line`; false when the connection is gone or has stopped
+    /// reading.
+    fn send(&self, line: &str) -> bool {
+        self.queue.try_send(format!("{line}\n")).is_ok()
+    }
+
+    /// End a connection that stopped reading: its client sees the end of
+    /// the stream, and its reader and writer threads stop.
+    fn retire(self) {
+        self.closer.close();
+    }
+
+    /// Let the writer thread write what is queued, for at most `within`.
+    fn finish(self, within: Duration) {
+        let Self { queue, done, .. } = self;
+        drop(queue);
+        let _ = done.recv_timeout(within);
+    }
 }
 
 /// Serve `server` at `endpoint` until a client's `shutdown` is answered.
@@ -75,9 +132,9 @@ pub fn listen_until_idle(
             },
         };
         let (id, line) = match message {
-            Message::Connected(id, writer) => {
+            Message::Connected(id, output) => {
                 let client = Client::default();
-                connections.insert(id, Connection { client, writer });
+                connections.insert(id, Connection { client, output });
                 continue;
             }
             Message::Closed(id) => {
@@ -99,42 +156,56 @@ pub fn listen_until_idle(
         server.swap_client(&mut connection.client);
         let reply = server.handle(&line);
         server.swap_client(&mut connection.client);
-        if write_line(&mut connection.writer, &reply.line).is_err() {
-            connections.remove(&id);
-        }
+        let sent = connection.output.send(&reply.line);
         if reply.shutdown {
+            if sent && let Some(connection) = connections.remove(&id) {
+                connection.output.finish(SHUTDOWN_FLUSH);
+            }
             return Ok(());
+        }
+        if !sent && let Some(connection) = connections.remove(&id) {
+            connection.output.retire();
         }
         let mut gone = Vec::new();
         for (id, connection) in &mut connections {
             server.swap_client(&mut connection.client);
             let events = server.events();
             server.swap_client(&mut connection.client);
-            if events
-                .iter()
-                .any(|event| write_line(&mut connection.writer, event).is_err())
-            {
+            if !events.iter().all(|event| connection.output.send(event)) {
                 gone.push(*id);
             }
         }
         for id in gone {
-            connections.remove(&id);
+            if let Some(connection) = connections.remove(&id) {
+                connection.output.retire();
+            }
         }
     }
 }
 
-fn write_line(writer: &mut Writer, line: &str) -> io::Result<()> {
-    writeln!(writer, "{line}").and_then(|()| writer.flush())
+fn write_lines(mut writer: Writer, lines: &Receiver<String>) {
+    for line in lines {
+        if writer
+            .write_all(line.as_bytes())
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 fn accept(mut listener: platform::Listener, tx: Sender<Message>) {
     let mut next = 0;
     loop {
         match listener.accept() {
-            Ok((reader, writer)) => {
+            Ok((reader, writer, closer)) => {
                 next += 1;
                 let id = next;
-                if tx.send(Message::Connected(id, writer)).is_err() {
+                if tx
+                    .send(Message::Connected(id, Output::new(writer, closer)))
+                    .is_err()
+                {
                     return;
                 }
                 let tx = tx.clone();
@@ -164,12 +235,24 @@ fn read_lines(id: u64, reader: Reader, tx: Sender<Message>) {
 mod platform {
     use std::io;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
     use super::{Reader, Writer};
 
     pub(super) struct Listener(UnixListener);
+
+    /// Ends a connection from the service's side.
+    pub(super) struct Closer(UnixStream);
+
+    impl Closer {
+        /// Shut the socket down both ways: the client reads what was sent
+        /// and then the end of the stream, and a blocked read or write on
+        /// the service's side returns.
+        pub(super) fn close(&self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
 
     /// The socket's path, removed when the service stops listening.
     pub(super) struct Endpoint(PathBuf);
@@ -191,10 +274,11 @@ mod platform {
     }
 
     impl Listener {
-        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer)> {
+        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
             let (stream, _) = self.0.accept()?;
             let writer = stream.try_clone()?;
-            Ok((Box::new(stream), Box::new(writer)))
+            let closer = Closer(stream.try_clone()?);
+            Ok((Box::new(stream), Box::new(writer), closer))
         }
     }
 }
@@ -203,6 +287,7 @@ mod platform {
 mod platform {
     use std::io::{self, Read, Write};
     use std::ptr;
+    use std::sync::Arc;
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
@@ -212,10 +297,10 @@ mod platform {
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
         WriteFile,
     };
-    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess};
 
@@ -227,6 +312,10 @@ mod platform {
     // SAFETY: a kernel handle is a process-wide value; this one is owned by
     // exactly one `Handle`, which closes it once.
     unsafe impl Send for Handle {}
+
+    // SAFETY: shared handles are only passed to kernel calls, which any
+    // thread may make on a handle concurrently; none of them closes it.
+    unsafe impl Sync for Handle {}
 
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -243,6 +332,28 @@ mod platform {
 
     /// Nothing to remove: a named pipe goes when its last handle closes.
     pub(super) struct Endpoint;
+
+    /// Ends a connection from the service's side; it shares the
+    /// connection's handles, so they stay open while it can use them.
+    pub(super) struct Closer {
+        pipe: Arc<Handle>,
+        writer: Arc<Handle>,
+    }
+
+    impl Closer {
+        /// Disconnect the client, then cancel the reads and writes in
+        /// flight on the service's side: those threads see an error and
+        /// stop, and any later read or write fails at once.
+        pub(super) fn close(&self) {
+            // SAFETY: both handles are open (this value shares them) and
+            // a null OVERLAPPED cancels every operation on the handle.
+            unsafe {
+                DisconnectNamedPipe(self.pipe.0);
+                CancelIoEx(self.pipe.0, ptr::null());
+                CancelIoEx(self.writer.0, ptr::null());
+            }
+        }
+    }
 
     /// Make the first instance of the pipe `endpoint` (a bare name is put
     /// under `\\.\pipe\`). It must be the first: another process serving
@@ -290,7 +401,7 @@ mod platform {
     }
 
     impl Listener {
-        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer)> {
+        pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
             let pipe = match self.first.take() {
                 Some(pipe) => pipe,
                 None => instance(&self.name, false)?,
@@ -312,8 +423,13 @@ mod platform {
             // The next client's instance, made now so that the name always
             // has one waiting.
             self.first = Some(instance(&self.name, false)?);
-            let writer = duplicate(&pipe)?;
-            Ok((Box::new(Pipe(pipe)), Box::new(Pipe(writer))))
+            let writer = Arc::new(duplicate(&pipe)?);
+            let pipe = Arc::new(pipe);
+            let closer = Closer {
+                pipe: Arc::clone(&pipe),
+                writer: Arc::clone(&writer),
+            };
+            Ok((Box::new(Pipe(pipe)), Box::new(Pipe(writer)), closer))
         }
     }
 
@@ -384,7 +500,7 @@ mod platform {
         }
     }
 
-    struct Pipe(Handle);
+    struct Pipe(Arc<Handle>);
 
     impl Pipe {
         /// Start a read into, or a write from, `len` bytes at `buffer` and

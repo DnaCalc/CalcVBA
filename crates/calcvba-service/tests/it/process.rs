@@ -212,10 +212,8 @@ fn a_diagnostics_event_follows_the_response_to_an_edit() {
 }
 
 /// A service process the test started, stopped if the test fails first.
-#[cfg(unix)]
 struct Service(std::process::Child);
 
-#[cfg(unix)]
 impl Drop for Service {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
@@ -225,28 +223,83 @@ impl Drop for Service {
     }
 }
 
-/// One connection to a listening service.
-#[cfg(unix)]
+type Stream = (Box<dyn std::io::Read + Send>, Box<dyn Write + Send>);
+
+/// Connect to the service listening at `endpoint`, waiting for it to listen.
+fn connect(endpoint: &str) -> Stream {
+    for _ in 0..400 {
+        #[cfg(unix)]
+        if let Ok(stream) = std::os::unix::net::UnixStream::connect(endpoint) {
+            return (Box::new(stream.try_clone().unwrap()), Box::new(stream));
+        }
+        #[cfg(windows)]
+        if let Ok(pipe) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+        {
+            return (Box::new(pipe.try_clone().unwrap()), Box::new(pipe));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the service is not listening at {endpoint}");
+}
+
+/// A listening service at an endpoint of its own (a socket in a fresh
+/// folder, or a pipe), the endpoint and that folder.
+fn listening(name: &str) -> (Service, String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "calcvba-service-test-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let endpoint = if cfg!(windows) {
+        format!(
+            r"\\.\pipe\calcvba-service-test-{}-{name}",
+            std::process::id()
+        )
+    } else {
+        dir.join("service.sock").to_string_lossy().to_string()
+    };
+    let service = Service(
+        Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
+            .arg("--listen")
+            .arg(&endpoint)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start calcvba-service"),
+    );
+    (service, endpoint, dir)
+}
+
+/// One connection to a listening service. A thread reads its lines, so a
+/// service that stops answering fails the test instead of hanging it.
 struct Connection {
-    reader: BufReader<std::os::unix::net::UnixStream>,
-    writer: std::os::unix::net::UnixStream,
+    lines: std::sync::mpsc::Receiver<String>,
+    writer: Box<dyn Write + Send>,
     next: u64,
 }
 
-#[cfg(unix)]
 impl Connection {
-    fn open(path: &std::path::Path) -> Self {
-        for _ in 0..400 {
-            if let Ok(stream) = std::os::unix::net::UnixStream::connect(path) {
-                return Self {
-                    reader: BufReader::new(stream.try_clone().unwrap()),
-                    writer: stream,
-                    next: 0,
-                };
+    fn open(endpoint: &str) -> Self {
+        let (reader, writer) = connect(endpoint);
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+        });
+        Self {
+            lines,
+            writer,
+            next: 0,
         }
-        panic!("the service is not listening at {}", path.display());
     }
 
     fn call(&mut self, command: &str, args: Value) -> Value {
@@ -260,30 +313,19 @@ impl Connection {
     }
 
     fn line(&mut self) -> Value {
-        let mut line = String::new();
-        self.reader.read_line(&mut line).unwrap();
+        let line = self
+            .lines
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("a line from the service within 30 s");
         serde_json::from_str(&line).expect("a JSON line")
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn listening_clients_share_the_workspace_and_each_gets_its_events() {
-    let dir = std::env::temp_dir().join(format!("calcvba-service-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("service.sock");
-    let mut service = Service(
-        Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
-            .arg("--listen")
-            .arg(&path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start calcvba-service"),
-    );
-    let mut watcher = Connection::open(&path);
-    let mut editor = Connection::open(&path);
+    let (mut service, endpoint, dir) = listening("shared");
+    let mut watcher = Connection::open(&endpoint);
+    let mut editor = Connection::open(&endpoint);
     watcher.call("initialize", json!({"events": ["diagnostics"]}));
     editor.call("initialize", json!({"position_encoding": "utf-8"}));
     // The editor's edits are the watcher's events.
@@ -314,6 +356,65 @@ fn listening_clients_share_the_workspace_and_each_gets_its_events() {
     // A shutdown ends the service and removes its socket.
     editor.call("shutdown", json!({}));
     assert!(service.0.wait().unwrap().success());
-    assert!(!path.exists());
-    let _ = std::fs::remove_dir(&dir);
+    assert!(!std::path::Path::new(&endpoint).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_that_stops_reading_does_not_stall_the_others() {
+    let (mut service, endpoint, dir) = listening("stalled");
+    // A client that asks for diagnostics events and then reads nothing.
+    let (stalled_reader, mut stalled_writer) = connect(&endpoint);
+    let mut stalled_reader = BufReader::new(stalled_reader);
+    writeln!(
+        stalled_writer,
+        "{}",
+        json!({"id": 1, "command": "initialize", "args": {"events": ["diagnostics"]}})
+    )
+    .unwrap();
+    let mut line = String::new();
+    stalled_reader.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    let mut editor = Connection::open(&endpoint);
+    editor.call("initialize", json!({}));
+    let text = |errors: usize| {
+        let mut text = String::from("Sub Main()\r\n");
+        for _ in 0..errors {
+            text.push_str("    x = \r\n");
+        }
+        text + "End Sub\r\n"
+    };
+    editor.call(
+        "workspace.open_inline",
+        json!({"project": {"name": "P", "modules": [
+            {"name": "M", "kind": "standard", "text": text(1)}]}}),
+    );
+    // Each edit moves the diagnostics: an event for the stalled client,
+    // more than its connection holds. Every call is answered within the
+    // line timeout: the service does not wait for the stalled client.
+    let edits = 1500;
+    for i in 0..edits {
+        editor.call(
+            "module.set_text",
+            json!({"module": "M", "text": text(1 + i % 2)}),
+        );
+    }
+    editor.call("ping", json!({}));
+    // The service gave up on the stalled client and ended its connection:
+    // reading now comes to an end (after what was already sent, on Unix)
+    // well short of every event.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut received = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stalled_reader, &mut received);
+        let _ = tx.send(received);
+    });
+    let received = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the stalled connection ends");
+    let events = received.split(|b| *b == b'\n').count();
+    assert!(events < edits, "{events} events");
+    editor.call("shutdown", json!({}));
+    assert!(service.0.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
 }

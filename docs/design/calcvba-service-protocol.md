@@ -36,6 +36,10 @@ section "Not yet implemented" lists what it does not serve yet.
   `initialize` settings (position encoding, events); each must `initialize`
   first. An edit on one connection is an event on every connection that
   asked for events.
+- Each connection's responses and events wait in a queue of its own (1024
+  lines) that a thread of its own writes, so a client that stops reading
+  never holds up the others. A client that lets its queue fill has stopped
+  reading: the service closes that connection.
 - The socket is made readable and writable by its user only, and a path
   that exists already is an error (the service removes only the socket it
   made, when it stops). The pipe refuses remote clients, and a name another

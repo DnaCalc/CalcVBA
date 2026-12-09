@@ -175,6 +175,26 @@ fn linux_executable_runs_main_and_reports_unhandled_errors() {
     );
 }
 
+/// Debug.Print in a native executable lays out its print list as Print # does (dc-kp82z): `;`
+/// adjacent, `,` to the next 14-column zone, a number with its sign space and trailing space,
+/// Spc, and a trailing `;` that keeps the line open for the next Debug.Print.
+#[test]
+fn linux_executable_prints_a_print_list() {
+    let directory = Directory::new("print-list");
+    let options = directory.project(
+        "Exe",
+        "",
+        "Public Sub Main()\n    Debug.Print \"a\"; \"b\", 1; Spc(2); \"c\";\n    Debug.Print -3\nEnd Sub\n",
+    );
+    let output = build_native_executable(&options).unwrap();
+    let result = run_written::output(&mut Command::new(&output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr),
+        "ab             1   c-3 \n"
+    );
+}
+
 #[test]
 fn linux_executable_rejects_an_invalid_strconv_locale() {
     let directory = Directory::new("strconv-locale");

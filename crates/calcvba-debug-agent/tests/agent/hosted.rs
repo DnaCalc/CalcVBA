@@ -1,0 +1,253 @@
+//! The agent in a `calcvba-host` session (`SessionDebugger`), the shape DNA Calc's recalculation
+//! and Excel through the XLL share: the owner thread idles between calls, an IDE attaches by
+//! process id, and a call the host makes stops in place at a breakpoint while the host's pump
+//! runs. Excel's answers (dba1 D1, ~/codex-runs/dba1/windows-answers): the cell keeps its old
+//! value while stopped (the call has not returned), F5 gives the new value, Reset gives
+//! `#VALUE!` (the call ends as `End` ends it).
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use calcvba_debug_agent::SessionDebugger;
+use calcvba_debug_agent::hosted::Options;
+use calcvba_debug_wire::rendezvous_path;
+use calcvba_host::{Backend, BoundProcedure, Error, Module, OwnedSession, ProcedureKind};
+use calcvba_runtime::Variant;
+use calcvba_symbol::manifest as sym;
+use serde_json::json;
+
+use super::{Ide, ONE_ATTACH_POINT};
+
+/// Line 5 is `Scale = x * factor`; `Calls` counts its calls in a Static.
+const UDFS: &str = "Attribute VB_Name = \"Udfs\"\r\nPublic Function Scale(ByVal x As Double) As Double\r\n    Dim factor As Double\r\n    factor = 3\r\n    Scale = x * factor\r\nEnd Function\r\n\r\nPublic Function Calls() As Long\r\n    Static count As Long\r\n    count = count + 1\r\n    Calls = count\r\nEnd Function\r\n";
+
+fn session() -> Rc<OwnedSession> {
+    let manifest = sym::SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: sym::ProjectKind::Library,
+        modules: vec![sym::ModuleUnit {
+            module_name: "Udfs".into(),
+            module_kind: sym::ModuleKind::Procedural,
+            attributes: sym::ModuleAttributes::named("Udfs"),
+            source: UDFS.into(),
+        }],
+        references: vec![],
+        reference_projects: vec![],
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let module = Module::load_project_for_debugging(
+        &manifest,
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        calcvba_host::portability::Mode::Native,
+    )
+    .unwrap();
+    Rc::new(module.into_session(Backend::Interpreter).unwrap())
+}
+
+fn bind(session: &OwnedSession, name: &str) -> BoundProcedure {
+    session.bind("Udfs", name, ProcedureKind::Function).unwrap()
+}
+
+/// What the IDE does at the stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtStop {
+    Continue,
+    Reset,
+}
+
+/// What the IDE saw.
+#[derive(Debug)]
+struct Seen {
+    reason: serde_json::Value,
+    frame: serde_json::Value,
+    source: serde_json::Value,
+    locals: Vec<(String, String)>,
+}
+
+/// The IDE: attach by process id, set the breakpoint on `Scale = x * factor`, tell the owner
+/// thread it may call, then read the stop and continue or reset.
+fn ide(at_stop: AtStop, ready: Sender<()>) -> Seen {
+    let mut ide = Ide::start();
+    ide.request("initialize", json!({"adapterID": "calcvba"}));
+    ide.request("attach", json!({"processId": std::process::id()}));
+    ide.event("initialized");
+    let set = ide.request(
+        "setBreakpoints",
+        json!({"source": {"sourceReference": 1}, "breakpoints": [{"line": 5}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    ide.request("configurationDone", json!({}));
+    ready.send(()).unwrap();
+    let stopped = ide.event("stopped");
+    let stack = ide.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0].clone();
+    let scopes = ide.request("scopes", json!({"frameId": frame["id"]}));
+    let locals = scopes["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scope| scope["name"] == "Locals")
+        .expect("a Locals scope")["variablesReference"]
+        .clone();
+    let variables = ide.request("variables", json!({"variablesReference": locals}));
+    let locals = variables["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["name"].as_str().unwrap().to_string(),
+                v["value"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    // Leave the owner thread waiting long enough to run its pump.
+    std::thread::sleep(Duration::from_millis(50));
+    match at_stop {
+        AtStop::Continue => {
+            ide.request("continue", json!({"threadId": 1}));
+        }
+        AtStop::Reset => {
+            ide.request("terminate", json!({}));
+        }
+    }
+    ide.request("disconnect", json!({}));
+    Seen {
+        reason: stopped["reason"].clone(),
+        source: frame["source"].clone(),
+        frame,
+        locals,
+    }
+}
+
+/// The owner thread's message loop: let the agent answer between calls until `done`.
+fn idle_until(debugger: &SessionDebugger, woken: &Receiver<()>, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "the adapter did not get there");
+        if woken.recv_timeout(Duration::from_millis(20)).is_ok() {
+            assert!(debugger.idle(), "no VBA runs between calls");
+        }
+    }
+}
+
+/// Debug one call of `Scale(7)`: the IDE does `at_stop` there. The pump calls into the stopped
+/// session once. Returns the call's result, what the IDE saw and the pump's call.
+fn debug_one_call(
+    session: &Rc<OwnedSession>,
+    at_stop: AtStop,
+) -> (Result<Variant, Error>, Seen, Vec<Result<Variant, Error>>) {
+    let _one = ONE_ATTACH_POINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (wake, woken) = mpsc::channel();
+    let competing = Rc::new(RefCell::new(Vec::new()));
+    let pump = {
+        // The agent lives in the session: the pump holds it weakly.
+        let session: Weak<OwnedSession> = Rc::downgrade(session);
+        let competing = Rc::clone(&competing);
+        move || {
+            if competing.borrow().is_empty()
+                && let Some(session) = session.upgrade()
+            {
+                let call = session.call_bound(
+                    &bind(&session, "Scale"),
+                    &[Variant::from_f64(1.0)],
+                    u64::MAX,
+                );
+                competing.borrow_mut().push(call);
+            }
+        }
+    };
+    let debugger = SessionDebugger::listen(
+        Rc::clone(session),
+        Options {
+            host: "test-host".into(),
+            program: "Book1.xlsm".into(),
+            wake: Some(Arc::new(move || {
+                let _ = wake.send(());
+            })),
+            pump: Some((Box::new(pump), Duration::from_millis(2))),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(debugger.rendezvous().exists());
+    assert!(rendezvous_path(std::process::id()).exists());
+    let (ready, configured) = mpsc::channel();
+    let ide = std::thread::spawn(move || ide(at_stop, ready));
+    idle_until(&debugger, &woken, || configured.try_recv().is_ok());
+    // The host's call: it stops at the breakpoint on this thread until the IDE continues.
+    let result = session.call_bound(&bind(session, "Scale"), &[Variant::from_f64(7.0)], u64::MAX);
+    // The adapter's disconnect reaches the agent between calls.
+    idle_until(&debugger, &woken, || ide.is_finished());
+    let seen = ide.join().unwrap();
+    drop(debugger);
+    assert!(!rendezvous_path(std::process::id()).exists());
+    let competing = competing.take();
+    (result, seen, competing)
+}
+
+#[test]
+fn a_call_into_the_session_stops_at_a_breakpoint_and_returns_after_continue() {
+    let session = session();
+    let (result, seen, competing) = debug_one_call(&session, AtStop::Continue);
+    assert_eq!(result.unwrap().as_f64(), Some(21.0));
+    assert_eq!(seen.reason, "breakpoint", "{seen:?}");
+    // As the VBE's Call Stack names it: project, module, procedure.
+    assert_eq!(seen.frame["name"], "VBAProject.Udfs.Scale", "{seen:?}");
+    assert_eq!(seen.frame["line"], 5, "{seen:?}");
+    assert_eq!(seen.source["name"], "Udfs", "{seen:?}");
+    let local = |name: &str| {
+        seen.locals
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(local("x").as_deref(), Some("7"), "{seen:?}");
+    assert_eq!(local("factor").as_deref(), Some("3"), "{seen:?}");
+    // The pump ran while VBA was stopped, and its call into the stopped session ran no VBA.
+    assert_eq!(competing.len(), 1, "the pump ran while VBA was stopped");
+    assert!(
+        matches!(competing[0], Err(Error::Reentry)),
+        "{:?}",
+        competing[0]
+    );
+    // Detached, the session runs calls through.
+    let value = session
+        .call_bound(
+            &bind(&session, "Scale"),
+            &[Variant::from_f64(2.0)],
+            u64::MAX,
+        )
+        .unwrap();
+    assert_eq!(value.as_f64(), Some(6.0));
+}
+
+#[test]
+fn the_vbes_reset_at_a_stop_ends_the_call_and_resets_the_project() {
+    let session = session();
+    let calls = bind(&session, "Calls");
+    assert_eq!(
+        session.call_bound(&calls, &[], u64::MAX).unwrap().as_i32(),
+        Some(1)
+    );
+    assert_eq!(
+        session.call_bound(&calls, &[], u64::MAX).unwrap().as_i32(),
+        Some(2)
+    );
+    let (result, seen, _) = debug_one_call(&session, AtStop::Reset);
+    assert_eq!(seen.reason, "breakpoint", "{seen:?}");
+    // The call gives no value: a worksheet shows #VALUE! (Excel, dba1 D1 d).
+    assert!(matches!(result, Err(Error::Ended)), "{result:?}");
+    // Reset clears Static locals, as End does.
+    assert_eq!(
+        session.call_bound(&calls, &[], u64::MAX).unwrap().as_i32(),
+        Some(1)
+    );
+}

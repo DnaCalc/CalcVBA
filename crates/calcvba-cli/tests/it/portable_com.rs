@@ -519,3 +519,30 @@ fn native_dom_load_reads_an_absolute_file_url() {
         );
     }
 }
+
+#[test]
+fn faithful_file_system_object_takes_documented_argument_names() {
+    // VBA reference syntax: CopyFile and CopyFolder (source, destination, [overwrite]),
+    // MoveFile (source, destination), DeleteFile (filespec, [force]), DeleteFolder
+    // (folderspec, [force]), File.Copy (destination, [overwrite]). A name a method does not
+    // have is error 448 and an argument past its last parameter error 450 (cvr1 review
+    // finding 12, dc-bkkka).
+    assert_probe(
+        "fso-named-args",
+        include_str!("../fixtures/portable-fso-named-args.bas"),
+        "True|True\nTrue|450|True|0|True\n448|True|0|False|0|False\n0|True",
+    );
+}
+
+#[test]
+fn faithful_delete_folder_keeps_a_read_only_folder_without_force() {
+    // VBA reference, DeleteFolder: "force: True if folders with the read-only attribute set
+    // are to be deleted; False (default) if they are not"; Folder.Delete has the same force.
+    // Force also deletes a read-only subfolder with files in it. The error's number is not
+    // yet observed (shm1 fsoargs probe) (cvr1 review finding 6, dc-bkkka).
+    assert_probe(
+        "fso-delete-read-only-folder",
+        include_str!("../fixtures/portable-fso-delete-read-only-folder.bas"),
+        "True|True|True|True|True|True|True\n0|False|0|False|0|False",
+    );
+}

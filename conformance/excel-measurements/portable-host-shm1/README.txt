@@ -93,3 +93,11 @@ built and parsed documents (declaration, empty elements, escaping, line breaks, 
 the bytes save writes for each declared encoding, and the bin.base64 / bin.hex dataType idiom.
 Writes and deletes %TEMP%\shm1xml3*.xml. The portable DOM builds none of this yet; the answers
 decide it.
+
+fsoargs -> dc-bkkka: late-bound named arguments of CopyFile, CopyFolder, MoveFile, MoveFolder,
+DeleteFile, DeleteFolder, File.Copy and File.Delete under the reference names (overwrite,
+folderspec, force) and under OverWriteFiles, a third argument to MoveFile, and DeleteFolder and
+Folder.Delete of a read-only folder (plain, through a wildcard, with Force) and of a folder
+holding a read-only subfolder with a file. Creates and removes %TEMP%\shm1fsoargs. CalcVBA's
+portable_com faithful_file_system_object_takes_documented_argument_names and
+faithful_delete_folder_keeps_a_read_only_folder_without_force assert the documented cases.

@@ -167,7 +167,7 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
 
     let apply = args.flag("apply", false);
     let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
-    let mut outcome = commit(session, new_texts, apply, true, max)?;
+    let mut outcome = commit(session, new_texts, apply, true, max, true)?;
     outcome["symbol"] = json!(
         anchor
             .decls

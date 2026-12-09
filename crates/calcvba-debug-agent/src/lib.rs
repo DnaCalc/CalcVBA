@@ -8,6 +8,7 @@
 //! See `docs/design/vm3-debugger.md`, "Debugger process architecture".
 
 pub mod attach;
+pub mod hosted;
 pub mod session;
 pub mod standalone;
 pub mod transport;
@@ -20,6 +21,7 @@ use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugResume, DebugStop};
 
 pub use attach::AttachPoint;
+pub use hosted::SessionDebugger;
 pub use session::{DebugCompiler, ModuleSource, Session, module_infos};
 pub use transport::{Inbound, Link, Listener, Waker, connect};
 

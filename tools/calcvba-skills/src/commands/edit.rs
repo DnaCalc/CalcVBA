@@ -3,8 +3,9 @@
 //! Every edit is made in memory first and checked by the compiler; with
 //! `apply` the files are written together under this user's write lock:
 //! each is read again and must still hold the text the edit was made from,
-//! then each goes through a temporary file of its own renamed over it, and
-//! a failed rename puts back the files already replaced. Otherwise nothing
+//! each goes through a temporary file of its own, and each is checked once
+//! more as that file replaces it; a file that changed or failed puts back
+//! the files already replaced, unless they changed since. Otherwise nothing
 //! is written (a dry run).
 
 use std::collections::BTreeMap;
@@ -32,13 +33,16 @@ pub(super) fn not_editable(session: &Session, module: ModuleId) -> CommandError 
 }
 
 /// Make `new_texts` the modules' file texts, compile, and write the files
-/// when `apply`; otherwise put the old texts back.
+/// when `apply`; otherwise put the old texts back. A `rename` (checked by
+/// the language service for the modules it edits) is refused when the
+/// modules that share those modules' files would gain compile errors.
 pub(super) fn commit(
     session: &mut Session,
     new_texts: BTreeMap<ModuleId, String>,
     apply: bool,
     include_diagnostics: bool,
     max_diagnostics: usize,
+    rename: bool,
 ) -> Result<Value, CommandError> {
     let errors = |session: &Session| {
         diag::collect(session)
@@ -46,6 +50,14 @@ pub(super) fn commit(
             .filter(|d| d.severity == DiagnosticSeverity::Error)
             .count()
     };
+    let edited: Vec<ModuleId> = new_texts.keys().copied().collect();
+    let new_texts = by_file(session, new_texts)?;
+    let sharing: Vec<ModuleId> = new_texts
+        .keys()
+        .filter(|m| !edited.contains(m))
+        .copied()
+        .collect();
+    let include_diagnostics = include_diagnostics || (rename && !sharing.is_empty());
     if apply && let Some(module) = new_texts.keys().find(|m| session.is_unsaved(**m)) {
         return Err(CommandError::new(
             code::UNSAVED_CHANGES,
@@ -70,6 +82,26 @@ pub(super) fn commit(
     let diagnostics =
         include_diagnostics.then(|| diag::summary(&diag::collect(session), max_diagnostics));
     let new_errors = all_before.map(|before| introduced(&before, &diag::collect_all(session)));
+    if rename
+        && !sharing.is_empty()
+        && let Some(added) = new_errors.as_ref().filter(|e| !e.is_empty())
+    {
+        for (module, text) in &originals {
+            session.set_file_text(*module, text.clone());
+        }
+        let names: Vec<String> = sharing
+            .iter()
+            .map(|m| session.qualified_module(*m))
+            .collect();
+        return Err(CommandError::new(
+            code::RENAME_REFUSED,
+            format!(
+                "the renamed file is also {}, a module of another project, and there the rename adds compile errors; nothing was written",
+                names.join(", ")
+            ),
+        )
+        .with_details(json!({"sharing_modules": names, "new_errors": added})));
+    }
     let written = match (apply, &office) {
         (false, _) => Ok(None),
         (true, Some(office)) => write_office(session, office).map(Some),
@@ -136,6 +168,56 @@ pub(super) fn commit(
         data["new_errors"] = json!(new_errors);
     }
     Ok(data)
+}
+
+/// The edits grouped by the file behind each module (cvr1 0249 finding 5):
+/// modules of two open projects can be one file on disk. The texts given
+/// for one file must be the same (else `conflicting_edits`, nothing
+/// written), and every module that file backs gets that text, so the file is
+/// written once and every project holds what it holds.
+fn by_file(
+    session: &Session,
+    new_texts: BTreeMap<ModuleId, String>,
+) -> Result<BTreeMap<ModuleId, String>, CommandError> {
+    let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut files: BTreeMap<PathBuf, ModuleId> = BTreeMap::new();
+    for (module, text) in &new_texts {
+        let Some(file) = session.file(*module) else {
+            continue;
+        };
+        let path = identity(&file.path);
+        match files.get(&path) {
+            Some(first) if new_texts[first] != *text => {
+                let (a, b) = (
+                    session.qualified_module(*first),
+                    session.qualified_module(*module),
+                );
+                return Err(CommandError::new(
+                    code::CONFLICTING_EDITS,
+                    format!(
+                        "{a} and {b} are one file, {}, and the edit gives them different texts; make the change in one of them; no file was changed",
+                        display_path(&file.path)
+                    ),
+                )
+                .with_details(json!({"file": display_path(&file.path), "modules": [a, b]})));
+            }
+            Some(_) => {}
+            None => {
+                files.insert(path, *module);
+            }
+        }
+    }
+    // A module that has text its file does not (an editor's, in a shared
+    // session) joins too, so an applied edit is refused (`unsaved_changes`).
+    let mut out = new_texts.clone();
+    for (module, file) in &session.files {
+        if !out.contains_key(module)
+            && let Some(first) = files.get(&identity(&file.path))
+        {
+            out.insert(*module, new_texts[first].clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The compile errors in `after` that `before` did not have, matched by
@@ -238,9 +320,7 @@ fn write_office(
         )
     })?;
     let read = session.office_sha256.clone().unwrap_or_default();
-    write_files(&[(path.to_path_buf(), read, &bytes)], &mut |from, to| {
-        std::fs::rename(from, to)
-    })?;
+    write_files(&[(path.to_path_buf(), read, &bytes)], &mut |_| Ok(()))?;
     Ok(sha256_hex(&bytes))
 }
 
@@ -250,15 +330,24 @@ fn write_all(
     texts: &BTreeMap<ModuleId, String>,
     originals: &BTreeMap<ModuleId, String>,
 ) -> Result<(), CommandError> {
+    // Modules backed by one file carry one text (`by_file`): write it once.
+    let mut seen = std::collections::HashSet::new();
     let files: Vec<(PathBuf, String, &[u8])> = texts
         .iter()
         .filter_map(|(module, text)| {
             let file = session.file(*module)?;
+            let identity = file
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| file.path.clone());
+            if !seen.insert(identity) {
+                return None;
+            }
             let read = sha256_hex(originals[module].as_bytes());
             Some((file.path.clone(), read, text.as_bytes()))
         })
         .collect();
-    write_files(&files, &mut |from, to| std::fs::rename(from, to))
+    write_files(&files, &mut |_| Ok(()))
 }
 
 /// A new file's bytes written beside the file they replace.
@@ -267,17 +356,37 @@ struct Staged {
     temp: PathBuf,
     /// The file's bytes before the edit, to put back if a later file fails.
     original: Vec<u8>,
+    /// The SHA-256 of the bytes this edit puts in the file.
+    installed: String,
+}
+
+/// Why a staged file did not replace its target.
+enum NotReplaced {
+    /// The file no longer holds the bytes expected (SHA-256 of what it holds).
+    Changed(String),
+    Io(std::io::Error),
 }
 
 /// Replace each `(path, sha256 of the bytes the edit was made from, new
-/// bytes)`. Under this user's write lock, every file is read again and must
-/// still hold the bytes the edit was made from (a save since then is never
-/// overwritten); the new bytes are staged in temporary files of this
-/// process's own and then renamed over the files. If a rename fails, the
-/// files already replaced are put back and any that cannot be are named.
+/// bytes)` under this user's write lock. Every file is read first and must
+/// still hold the bytes the edit was made from; the new bytes are staged in
+/// temporary files of this process's own; then each file is checked again
+/// immediately before it is replaced (cvr1 0249 finding 2), so a save made
+/// while the edit stages is never overwritten. If a file changed or cannot
+/// be replaced, the files already replaced are put back, each only if it
+/// still holds what this edit wrote (a save made since then stays), and any
+/// not put back are named. `before_replace` runs just before each replace
+/// and each putting back (tests: a save at that moment, or a failure).
+///
+/// On Linux the replace itself is conditional: the new file is exchanged
+/// with the target and the file exchanged out is checked, so a save landing
+/// between the check and the replace is swapped back. Elsewhere (and on a
+/// Linux filesystem without exchange) a save by a program that does not take
+/// the write lock, in the moment between the last check and the rename, can
+/// still be replaced.
 fn write_files(
     files: &[(PathBuf, String, &[u8])],
-    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    before_replace: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(), CommandError> {
     let _lock = WriteLock::acquire()?;
     let mut originals = Vec::new();
@@ -293,18 +402,7 @@ fn write_files(
         })?;
         let actual = sha256_hex(&current);
         if !actual.eq_ignore_ascii_case(read) {
-            return Err(CommandError::new(
-                code::HASH_MISMATCH,
-                format!(
-                    "{} changed on disk since it was read (sha256 {actual}, read {read}); no file was changed; read it again",
-                    display_path(path)
-                ),
-            )
-            .with_details(json!({
-                "file": display_path(path),
-                "expected": read,
-                "actual": actual,
-            })));
+            return Err(changed_on_disk(path, read, &actual, &[]));
         }
         originals.push(current);
     }
@@ -315,6 +413,7 @@ fn write_files(
                 path: path.clone(),
                 temp,
                 original,
+                installed: sha256_hex(bytes),
             }),
             Err(error) => {
                 for file in &staged {
@@ -330,42 +429,175 @@ fn write_files(
             }
         }
     }
-    for (at, file) in staged.iter().enumerate() {
-        let Err(error) = rename(&file.temp, &file.path) else {
+    for (at, (file, (_, read, _))) in staged.iter().zip(files).enumerate() {
+        let failed = match before_replace(&file.path) {
+            Ok(()) => replace_if(&file.temp, &file.path, read),
+            Err(e) => {
+                let _ = std::fs::remove_file(&file.temp);
+                Err(NotReplaced::Io(e))
+            }
+        };
+        let Err(failed) = failed else {
             continue;
         };
-        for rest in &staged[at..] {
+        for rest in &staged[at + 1..] {
             let _ = std::fs::remove_file(&rest.temp);
         }
         let mut kept = Vec::new();
         for done in &staged[..at] {
-            let restored = stage(&done.path, &done.original).and_then(|temp| {
-                rename(&temp, &done.path).inspect_err(|_| {
-                    let _ = std::fs::remove_file(&temp);
-                })
-            });
-            if let Err(e) = restored {
-                kept.push(json!({"file": display_path(&done.path), "error": e.to_string()}));
+            let restored = match before_replace(&done.path) {
+                Ok(()) => stage(&done.path, &done.original)
+                    .map_err(NotReplaced::Io)
+                    .and_then(|temp| replace_if(&temp, &done.path, &done.installed)),
+                Err(e) => Err(NotReplaced::Io(e)),
+            };
+            match restored {
+                Ok(()) => {}
+                Err(NotReplaced::Changed(actual)) => kept.push(json!({
+                    "file": display_path(&done.path),
+                    "error": format!("changed since this edit wrote it (sha256 {actual}); left as it is"),
+                })),
+                Err(NotReplaced::Io(e)) => {
+                    kept.push(json!({"file": display_path(&done.path), "error": e.to_string()}))
+                }
             }
         }
-        let message = format!("cannot write {}: {error}", display_path(&file.path));
-        if kept.is_empty() {
-            return Err(CommandError::new(
-                code::IO_ERROR,
-                format!("{message}; no file was changed"),
-            ));
-        }
-        let names: Vec<&str> = kept.iter().filter_map(|k| k["file"].as_str()).collect();
-        return Err(CommandError::new(
-            code::IO_ERROR,
-            format!(
-                "{message}; {} already had the edit and could not be put back",
-                names.join(", ")
-            ),
-        )
-        .with_details(json!({"not_restored": kept})));
+        return Err(match failed {
+            NotReplaced::Changed(actual) => changed_on_disk(&file.path, read, &actual, &kept),
+            NotReplaced::Io(error) => {
+                let message = format!("cannot write {}: {error}", display_path(&file.path));
+                with_kept(CommandError::new(code::IO_ERROR, message), &kept)
+            }
+        });
     }
     Ok(())
+}
+
+/// `hash_mismatch` for a file that no longer holds the bytes the edit was
+/// made from, with the files already replaced that could not be put back.
+fn changed_on_disk(path: &Path, read: &str, actual: &str, kept: &[Value]) -> CommandError {
+    let error = CommandError::new(
+        code::HASH_MISMATCH,
+        format!(
+            "{} changed on disk since it was read (sha256 {actual}, read {read})",
+            display_path(path)
+        ),
+    );
+    let mut error = with_kept(error, kept);
+    error.message.push_str("; read it again");
+    let mut details = json!({"file": display_path(path), "expected": read, "actual": actual});
+    if let Some(not_restored) = error.details.take() {
+        details["not_restored"] = not_restored["not_restored"].clone();
+    }
+    error.with_details(details)
+}
+
+/// Says whether every file is as it was before the edit, or names those
+/// that already had it and could not be put back.
+fn with_kept(mut error: CommandError, kept: &[Value]) -> CommandError {
+    if kept.is_empty() {
+        error.message.push_str("; no file was changed");
+        return error;
+    }
+    let names: Vec<&str> = kept.iter().filter_map(|k| k["file"].as_str()).collect();
+    error.message.push_str(&format!(
+        "; {} already had the edit and could not be put back",
+        names.join(", ")
+    ));
+    error.with_details(json!({"not_restored": kept}))
+}
+
+/// Put the staged `temp` in place of `path` if `path` still holds the bytes
+/// with SHA-256 `expected`. The temporary file is gone afterwards, except
+/// when an exchange could not be undone: then it holds the other writer's
+/// save and the error names it.
+fn replace_if(temp: &Path, path: &Path, expected: &str) -> Result<(), NotReplaced> {
+    let discard = |error: NotReplaced| {
+        let _ = std::fs::remove_file(temp);
+        error
+    };
+    let current = std::fs::read(path).map_err(|e| discard(NotReplaced::Io(e)))?;
+    let actual = sha256_hex(&current);
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(discard(NotReplaced::Changed(actual)));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(done) = swap_in(temp, path, expected) {
+        return done;
+    }
+    std::fs::rename(temp, path).map_err(|e| discard(NotReplaced::Io(e)))
+}
+
+/// Linux's conditional replace: exchange `temp` with `path`, then check the
+/// file exchanged out; if it is not the one with SHA-256 `expected` (a save
+/// landed after the last check), exchange it back. `None` where the
+/// filesystem cannot exchange (the caller renames).
+#[cfg(target_os = "linux")]
+fn swap_in(temp: &Path, path: &Path, expected: &str) -> Option<Result<(), NotReplaced>> {
+    match exchange(temp, path) {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+            ) =>
+        {
+            return None;
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(temp);
+            return Some(Err(NotReplaced::Io(e)));
+        }
+    }
+    // `temp` now holds what `path` held at the moment of the exchange.
+    let displaced = std::fs::read(temp).map(|bytes| sha256_hex(&bytes));
+    if let Ok(actual) = &displaced
+        && actual.eq_ignore_ascii_case(expected)
+    {
+        let _ = std::fs::remove_file(temp);
+        return Some(Ok(()));
+    }
+    // Another writer saved after the check: give its file back.
+    if let Err(e) = exchange(temp, path) {
+        return Some(Err(NotReplaced::Io(std::io::Error::other(format!(
+            "{} changed while it was replaced and cannot be put back ({e}); its saved bytes are in {}",
+            display_path(path),
+            display_path(temp)
+        )))));
+    }
+    let _ = std::fs::remove_file(temp);
+    Some(Err(match displaced {
+        Ok(actual) => NotReplaced::Changed(actual),
+        Err(e) => NotReplaced::Io(e),
+    }))
+}
+
+/// Swap two directory entries in one step (`renameat2` with
+/// `RENAME_EXCHANGE`); EINVAL where the filesystem cannot.
+#[cfg(target_os = "linux")]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: both paths are NUL-terminated strings that outlive the call.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Write `bytes` to a new temporary file beside `path`, named for this
@@ -546,7 +778,7 @@ pub fn transaction(session: &mut Session, args: &Args) -> Result<Value, CommandE
     let apply = args.flag("apply", true);
     let include = args.flag("include_diagnostics", true);
     let max = args.int("max_diagnostics").unwrap_or(20).max(1) as usize;
-    let mut outcome = commit(session, texts, apply, include, max)?;
+    let mut outcome = commit(session, texts, apply, include, max, false)?;
     outcome["operations"] = json!(reports);
     if let Some(listed) = listed {
         outcome["pretty_listed"] = json!(listed);
@@ -902,6 +1134,130 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
+    fn files_in(tag: &str, names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("vbacli-unit-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, "old").unwrap();
+        }
+        (dir, paths)
+    }
+
+    fn left_in(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        left
+    }
+
+    /// cvr1 0249 finding 2: an editor saves the last module while the edit stages and
+    /// replaces the others. The save stays, and the files already replaced go back.
+    #[test]
+    fn a_save_while_the_edit_stages_is_kept_and_the_edit_is_undone() {
+        let (dir, paths) = files_in("save-staging", &["A.bas", "B.bas"]);
+        let read_sha = sha256_hex(b"old");
+        let files: Vec<(PathBuf, String, &[u8])> = paths
+            .iter()
+            .zip([b"new A", b"new B"])
+            .map(|(path, new)| (path.clone(), read_sha.clone(), new.as_slice()))
+            .collect();
+        let mut calls = 0;
+        let error = write_files(&files, &mut |path| {
+            calls += 1;
+            if calls == 2 {
+                std::fs::write(path, "editor B").unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, code::HASH_MISMATCH, "{}", error.message);
+        assert!(
+            error.message.contains("no file was changed"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["old", "editor B"]
+        );
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cvr1 0249 finding 2: putting a file back after a later file fails never replaces a
+    /// save made to it after this edit wrote it; the file is named as not put back.
+    #[test]
+    fn putting_a_file_back_keeps_a_save_made_after_the_edit_wrote_it() {
+        let (dir, paths) = files_in("save-rollback", &["A.bas", "B.bas", "C.bas"]);
+        let read_sha = sha256_hex(b"old");
+        let files: Vec<(PathBuf, String, &[u8])> = paths
+            .iter()
+            .zip([b"new A", b"new B", b"new C"])
+            .map(|(path, new)| (path.clone(), read_sha.clone(), new.as_slice()))
+            .collect();
+        let a = paths[0].clone();
+        let mut calls = 0;
+        let error = write_files(&files, &mut |_| {
+            calls += 1;
+            if calls == 3 {
+                std::fs::write(&a, "editor A").unwrap();
+                return Err(std::io::Error::other("refused"));
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            paths.iter().map(|p| read(p)).collect::<Vec<_>>(),
+            ["editor A", "old", "old"]
+        );
+        assert_eq!(error.code, code::IO_ERROR);
+        let details = error.details.unwrap();
+        let kept = details["not_restored"].as_array().unwrap();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["file"], display_path(&a));
+        assert!(
+            kept[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("changed since this edit wrote it"),
+            "{kept:?}"
+        );
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas", "C.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The conditional replace on Linux: a save that lands after the last check and before
+    /// the exchange is exchanged back, and the staged file is removed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_exchange_that_finds_a_save_gives_the_file_back() {
+        let (dir, paths) = files_in("exchange", &["A.bas", "B.bas"]);
+        let expected = sha256_hex(b"old");
+        let staged = stage(&paths[0], b"new A").unwrap();
+        assert!(matches!(
+            swap_in(&staged, &paths[0], &expected),
+            Some(Ok(()))
+        ));
+        assert_eq!(read(&paths[0]), "new A");
+        std::fs::write(&paths[1], "editor B").unwrap();
+        let staged = stage(&paths[1], b"new B").unwrap();
+        match swap_in(&staged, &paths[1], &expected) {
+            Some(Err(NotReplaced::Changed(actual))) => {
+                assert_eq!(actual, sha256_hex(b"editor B"))
+            }
+            Some(Ok(())) => panic!("replaced a save"),
+            Some(Err(NotReplaced::Io(e))) => panic!("{e}"),
+            None => panic!("this filesystem cannot exchange: {}", dir.display()),
+        }
+        assert_eq!(read(&paths[1]), "editor B");
+        assert_eq!(left_in(&dir), ["A.bas", "B.bas"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_failed_rename_puts_back_the_files_replaced_and_names_any_it_cannot() {
         let dir = std::env::temp_dir().join(format!("vbacli-unit-{}-restore", std::process::id()));
@@ -919,11 +1275,11 @@ mod tests {
             .collect();
         // A and B are replaced and C's rename fails; A goes back, B cannot.
         let mut calls = 0;
-        let error = write_files(&files, &mut |from, to| {
+        let error = write_files(&files, &mut |_| {
             calls += 1;
             match calls {
                 3 | 5 => Err(std::io::Error::other("refused")),
-                _ => std::fs::rename(from, to),
+                _ => Ok(()),
             }
         })
         .unwrap_err();
@@ -946,7 +1302,7 @@ mod tests {
         // A first rename that fails changes nothing and says so.
         std::fs::write(&paths[1], "old").unwrap();
         let error =
-            write_files(&files, &mut |_, _| Err(std::io::Error::other("refused"))).unwrap_err();
+            write_files(&files, &mut |_| Err(std::io::Error::other("refused"))).unwrap_err();
         assert!(
             error.message.ends_with("no file was changed"),
             "{}",

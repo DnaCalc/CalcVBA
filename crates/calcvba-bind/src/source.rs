@@ -29,7 +29,8 @@ fn header_tokens(node: SyntaxNode<'_>, range: &mut Option<(u32, u32)>) -> bool {
     for child in node.children() {
         match child {
             SyntaxElement::Token(token) => {
-                if token.kind == SyntaxKind::Newline {
+                // A `:` ends the statement (`Sub F(): x = 1: End Sub`).
+                if matches!(token.kind, SyntaxKind::Newline | SyntaxKind::Colon) {
                     return true;
                 }
                 if token.kind.is_trivia() {
@@ -58,9 +59,9 @@ fn header_tokens(node: SyntaxNode<'_>, range: &mut Option<(u32, u32)>) -> bool {
 /// Where the VBE's highlight of each statement of `block` starts, parallel to
 /// `block.statements()`: a statement after a `:` on its line starts at that colon, and one after
 /// a label on its line starts at the label (`10  y = 8`); `None` for any other statement.
-pub(crate) fn statement_leads(block: SyntaxNode<'_>) -> Vec<Option<u32>> {
+pub(crate) fn statement_leads(block: SyntaxNode<'_>, first: Option<u32>) -> Vec<Option<u32>> {
     let mut leads = Vec::new();
-    let mut lead = None;
+    let mut lead = first;
     for child in block.children() {
         match child {
             SyntaxElement::Token(token) => match token.kind {
@@ -85,6 +86,29 @@ pub(crate) fn statement_leads(block: SyntaxNode<'_>) -> Vec<Option<u32>> {
     leads
 }
 
+/// The `:` after a procedure's declaration on its line, before its body (`Sub F(): x = 1`).
+pub(crate) fn header_colon(decl: SyntaxNode<'_>) -> Option<u32> {
+    for child in decl.children() {
+        match child {
+            SyntaxElement::Token(token) if token.kind == SyntaxKind::Colon => {
+                return Some(token.offset);
+            }
+            SyntaxElement::Token(token) if token.kind == SyntaxKind::Newline => return None,
+            SyntaxElement::Node(node) if node.kind() == SyntaxKind::Block => {
+                return node.children().into_iter().find_map(|child| match child {
+                    SyntaxElement::Token(token) if token.kind == SyntaxKind::Colon => {
+                        Some(Some(token.offset))
+                    }
+                    SyntaxElement::Token(token) if token.kind.is_trivia() => None,
+                    _ => Some(None),
+                })?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The text after a block statement's body, which the VBE stops on: `End If`, `Next i`,
 /// `Loop`, `Loop Until c`, `Wend`, `End Select`, `End With`. `None` for a single-line `If`.
 pub(crate) fn tail_span(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
@@ -100,6 +124,10 @@ pub(crate) fn tail_span(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
         ))
     })?;
     let mut range: Option<(u32, u32)> = None;
+    let colon = match &children[body] {
+        SyntaxElement::Node(body) => trailing_colon(*body),
+        SyntaxElement::Token(_) => None,
+    };
     for child in &children[body + 1..] {
         let (start, end) = match child {
             SyntaxElement::Node(child) => match child.significant_range() {
@@ -112,7 +140,33 @@ pub(crate) fn tail_span(node: SyntaxNode<'_>) -> Option<(u32, u32)> {
         };
         range = Some(range.map_or((start, end), |(first, _)| (first, end)));
     }
-    range
+    range.map(|(start, end)| (colon.unwrap_or(start), end))
+}
+
+/// The `:` that ends `node` on the line of the text after it (`…: Next`, `…: End Sub`): the
+/// VBE's highlight of that text starts there.
+fn trailing_colon(node: SyntaxNode<'_>) -> Option<u32> {
+    for child in node.children().into_iter().rev() {
+        match child {
+            SyntaxElement::Token(token) if token.kind == SyntaxKind::Colon => {
+                return Some(token.offset);
+            }
+            SyntaxElement::Token(token)
+                if token.kind != SyntaxKind::Newline && token.kind.is_trivia() => {}
+            SyntaxElement::Token(_) => return None,
+            SyntaxElement::Node(node) => {
+                return match node.kind() {
+                    SyntaxKind::Block
+                    | SyntaxKind::ElseIfClause
+                    | SyntaxKind::ElseClause
+                    | SyntaxKind::CaseClause
+                    | SyntaxKind::DefaultCaseClause => trailing_colon(node),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
 }
 
 /// The `End Sub`/`End Function`/`End Property` after a procedure's body.
@@ -130,7 +184,8 @@ pub(crate) fn end_span(decl: SyntaxNode<'_>) -> Option<(u32, u32)> {
             _ => {}
         }
     }
-    range
+    let colon = decl.body_block().and_then(trailing_colon);
+    range.map(|(start, end)| (colon.unwrap_or(start), end))
 }
 
 pub(crate) fn proc_source(

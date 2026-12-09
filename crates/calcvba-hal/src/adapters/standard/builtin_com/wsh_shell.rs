@@ -64,6 +64,39 @@ pub(super) fn call(
     }
 }
 
+/// `WScript.Network`: the session's identity as Environ gives it (USERNAME, COMPUTERNAME,
+/// USERDOMAIN). Drive and printer connections reach other machines and are refused.
+pub(super) fn network(
+    host: &StandardHostServices,
+    member: &str,
+    put: bool,
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    let name = match (member, put) {
+        ("username", false) if args.is_empty() => "USERNAME",
+        ("computername", false) if args.is_empty() => "COMPUTERNAME",
+        ("userdomain", false) if args.is_empty() => "USERDOMAIN",
+        (
+            "addwindowsprinterconnection"
+            | "addprinterconnection"
+            | "enumnetworkdrives"
+            | "enumprinterconnections"
+            | "mapnetworkdrive"
+            | "removenetworkdrive"
+            | "removeprinterconnection"
+            | "setdefaultprinter",
+            false,
+        ) => {
+            return Err(host.unsupported(CapabilityId::ComActivationDispatch, "wscript_network"));
+        }
+        _ => return Err(fault(host, 438)),
+    };
+    environment(host, name)
+        .filter(|value| !value.is_empty())
+        .map(Variant::from_string)
+        .ok_or_else(|| host.unsupported(CapabilityId::ProcessEnv, "wscript_network"))
+}
+
 fn expand(host: &StandardHostServices, text: &[u16]) -> Vec<u16> {
     const PERCENT: u16 = b'%' as u16;
     let environment = host.windows_environment();

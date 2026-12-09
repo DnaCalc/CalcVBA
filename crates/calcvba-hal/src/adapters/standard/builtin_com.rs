@@ -36,6 +36,7 @@ pub(super) enum BuiltinObject {
     TextStream(RefCell<TextStream>),
     AdoStream(RefCell<AdoStream>),
     WshShell,
+    WshNetwork,
     Document(RefCell<Document>),
     /// A DOMDocument's `parseError`: whether the load it describes failed, and whether that
     /// load read a file.
@@ -76,6 +77,7 @@ impl BuiltinObject {
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
+            Self::WshNetwork => "WshNetwork",
             Self::ParseError { .. } => "IXMLDOMParseError",
             Self::Document(_) => "DOMDocument",
             Self::Element(node) => match node.kind {
@@ -99,6 +101,7 @@ impl BuiltinObject {
                 Self::AdoStream(RefCell::default())
             }
             Some(BuiltinProgId::WshShell) if host.policy.windows_faithful => Self::WshShell,
+            Some(BuiltinProgId::WshNetwork) if host.policy.windows_faithful => Self::WshNetwork,
             Some(BuiltinProgId::XmlDocument) => Self::Document(RefCell::new(Document {
                 asynchronous: true,
                 preserve_white_space: false,
@@ -222,6 +225,7 @@ impl BuiltinObject {
             Self::TextStream(stream) if !put => stream.borrow_mut().call(host, member, args),
             Self::AdoStream(stream) => stream.borrow_mut().call(host, member, put, args),
             Self::WshShell => wsh_shell::call(host, member, put, args),
+            Self::WshNetwork => wsh_shell::network(host, member, put, args),
             Self::FileSystem if !put && matches!(member, "getfilename" | "getextensionname") => {
                 let extension = member == "getextensionname";
                 let parameter = if extension { "path" } else { "pathspec" };

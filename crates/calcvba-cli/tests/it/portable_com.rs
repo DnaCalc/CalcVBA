@@ -333,6 +333,19 @@ fn faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines() {
 }
 
 #[test]
+fn faithful_mode_wscript_network_answers_the_session_identity() {
+    // WSH reference: WshNetwork's UserName, ComputerName and UserDomain name the user, the
+    // computer and the user's domain: the session's USERNAME, COMPUTERNAME and USERDOMAIN, as
+    // Environ and the GetUserNameW/GetComputerNameW shims answer them. Mapping drives and
+    // printers is refused (dc-8svfs.8).
+    assert_probe(
+        "wscript-network",
+        include_str!("../fixtures/portable-wscript-network.bas"),
+        "True|True|True|True\nTrue",
+    );
+}
+
+#[test]
 fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
     assert_probe(
         "wscript-environment",

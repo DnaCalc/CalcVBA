@@ -76,3 +76,11 @@ SkipLine with CR, CRLF after CR and past the end, SkipLine on a binary stream, R
 ReadText(0) at the end, an empty and a BOM-only text stream. In memory only. CalcVBA's
 portable_com faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines asserts the
 documented cases.
+
+wshnet -> dc-8svfs.8: WScript.Network's UserName, ComputerName and UserDomain against Environ
+(and ComputerName's case), TypeName of WScript.Network and WScript.Shell objects (CalcVBA
+answers the coclass names WshNetwork and WshShell, unmeasured), WScript.Network.1, and
+Scriptlet.TypeLib's GUID: TypeName, length, the codes after the closing brace, case, the
+version digit, and whether a repeated read or a new object gives a new GUID. Reads only. CalcVBA's
+portable_com faithful_mode_wscript_network_answers_the_session_identity asserts the Environ
+agreement.

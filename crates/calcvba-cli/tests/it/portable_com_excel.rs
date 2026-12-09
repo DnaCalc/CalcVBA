@@ -175,6 +175,12 @@ fn xml_parse_errors_match_excel() {
 /// Runs the probe `case` of `portable-host-cpa1` off Windows on both engines and compares every
 /// line with Excel's. `own` names the lines that read the PC rather than the class.
 fn assert_lines_match_excel(case: &str, own: &[&str]) {
+    assert_edited_lines_match_excel(case, &[], own);
+}
+
+/// As [`assert_lines_match_excel`], with each of `edits` (from, to) made to the source first: a
+/// probe that also uses Excel's objects does not compile without them.
+fn assert_edited_lines_match_excel(case: &str, edits: &[(&str, &str)], own: &[&str]) {
     let folder = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../conformance/excel-measurements/portable-host-cpa1"
@@ -187,8 +193,11 @@ fn assert_lines_match_excel(case: &str, own: &[&str]) {
         .iter()
         .map(|line| line.as_str().unwrap())
         .collect();
-    let source = fs::read_to_string(format!("{folder}/{case}.bas")).unwrap()
+    let mut source = fs::read_to_string(format!("{folder}/{case}.bas")).unwrap()
         + "\nPublic Sub Main()\n    Debug.Print Run()\nEnd Sub\n";
+    for (from, to) in edits {
+        source = source.replace(from, to);
+    }
     for backend in ["vm3", "jit"] {
         let root = std::env::temp_dir().join(format!(
             "calcvba-excel-{case}-{backend}-{}",
@@ -239,6 +248,18 @@ fn type_of_nothing_matches_excel() {
 #[test]
 fn text_stream_edges_match_excel() {
     assert_lines_match_excel("c1", &[]);
+}
+
+#[test]
+fn file_system_edges_match_excel() {
+    assert_edited_lines_match_excel(
+        "c2",
+        &[
+            (" As Range", " As Object"),
+            ("ThisWorkbook.Worksheets(1)", "c"),
+        ],
+        &["fso.FileExists(Range)", "fso.FileExists(two-cell Range)"],
+    );
 }
 
 #[test]

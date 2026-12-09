@@ -303,6 +303,7 @@ pub fn com_activation_support(
             | BuiltinProgId::AdoStream
             | BuiltinProgId::WshShell
             | BuiltinProgId::WshNetwork
+            | BuiltinProgId::ScriptletTypeLib
             | BuiltinProgId::XmlDocument,
         ) => host != Host::Browser,
         None => false,
@@ -1069,6 +1070,7 @@ impl<'a> Scanner<'a> {
                     | BuiltinProgId::AdoStream
                     | BuiltinProgId::WshShell
                     | BuiltinProgId::WshNetwork
+                    | BuiltinProgId::ScriptletTypeLib
                     | BuiltinProgId::XmlDocument,
                 ) => self.report.host != Host::Browser,
                 None => false,

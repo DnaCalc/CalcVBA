@@ -15,7 +15,7 @@ pub(super) fn call(
 ) -> HalResult<Variant> {
     match (member, put) {
         ("expandenvironmentstrings", false) => {
-            let value = argument(host, args, "strString")?;
+            let value = argument(host, args, "Src")?;
             let text = variant_to_vba_string(value).map_err(|_| fault(host, 13))?;
             Ok(Variant::from_utf16_units(&expand(
                 host,
@@ -49,11 +49,8 @@ pub(super) fn call(
             Ok(Variant::from_string(selected.unwrap_or_default()))
         }
         ("popup", false) => {
-            let [prompt, seconds, title, style] = ordered_arguments(
-                host,
-                args,
-                ["strText", "nSecondsToWait", "strTitle", "nType"],
-            )?;
+            let [prompt, seconds, title, style] =
+                ordered_arguments(host, args, ["Text", "SecondsToWait", "Title", "Type"])?;
             let prompt = prompt.ok_or_else(|| fault(host, 449))?;
             if long_arg(host, seconds, 0)? != 0 || title.is_some() {
                 return Err(host.unsupported(CapabilityId::UiInteraction, "wscript_popup"));
@@ -95,6 +92,26 @@ pub(super) fn network(
         .filter(|value| !value.is_empty())
         .map(Variant::from_string)
         .ok_or_else(|| host.unsupported(CapabilityId::ProcessEnv, "wscript_network"))
+}
+
+/// What `Scriptlet.TypeLib` gives as its GUID: a new random one in upper case, and after it the
+/// NUL and the letter Excel showed (wshnet: 40 characters, the last two `Chr(0) & "n"`), the
+/// reason code takes `Left$(guid, 38)`.
+pub(super) fn guid_text() -> Vec<u16> {
+    use std::hash::{BuildHasher, RandomState};
+    let half = |part: u8| RandomState::new().hash_one(part);
+    let high = (half(0) & !0xF000) | 0x4000;
+    let low = (half(1) & (u64::MAX >> 2)) | (1 << 63);
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}\0n",
+        high >> 32,
+        (high >> 16) & 0xFFFF,
+        high & 0xFFFF,
+        low >> 48,
+        low & 0xFFFF_FFFF_FFFF
+    )
+    .encode_utf16()
+    .collect()
 }
 
 fn expand(host: &StandardHostServices, text: &[u16]) -> Vec<u16> {

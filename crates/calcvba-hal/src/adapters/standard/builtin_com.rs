@@ -44,6 +44,8 @@ pub(super) enum BuiltinObject {
     AdoStream(RefCell<AdoStream>),
     WshShell,
     WshNetwork,
+    /// A Scriptlet.TypeLib, by the GUID text it made.
+    ScriptletTypeLib(Vec<u16>),
     Document(RefCell<Document>),
     /// A DOMDocument's `parseError`: whether the load it describes failed, and whether that
     /// load read a file.
@@ -85,8 +87,9 @@ impl BuiltinObject {
             Self::Drives => "Drives",
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
-            Self::WshShell => "WshShell",
-            Self::WshNetwork => "WshNetwork",
+            Self::WshShell => "IWshShell3",
+            Self::WshNetwork => "IWshNetwork2",
+            Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::ParseError { .. } => "IXMLDOMParseError",
             Self::Document(_) => "DOMDocument",
             Self::Element(node) => match node.kind {
@@ -129,6 +132,7 @@ impl BuiltinObject {
             }
             Some(BuiltinProgId::WshShell) if host.policy.windows_faithful => Self::WshShell,
             Some(BuiltinProgId::WshNetwork) if host.policy.windows_faithful => Self::WshNetwork,
+            Some(BuiltinProgId::ScriptletTypeLib) => Self::ScriptletTypeLib(wsh_shell::guid_text()),
             Some(BuiltinProgId::XmlDocument) => Self::Document(RefCell::new(Document {
                 asynchronous: true,
                 preserve_white_space: false,
@@ -332,6 +336,9 @@ impl BuiltinObject {
             Self::AdoStream(stream) => stream.borrow_mut().call(host, member, put, args),
             Self::WshShell => wsh_shell::call(host, member, put, args),
             Self::WshNetwork => wsh_shell::network(host, member, put, args),
+            Self::ScriptletTypeLib(guid) if !put && member == "guid" && args.is_empty() => {
+                Ok(Variant::from_utf16_units(guid))
+            }
             Self::FileSystem if !put && matches!(member, "getfilename" | "getextensionname") => {
                 let extension = member == "getextensionname";
                 let path = variant_to_vba_string(argument(host, args, "path")?)

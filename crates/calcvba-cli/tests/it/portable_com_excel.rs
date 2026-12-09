@@ -140,6 +140,12 @@ fn file_system_argument_names_match_excel() {
 }
 
 #[test]
+fn windows_script_host_classes_match_excel() {
+    // `guidTailCodes` starts with the code of the GUID's last digit.
+    assert_matches_excel("wshnet", &["guidTailCodes"]);
+}
+
+#[test]
 fn ado_stream_matches_excel() {
     assert_matches_excel("adocopy", &[]);
 }

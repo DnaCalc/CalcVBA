@@ -9,7 +9,6 @@ use std::rc::Rc;
 
 use calcvba_bind::{SemanticModel, SemanticSymbol, SemanticSymbolKind, SourceLocation};
 use calcvba_language_service::{Location, ModuleId, ProjectId, TextRange};
-use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::model::{SymbolKind, fold_identifier};
 use calcvba_symbol::signature::VarTypeRef;
 
@@ -32,9 +31,10 @@ impl Session {
         if let Some(model) = self.models.0.borrow().get(&project) {
             return model.clone();
         }
+        let typelibs = self.ws.type_libraries();
         let model = Rc::new(calcvba_bind::analyze_program(
             &self.ws.compiler_manifest(project),
-            &CatalogTypeLibResolver,
+            typelibs.as_ref(),
             self.ws.portability_mode(project),
         ));
         self.models.0.borrow_mut().insert(project, model.clone());

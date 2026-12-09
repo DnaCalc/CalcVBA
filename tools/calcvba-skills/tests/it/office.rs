@@ -4,8 +4,11 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use calcvba_com::{TypeLibMetadataBlob, TypeLibResolveRequest};
 use calcvba_skills::Sessions;
+use calcvba_symbol::TypeLibResolver;
 use common::*;
 use serde_json::{Value, json};
 
@@ -26,8 +29,16 @@ fn module_file(book: &Path, module: &str) -> String {
 
 #[test]
 fn an_xlsm_lists_its_modules_and_the_libraries_it_cannot_load() {
+    struct NoTypeLibraries;
+
+    impl TypeLibResolver for NoTypeLibraries {
+        fn resolve(&self, _: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            None
+        }
+    }
+
     let book = workbook("FormsWorkbook.xlsm", "office-info");
-    let mut sessions = Sessions::default();
+    let mut sessions = Sessions::with_type_libraries(Arc::new(NoTypeLibraries));
     let info = ok(run(&mut sessions, &book, "workspace.info", json!({})));
     assert_eq!(info["kind"], "office_file");
     let project = &info["projects"][0];

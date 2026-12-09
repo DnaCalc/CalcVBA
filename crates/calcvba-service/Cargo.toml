@@ -21,6 +21,9 @@ calcvba-symbol.workspace = true
 calcvba-syntax.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+calcvba-com.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

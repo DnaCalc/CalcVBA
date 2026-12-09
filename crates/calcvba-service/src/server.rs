@@ -83,11 +83,12 @@ impl Server {
 
     /// A server over `ws` (a workspace with its own type library resolver).
     pub fn with_workspace(ws: Workspace) -> Self {
+        let skills = calcvba_skills::Sessions::with_type_libraries(ws.type_libraries());
         Self {
             ws,
             runner: Runner::default(),
             client: Client::default(),
-            skills: calcvba_skills::Sessions::default(),
+            skills,
         }
     }
 
@@ -363,7 +364,7 @@ impl Server {
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
             // changed: load the workspaces again on the next call.
-            self.skills = calcvba_skills::Sessions::default();
+            self.skills = calcvba_skills::Sessions::with_type_libraries(self.ws.type_libraries());
             let message = panic
                 .downcast_ref::<String>()
                 .map(String::as_str)

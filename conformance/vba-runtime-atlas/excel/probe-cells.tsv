@@ -1,0 +1,38 @@
+# dnacalc-vba-atlas-answers/1
+# source	conformance/vba-runtime-atlas/AtlasProbe.bas, run vra1-r1
+# excel_build	16.0.20625
+# platform	Windows
+# bitness	64-bit
+# cpu	AMD64 Family 23 Model 96 Stepping 1, AuthenticAMD
+# capture_date	2026-12-09
+# rows_digest	7925f30aac1f001cb6cd562ddd38d9ed780094a1f4ac3276c4e36e3dda81f5aa
+# answers_digest	e6b16bb3c96f2c0b840e28c5f102435d8a4bb8793a568146df7db4fff6f5af66
+id	result	err
+probe-cells.1	empty	0
+probe-cells.2	null	0
+probe-cells.3	i2:0000	0
+probe-cells.4	i2:8000	0
+probe-cells.5	i2:ffff	0
+probe-cells.6	i4:80000000	0
+probe-cells.7	i4:7fffffff	0
+probe-cells.8	i8:8000000000000000	0
+probe-cells.9	i8:7fffffffffffffff	0
+probe-cells.10	ui1:ff	0
+probe-cells.11	bool:ffff	0
+probe-cells.12	bool:0000	0
+probe-cells.13	error:000007d7	0
+probe-cells.14	r4:ff7fffff	0
+probe-cells.15	r4:80000000	0
+probe-cells.16	r4:00000001	0
+probe-cells.17	r4:7fc00000	0
+probe-cells.18	r8:8000000000000000	0
+probe-cells.19	r8:7fefffffffffffff	0
+probe-cells.20	r8:0000000000000001	0
+probe-cells.21	r8:7ff8000000000000	0
+probe-cells.22	r8:7ff0000000000000	0
+probe-cells.23	cy:8000000000000000	0
+probe-cells.24	cy:00000000000186a0	0
+probe-cells.25	date:c0f2d5a000000000	0
+probe-cells.26	bstr:	0
+probe-cells.27	bstr:0041d83dde00ffff	0
+probe-cells.28	-	5

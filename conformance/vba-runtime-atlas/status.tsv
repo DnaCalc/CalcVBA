@@ -1,177 +1,277 @@
 function	family	backend	excel_builds	rows	matched	differing	refused	worst_ulp	class	calcvba_commit	last_run
-Sin	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Sin	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Cos	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Cos	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Tan	maths	vm3	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Tan	maths	jit	16.0.20527	1700	1700	0	0	0	exact	6c712dc6	2026-12-08
-Atn	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Atn	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Exp	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Exp	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Log	maths	vm3	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Log	maths	jit	16.0.20527	1500	1500	0	0	0	exact	6c712dc6	2026-12-08
-Sqr	maths	vm3	16.0.20527	22	22	0	0	0	exact	6c712dc6	2026-12-08
-Sqr	maths	jit	16.0.20527	22	22	0	0	0	exact	6c712dc6	2026-12-08
-Abs	maths	vm3	-	0	0	0	0	-	-	-	-
-Abs	maths	jit	-	0	0	0	0	-	-	-	-
-Sgn	maths	vm3	-	0	0	0	0	-	-	-	-
-Sgn	maths	jit	-	0	0	0	0	-	-	-	-
-Int	maths	vm3	-	0	0	0	0	-	-	-	-
-Int	maths	jit	-	0	0	0	0	-	-	-	-
-Fix	maths	vm3	-	0	0	0	0	-	-	-	-
-Fix	maths	jit	-	0	0	0	0	-	-	-	-
-Round	maths	vm3	-	0	0	0	0	-	-	-	-
-Round	maths	jit	-	0	0	0	0	-	-	-	-
-Rnd	maths	vm3	-	0	0	0	0	-	-	-	-
-Rnd	maths	jit	-	0	0	0	0	-	-	-	-
+Sin	maths	vm3	16.0.20527,16.0.20625	1923	1915	6	2	0	structural	fbbb6691	2026-12-09
+Sin	maths	jit	16.0.20527,16.0.20625	1923	1921	0	2	0	exact	fbbb6691	2026-12-09
+Cos	maths	vm3	16.0.20527,16.0.20625	1894	1891	2	1	0	structural	fbbb6691	2026-12-09
+Cos	maths	jit	16.0.20527,16.0.20625	1894	1893	0	1	0	exact	fbbb6691	2026-12-09
+Tan	maths	vm3	16.0.20527,16.0.20625	1894	1891	2	1	0	structural	fbbb6691	2026-12-09
+Tan	maths	jit	16.0.20527,16.0.20625	1894	1893	0	1	0	exact	fbbb6691	2026-12-09
+Atn	maths	vm3	16.0.20527,16.0.20625	1595	1587	6	2	0	structural	fbbb6691	2026-12-09
+Atn	maths	jit	16.0.20527,16.0.20625	1595	1593	0	2	0	exact	fbbb6691	2026-12-09
+Exp	maths	vm3	16.0.20527,16.0.20625	1719	1708	9	2	1	structural	fbbb6691	2026-12-09
+Exp	maths	jit	16.0.20527,16.0.20625	1719	1709	8	2	1	structural	fbbb6691	2026-12-09
+Log	maths	vm3	16.0.20527,16.0.20625	1626	1617	7	2	0	structural	fbbb6691	2026-12-09
+Log	maths	jit	16.0.20527,16.0.20625	1626	1624	0	2	0	exact	fbbb6691	2026-12-09
+Sqr	maths	vm3	16.0.20527,16.0.20625	74	65	7	2	0	structural	fbbb6691	2026-12-09
+Sqr	maths	jit	16.0.20527,16.0.20625	74	72	0	2	0	exact	fbbb6691	2026-12-09
+Abs	maths	vm3	16.0.20625	177	167	8	2	0	structural	fbbb6691	2026-12-09
+Abs	maths	jit	16.0.20625	177	175	0	2	0	exact	fbbb6691	2026-12-09
+Sgn	maths	vm3	16.0.20625	80	74	4	2	0	structural	fbbb6691	2026-12-09
+Sgn	maths	jit	16.0.20625	80	74	4	2	0	structural	fbbb6691	2026-12-09
+Int	maths	vm3	16.0.20625	167	157	8	2	0	structural	fbbb6691	2026-12-09
+Int	maths	jit	16.0.20625	167	165	0	2	0	exact	fbbb6691	2026-12-09
+Fix	maths	vm3	16.0.20625	157	147	8	2	0	structural	fbbb6691	2026-12-09
+Fix	maths	jit	16.0.20625	157	155	0	2	0	exact	fbbb6691	2026-12-09
+Round	maths	vm3	16.0.20625	1469	1458	9	2	1	structural	fbbb6691	2026-12-09
+Round	maths	jit	16.0.20625	1469	1466	1	2	1	last_bit	fbbb6691	2026-12-09
+Rnd	maths	vm3	16.0.20625	456	455	1	0	0	structural	fbbb6691	2026-12-09
+Rnd	maths	jit	16.0.20625	456	455	1	0	0	structural	fbbb6691	2026-12-09
 Randomize	maths	vm3	-	0	0	0	0	-	-	-	-
 Randomize	maths	jit	-	0	0	0	0	-	-	-	-
-Hex	maths	vm3	-	0	0	0	0	-	-	-	-
-Hex	maths	jit	-	0	0	0	0	-	-	-	-
-Oct	maths	vm3	-	0	0	0	0	-	-	-	-
-Oct	maths	jit	-	0	0	0	0	-	-	-	-
-CInt	maths	vm3	-	0	0	0	0	-	-	-	-
-CInt	maths	jit	-	0	0	0	0	-	-	-	-
-CLng	maths	vm3	-	0	0	0	0	-	-	-	-
-CLng	maths	jit	-	0	0	0	0	-	-	-	-
-CLngLng	maths	vm3	-	0	0	0	0	-	-	-	-
-CLngLng	maths	jit	-	0	0	0	0	-	-	-	-
-CLngPtr	maths	vm3	-	0	0	0	0	-	-	-	-
-CLngPtr	maths	jit	-	0	0	0	0	-	-	-	-
-CByte	maths	vm3	-	0	0	0	0	-	-	-	-
-CByte	maths	jit	-	0	0	0	0	-	-	-	-
-CSng	maths	vm3	-	0	0	0	0	-	-	-	-
-CSng	maths	jit	-	0	0	0	0	-	-	-	-
-CCur	maths	vm3	-	0	0	0	0	-	-	-	-
-CCur	maths	jit	-	0	0	0	0	-	-	-	-
+Hex	maths	vm3	16.0.20625	114	112	0	2	0	exact	fbbb6691	2026-12-09
+Hex	maths	jit	16.0.20625	114	112	0	2	0	exact	fbbb6691	2026-12-09
+Oct	maths	vm3	16.0.20625	101	99	0	2	0	exact	fbbb6691	2026-12-09
+Oct	maths	jit	16.0.20625	101	99	0	2	0	exact	fbbb6691	2026-12-09
+CInt	maths	vm3	16.0.20625	270	266	2	2	0	structural	fbbb6691	2026-12-09
+CInt	maths	jit	16.0.20625	270	266	2	2	0	structural	fbbb6691	2026-12-09
+CLng	maths	vm3	16.0.20625	274	271	1	2	0	structural	fbbb6691	2026-12-09
+CLng	maths	jit	16.0.20625	274	271	1	2	0	structural	fbbb6691	2026-12-09
+CLngLng	maths	vm3	16.0.20625	96	96	0	0	0	exact	fbbb6691	2026-12-09
+CLngLng	maths	jit	16.0.20625	96	96	0	0	0	exact	fbbb6691	2026-12-09
+CLngPtr	maths	vm3	16.0.20625	26	25	1	0	0	gross	fbbb6691	2026-12-09
+CLngPtr	maths	jit	16.0.20625	26	25	1	0	0	gross	fbbb6691	2026-12-09
+CByte	maths	vm3	16.0.20625	260	256	2	2	0	structural	fbbb6691	2026-12-09
+CByte	maths	jit	16.0.20625	260	256	2	2	0	structural	fbbb6691	2026-12-09
+CSng	maths	vm3	16.0.20625	369	358	9	2	0	structural	fbbb6691	2026-12-09
+CSng	maths	jit	16.0.20625	369	358	9	2	0	structural	fbbb6691	2026-12-09
+CCur	maths	vm3	16.0.20625	566	563	1	2	0	structural	fbbb6691	2026-12-09
+CCur	maths	jit	16.0.20625	566	563	1	2	0	structural	fbbb6691	2026-12-09
 CDec	maths	vm3	-	0	0	0	0	-	-	-	-
 CDec	maths	jit	-	0	0	0	0	-	-	-	-
-^	maths	vm3	-	0	0	0	0	-	-	-	-
-^	maths	jit	-	0	0	0	0	-	-	-	-
-+ - * Neg	maths	vm3	-	0	0	0	0	-	-	-	-
-+ - * Neg	maths	jit	-	0	0	0	0	-	-	-	-
-/	maths	vm3	-	0	0	0	0	-	-	-	-
-/	maths	jit	-	0	0	0	0	-	-	-	-
-\	maths	vm3	-	0	0	0	0	-	-	-	-
-\	maths	jit	-	0	0	0	0	-	-	-	-
-Mod	maths	vm3	-	0	0	0	0	-	-	-	-
-Mod	maths	jit	-	0	0	0	0	-	-	-	-
-Not And Or Xor Eqv Imp	maths	vm3	-	0	0	0	0	-	-	-	-
-Not And Or Xor Eqv Imp	maths	jit	-	0	0	0	0	-	-	-	-
+^	maths	vm3	16.0.20625	2835	2833	2	0	1	last_bit	fbbb6691	2026-12-09
+^	maths	jit	16.0.20625	2835	2833	2	0	1	last_bit	fbbb6691	2026-12-09
++ - * Neg	maths	vm3	16.0.20625	4953	4937	15	1	0	structural	fbbb6691	2026-12-09
++ - * Neg	maths	jit	16.0.20625	4953	4941	11	1	0	structural	fbbb6691	2026-12-09
+/	maths	vm3	16.0.20625	1046	1044	2	0	0	structural	fbbb6691	2026-12-09
+/	maths	jit	16.0.20625	1046	1044	2	0	0	structural	fbbb6691	2026-12-09
+\	maths	vm3	16.0.20625	1617	1586	31	0	0	structural	fbbb6691	2026-12-09
+\	maths	jit	16.0.20625	1617	1586	31	0	0	structural	fbbb6691	2026-12-09
+Mod	maths	vm3	16.0.20625	1617	1583	34	0	0	structural	fbbb6691	2026-12-09
+Mod	maths	jit	16.0.20625	1617	1583	34	0	0	structural	fbbb6691	2026-12-09
+Not And Or Xor Eqv Imp	maths	vm3	16.0.20625	5626	5444	181	1	0	structural	fbbb6691	2026-12-09
+Not And Or Xor Eqv Imp	maths	jit	16.0.20625	5626	5444	181	1	0	structural	fbbb6691	2026-12-09
 Currency and Decimal arithmetic	maths	vm3	-	0	0	0	0	-	-	-	-
 Currency and Decimal arithmetic	maths	jit	-	0	0	0	0	-	-	-	-
-CDbl	conversion	vm3	-	0	0	0	0	-	-	-	-
-CDbl	conversion	jit	-	0	0	0	0	-	-	-	-
-CStr	conversion	vm3	-	0	0	0	0	-	-	-	-
-CStr	conversion	jit	-	0	0	0	0	-	-	-	-
-Str	conversion	vm3	-	0	0	0	0	-	-	-	-
-Str	conversion	jit	-	0	0	0	0	-	-	-	-
-Val	conversion	vm3	-	0	0	0	0	-	-	-	-
-Val	conversion	jit	-	0	0	0	0	-	-	-	-
-CBool	conversion	vm3	-	0	0	0	0	-	-	-	-
-CBool	conversion	jit	-	0	0	0	0	-	-	-	-
-CDate	conversion	vm3	-	0	0	0	0	-	-	-	-
-CDate	conversion	jit	-	0	0	0	0	-	-	-	-
-CVDate	conversion	vm3	-	0	0	0	0	-	-	-	-
-CVDate	conversion	jit	-	0	0	0	0	-	-	-	-
-CVar	conversion	vm3	-	0	0	0	0	-	-	-	-
-CVar	conversion	jit	-	0	0	0	0	-	-	-	-
-CVErr	conversion	vm3	-	0	0	0	0	-	-	-	-
-CVErr	conversion	jit	-	0	0	0	0	-	-	-	-
-Error	conversion	vm3	-	0	0	0	0	-	-	-	-
-Error	conversion	jit	-	0	0	0	0	-	-	-	-
-Format	conversion	vm3	-	0	0	0	0	-	-	-	-
-Format	conversion	jit	-	0	0	0	0	-	-	-	-
-FormatNumber	conversion	vm3	-	0	0	0	0	-	-	-	-
-FormatNumber	conversion	jit	-	0	0	0	0	-	-	-	-
-FormatCurrency	conversion	vm3	-	0	0	0	0	-	-	-	-
-FormatCurrency	conversion	jit	-	0	0	0	0	-	-	-	-
-FormatPercent	conversion	vm3	-	0	0	0	0	-	-	-	-
-FormatPercent	conversion	jit	-	0	0	0	0	-	-	-	-
-FormatDateTime	conversion	vm3	-	0	0	0	0	-	-	-	-
-FormatDateTime	conversion	jit	-	0	0	0	0	-	-	-	-
+CDbl	conversion	vm3	16.0.20625	217	215	2	0	1	last_bit	fbbb6691	2026-12-09
+CDbl	conversion	jit	16.0.20625	217	215	2	0	1	last_bit	fbbb6691	2026-12-09
+CStr	conversion	vm3	16.0.20625	257	251	4	2	0	structural	fbbb6691	2026-12-09
+CStr	conversion	jit	16.0.20625	257	255	0	2	0	exact	fbbb6691	2026-12-09
+Str	conversion	vm3	16.0.20625	245	239	4	2	0	structural	fbbb6691	2026-12-09
+Str	conversion	jit	16.0.20625	245	243	0	2	0	exact	fbbb6691	2026-12-09
+Val	conversion	vm3	16.0.20625	126	125	1	0	1	last_bit	fbbb6691	2026-12-09
+Val	conversion	jit	16.0.20625	126	125	1	0	1	last_bit	fbbb6691	2026-12-09
+CBool	conversion	vm3	16.0.20625	154	150	3	1	0	structural	fbbb6691	2026-12-09
+CBool	conversion	jit	16.0.20625	154	150	3	1	0	structural	fbbb6691	2026-12-09
+CDate	conversion	vm3	16.0.20625	200	192	7	1	0	structural	fbbb6691	2026-12-09
+CDate	conversion	jit	16.0.20625	200	192	7	1	0	structural	fbbb6691	2026-12-09
+CVDate	conversion	vm3	16.0.20625	27	25	2	0	0	structural	fbbb6691	2026-12-09
+CVDate	conversion	jit	16.0.20625	27	25	2	0	0	structural	fbbb6691	2026-12-09
+CVar	conversion	vm3	16.0.20625	27	24	3	0	0	structural	fbbb6691	2026-12-09
+CVar	conversion	jit	16.0.20625	27	26	1	0	0	structural	fbbb6691	2026-12-09
+CVErr	conversion	vm3	16.0.20625	33	33	0	0	0	exact	fbbb6691	2026-12-09
+CVErr	conversion	jit	16.0.20625	33	33	0	0	0	exact	fbbb6691	2026-12-09
+Error	conversion	vm3	16.0.20625	1120	1120	0	0	0	exact	fbbb6691	2026-12-09
+Error	conversion	jit	16.0.20625	1120	1120	0	0	0	exact	fbbb6691	2026-12-09
+Format	conversion	vm3	16.0.20625	5812	5792	18	2	0	structural	fbbb6691	2026-12-09
+Format	conversion	jit	16.0.20625	5812	5796	14	2	0	gross	fbbb6691	2026-12-09
+FormatNumber	conversion	vm3	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatNumber	conversion	jit	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatCurrency	conversion	vm3	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatCurrency	conversion	jit	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatPercent	conversion	vm3	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatPercent	conversion	jit	16.0.20625	212	212	0	0	0	exact	fbbb6691	2026-12-09
+FormatDateTime	conversion	vm3	16.0.20625	75	75	0	0	0	exact	fbbb6691	2026-12-09
+FormatDateTime	conversion	jit	16.0.20625	75	75	0	0	0	exact	fbbb6691	2026-12-09
 implicit coercion	conversion	vm3	-	0	0	0	0	-	-	-	-
 implicit coercion	conversion	jit	-	0	0	0	0	-	-	-	-
-= <> < > <= >=	conversion	vm3	-	0	0	0	0	-	-	-	-
-= <> < > <= >=	conversion	jit	-	0	0	0	0	-	-	-	-
-IsNumeric	conversion	vm3	-	0	0	0	0	-	-	-	-
-IsNumeric	conversion	jit	-	0	0	0	0	-	-	-	-
-IsDate	conversion	vm3	-	0	0	0	0	-	-	-	-
-IsDate	conversion	jit	-	0	0	0	0	-	-	-	-
-VarType	conversion	vm3	-	0	0	0	0	-	-	-	-
-VarType	conversion	jit	-	0	0	0	0	-	-	-	-
-TypeName	conversion	vm3	-	0	0	0	0	-	-	-	-
-TypeName	conversion	jit	-	0	0	0	0	-	-	-	-
-IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	vm3	-	0	0	0	0	-	-	-	-
-IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	jit	-	0	0	0	0	-	-	-	-
-Partition	conversion	vm3	-	0	0	0	0	-	-	-	-
-Partition	conversion	jit	-	0	0	0	0	-	-	-	-
-IIf	conversion	vm3	-	0	0	0	0	-	-	-	-
-IIf	conversion	jit	-	0	0	0	0	-	-	-	-
-Choose	conversion	vm3	-	0	0	0	0	-	-	-	-
-Choose	conversion	jit	-	0	0	0	0	-	-	-	-
-Switch	conversion	vm3	-	0	0	0	0	-	-	-	-
-Switch	conversion	jit	-	0	0	0	0	-	-	-	-
-RGB	conversion	vm3	-	0	0	0	0	-	-	-	-
-RGB	conversion	jit	-	0	0	0	0	-	-	-	-
-QBColor	conversion	vm3	-	0	0	0	0	-	-	-	-
-QBColor	conversion	jit	-	0	0	0	0	-	-	-	-
-Asc AscB AscW	text	vm3	-	0	0	0	0	-	-	-	-
-Asc AscB AscW	text	jit	-	0	0	0	0	-	-	-	-
-Chr ChrB ChrW	text	vm3	-	0	0	0	0	-	-	-	-
-Chr ChrB ChrW	text	jit	-	0	0	0	0	-	-	-	-
-Len LenB	text	vm3	-	0	0	0	0	-	-	-	-
-Len LenB	text	jit	-	0	0	0	0	-	-	-	-
-Left Right Mid and B forms	text	vm3	-	0	0	0	0	-	-	-	-
-Left Right Mid and B forms	text	jit	-	0	0	0	0	-	-	-	-
-InStr InStrB InStrRev	text	vm3	-	0	0	0	0	-	-	-	-
-InStr InStrB InStrRev	text	jit	-	0	0	0	0	-	-	-	-
-LCase UCase	text	vm3	-	0	0	0	0	-	-	-	-
-LCase UCase	text	jit	-	0	0	0	0	-	-	-	-
-Trim LTrim RTrim	text	vm3	-	0	0	0	0	-	-	-	-
-Trim LTrim RTrim	text	jit	-	0	0	0	0	-	-	-	-
-Space String	text	vm3	-	0	0	0	0	-	-	-	-
-Space String	text	jit	-	0	0	0	0	-	-	-	-
-Replace	text	vm3	-	0	0	0	0	-	-	-	-
-Replace	text	jit	-	0	0	0	0	-	-	-	-
-Split Join Filter	text	vm3	-	0	0	0	0	-	-	-	-
-Split Join Filter	text	jit	-	0	0	0	0	-	-	-	-
-StrComp	text	vm3	-	0	0	0	0	-	-	-	-
-StrComp	text	jit	-	0	0	0	0	-	-	-	-
-StrConv	text	vm3	-	0	0	0	0	-	-	-	-
-StrConv	text	jit	-	0	0	0	0	-	-	-	-
-StrReverse	text	vm3	-	0	0	0	0	-	-	-	-
-StrReverse	text	jit	-	0	0	0	0	-	-	-	-
-&	text	vm3	-	0	0	0	0	-	-	-	-
-&	text	jit	-	0	0	0	0	-	-	-	-
-Like	text	vm3	-	0	0	0	0	-	-	-	-
-Like	text	jit	-	0	0	0	0	-	-	-	-
-Mid LSet RSet statements	text	vm3	-	0	0	0	0	-	-	-	-
-Mid LSet RSet statements	text	jit	-	0	0	0	0	-	-	-	-
-DateSerial TimeSerial	datetime	vm3	-	0	0	0	0	-	-	-	-
-DateSerial TimeSerial	datetime	jit	-	0	0	0	0	-	-	-	-
-DateValue TimeValue	datetime	vm3	-	0	0	0	0	-	-	-	-
-DateValue TimeValue	datetime	jit	-	0	0	0	0	-	-	-	-
-DateAdd	datetime	vm3	-	0	0	0	0	-	-	-	-
-DateAdd	datetime	jit	-	0	0	0	0	-	-	-	-
-DateDiff DatePart	datetime	vm3	-	0	0	0	0	-	-	-	-
-DateDiff DatePart	datetime	jit	-	0	0	0	0	-	-	-	-
-Year Month Day Weekday Hour Minute Second	datetime	vm3	-	0	0	0	0	-	-	-	-
-Year Month Day Weekday Hour Minute Second	datetime	jit	-	0	0	0	0	-	-	-	-
-MonthName WeekdayName	datetime	vm3	-	0	0	0	0	-	-	-	-
-MonthName WeekdayName	datetime	jit	-	0	0	0	0	-	-	-	-
+= <> < > <= >=	conversion	vm3	16.0.20625	1594	1588	6	0	0	structural	fbbb6691	2026-12-09
+= <> < > <= >=	conversion	jit	16.0.20625	1594	1588	6	0	0	structural	fbbb6691	2026-12-09
+IsNumeric	conversion	vm3	16.0.20625	143	143	0	0	0	exact	fbbb6691	2026-12-09
+IsNumeric	conversion	jit	16.0.20625	143	143	0	0	0	exact	fbbb6691	2026-12-09
+IsDate	conversion	vm3	16.0.20625	190	189	1	0	0	gross	fbbb6691	2026-12-09
+IsDate	conversion	jit	16.0.20625	190	189	1	0	0	gross	fbbb6691	2026-12-09
+VarType	conversion	vm3	16.0.20625	27	27	0	0	0	exact	fbbb6691	2026-12-09
+VarType	conversion	jit	16.0.20625	27	27	0	0	0	exact	fbbb6691	2026-12-09
+TypeName	conversion	vm3	16.0.20625	27	27	0	0	0	exact	fbbb6691	2026-12-09
+TypeName	conversion	jit	16.0.20625	27	27	0	0	0	exact	fbbb6691	2026-12-09
+IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	vm3	16.0.20625	180	174	0	6	0	exact	fbbb6691	2026-12-09
+IsArray IsEmpty IsError IsNull IsObject IsMissing	conversion	jit	16.0.20625	180	174	0	6	0	exact	fbbb6691	2026-12-09
+Partition	conversion	vm3	16.0.20625	15	15	0	0	0	exact	fbbb6691	2026-12-09
+Partition	conversion	jit	16.0.20625	15	15	0	0	0	exact	fbbb6691	2026-12-09
+IIf	conversion	vm3	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+IIf	conversion	jit	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+Choose	conversion	vm3	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+Choose	conversion	jit	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+Switch	conversion	vm3	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+Switch	conversion	jit	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+RGB	conversion	vm3	16.0.20625	28	28	0	0	0	exact	fbbb6691	2026-12-09
+RGB	conversion	jit	16.0.20625	28	28	0	0	0	exact	fbbb6691	2026-12-09
+QBColor	conversion	vm3	16.0.20625	43	43	0	0	0	exact	fbbb6691	2026-12-09
+QBColor	conversion	jit	16.0.20625	43	43	0	0	0	exact	fbbb6691	2026-12-09
+Asc AscB AscW	text	vm3	16.0.20625	153	153	0	0	0	exact	fbbb6691	2026-12-09
+Asc AscB AscW	text	jit	16.0.20625	153	153	0	0	0	exact	fbbb6691	2026-12-09
+Chr ChrB ChrW	text	vm3	16.0.20625	123	122	1	0	0	structural	fbbb6691	2026-12-09
+Chr ChrB ChrW	text	jit	16.0.20625	123	122	1	0	0	structural	fbbb6691	2026-12-09
+Len LenB	text	vm3	16.0.20625	187	177	8	2	0	structural	fbbb6691	2026-12-09
+Len LenB	text	jit	16.0.20625	187	185	0	2	0	exact	fbbb6691	2026-12-09
+Left Right Mid and B forms	text	vm3	16.0.20625	282	267	15	0	0	structural	fbbb6691	2026-12-09
+Left Right Mid and B forms	text	jit	16.0.20625	282	267	15	0	0	structural	fbbb6691	2026-12-09
+InStr InStrB InStrRev	text	vm3	16.0.20625	697	697	0	0	0	exact	fbbb6691	2026-12-09
+InStr InStrB InStrRev	text	jit	16.0.20625	697	697	0	0	0	exact	fbbb6691	2026-12-09
+LCase UCase	text	vm3	16.0.20625	124	120	4	0	0	structural	fbbb6691	2026-12-09
+LCase UCase	text	jit	16.0.20625	124	120	4	0	0	structural	fbbb6691	2026-12-09
+Trim LTrim RTrim	text	vm3	16.0.20625	186	183	3	0	0	structural	fbbb6691	2026-12-09
+Trim LTrim RTrim	text	jit	16.0.20625	186	183	3	0	0	structural	fbbb6691	2026-12-09
+Space String	text	vm3	16.0.20625	115	111	4	0	0	structural	fbbb6691	2026-12-09
+Space String	text	jit	16.0.20625	115	111	4	0	0	structural	fbbb6691	2026-12-09
+Replace	text	vm3	16.0.20625	366	366	0	0	0	exact	fbbb6691	2026-12-09
+Replace	text	jit	16.0.20625	366	366	0	0	0	exact	fbbb6691	2026-12-09
+Split Join Filter	text	vm3	16.0.20625	242	215	27	0	0	structural	fbbb6691	2026-12-09
+Split Join Filter	text	jit	16.0.20625	242	215	27	0	0	structural	fbbb6691	2026-12-09
+StrComp	text	vm3	16.0.20625	143	143	0	0	0	exact	fbbb6691	2026-12-09
+StrComp	text	jit	16.0.20625	143	143	0	0	0	exact	fbbb6691	2026-12-09
+StrConv	text	vm3	16.0.20625	218	200	18	0	0	structural	fbbb6691	2026-12-09
+StrConv	text	jit	16.0.20625	218	200	18	0	0	structural	fbbb6691	2026-12-09
+StrReverse	text	vm3	16.0.20625	51	51	0	0	0	exact	fbbb6691	2026-12-09
+StrReverse	text	jit	16.0.20625	51	51	0	0	0	exact	fbbb6691	2026-12-09
+&	text	vm3	16.0.20625	746	746	0	0	0	exact	fbbb6691	2026-12-09
+&	text	jit	16.0.20625	746	746	0	0	0	exact	fbbb6691	2026-12-09
+Like	text	vm3	16.0.20625	1730	1702	28	0	0	structural	fbbb6691	2026-12-09
+Like	text	jit	16.0.20625	1730	1702	28	0	0	structural	fbbb6691	2026-12-09
+Mid LSet RSet statements	text	vm3	16.0.20625	12	12	0	0	0	exact	fbbb6691	2026-12-09
+Mid LSet RSet statements	text	jit	16.0.20625	12	12	0	0	0	exact	fbbb6691	2026-12-09
+DateSerial TimeSerial	datetime	vm3	16.0.20625	362	343	19	0	0	structural	fbbb6691	2026-12-09
+DateSerial TimeSerial	datetime	jit	16.0.20625	362	343	19	0	0	structural	fbbb6691	2026-12-09
+DateValue TimeValue	datetime	vm3	16.0.20625	120	117	3	0	0	structural	fbbb6691	2026-12-09
+DateValue TimeValue	datetime	jit	16.0.20625	120	117	3	0	0	structural	fbbb6691	2026-12-09
+DateAdd	datetime	vm3	16.0.20625	1831	1831	0	0	0	exact	fbbb6691	2026-12-09
+DateAdd	datetime	jit	16.0.20625	1831	1831	0	0	0	exact	fbbb6691	2026-12-09
+DateDiff DatePart	datetime	vm3	16.0.20625	6420	6401	19	0	0	gross	fbbb6691	2026-12-09
+DateDiff DatePart	datetime	jit	16.0.20625	6420	6401	19	0	0	gross	fbbb6691	2026-12-09
+Year Month Day Weekday Hour Minute Second	datetime	vm3	16.0.20625	2359	2334	25	0	0	gross	fbbb6691	2026-12-09
+Year Month Day Weekday Hour Minute Second	datetime	jit	16.0.20625	2359	2334	25	0	0	gross	fbbb6691	2026-12-09
+MonthName WeekdayName	datetime	vm3	16.0.20625	106	106	0	0	0	exact	fbbb6691	2026-12-09
+MonthName WeekdayName	datetime	jit	16.0.20625	106	106	0	0	0	exact	fbbb6691	2026-12-09
 Date arithmetic	datetime	vm3	-	0	0	0	0	-	-	-	-
 Date arithmetic	datetime	jit	-	0	0	0	0	-	-	-	-
 Calendar	datetime	vm3	-	0	0	0	0	-	-	-	-
 Calendar	datetime	jit	-	0	0	0	0	-	-	-	-
 Now Date Time Timer	datetime	vm3	-	0	0	0	0	-	-	-	-
 Now Date Time Timer	datetime	jit	-	0	0	0	0	-	-	-	-
-FV PV Pmt IPmt PPmt	financial	vm3	-	0	0	0	0	-	-	-	-
-FV PV Pmt IPmt PPmt	financial	jit	-	0	0	0	0	-	-	-	-
-NPer Rate	financial	vm3	-	0	0	0	0	-	-	-	-
-NPer Rate	financial	jit	-	0	0	0	0	-	-	-	-
-NPV IRR MIRR	financial	vm3	-	0	0	0	0	-	-	-	-
-NPV IRR MIRR	financial	jit	-	0	0	0	0	-	-	-	-
-SLN SYD DDB	financial	vm3	-	0	0	0	0	-	-	-	-
-SLN SYD DDB	financial	jit	-	0	0	0	0	-	-	-	-
+FV PV Pmt IPmt PPmt	financial	vm3	16.0.20625	3685	3510	175	0	749173338735689	structural	fbbb6691	2026-12-09
+FV PV Pmt IPmt PPmt	financial	jit	16.0.20625	3685	3510	175	0	749173338735689	structural	fbbb6691	2026-12-09
+NPer Rate	financial	vm3	16.0.20625	1378	1290	88	0	250001300761002	structural	fbbb6691	2026-12-09
+NPer Rate	financial	jit	16.0.20625	1378	1290	88	0	250001300761002	structural	fbbb6691	2026-12-09
+NPV IRR MIRR	financial	vm3	16.0.20625	336	329	7	0	4372995238176751616	structural	fbbb6691	2026-12-09
+NPV IRR MIRR	financial	jit	16.0.20625	336	329	7	0	4372995238176751616	structural	fbbb6691	2026-12-09
+SLN SYD DDB	financial	vm3	16.0.20625	483	476	7	0	1	last_bit	fbbb6691	2026-12-09
+SLN SYD DDB	financial	jit	16.0.20625	483	476	7	0	1	last_bit	fbbb6691	2026-12-09
+<Text	?	vm3	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
+<Text	?	jit	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
+=Text	?	vm3	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
+=Text	?	jit	16.0.20625	25	25	0	0	0	exact	fbbb6691	2026-12-09
+CStr(CDec)	?	vm3	16.0.20625	63	63	0	0	0	exact	fbbb6691	2026-12-09
+CStr(CDec)	?	jit	16.0.20625	63	63	0	0	0	exact	fbbb6691	2026-12-09
+Chr$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Chr$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+ChrB$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+ChrB$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+ChrW$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+ChrW$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Error$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Error$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Hex$	?	vm3	16.0.20625	11	11	0	0	0	exact	fbbb6691	2026-12-09
+Hex$	?	jit	16.0.20625	11	11	0	0	0	exact	fbbb6691	2026-12-09
+IRRGuess	?	vm3	16.0.20625	105	97	8	0	13743731969	structural	fbbb6691	2026-12-09
+IRRGuess	?	jit	16.0.20625	105	97	8	0	13743731969	structural	fbbb6691	2026-12-09
+If:B	?	vm3	16.0.20625	2	2	0	0	0	exact	fbbb6691	2026-12-09
+If:B	?	jit	16.0.20625	2	2	0	0	0	exact	fbbb6691	2026-12-09
+If:C	?	vm3	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+If:C	?	jit	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+If:D	?	vm3	16.0.20625	23	23	0	0	0	exact	fbbb6691	2026-12-09
+If:D	?	jit	16.0.20625	23	23	0	0	0	exact	fbbb6691	2026-12-09
+If:F	?	vm3	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+If:F	?	jit	16.0.20625	10	10	0	0	0	exact	fbbb6691	2026-12-09
+If:I	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+If:I	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+If:L	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+If:L	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+If:S	?	vm3	16.0.20625	10	8	2	0	0	structural	fbbb6691	2026-12-09
+If:S	?	jit	16.0.20625	10	8	2	0	0	structural	fbbb6691	2026-12-09
+If:T	?	vm3	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+If:T	?	jit	16.0.20625	8	8	0	0	0	exact	fbbb6691	2026-12-09
+If:Y	?	vm3	16.0.20625	3	3	0	0	0	exact	fbbb6691	2026-12-09
+If:Y	?	jit	16.0.20625	3	3	0	0	0	exact	fbbb6691	2026-12-09
+InStrText	?	vm3	16.0.20625	104	104	0	0	0	exact	fbbb6691	2026-12-09
+InStrText	?	jit	16.0.20625	104	104	0	0	0	exact	fbbb6691	2026-12-09
+LCase$	?	vm3	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+LCase$	?	jit	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+LTrim$	?	vm3	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+LTrim$	?	jit	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+Left$	?	vm3	16.0.20625	29	29	0	0	0	exact	fbbb6691	2026-12-09
+Left$	?	jit	16.0.20625	29	29	0	0	0	exact	fbbb6691	2026-12-09
+LeftB	?	vm3	16.0.20625	39	39	0	0	0	exact	fbbb6691	2026-12-09
+LeftB	?	jit	16.0.20625	39	39	0	0	0	exact	fbbb6691	2026-12-09
+LeftB$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+LeftB$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+LeftB:SL	?	vm3	16.0.20625	40	40	0	0	0	exact	fbbb6691	2026-12-09
+LeftB:SL	?	jit	16.0.20625	40	40	0	0	0	exact	fbbb6691	2026-12-09
+LetBoolean	?	vm3	16.0.20625	151	150	1	0	0	gross	fbbb6691	2026-12-09
+LetBoolean	?	jit	16.0.20625	151	150	1	0	0	gross	fbbb6691	2026-12-09
+LetByte	?	vm3	16.0.20625	151	149	2	0	0	structural	fbbb6691	2026-12-09
+LetByte	?	jit	16.0.20625	151	149	2	0	0	structural	fbbb6691	2026-12-09
+LetCurrency	?	vm3	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetCurrency	?	jit	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetDate	?	vm3	16.0.20625	151	143	8	0	0	structural	fbbb6691	2026-12-09
+LetDate	?	jit	16.0.20625	151	143	8	0	0	structural	fbbb6691	2026-12-09
+LetDouble	?	vm3	16.0.20625	151	149	2	0	1	last_bit	fbbb6691	2026-12-09
+LetDouble	?	jit	16.0.20625	151	149	2	0	1	last_bit	fbbb6691	2026-12-09
+LetInteger	?	vm3	16.0.20625	151	147	4	0	0	structural	fbbb6691	2026-12-09
+LetInteger	?	jit	16.0.20625	151	147	4	0	0	structural	fbbb6691	2026-12-09
+LetLong	?	vm3	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetLong	?	jit	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetLongLong	?	vm3	16.0.20625	151	150	1	0	0	gross	fbbb6691	2026-12-09
+LetLongLong	?	jit	16.0.20625	151	150	1	0	0	gross	fbbb6691	2026-12-09
+LetSingle	?	vm3	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetSingle	?	jit	16.0.20625	151	150	1	0	0	structural	fbbb6691	2026-12-09
+LetString	?	vm3	16.0.20625	151	151	0	0	0	exact	fbbb6691	2026-12-09
+LetString	?	jit	16.0.20625	151	151	0	0	0	exact	fbbb6691	2026-12-09
+LikeText	?	vm3	16.0.20625	1668	1642	26	0	0	structural	fbbb6691	2026-12-09
+LikeText	?	jit	16.0.20625	1668	1642	26	0	0	structural	fbbb6691	2026-12-09
+Mid$	?	vm3	16.0.20625	48	48	0	0	0	exact	fbbb6691	2026-12-09
+Mid$	?	jit	16.0.20625	48	48	0	0	0	exact	fbbb6691	2026-12-09
+MidB	?	vm3	16.0.20625	62	60	2	0	0	structural	fbbb6691	2026-12-09
+MidB	?	jit	16.0.20625	62	60	2	0	0	structural	fbbb6691	2026-12-09
+MidB$	?	vm3	16.0.20625	4	4	0	0	0	exact	fbbb6691	2026-12-09
+MidB$	?	jit	16.0.20625	4	4	0	0	0	exact	fbbb6691	2026-12-09
+MidSet	?	vm3	16.0.20625	20	20	0	0	0	exact	fbbb6691	2026-12-09
+MidSet	?	jit	16.0.20625	20	20	0	0	0	exact	fbbb6691	2026-12-09
+Oct$	?	vm3	16.0.20625	11	11	0	0	0	exact	fbbb6691	2026-12-09
+Oct$	?	jit	16.0.20625	11	11	0	0	0	exact	fbbb6691	2026-12-09
+RTrim$	?	vm3	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+RTrim$	?	jit	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+Right$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Right$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+RightB	?	vm3	16.0.20625	39	39	0	0	0	exact	fbbb6691	2026-12-09
+RightB	?	jit	16.0.20625	39	39	0	0	0	exact	fbbb6691	2026-12-09
+RightB$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+RightB$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Space$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Space$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Str$	?	vm3	16.0.20625	38	38	0	0	0	exact	fbbb6691	2026-12-09
+Str$	?	jit	16.0.20625	38	38	0	0	0	exact	fbbb6691	2026-12-09
+String$	?	vm3	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+String$	?	jit	16.0.20625	5	5	0	0	0	exact	fbbb6691	2026-12-09
+Trim$	?	vm3	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+Trim$	?	jit	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+UCase$	?	vm3	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09
+UCase$	?	jit	16.0.20625	11	10	1	0	0	structural	fbbb6691	2026-12-09

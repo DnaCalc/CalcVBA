@@ -38,9 +38,14 @@ fn in_date_range(serial: f64) -> Result<f64, DateTextError> {
     }
 }
 
-/// Validate a parsed date without applying DateSerial's month and day rollover.
+/// Validate a parsed date without applying DateSerial's month and day rollover. Day 30 of any
+/// Hijri month is valid, and of a month of 29 is the first of the next (Excel, P_HijriMonths.51).
 pub fn ymd_is_valid(y: i64, m: i64, d: i64, calendar: Calendar) -> bool {
-    (1..=12).contains(&m) && (1..=calendar.month_days(y, m)).contains(&d)
+    let days = match calendar {
+        Calendar::Gregorian => calendar.month_days(y, m),
+        Calendar::Hijri => 30,
+    };
+    (1..=12).contains(&m) && (1..=days).contains(&d)
 }
 
 /// The year, month and day of date text in `calendar` (no time of day), each in range.
@@ -175,8 +180,14 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
         (Calendar::Hijri, _) => year,
         (Calendar::Gregorian, _) => region.expand_year(year),
     };
-    let s = s.trim();
-    let mut month = None;
+    let named = match calendar {
+        Calendar::Gregorian => None,
+        Calendar::Hijri => crate::calendar::hijri_month_in(s),
+    };
+    let (mut month, s) = match &named {
+        Some((month, rest)) => (Some(*month), rest.trim()),
+        None => (None, s.trim()),
+    };
     let mut nums: Vec<i64> = Vec::new();
     let mut first_token_len = 0;
     let mut last_token_len = 0;

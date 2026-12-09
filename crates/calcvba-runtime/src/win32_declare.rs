@@ -45,7 +45,8 @@ pub enum Win32Declare {
     SysFreeString,
     SysStringLen,
     SysReAllocString,
-    GuidFromString,
+    IidFromString,
+    ClsidFromString,
     SetLastError,
     GetLastError,
     CryptBinaryToStringWide,
@@ -150,7 +151,7 @@ impl Win32Declare {
                 bytes: GUID_BYTES,
                 nullable: false,
             }],
-            Self::GuidFromString => &[RecordParam {
+            Self::IidFromString | Self::ClsidFromString => &[RecordParam {
                 index: 1,
                 bytes: GUID_BYTES,
                 nullable: false,
@@ -297,7 +298,11 @@ impl Win32Declare {
                         ("Any" | "Byte", true) | ("LongPtr", false),
                     ],
                     Some("Long"),
-                ) => Some(Self::GuidFromString),
+                ) => Some(if entry == "IIDFromString" {
+                    Self::IidFromString
+                } else {
+                    Self::ClsidFromString
+                }),
                 _ => None,
             };
         }

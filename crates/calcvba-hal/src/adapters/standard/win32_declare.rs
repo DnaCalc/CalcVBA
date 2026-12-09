@@ -25,7 +25,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetEnvironmentVariableWide
             | Win32Declare::SetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
-            | Win32Declare::GuidFromString
+            | Win32Declare::IidFromString
+            | Win32Declare::ClsidFromString
             | Win32Declare::DeleteFileAnsi
             | Win32Declare::DeleteFileWide
             | Win32Declare::SetLastError
@@ -99,7 +100,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
         Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
-        Win32Declare::GuidFromString => guid_from_string as *const (),
+        Win32Declare::IidFromString => iid_from_string as *const (),
+        Win32Declare::ClsidFromString => clsid_from_string as *const (),
         Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
         Win32Declare::DeleteFileWide => delete_file_wide as *const (),
         Win32Declare::SetLastError => set_last_error as *const (),
@@ -359,54 +361,150 @@ unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize 
     dest.expose_provenance()
 }
 
-/// IIDFromString and CLSIDFromString on "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (hex digits
-/// in either case): the GUID and S_OK. Other text (a ProgID, which CLSIDFromString looks up in
-/// the registry, or a malformed GUID) is refused: its result is not known here.
-unsafe extern "C" fn guid_from_string(
+/// What the text of a GUID parses to.
+enum GuidText {
+    /// "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}", hex digits in either case.
+    Guid([u8; 16]),
+    /// 38 characters that stop being that: zeros but for the digits read before the fault.
+    Partial([u8; 16]),
+    /// Text of another length.
+    Other,
+}
+
+/// Reads a GUID's 38 characters in order, field by field: Data1, Data2 and Data3 little-endian,
+/// then Data4's eight bytes.
+fn parse_guid_text(units: &[u16]) -> GuidText {
+    if units.len() != 38 {
+        return GuidText::Other;
+    }
+    let mut guid = [0u8; 16];
+    let mut at = 0;
+    let literal = |at: &mut usize, wanted: u8| {
+        let found = units[*at] == u16::from(wanted);
+        *at += usize::from(found);
+        found
+    };
+    let digit = |unit: u16| char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16));
+    // (first byte, byte count, little-endian) of each run of digits, and what follows it.
+    let fields = [
+        (0, 4, true, b'-'),
+        (4, 2, true, b'-'),
+        (6, 2, true, b'-'),
+        (8, 2, false, b'-'),
+        (10, 6, false, b'}'),
+    ];
+    if !literal(&mut at, b'{') {
+        return GuidText::Partial(guid);
+    }
+    for (first, count, little_endian, after) in fields {
+        let mut value = 0u64;
+        let mut complete = true;
+        for _ in 0..count * 2 {
+            match digit(units[at]) {
+                Some(digit) => value = value << 4 | u64::from(digit),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+            at += 1;
+        }
+        let bytes = value.to_le_bytes();
+        for index in 0..count {
+            guid[first + index] = if little_endian {
+                bytes[index]
+            } else {
+                bytes[count - 1 - index]
+            };
+        }
+        if !complete || !literal(&mut at, after) {
+            return GuidText::Partial(guid);
+        }
+    }
+    GuidText::Guid(guid)
+}
+
+/// IIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
+/// characters in braces; E_INVALIDARG with the GUID untouched for text of another length (no
+/// braces, a short group, a leading space, an empty string, a ProgID); CO_E_IIDSTRING for a bad
+/// digit, the GUID zeroed but for the digits read before it. A null pointer is refused: Excel
+/// was not asked.
+unsafe extern "C" fn iid_from_string(
     host: *const StandardHostServices,
     text: *const u16,
     output: *mut u8,
 ) -> i32 {
+    const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
+    const CO_E_IIDSTRING: i32 = 0x8004_01F4_u32 as i32;
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-    let units = (!text.is_null()).then(|| unsafe { wide_units(text) });
-    let Some(guid) = units.and_then(|units| parse_braced_guid(&units)) else {
+    if text.is_null() {
         host.refuse_declare(host.unsupported(
             crate::model::CapabilityId::DynamicLinking,
             "guid_from_string",
         ));
         return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let (guid, result) = match parse_guid_text(&unsafe { wide_units(text) }) {
+        GuidText::Guid(guid) => (guid, 0),
+        GuidText::Partial(guid) => (guid, CO_E_IIDSTRING),
+        GuidText::Other => return E_INVALIDARG,
     };
     // SAFETY: the Declare plan checked the argument is a GUID-sized record.
     unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
-    0
+    result
 }
 
-/// The 16 bytes of a braced GUID string: Data1, Data2 and Data3 little-endian, then Data4.
-fn parse_braced_guid(units: &[u16]) -> Option<[u8; 16]> {
-    let text = String::from_utf16(units).ok()?;
-    let inner = text.strip_prefix('{')?.strip_suffix('}')?;
-    let groups: Vec<&str> = inner.split('-').collect();
-    let [a, b, c, d, e] = groups.as_slice() else {
-        return None;
+/// Scripting.Dictionary's class, as its type library and Excel's answer (decl3 clsidProgId) have
+/// it: {EE09B103-97E0-11CF-978F-00A02463E06F}.
+const SCRIPTING_DICTIONARY_CLSID: [u8; 16] = [
+    0x03, 0xB1, 0x09, 0xEE, 0xE0, 0x97, 0xCF, 0x11, 0x97, 0x8F, 0x00, 0xA0, 0x24, 0x63, 0xE0, 0x6F,
+];
+
+/// CLSIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
+/// characters in braces; CO_E_CLASSSTRING with the GUID untouched for an empty string; any other
+/// text is a ProgID, which gives its class (Scripting.Dictionary's is the one known here) or
+/// CO_E_CLASSSTRING and a zeroed GUID (a GUID without braces, a ProgID nobody registered). A
+/// null pointer is refused: Excel was not asked.
+unsafe extern "C" fn clsid_from_string(
+    host: *const StandardHostServices,
+    text: *const u16,
+    output: *mut u8,
+) -> i32 {
+    const CO_E_CLASSSTRING: i32 = 0x8004_01F3_u32 as i32;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if text.is_null() {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::DynamicLinking,
+            "guid_from_string",
+        ));
+        return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let units = unsafe { wide_units(text) };
+    if units.is_empty() {
+        return CO_E_CLASSSTRING;
+    }
+    let (guid, result) = if units[0] == u16::from(b'{') {
+        match parse_guid_text(&units) {
+            GuidText::Guid(guid) => (guid, 0),
+            GuidText::Partial(guid) => (guid, CO_E_CLASSSTRING),
+            GuidText::Other => ([0; 16], CO_E_CLASSSTRING),
+        }
+    } else {
+        // The runtime itself serves Scripting.Dictionary on every host.
+        let prog_id = String::from_utf16_lossy(&units);
+        if prog_id.eq_ignore_ascii_case("Scripting.Dictionary") {
+            (SCRIPTING_DICTIONARY_CLSID, 0)
+        } else {
+            ([0; 16], CO_E_CLASSSTRING)
+        }
     };
-    let lengths = [a.len(), b.len(), c.len(), d.len(), e.len()];
-    if lengths != [8, 4, 4, 4, 12] || !inner.chars().all(|c| c == '-' || c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut guid = [0u8; 16];
-    guid[..4].copy_from_slice(&u32::from_str_radix(a, 16).ok()?.to_le_bytes());
-    guid[4..6].copy_from_slice(&u16::from_str_radix(b, 16).ok()?.to_le_bytes());
-    guid[6..8].copy_from_slice(&u16::from_str_radix(c, 16).ok()?.to_le_bytes());
-    for (index, pair) in [d, e]
-        .iter()
-        .flat_map(|group| group.as_bytes().chunks(2))
-        .enumerate()
-    {
-        guid[8 + index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(guid)
+    // SAFETY: the Declare plan checked the argument is a GUID-sized record.
+    unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
+    result
 }
 
 /// SysAllocString: a new BSTR holding the string at `text`; NULL for a NULL pointer.
@@ -974,7 +1072,7 @@ unsafe extern "C" fn write_private_profile_string_wide(
     write_private_profile(host, section, key, value, file, false)
 }
 
-/// MoveFileExW: nonzero on success; refused where the Win32 reference gives no error.
+/// MoveFileExW: nonzero on success, 0 with the last error Excel read for the failure.
 unsafe extern "C" fn move_file_ex_wide(
     host: *const StandardHostServices,
     from: *const u16,
@@ -986,7 +1084,11 @@ unsafe extern "C" fn move_file_ex_wide(
     // SAFETY: the Declare caller supplies NULL or NUL-terminated UTF-16 strings.
     let (from, to) = unsafe { (wide_argument(from), wide_argument(to)) };
     match host.declare_move_file(from.as_deref(), to.as_deref(), flags) {
-        Ok(()) => 1,
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0
@@ -1050,8 +1152,12 @@ unsafe extern "C" fn get_file_attributes_wide(
 }
 
 /// GetShortPathNameW (Win32 reference): the path's length without its terminator, or the size
-/// needed with the terminator when the buffer is NULL with size 0 or too small. The output may
-/// be the input's buffer: the input is read before anything is written.
+/// needed with the terminator when the buffer is NULL or too small. The output may be the
+/// input's buffer: the input is read before anything is written. Excel 16.0.20625 (vbe2,
+/// short1.bas): success leaves LastDllError 0, also straight after SetLastError 5; a missing
+/// name returns 0 with 2 or 3; a NULL buffer answers the size whatever size is passed; a buffer
+/// too small is written to (Excel showed only that its first character changed: the start of
+/// the path that fits, with a terminator, is what goes there here).
 unsafe extern "C" fn get_short_path_name_wide(
     host: *const StandardHostServices,
     path: *const u16,
@@ -1063,12 +1169,9 @@ unsafe extern "C" fn get_short_path_name_wide(
     // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
     let text = unsafe { wide_argument(path) };
     let path = match host.declare_short_path(text.as_deref()) {
-        Ok(path) if !output.is_null() || capacity == 0 => path,
-        Ok(_) => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::FileSystemIo,
-                "declare_short_path",
-            ));
+        Ok(Ok(path)) => path,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
             return 0;
         }
         Err(error) => {
@@ -1076,17 +1179,25 @@ unsafe extern "C" fn get_short_path_name_wide(
             return 0;
         }
     };
+    host.last_dll_error.set(0);
     let units: Vec<u16> = path.encode_utf16().collect();
     let length = units.len() as u32;
-    if output.is_null() || capacity <= length {
+    if output.is_null() {
         return length + 1;
     }
-    // SAFETY: the buffer holds `capacity` units, more than the path and its terminator.
-    unsafe {
-        std::ptr::copy(units.as_ptr(), output, units.len());
-        output.add(units.len()).write_unaligned(0);
+    let fits = units.len().min((capacity as usize).saturating_sub(1));
+    if capacity > 0 {
+        // SAFETY: the buffer holds `capacity` units, more than `fits`.
+        unsafe {
+            std::ptr::copy(units.as_ptr(), output, fits);
+            output.add(fits).write_unaligned(0);
+        }
     }
-    length
+    if capacity <= length {
+        length + 1
+    } else {
+        length
+    }
 }
 
 /// MakeSureDirectoryPathExists (dbghelp, imagehlp): TRUE once every folder of the path exists.
@@ -1099,7 +1210,19 @@ unsafe extern "C" fn make_sure_directory_path_exists(
     // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
     let text = unsafe { ansi_argument(path) };
     match host.declare_make_sure_directory_path(text.as_deref()) {
-        Ok(()) => 1,
+        // Excel 16.0.20625 (vbe2, mkpath1.bas): LastDllError 2 after a call that made a folder.
+        Ok(Ok(made)) => {
+            if made {
+                host.last_dll_error.set(2);
+            }
+            1
+        }
+        Ok(Err(code)) => {
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
+            }
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0
@@ -1639,8 +1762,9 @@ unsafe fn converted(
 const FILE_TIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
 /// FileTimeToSystemTime: the UTC date and time, weekday included, of a count of 100-nanosecond
-/// intervals since 1601. A value from 0x8000000000000000 up fails (Win32 reference) and one past
-/// SYSTEMTIME's year 30827 is outside its range; both are refused until Excel answers.
+/// intervals since 1601. Excel 16.0.20625 (vbe2, time1.bas): the last positive count is
+/// 30828-09-14 02:48:05.477; one from 0x8000000000000000 up returns 0 with LastDllError 87 and
+/// leaves the SYSTEMTIME alone.
 unsafe extern "C" fn file_time_to_system_time(
     host: *const StandardHostServices,
     file_time: *const u8,
@@ -1652,7 +1776,7 @@ unsafe extern "C" fn file_time_to_system_time(
     let ticks = u64::from_le_bytes(unsafe { file_time.cast::<[u8; 8]>().read_unaligned() });
     let time = i64::try_from(ticks)
         .ok()
-        .and_then(|ticks| SystemTime::from_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
+        .and_then(|ticks| SystemTime::at_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
     match time {
         Some(time) => {
             // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
@@ -1660,17 +1784,17 @@ unsafe extern "C" fn file_time_to_system_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_file_time_to_system_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }
 }
 
-/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference); a date or time outside
-/// SYSTEMTIME's ranges fails with an error the reference does not give, so it is refused.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
+/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference). Excel 16.0.20625 (vbe2,
+/// time1.bas): a year outside 1601 to 30827, a day the month lacks or a field out of range
+/// returns 0 with LastDllError 87 and leaves the FILETIME alone.
 unsafe extern "C" fn system_time_to_file_time(
     host: *const StandardHostServices,
     system: *const u8,
@@ -1692,10 +1816,7 @@ unsafe extern "C" fn system_time_to_file_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_system_time_to_file_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }

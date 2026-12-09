@@ -365,9 +365,9 @@ End Sub
 fn faithful_declare_delete_file_removes_a_mapped_file() {
     // Win32 reference, DeleteFile: nonzero on success; "If an application attempts to delete
     // a file that does not exist, the DeleteFile function fails with ERROR_FILE_NOT_FOUND";
-    // "If the file is a read-only file, the function fails with ERROR_ACCESS_DENIED". The
-    // reference does not say what a directory or a name with a trailing separator gives, so
-    // those calls are refused (dc-8svfs.7; shm1 RUN-ON-WINDOWS 19 asks Excel).
+    // "If the file is a read-only file, the function fails with ERROR_ACCESS_DENIED". Excel
+    // 16.0.20625 (vbe2, decl3.bas) for what the reference leaves open: a folder fails with 5,
+    // and a file named with a trailing backslash is deleted (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-deletefile-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function DeleteFileW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
@@ -389,12 +389,12 @@ Sub Main()
     Debug.Print r <> 0, Dir$("C:\Data\Keep.txt") = ""
     On Error Resume Next
     r = DeleteFileW(StrPtr("C:\Data\Sub"))
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\Sub", vbDirectory) <> ""
+    Debug.Print r, Err.LastDllError, Err.Number <> 0, Dir$("C:\Data\Sub", vbDirectory) <> ""
     Err.Clear
     Open "C:\Data\Slash.txt" For Output As #1
     Close #1
     r = DeleteFileW(StrPtr("C:\Data\Slash.txt\"))
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\Slash.txt") <> ""
+    Debug.Print r, Err.Number <> 0, Dir$("C:\Data\Slash.txt") <> ""
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -412,8 +412,8 @@ End Sub
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
             [
-                "True", "True", "0", "2", "0", "5", "True", "True", "True", "True", "True", "True",
-                "True"
+                "True", "True", "0", "2", "0", "5", "True", "True", "True", "0", "5", "False",
+                "True", "1", "False", "False"
             ],
             "{backend}"
         );
@@ -650,9 +650,10 @@ Sub Main()
     Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt")))
     SetLastError 5
     Debug.Print GetFileAttributesW(StrPtr("C:\Data\none.txt")), Err.LastDllError
+    ' Excel (decl4 fileOntoFolder=0:5:yy): a file does not replace a folder.
     On Error Resume Next
-    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 0)
-    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
+    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 1)
+    Debug.Print r, Err.LastDllError, Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -670,7 +671,7 @@ End Sub
             stderr.split_whitespace().collect::<Vec<_>>(),
             [
                 "True", "True", "3", "True", "True", "3", "True", "16", "5", "0", "183", "0", "3",
-                "True", "Moved", "1", "10", "80", "-1", "2", "True", "True"
+                "True", "Moved", "1", "10", "80", "-1", "2", "0", "5", "False", "True"
             ],
             "{backend}"
         );
@@ -834,36 +835,47 @@ End Sub
 }
 
 #[test]
-fn faithful_declare_short_path_name_returns_the_long_path() {
-    // Win32 reference (GetShortPathNameW): with no short name on disk the call succeeds and
-    // returns the long-name path; the result is its length without the terminator, or the
-    // buffer size needed (terminator included) for a short or NULL buffer; the output buffer
-    // may be the input's. The mapped file system keeps no short names. A missing file and a
-    // spelling whose case differs from the file's are refused until Excel answers (dc-8svfs.7).
+fn faithful_declare_short_path_name_gives_the_generated_8_3_name() {
+    // Win32 reference (GetShortPathNameW): the result is the short path's length without the
+    // terminator, or the buffer size needed (terminator included) for a short or NULL buffer;
+    // the output buffer may be the input's. Excel 16.0.20625 (vbe2, short1.bas): a name that is
+    // no 8.3 name comes back as the one Windows generates, in whatever case the caller spelt
+    // it; a missing name is 0 with LastDllError 2. Windows opens an entry by its 8.3 name too
+    // (Win32 reference, Naming Files). Two entries whose generated names meet are numbered in
+    // the order they were created, which the host folder does not record: refused (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-shortpath-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function GetShortPathNameW Lib "kernel32" (ByVal lpszLongPath As LongPtr, ByVal lpszShortPath As LongPtr, ByVal cchBuffer As Long) As Long
 
 Sub Main()
-    Dim buffer As String, longPath As String, r As Long
+    Dim buffer As String, longPath As String, r As Long, text As String
     longPath = "C:\Data\Long File Name.text"
     Open longPath For Output As #1
+    Print #1, "by its long name"
     Close #1
     r = GetShortPathNameW(StrPtr(longPath), 0, 0)
     Debug.Print r
     buffer = String$(r, "x")
     r = GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
-    Debug.Print r, Left$(buffer, r) = longPath, Mid$(buffer, r + 1) = vbNullChar
-    buffer = String$(27, "x")
+    Debug.Print r; Left$(buffer, r); " "; Mid$(buffer, r + 1) = vbNullChar
+    Open Left$(buffer, r) For Input As #1
+    Line Input #1, text
+    Close #1
+    Debug.Print text
+    buffer = String$(20, "x")
     Debug.Print GetShortPathNameW(StrPtr(longPath), StrPtr(buffer), Len(buffer))
     buffer = "C:\Data" & vbNullChar & Space$(10)
     r = GetShortPathNameW(StrPtr(buffer), StrPtr(buffer), Len(buffer))
-    Debug.Print r, Left$(buffer, 8) = "C:\Data" & vbNullChar
+    Debug.Print r; Left$(buffer, 8) = "C:\Data" & vbNullChar
     On Error Resume Next
-    r = GetShortPathNameW(StrPtr("C:\Data\none.txt"), 0, 0)
-    Debug.Print Err.Number
-    Err.Clear
-    r = GetShortPathNameW(StrPtr("C:\data\long file name.text"), 0, 0)
+    longPath = "C:\Data\none.txt"
+    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
+    Debug.Print r; Err.Number; Err.LastDllError
+    longPath = "C:\data\long file name.text"
+    Debug.Print GetShortPathNameW(StrPtr(longPath), 0, 0); Err.Number
+    Open "C:\Data\Long File Nam2.text" For Output As #1
+    Close #1
+    r = GetShortPathNameW(StrPtr(longPath), 0, 0)
     Debug.Print Err.Number
 End Sub
 "#;
@@ -879,8 +891,17 @@ End Sub
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
-            stderr.split_whitespace().collect::<Vec<_>>(),
-            ["28", "27", "True", "True", "28", "7", "True", "5", "5"],
+            stderr.lines().map(str::trim).collect::<Vec<_>>(),
+            [
+                "21",
+                r"20 C:\Data\LONGFI~1.TEX True",
+                "by its long name",
+                "21",
+                "7 True",
+                "0  0  2",
+                "21  0",
+                "5",
+            ],
             "{backend}"
         );
     }
@@ -890,8 +911,9 @@ End Sub
 fn faithful_declare_make_sure_directory_path_exists_creates_each_folder() {
     // Win32 reference (MakeSureDirectoryPathExists, dbghelp; imagehlp exports it too): each
     // directory in DirPath is created if it does not already exist; the last component is a
-    // file name unless DirPath ends with a backslash; TRUE on success. A file in the way fails
-    // with an error the reference does not give, so it is refused (dc-8svfs.7).
+    // file name unless DirPath ends with a backslash; TRUE on success. Excel 16.0.20625 (vbe2,
+    // mkpath1.bas): a file in the way returns 0, with no error code and no run-time error
+    // (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-makesure-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function MakeSureDirectoryPathExists Lib "imagehlp.dll" (ByVal DirPath As String) As Long
@@ -907,7 +929,7 @@ Sub Main()
     Close #1
     On Error Resume Next
     r = MakeSurePath("C:\Data\Block\Inner\")
-    Debug.Print Err.Number
+    Debug.Print r; Err.Number; Err.LastDllError
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -923,7 +945,7 @@ End Sub
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
-            ["1", "Two", "True", "1", "Three", "1", "1", "5"],
+            ["1", "Two", "True", "1", "Three", "1", "1", "0", "0", "0"],
             "{backend}"
         );
     }

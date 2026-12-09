@@ -868,6 +868,22 @@ fn jit_project_typeof_nothing_matches_vm3_without_descriptors() {
     assert_completed_with_i32("JIT", jit, 3);
 }
 
+/// MS-VBAL 5.6.7: a `TypeOf...Is` whose value is of none of the named types is False. A Variant
+/// holding a number or text raises nothing.
+#[test]
+fn typeof_a_variant_holding_no_object_is_false_on_both_backends() {
+    let modules = [
+        (
+            "Main",
+            Procedural,
+            "Public r As Long\nSub Main()\n  Dim v As Variant\n  For Each v In Array(5, 2.5, True, \"text\", #1/2/2000#, Array(1))\n    If TypeOf v Is Widget Or TypeOf v Is Object Then r = r + 100\n    r = r + 1\n  Next\nEnd Sub\n",
+        ),
+        ("Widget", Class, "' project class marker\n"),
+    ];
+    assert_completed_with_i32("VM3", run_modules(Executor::Vm3, &modules, "VBAProject"), 6);
+    assert_completed_with_i32("JIT", run_modules(Executor::Jit, &modules, "VBAProject"), 6);
+}
+
 #[test]
 fn jit_project_typename_unset_object_matches_vm3_without_fallback() {
     let modules = [

@@ -15,8 +15,6 @@ pub enum DateOrder {
 
 #[derive(Clone)]
 pub struct RegionalSettings {
-    /// The locale's Windows ID.
-    pub lcid: u32,
     pub date_order: DateOrder,
     pub short_date: String,
     pub long_date: String,
@@ -62,7 +60,6 @@ impl RegionalSettings {
             "Saturday",
         ];
         Self {
-            lcid: 0x0409,
             date_order: DateOrder::MonthDayYear,
             short_date: "M/d/yyyy".into(),
             long_date: "dddd, MMMM d, yyyy".into(),
@@ -83,7 +80,6 @@ impl RegionalSettings {
 
     pub fn en_za() -> Self {
         let mut settings = Self {
-            lcid: 0x1c09,
             date_order: DateOrder::YearMonthDay,
             short_date: "yyyy/MM/dd".into(),
             long_date: "d MMMM yyyy".into(),
@@ -407,52 +403,50 @@ pub fn is_japanese_lcid(lcid: u32) -> bool {
     (lcid & 0x03FF) == 0x11
 }
 
-/// The characters a search that names a locale ID finds as two letters.
+/// The characters a search that names a locale ID finds as two letters, besides sharp s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TwoLetters {
-    /// The ligatures ae and oe, besides sharp s.
-    pub ligatures: bool,
+    ae: bool,
+    oe: bool,
+    thorn: bool,
+}
+
+impl TwoLetters {
+    /// The two letters of a lower-case character.
+    pub fn pair(self, unit: u16) -> Option<&'static str> {
+        match unit {
+            0xDF => Some("ss"),
+            0xE6 if self.ae => Some("ae"),
+            0x153 if self.oe => Some("oe"),
+            0xFE if self.thorn => Some("th"),
+            _ => None,
+        }
+    }
 }
 
 /// The two-letter characters of a search (`InStr`, `Replace`, `Split`, `Filter`) whose compare
 /// argument is `lcid`; none where it searches as `vbTextCompare` does.
 ///
-/// Excel 16.0.20625 on an en-ZA host (P_InStr57, P_CompareLcid) finds sharp s as `ss` with
-/// 1029, 1030, 1031, 1033, 1036, 1053, 1055, 2055 and 3082, and not with the host's own locale,
-/// the default locales, a language without a country, or 1025, 1028, 1041, 1042, 1049, 1054 and
-/// 2052, whose languages have other scripts. The ligatures are two letters with 1033 and 1036
-/// and one with 1030, where ae is a letter of its own. The languages not named follow these
-/// (P_SearchLcid asks).
+/// Excel 16.0.20625 (P_InStr57, P_CompareLcid, P_SearchLcid) finds sharp s as `ss` with a fixed
+/// list of locales: English (US) but not English (South Africa), German (Switzerland) but not
+/// German (Austria). Of those listed here 0x080A, 0x080C, 0x0810, 0x0813, 0x0814, 0x0816,
+/// 0x040A, 0x041B, 0x0C0C, 0x100C and 0x1809 are inferred (P_LcidSweep asks). The other letters
+/// are the ones the locale's ANSI code page has and its alphabet does not.
 pub fn two_letter_characters(lcid: u32) -> Option<TwoLetters> {
-    let language = lcid & 0x03ff;
-    if lcid <= 0x03ff || language == 0 || lcid == current().lcid {
-        return None;
-    }
-    match language {
-        // Arabic, Bulgarian, Chinese, Greek, Hebrew, Japanese, Korean, Russian, Thai, Urdu,
-        // Ukrainian, Belarusian, Persian, Armenian, Macedonian, Georgian, Hindi and the other
-        // languages of India.
-        0x01
-        | 0x02
-        | 0x04
-        | 0x08
-        | 0x0d
-        | 0x11
-        | 0x12
-        | 0x19
-        | 0x1e
-        | 0x20
-        | 0x22
-        | 0x23
-        | 0x29
-        | 0x2b
-        | 0x2f
-        | 0x37
-        | 0x39
-        | 0x45..=0x4f => None,
-        // Danish, Icelandic, Norwegian, Swedish and Faroese have their own ae or write it.
-        0x06 | 0x0f | 0x14 | 0x1d | 0x38 => Some(TwoLetters { ligatures: false }),
-        _ => Some(TwoLetters { ligatures: true }),
+    let letters = |ae, oe, thorn| Some(TwoLetters { ae, oe, thorn });
+    match lcid {
+        // Danish and Norwegian have ae, Icelandic ae and thorn.
+        0x0406 | 0x0414 | 0x0814 => letters(false, true, true),
+        0x040F => letters(false, true, false),
+        // Dutch, English, Finnish, French, German, Italian, Portuguese, Spanish and Swedish.
+        0x0407 | 0x0807 | 0x0409 | 0x0809 | 0x0C09 | 0x1009 | 0x1409 | 0x1809 | 0x040A | 0x080A
+        | 0x0C0A | 0x040B | 0x040C | 0x080C | 0x0C0C | 0x100C | 0x0410 | 0x0810 | 0x0413
+        | 0x0813 | 0x0416 | 0x0816 | 0x041D => letters(true, true, true),
+        // Turkish (code page 1254).
+        0x041F => letters(true, true, false),
+        // Czech, Hungarian, Polish and Slovak (code page 1250).
+        0x0405 | 0x040E | 0x0415 | 0x041B => letters(false, false, false),
+        _ => None,
     }
 }
 
@@ -721,8 +715,6 @@ mod windows {
         let mut settings = read(LOCALE_SNAME)
             .and_then(|name| RegionalSettings::by_name(&name))
             .unwrap_or_else(RegionalSettings::en_us);
-        // SAFETY: the call takes no arguments.
-        settings.lcid = unsafe { GetUserDefaultLCID() };
         for (kind, field) in [
             (LOCALE_SSHORTDATE, &mut settings.short_date),
             (LOCALE_SLONGDATE, &mut settings.long_date),

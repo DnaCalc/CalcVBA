@@ -21,7 +21,8 @@ fn excel(case: &str) -> String {
         .unwrap_or_else(|| panic!("no Excel answer for {case}"))
 }
 
-/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own.
+/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own. An
+/// `env` value that begins `./` names a folder below it, which is created.
 fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -60,7 +61,16 @@ fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
         .env("TMPDIR", root.join("tmp"))
         .env_remove("TMP")
         .env_remove("TEMP")
-        .envs(env.iter().copied())
+        .envs(
+            env.iter()
+                .map(|(name, value)| match value.strip_prefix("./") {
+                    Some(folder) => {
+                        fs::create_dir_all(root.join(folder)).unwrap();
+                        (*name, root.join(folder).into_os_string())
+                    }
+                    None => (*name, value.into()),
+                }),
+        )
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -181,63 +191,28 @@ fn tz1_host_zone_information_has_excels_biases_and_dates() {
 }
 
 /// DeleteFileW straight after `SetLastError 5` succeeds with LastDllError 5, DeleteFileA (a
-/// String argument) with 0.
+/// String argument) with 0. Failures: 2 a missing file, 3 a missing folder or an empty name,
+/// 5 a read-only file or a folder, 123 a wildcard, 32 a file VBA has open; a file named with a
+/// trailing backslash is deleted. IIDFromString: E_INVALIDARG and the GUID untouched for text
+/// that is not 38 characters in braces, CO_E_IIDSTRING and the digits read so far for a bad
+/// digit. CLSIDFromString: CO_E_CLASSSTRING, the GUID untouched for an empty string and zeroed
+/// for a ProgID nobody registered; Scripting.Dictionary's CLSID.
 #[test]
 fn decl3_delete_file_and_guid_strings_answer_as_excel() {
-    assert_matches_excel(
-        "decl3",
-        &[],
-        &[
-            "missingFolder",
-            "folder",
-            "wildcard",
-            "empty",
-            "emptyAnsi",
-            "trailingSlash",
-            "openInput",
-            "iidUnbraced",
-            "clsidUnbraced",
-            "iidShort",
-            "iidBadHex",
-            "iidSpaces",
-            "iidEmpty",
-            "clsidEmpty",
-            "iidProgId",
-            "clsidProgId",
-            "clsidProgIdVersioned",
-            "clsidProgIdMissing",
-        ],
-    );
+    assert_matches_excel("decl3", &[], &[]);
 }
 
 /// MoveFileExW after a concatenation succeeds with LastDllError 0; CreateDirectoryW and
-/// GetFileAttributesW straight after `SetLastError 5` with 5.
+/// GetFileAttributesW straight after `SetLastError 5` with 5. MoveFileExW fails with 183 onto
+/// an existing name, 5 onto a read-only file or a folder even when asked to replace, 2 and 3
+/// for a missing source and a missing folder, 87 for a folder into itself; a case-only rename,
+/// a move onto itself and a source folder named with a trailing backslash succeed.
+/// CreateDirectoryW: 183 where a folder or a file has the name, 3 for an empty name or a
+/// missing parent; a trailing backslash and a relative name are fine. GetFileAttributesW: 2, 3,
+/// 123 (a wildcard) and 3 (an empty name); the drive root is 16 hex.
 #[test]
 fn decl4_move_create_and_attributes_answer_as_excel() {
-    assert_matches_excel(
-        "decl4",
-        &[],
-        &[
-            "ontoExisting",
-            "ontoExistingCopy",
-            "replaceReadOnly",
-            "missingSource",
-            "missingFolder",
-            "fileOntoFolder",
-            "folderOntoFolder",
-            "folderIntoItself",
-            "caseOnly",
-            "same",
-            "trailingSlash",
-            "fileThere",
-            "trailing",
-            "relative",
-            "empty",
-            "folderSlash",
-            "wildcard",
-            "root",
-        ],
-    );
+    assert_matches_excel("decl4", &[], &[]);
 }
 
 /// SetEnvironmentVariableW and what GetEnvironmentVariableW and Environ see after it: a set,
@@ -273,4 +248,35 @@ fn temp1v_temp_path_ansi_answers_as_excel() {
 #[test]
 fn wnet1_network_connection_answers_as_excel() {
     assert_matches_excel("wnet1", &[], &["unusedFound"]);
+}
+
+/// FileTimeToSystemTime: the last positive FILETIME is in year 30828; one with the top bit set
+/// fails with 87 and leaves the SYSTEMTIME alone. SystemTimeToFileTime: a year outside
+/// 1601-30827 or a field out of range fails with 87 and leaves the FILETIME alone. A success
+/// straight after `SetLastError 5` leaves 5.
+#[test]
+fn time1_file_time_conversions_answer_as_excel() {
+    assert_matches_excel("time1", &[], &[]);
+}
+
+/// MakeSureDirectoryPathExists: 1 with LastDllError 2 when it made a folder and 0 when all
+/// were there; what follows the last backslash is not made, and a forward slash is no
+/// separator; `..`, a doubled backslash, a trailing dot or space and a relative name are made
+/// as Windows names them; a file in the way returns 0 with no error code, an empty name 0 with
+/// 87; a drive alone is fine.
+#[test]
+fn mkpath1_make_sure_directory_path_answers_as_excel() {
+    assert_matches_excel("mkpath1", &[], &[]);
+}
+
+/// GetShortPathNameW: a name that is no 8.3 name comes back as the one Windows generates
+/// (`LONGFI~1.TEX`), whatever case the caller used; an 8.3 name, `..`, a doubled backslash, a
+/// trailing dot and a forward slash stay as spelt; a missing name is 0 with 2, a missing folder
+/// or an empty path 0 with 3; success reads LastDllError 0; a NULL buffer and one too small
+/// answer the size needed. The probe prints lengths that take in the temporary folder's short
+/// path, so CalcVBA gets one as long as Excel's (36 characters, of 8.3 names).
+#[test]
+fn short1_short_path_names_answer_as_excel() {
+    let temp = [("TMPDIR", "./Users/PERSON~1/AppData/Local/Temp")];
+    assert_matches_excel("short1", &temp, &[]);
 }

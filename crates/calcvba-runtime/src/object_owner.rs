@@ -9,11 +9,12 @@
 //!   owning VBA thread.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::calendar::{self, Calendar};
 use crate::object_ref::CompatObjectBase;
 
 /// Raw pointer to a `CompatObjectBase` transferred into the owner's multi-producer queue when its
@@ -74,6 +75,8 @@ type WeakMemberInvoker = std::rc::Weak<RefCell<dyn crate::events::MemberInvoker>
 struct OwnerLease {
     channel: Arc<OwnerTerminationChannel>,
     member_invoker: RefCell<Option<WeakMemberInvoker>>,
+    /// The project's `Calendar` property.
+    calendar: Cell<Calendar>,
 }
 
 impl Drop for OwnerLease {
@@ -91,6 +94,8 @@ pub(crate) struct WeakObjectOwner {
 
 pub struct ObjectOwnerScope {
     previous: Option<RuntimeObjectOwner>,
+    /// The calendar before the scope: the thread's own if no owner is entered around it.
+    calendar: Calendar,
 }
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
@@ -138,6 +143,7 @@ impl RuntimeObjectOwner {
         let lease = Some(Rc::new(OwnerLease {
             channel: Arc::clone(&channel),
             member_invoker: RefCell::new(None),
+            calendar: Cell::new(Calendar::Gregorian),
         }));
         Some(Self { id, lease, channel })
     }
@@ -189,8 +195,19 @@ impl RuntimeObjectOwner {
 
     pub fn enter(&self) -> ObjectOwnerScope {
         let previous = CURRENT_OWNER.with(|owner| owner.borrow_mut().replace(self.clone()));
+        let calendar = match &self.lease {
+            Some(lease) => calendar::replace_current(lease.calendar.get()),
+            None => calendar::current(),
+        };
         ObjectOwnerScope {
             previous: Some(previous.unwrap_or_else(Self::ambient)),
+            calendar,
+        }
+    }
+
+    pub(crate) fn set_calendar(&self, calendar: Calendar) {
+        if let Some(lease) = &self.lease {
+            lease.calendar.set(calendar);
         }
     }
 
@@ -214,6 +231,11 @@ impl WeakObjectOwner {
 impl Drop for ObjectOwnerScope {
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
+            let calendar = match &previous.lease {
+                Some(lease) => lease.calendar.get(),
+                None => self.calendar,
+            };
+            calendar::replace_current(calendar);
             CURRENT_OWNER.with(|owner| {
                 let mut slot = owner.borrow_mut();
                 if previous.id == 0 && previous.lease.is_none() {

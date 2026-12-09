@@ -126,6 +126,8 @@ pub(super) const MATRIX: &[Feature] = &[
     Feature { area: "Interaction", name: "GetSetting", class: FeatureClass::Shim, support: [Native, Shim, Shim, Shim, Shim], mac_dialect: "as SaveSetting" },
     Feature { area: "Interaction", name: "IIf", class: FeatureClass::Pure, support: [Native, Native, Native, Native, Native], mac_dialect: "same (to measure)" },
     Feature { area: "Interaction", name: "InputBox", class: FeatureClass::Host, support: [Host, Host, Host, Host, Host], mac_dialect: "as MsgBox" },
+    Feature { area: "Interaction", name: "AppleScriptTask", class: FeatureClass::Host, support: [Reject, Reject, Reject, Reject, Reject], mac_dialect: "runs a script from the app's Application Scripts folder; VBA for Mac only" },
+    Feature { area: "Interaction", name: "GrantAccessToMultipleFiles", class: FeatureClass::Shim, support: [Shim, Shim, Shim, Shim, Shim], mac_dialect: "asks the user for access to files outside the sandbox; VBA for Mac only" },
     Feature { area: "Interaction", name: "MacScript", class: FeatureClass::Windows, support: [Native, Reject, Reject, Reject, Reject], mac_dialect: "AppleScript; deprecated in sandboxed Excel 2016+ for AppleScriptTask (to measure)" },
     Feature { area: "Interaction", name: "MsgBox", class: FeatureClass::Host, support: [Host, Host, Host, Host, Host], mac_dialect: "Mac dialog; some button styles differ (to measure)" },
     Feature { area: "Interaction", name: "Partition", class: FeatureClass::Pure, support: [Native, Native, Native, Native, Native], mac_dialect: "same (to measure)" },

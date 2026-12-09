@@ -268,6 +268,11 @@ native_impl_ids! {
     EvaluateForeign,
     /// Variant date conversion: Null is returned and conversion failures raise 13.
     CVDate,
+    // A native template built earlier finds a function by its place in this list: add at the end.
+    /// VBA for Mac's `AppleScriptTask(script file, handler, parameter)`.
+    AppleScriptTask,
+    /// VBA for Mac's `GrantAccessToMultipleFiles(paths)`.
+    GrantAccessToMultipleFiles,
 }
 
 /// The `VBA`-typelib-style module a library function belongs to. Provenance for
@@ -364,6 +369,8 @@ impl NativeImplId {
             | Load
             | Unload
             | MacScript
+            | AppleScriptTask
+            | GrantAccessToMultipleFiles
             | Command
             | GetSetting
             | GetAllSettings
@@ -516,6 +523,8 @@ impl NativeImplId {
             CalendarLet => return None,
             MacID => "MacID",
             MacScript => "MacScript",
+            AppleScriptTask => "AppleScriptTask",
+            GrantAccessToMultipleFiles => "GrantAccessToMultipleFiles",
             IMEStatus => "IMEStatus",
             DateSerial => "DateSerial",
             TimeSerial => "TimeSerial",
@@ -762,7 +771,8 @@ impl NativeImplId {
             Abs | Int | Fix | Sgn | Sqr | Sin | Cos | Log | Exp | Atn | Tan => 1,
             Round => 2,
             // ── DateTime ──
-            CalendarLet | MacID | MacScript => 1,
+            CalendarLet | MacID | MacScript | GrantAccessToMultipleFiles => 1,
+            AppleScriptTask => 3,
             Calendar | IMEStatus => 0,
             Year | Month | Day | Hour | Minute | Second | DateValue | TimeValue => 1,
             Weekday | MonthName => 2,

@@ -112,7 +112,7 @@ impl From<HalError> for LibError {
 pub struct LibContext {
     /// `Rnd`/`Randomize` LCG state.
     pub rng_state: u64,
-    /// Whether this execution set the thread's calendar, which ends with it.
+    /// Whether this execution set the calendar, which as the thread's own ends with it.
     calendar_set: bool,
     user_forms: Option<Variant>,
     err_object: Option<Variant>,
@@ -134,7 +134,7 @@ impl Default for LibContext {
 impl Drop for LibContext {
     fn drop(&mut self) {
         if self.calendar_set {
-            calendar::set_current(CalendarMode::Gregorian);
+            calendar::reset_thread();
         }
     }
 }
@@ -436,6 +436,8 @@ pub fn invoke_context_free(
         FileWidthFunction => host::file_width(args, host),
         MacID => pure::mac_id(args),
         MacScript => pure::mac_script(args),
+        AppleScriptTask => pure::apple_script_task(args),
+        GrantAccessToMultipleFiles => pure::grant_access_to_multiple_files(args),
         IMEStatus => Ok(vi32(0)),
         TimeSerial => pure::time_serial(args),
         TimeValue => pure::time_value(args),

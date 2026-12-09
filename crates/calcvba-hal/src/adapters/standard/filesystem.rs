@@ -874,8 +874,11 @@ impl StandardHostServices {
     }
 
     /// DeleteFile (a Declare) through the Windows path map: `Ok(Ok(()))` once removed,
-    /// `Ok(Err(code))` for the failures the Win32 reference names (2 for a missing file in an
-    /// existing folder, 5 for a read-only file), `Err` for every other case.
+    /// `Ok(Err(code))` for a failure Excel 16.0.20625 answered (vbe2, decl3.bas): 2 a missing
+    /// file in an existing folder, 3 a missing folder or an empty name, 5 a read-only file or a
+    /// folder, 123 a name with a wildcard, 32 a file VBA has open. A file named with one trailing
+    /// backslash is deleted as without it. `Err` for what Excel was not asked (a null name, a
+    /// forward slash at the end, a name outside the path map).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_delete_file(&self, text: Option<&str>) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_delete_file";
@@ -887,11 +890,17 @@ impl StandardHostServices {
             return Err(self.denied(capability, OPERATION));
         }
         let refused = || self.unsupported(capability, OPERATION);
-        let text = text
-            .filter(|text| {
-                !text.is_empty() && !text.contains(['*', '?']) && !text.ends_with(['\\', '/'])
-            })
-            .ok_or_else(refused)?;
+        let text = text.ok_or_else(refused)?;
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        if text.contains(['*', '?']) {
+            return Ok(Err(123));
+        }
+        let text = text.strip_suffix('\\').unwrap_or(text);
+        if text.is_empty() || text.ends_with(['\\', '/']) {
+            return Err(refused());
+        }
         let path = self
             .map_path(text, capability, OPERATION, true)
             .map_err(|_| refused())?;
@@ -899,7 +908,10 @@ impl StandardHostServices {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(Err(2)) } else { Err(refused()) };
+            return Ok(Err(if folder { 2 } else { 3 }));
+        }
+        if self.files.is_dir(&path) {
+            return Ok(Err(5));
         }
         if !self.files.is_file(&path) {
             return Err(refused());
@@ -921,36 +933,10 @@ impl StandardHostServices {
                     .is_some_and(|open| same_host_path(&self.files, open, &path))
             });
         if open {
-            return Err(refused());
+            return Ok(Err(32));
         }
         self.files.remove_file(&path).map_err(|_| refused())?;
         Ok(Ok(()))
-    }
-
-    /// A full path (`X:\\...`) a path Declare names, mapped; `None` for anything else (relative,
-    /// UNC, wildcards, a trailing separator), which the shims refuse.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn declare_full_path(
-        &self,
-        text: Option<&str>,
-        operation: &'static str,
-        write: bool,
-    ) -> Option<(char, PathBuf)> {
-        let text = text?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() > 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/'])
-            && !text.ends_with('\\');
-        if !full {
-            return None;
-        }
-        let path = self
-            .map_path(text, CapabilityId::FileSystemIo, operation, write)
-            .ok()?;
-        Some((char::from(bytes[0].to_ascii_uppercase()), path))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -979,62 +965,134 @@ impl StandardHostServices {
             }))
     }
 
-    /// MoveFileExW through the Windows path map (Win32 reference): a file or folder renamed on
-    /// its drive, or with MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2)
-    /// and WRITE_THROUGH (8) change nothing on one drive. Every other case is refused: the
-    /// reference does not give its error.
+    /// The path a file Declare names, as Excel 16.0.20625 answered decl3.bas and decl4.bas
+    /// (vbe2) before any file is looked at: `Ok(Err(3))` for an empty name, `Ok(Err(123))` for
+    /// one with a wildcard; one trailing backslash after a name is dropped (`X:\` stays the
+    /// root); a relative name is taken from the current directory. `Err` for what Excel was not
+    /// asked: a null name, a forward slash, a doubled trailing backslash, a name outside the
+    /// path map.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_named_path(
+        &self,
+        text: Option<&str>,
+        operation: &'static str,
+        write: bool,
+    ) -> HalResult<Result<PathBuf, i32>> {
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, operation);
+        let text = text.ok_or_else(refused)?;
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        if text.contains(['*', '?']) {
+            return Ok(Err(123));
+        }
+        let root = text.len() == 3 && text.ends_with(":\\");
+        let text = match text.strip_suffix('\\') {
+            Some(name) if !root => name,
+            _ => text,
+        };
+        if text.contains('/') || (!root && text.ends_with('\\')) || text.starts_with("\\\\") {
+            return Err(refused());
+        }
+        self.map_path(text, CapabilityId::FileSystemIo, operation, write)
+            .map(Ok)
+            .map_err(|_| refused())
+    }
+
+    /// MoveFileExW through the Windows path map: a file or folder renamed on its drive, or with
+    /// MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2) and WRITE_THROUGH
+    /// (8) change nothing on one drive. `Ok(Err(code))` as Excel 16.0.20625 answered decl4.bas
+    /// (vbe2): 2 a missing source, 3 a missing folder on either side, 183 a destination that
+    /// exists, 5 a read-only file or a folder in the way of a replacing move, 87 a folder into
+    /// itself; a case-only rename and a move onto itself succeed. A source VBA has open is 32,
+    /// as DeleteFile's. `Err` for other flags, another drive, or an open file to replace.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_move_file(
         &self,
         from: Option<&str>,
         to: Option<&str>,
         flags: u32,
-    ) -> HalResult<()> {
+    ) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_move_file";
         self.declare_path_ready(OPERATION, true)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
         if flags & !(1 | 2 | 8) != 0 {
             return Err(refused());
         }
-        let (from_drive, source) = self
-            .declare_full_path(from, OPERATION, true)
-            .ok_or_else(refused)?;
-        let (to_drive, target) = self
-            .declare_full_path(to, OPERATION, true)
-            .ok_or_else(refused)?;
-        if from_drive != to_drive
-            || !self.files.entry_exists(&source)
-            || same_host_path(&self.files, &source, &target)
-            || target.starts_with(&source)
-            || !target
-                .parent()
-                .is_some_and(|parent| self.files.is_dir(parent))
-            || self.open_by_handle(&source, OPERATION)?
-        {
+        let drive = |text: Option<&str>| {
+            text.map(str::as_bytes)
+                .filter(|bytes| bytes.len() > 2 && bytes[1] == b':')
+                .map(|bytes| bytes[0].to_ascii_uppercase())
+        };
+        if drive(from) != drive(to) || to.is_some_and(|to| to.ends_with('\\')) {
             return Err(refused());
         }
+        let source = match self.declare_named_path(from, OPERATION, true)? {
+            Ok(source) => source,
+            Err(code) => return Ok(Err(code)),
+        };
+        let target = match self.declare_named_path(to, OPERATION, true)? {
+            Ok(target) => target,
+            Err(code) => return Ok(Err(code)),
+        };
+        let folder_exists = |path: &Path| {
+            path.parent()
+                .is_some_and(|parent| self.files.is_dir(parent))
+        };
+        if !self.files.entry_exists(&source) {
+            return Ok(Err(if folder_exists(&source) { 2 } else { 3 }));
+        }
+        if !folder_exists(&target) {
+            return Ok(Err(3));
+        }
+        if self.open_by_handle(&source, OPERATION)? {
+            return Ok(Err(32));
+        }
+        if same_host_path(&self.files, &source, &target) {
+            // Onto itself, or the same name in another case.
+            return if source == target {
+                Ok(Ok(()))
+            } else {
+                self.files
+                    .rename(&source, &target)
+                    .map(Ok)
+                    .map_err(|_| refused())
+            };
+        }
+        if target.starts_with(&source) {
+            return Ok(Err(87));
+        }
         if self.files.entry_exists(&target) {
-            let replace = flags & 1 != 0
-                && self.files.is_file(&source)
+            if flags & 1 == 0 {
+                return Ok(Err(183));
+            }
+            let replace = self.files.is_file(&source)
                 && self.files.is_file(&target)
                 && !self
                     .file_attributes(&target)
-                    .is_ok_and(|bits| bits & VB_READONLY != 0)
-                && !self.open_by_handle(&target, OPERATION)?;
+                    .is_ok_and(|bits| bits & VB_READONLY != 0);
             if !replace {
+                return Ok(Err(5));
+            }
+            if self.open_by_handle(&target, OPERATION)? {
                 return Err(refused());
             }
             // One replacing rename: a rename that fails keeps the destination.
             return self
                 .files
                 .replace_file(&source, &target)
+                .map(Ok)
                 .map_err(|_| refused());
         }
-        self.files.rename(&source, &target).map_err(|_| refused())
+        self.files
+            .rename(&source, &target)
+            .map(Ok)
+            .map_err(|_| refused())
     }
 
-    /// CreateDirectoryW through the Windows path map: `Ok(Err(183))` when the folder exists,
-    /// `Ok(Err(3))` when its parent does not (the Win32 reference's two errors).
+    /// CreateDirectoryW through the Windows path map, as Excel 16.0.20625 answered decl4.bas
+    /// (vbe2): `Ok(Err(183))` when a folder or a file has the name, `Ok(Err(3))` when its parent
+    /// does not exist or the name is empty.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_create_directory(
         &self,
@@ -1043,15 +1101,12 @@ impl StandardHostServices {
         const OPERATION: &str = "declare_create_directory";
         self.declare_path_ready(OPERATION, true)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
-        let (_, path) = self
-            .declare_full_path(text, OPERATION, true)
-            .ok_or_else(refused)?;
+        let path = match self.declare_named_path(text, OPERATION, true)? {
+            Ok(path) => path,
+            Err(code) => return Ok(Err(code)),
+        };
         if self.files.entry_exists(&path) {
-            return if self.files.is_dir(&path) {
-                Ok(Err(183))
-            } else {
-                Err(refused())
-            };
+            return Ok(Err(183));
         }
         let Some(parent) = path.parent() else {
             return Err(refused());
@@ -1069,7 +1124,10 @@ impl StandardHostServices {
     }
 
     /// GetFileAttributesW through the Windows path map: the FILE_ATTRIBUTE_* bits (GetAttr's,
-    /// or FILE_ATTRIBUTE_NORMAL alone), or `Ok(Err(2))` for a missing file in an existing folder.
+    /// or FILE_ATTRIBUTE_NORMAL alone). As Excel 16.0.20625 answered decl4.bas (vbe2):
+    /// `Ok(Err(2))` for a missing file in an existing folder, `Ok(Err(3))` for a missing folder
+    /// or an empty name, `Ok(Err(123))` for a wildcard; a drive's root is a hidden system
+    /// folder (16 hex).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_file_attributes(
         &self,
@@ -1077,16 +1135,21 @@ impl StandardHostServices {
     ) -> HalResult<Result<u32, i32>> {
         const OPERATION: &str = "declare_file_attributes";
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        const ROOT_ATTRIBUTES: u32 = 0x16;
         self.declare_path_ready(OPERATION, false)?;
         let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
-        let (_, path) = self
-            .declare_full_path(text, OPERATION, false)
-            .ok_or_else(refused)?;
+        let path = match self.declare_named_path(text, OPERATION, false)? {
+            Ok(path) => path,
+            Err(code) => return Ok(Err(code)),
+        };
         if !self.files.entry_exists(&path) {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(Err(2)) } else { Err(refused()) };
+            return Ok(Err(if folder { 2 } else { 3 }));
+        }
+        if text.is_some_and(|text| text.len() == 3 && text.ends_with(":\\")) {
+            return Ok(Ok(ROOT_ATTRIBUTES));
         }
         let bits = self.file_attributes(&path).map_err(|_| refused())? as u32;
         Ok(Ok(if bits == 0 {
@@ -1096,97 +1159,157 @@ impl StandardHostServices {
         }))
     }
 
-    /// MakeSureDirectoryPathExists through the Windows path map (Win32 reference): every
-    /// folder of the path up to its last backslash is created if it does not exist, beginning
-    /// with the root; what follows that backslash is a file name and is not created. A drive the
-    /// map does not have, a file in the way, a relative name and `.`, `..`, empty, trailing-dot
-    /// or trailing-space folder names are refused, before anything is created: the reference
-    /// does not give those answers. A folder that exists is only read, so one in a read-only
-    /// mount is there; one to create needs writing where it goes.
+    /// MakeSureDirectoryPathExists through the Windows path map: every folder of the path up to
+    /// its last backslash is created if it does not exist, beginning with the root; what follows
+    /// that backslash is a file name and is not created (Win32 reference). As Excel 16.0.20625
+    /// answered mkpath1.bas (vbe2): `Ok(Ok(made))` says whether a folder was made; a name
+    /// relative to the current directory, `..`, a doubled backslash and a folder name ending in
+    /// a dot or a space are made as Windows names them, and a forward slash is no separator;
+    /// `Ok(Err(Some(87)))` for an empty name, `Ok(Err(None))` (no error code) for a file in
+    /// the way. `Err` for what Excel was not asked: a null name, a wildcard, a UNC name, a
+    /// forward slash among the folders, a drive the map does not have.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_make_sure_directory_path(&self, text: Option<&str>) -> HalResult<()> {
+    pub(super) fn declare_make_sure_directory_path(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<bool, Option<i32>>> {
         const OPERATION: &str = "declare_make_sure_directory_path";
         self.declare_path_ready(OPERATION, true)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let bytes = text.as_bytes();
-        let full = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !text.contains(['*', '?', '/']);
-        if !full {
-            return Err(refused());
+        if text.is_empty() {
+            return Ok(Err(Some(87)));
         }
-        let last = text.rfind('\\').unwrap_or(2);
-        let folders: Vec<&str> = if last > 2 {
-            text[3..last].split('\\').collect()
-        } else {
-            Vec::new()
-        };
-        if folders
-            .iter()
-            .any(|name| matches!(*name, "" | "." | "..") || name.ends_with(['.', ' ']))
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with("\\\\")
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
         {
             return Err(refused());
         }
-        // The root first, also for a root-level file name, which has no folder to create.
-        let drive = self
-            .map_path(&text[..3], CapabilityId::FileSystemIo, OPERATION, false)
-            .map_err(|_| refused())?;
-        if !self.files.is_dir(&drive) {
-            return Err(refused());
-        }
-        let mut missing = Vec::new();
-        for end in 1..=folders.len() {
-            let prefix = format!("{}\\{}", &text[..2], folders[..end].join("\\"));
-            let path = self
-                .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, false)
-                .map_err(|_| refused())?;
-            if !self.files.entry_exists(&path) {
-                let path = self
-                    .map_path(&prefix, CapabilityId::FileSystemIo, OPERATION, true)
-                    .map_err(|_| refused())?;
-                missing.push(path);
-            } else if !self.files.is_dir(&path) {
+        let mut made = false;
+        for (at, _) in text.match_indices('\\') {
+            let prefix = &text[..at];
+            // The root, or the folder a doubled backslash has just named.
+            if prefix.is_empty() || prefix.ends_with([':', '\\']) {
+                continue;
+            }
+            if prefix.contains('/') {
                 return Err(refused());
             }
-        }
-        for path in missing {
+            // Windows drops a folder name's one trailing period, and every trailing period and
+            // space of the name a path ends with.
+            let mut names: Vec<&str> = prefix.split('\\').collect();
+            for name in &mut names {
+                if !matches!(*name, "." | "..") && name.ends_with('.') && !name.ends_with("..") {
+                    *name = &name[..name.len() - 1];
+                }
+            }
+            if let Some(last) = names.last_mut()
+                && !matches!(*last, "." | "..")
+            {
+                *last = last.trim_end_matches(['.', ' ']);
+            }
+            let names: Vec<&str> = names
+                .into_iter()
+                .enumerate()
+                .filter(|(index, name)| *index == 0 || !name.is_empty())
+                .map(|(_, name)| name)
+                .collect();
+            let folder = names.join("\\");
+            let path = self
+                .map_path(&folder, capability, OPERATION, false)
+                .map_err(|_| refused())?;
+            if self.files.is_dir(&path) {
+                continue;
+            }
+            let parent_is_folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            if self.files.entry_exists(&path) || !parent_is_folder {
+                return Ok(Err(None));
+            }
+            let path = self
+                .map_path(&folder, capability, OPERATION, true)
+                .map_err(|_| refused())?;
             self.files
                 .mkdir(&path, self.file_time())
                 .map_err(|_| refused())?;
+            made = true;
         }
-        Ok(())
+        Ok(Ok(made))
     }
 
-    /// GetShortPathNameW through the Windows path map. The mapped file system keeps no short
-    /// names, so an existing file or folder's path comes back as given (Win32 reference: "the
-    /// call will succeed, but will return the long-name path instead"). A missing entry, a
-    /// spelling whose case differs from the entry's, and `.`, `..`, empty or trailing-dot or
-    /// trailing-space components are refused: the reference does not give those answers.
+    /// GetShortPathNameW through the Windows path map, as Excel 16.0.20625 answered short1.bas
+    /// (vbe2): each name of the path that is not an 8.3 name is replaced by the one Windows
+    /// generates for the entry; an 8.3 name, `.`, `..`, an empty name and the separators (either
+    /// slash) stay as the caller spelt them. `Ok(Err(code))`: 3 for an empty path or a missing
+    /// folder, 2 for a missing last name. `Err` for what Excel was not asked or the published
+    /// rules do not answer: a null path, a wildcard, a UNC name, a drive the map does not have,
+    /// a file used as a folder, an entry whose 8.3 name is `ShortName::Unknown`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<String> {
+    pub(super) fn declare_short_path(&self, text: Option<&str>) -> HalResult<Result<String, i32>> {
+        use super::windows_paths::{ShortName, short_name};
         const OPERATION: &str = "declare_short_path";
         self.declare_path_ready(OPERATION, false)?;
-        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
         let text = text.ok_or_else(refused)?;
-        let (_, path) = self
-            .declare_full_path(Some(text), OPERATION, false)
-            .ok_or_else(refused)?;
-        let names: Vec<&str> = text[3..].split('\\').collect();
-        let plain = names
-            .iter()
-            .all(|name| !matches!(*name, "" | "." | "..") && !name.ends_with(['.', ' ']));
-        let spelled = path
-            .components()
-            .rev()
-            .zip(names.iter().rev())
-            .all(|(component, name)| component.as_os_str() == std::ffi::OsStr::new(name));
-        if !plain || !spelled || !self.files.entry_exists(&path) {
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        let bytes = text.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':').then(|| char::from(bytes[0]));
+        if text.contains(['*', '?'])
+            || text.starts_with(['\\', '/']) && text[1..].starts_with(['\\', '/'])
+            || drive.is_some_and(|letter| !self.drive_is_mapped(letter))
+        {
             return Err(refused());
         }
-        Ok(text.to_string())
+        let mut at = if drive.is_some() { 2 } else { 0 };
+        let mut short = String::from(&text[..at]);
+        while at < text.len() {
+            let end = text[at..]
+                .find(['\\', '/'])
+                .map_or(text.len(), |offset| at + offset);
+            let name = &text[at..end];
+            let mut answer = name.to_string();
+            if !matches!(name, "" | "." | "..") {
+                let folder = if at == 0 { "." } else { &text[..at] };
+                let map = |text: &str| {
+                    self.map_path(text, capability, OPERATION, false)
+                        .map_err(|_| refused())
+                };
+                let (folder, path) = (map(folder)?, map(&text[..end])?);
+                let more = text[end..].contains(|c| !matches!(c, '\\' | '/'));
+                if !self.files.entry_exists(&path) {
+                    return Ok(Err(if more { 3 } else { 2 }));
+                }
+                if more && !self.files.is_dir(&path) {
+                    return Err(refused());
+                }
+                // A mount is not an entry of the folder it appears in: it has the name given.
+                let listed = path.parent() == Some(folder.as_path());
+                let (entry, names) = match path.file_name() {
+                    Some(entry) if listed => (
+                        entry.to_string_lossy().into_owned(),
+                        self.files.names(&folder).map_err(|_| refused())?,
+                    ),
+                    _ => (name.trim_end_matches(['.', ' ']).to_string(), Vec::new()),
+                };
+                match short_name(&entry, &names) {
+                    ShortName::Same => {}
+                    ShortName::Generated(generated) => answer = generated,
+                    ShortName::Unknown => return Err(refused()),
+                }
+            }
+            short.push_str(&answer);
+            short.push_str(text.get(end..end + 1).unwrap_or_default());
+            at = end + 1;
+        }
+        Ok(Ok(short))
     }
 
     /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,

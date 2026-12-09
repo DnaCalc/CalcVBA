@@ -824,6 +824,78 @@ End Sub
     fs::remove_dir_all(root).unwrap();
 }
 
+/// VBA for Mac's own functions, and its version constant, exist in a Mac project only.
+#[test]
+#[cfg(target_os = "linux")]
+fn mac_functions_exist_only_in_the_mac_dialect() {
+    let root = std::env::temp_dir().join(format!("calcvba-mac-only-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("Entry.bas"),
+        r#"Option Explicit
+Public Sub Main()
+#If MAC_OFFICE_VERSION >= 15 Then
+    Debug.Print "sandboxed"
+#Else
+    Debug.Print "not sandboxed"
+#End If
+    Dim files As Variant, granted As Boolean, answer As String
+    files = Array("/a.txt", "/b.txt")
+    granted = GrantAccessToMultipleFiles(files)
+    Debug.Print granted
+    Debug.Print GrantAccessToMultipleFiles(fileArray:=files)
+    On Error Resume Next
+    granted = GrantAccessToMultipleFiles("/a.txt")
+    Debug.Print Err.Number
+    Err.Clear
+    answer = AppleScriptTask("probe.applescript", "handler", "parameter")
+    Debug.Print Err.Number & "|" & answer
+End Sub
+"#,
+    )
+    .unwrap();
+    let run = |dialect: &str, backend: &str| {
+        let project = root.join(format!("{dialect}-{backend}.basproj"));
+        fs::write(
+            &project,
+            format!(
+                r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>MacOnly</ProjectName><Dialect>{dialect}</Dialect></PropertyGroup><ItemGroup><Module Include="Entry.bas"/></ItemGroup></Project>"#
+            ),
+        )
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run-project",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+            ])
+            .args(["--entry", "Entry.Main"])
+            .arg(&project)
+            .output()
+            .unwrap()
+    };
+    for backend in ["vm3", "jit"] {
+        let mac = run("mac", backend);
+        let stderr = String::from_utf8_lossy(&mac.stderr);
+        assert!(mac.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            ["sandboxed", "True", "True", " 13 ", "5|"],
+            "{backend}"
+        );
+        let windows = run("windows", backend);
+        let stderr = String::from_utf8_lossy(&windows.stderr);
+        assert!(!windows.status.success(), "{backend}: {stderr}");
+        assert!(
+            stderr.contains("GrantAccessToMultipleFiles"),
+            "{backend}: {stderr}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn faithful_declare_get_current_thread_id_is_stable_and_nonzero() {
@@ -1003,8 +1075,8 @@ fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
 
 /// FileTimeToSystemTime and SystemTimeToFileTime (Win32 reference): 100-nanosecond intervals
 /// since 1601-01-01 UTC, the weekday filled on the way out and ignored on the way in; a file
-/// time from 0x8000000000000000 up, or a date that does not exist, fails, with an error code
-/// the reference does not give, so the call is refused until Excel answers (dc-8svfs.7).
+/// time from 0x8000000000000000 up, or a date that does not exist, returns 0 with LastDllError
+/// 87 (Excel 16.0.20625, vbe2, time1.bas; dc-8svfs.7).
 #[test]
 #[cfg(target_os = "linux")]
 fn faithful_declare_file_time_converts_to_and_from_system_time() {
@@ -1038,8 +1110,8 @@ fn faithful_declare_file_time_converts_to_and_from_system_time() {
                 "epoch 1 1601-1-1/1 0:0:0.0",
                 "toFile 1 1657404496 29328049",
                 "back 1 2000-2-29/2 12:34:56.789",
-                "top 5",
-                "invalid 5",
+                "top 0 87 0",
+                "invalid 0 87 0",
             ],
             "{backend}"
         );
@@ -1213,8 +1285,9 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
 #[cfg(target_os = "linux")]
 fn faithful_declare_guid_strings_parse_to_guid_records() {
     // COM reference: IIDFromString and CLSIDFromString turn "{XXXXXXXX-XXXX-XXXX-XXXX-
-    // XXXXXXXXXXXX}" into a GUID and return S_OK. A ProgID (which CLSIDFromString looks up in
-    // the registry) or other text is refused here (dc-8svfs.7).
+    // XXXXXXXXXXXX}" into a GUID and return S_OK. Excel 16.0.20625 (vbe2, decl3.bas):
+    // CLSIDFromString gives a ProgID's class (Scripting.Dictionary), and CO_E_CLASSSTRING with a
+    // zeroed GUID for one nobody registered (dc-8svfs.7).
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/portable-declare-guid-parse.bas"
@@ -1237,7 +1310,7 @@ fn faithful_declare_guid_strings_parse_to_guid_records() {
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.trim(),
-            "0|20400|0|0|C0|46\n0|D452EE1|E08F|101A|85|B4\nTrue",
+            "0|20400|0|0|C0|46\n0|D452EE1|E08F|101A|85|B4\n0|EE09B103|6F|0\n800401F3|0|0",
             "{backend}"
         );
     }

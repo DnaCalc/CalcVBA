@@ -313,6 +313,16 @@ pub const fn intrinsic_entry(id: NativeImplId) -> IntrinsicEntry {
         CalendarLet => e(CalendarLet, &[], sig(1, 1), Ordinary),
         MacID => e_params(MacID, &["MacID"], sig(1, 1), &["Constant"], Ordinary),
         MacScript => e_params(MacScript, &["MacScript"], sig(1, 1), &["Script"], Ordinary),
+        // VBA for Mac's own functions, which only a Mac project can name
+        // (`providers::mac_library`).
+        AppleScriptTask => e(AppleScriptTask, &[], sig(3, 3), Ordinary),
+        GrantAccessToMultipleFiles => e_params(
+            GrantAccessToMultipleFiles,
+            &[],
+            sig(1, 1),
+            &["fileArray"],
+            Ordinary,
+        ),
         IMEStatus => e(IMEStatus, &["IMEStatus"], sig(0, 0), Ordinary),
         ErrObjectValue => e(ErrObjectValue, &[], sig(0, 0), Ordinary),
         UserForms => e(UserForms, &["UserForms"], sig(0, 1), Ordinary),
@@ -860,6 +870,14 @@ mod tests {
             let Some((_module, member)) = id.library_member() else {
                 continue;
             };
+            // Only a Mac project's environment names these.
+            if matches!(
+                id,
+                NativeImplId::AppleScriptTask | NativeImplId::GrantAccessToMultipleFiles
+            ) {
+                assert!(intrinsic_entry(id).names.is_empty(), "{id:?}");
+                continue;
+            }
             let primary = intrinsic_entry(id)
                 .names
                 .first()

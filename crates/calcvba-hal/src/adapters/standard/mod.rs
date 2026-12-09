@@ -2297,6 +2297,43 @@ mod tests {
         assert_eq!(line.as_bstr(), Some(BStr::from("line text")));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_wsh_popup_reaches_the_host_with_its_title_and_time_limit() {
+        struct Popups(Mutex<Vec<String>>);
+        impl HostCallbacks for Popups {
+            fn on_msg_box(&self, _prompt: &str, _style: i32) -> i32 {
+                panic!("a popup is the host's own")
+            }
+            fn on_popup(&self, prompt: &str, title: &str, style: i32, seconds: i32) -> i32 {
+                let shown = format!("{prompt}|{title}|{style}|{seconds}");
+                self.0.lock().expect("popups lock").push(shown);
+                -1
+            }
+            fn on_input_box(&self, _prompt: &str, default: &str) -> String {
+                default.to_string()
+            }
+            fn on_status_bar(&self, _text: &str) {}
+            fn on_debug_print(&self, _text: &str) {}
+        }
+        let callbacks = Arc::new(Popups(Mutex::default()));
+        let host = StandardHostServices::new(
+            HalProfileId::Linux,
+            HostPolicy {
+                allow_interaction: true,
+                ui_virtualization: UiVirtualizationMode::HostCallback,
+                ..HostPolicy::default()
+            },
+        )
+        .with_callbacks(callbacks.clone());
+        let answer = host.popup(&Variant::from_string("done"), "title", 64, 2);
+        assert_eq!(answer.expect("popup"), Variant::from_i32(-1));
+        assert_eq!(
+            callbacks.0.lock().expect("popups lock").as_slice(),
+            ["done|title|64|2"]
+        );
+    }
+
     #[test]
     fn ui_variant_companions_do_not_use_trait_fallback_projection() {
         let callbacks = Arc::new(ConsoleProbe::default());

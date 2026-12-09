@@ -16,5 +16,7 @@ Sub Main()
     Debug.Print s & "|" & Hex$(h.Data1) & "|" & Hex$(h.Data2) & "|" & Hex$(h.Data3) & "|" & Hex$(h.Data4(0)) & "|" & Hex$(h.Data4(7))
     On Error Resume Next
     r = CLSIDFromString(StrPtr("Scripting.Dictionary"), h)
-    Debug.Print Err.Number <> 0
+    Debug.Print r & "|" & Hex$(h.Data1) & "|" & Hex$(h.Data4(7)) & "|" & Err.Number
+    r = CLSIDFromString(StrPtr("No.SuchProgId"), h)
+    Debug.Print Hex$(r) & "|" & Hex$(h.Data1) & "|" & Err.Number
 End Sub

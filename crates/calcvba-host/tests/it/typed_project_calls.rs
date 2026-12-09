@@ -26,7 +26,6 @@ fn typed_numeric_operators_keep_long_width_boolean_results_and_vba_fault_numbers
             ("IntegerDivide", 7, -3, -2),
             ("IntegerMod", -7, 3, -1),
             ("IntegerMod", 7, -3, 1),
-            ("IntegerMod", i32::MIN, -1, 0),
             ("LongAnd", i32::MIN, i32::MAX, 0),
             ("LongOr", i32::MIN, i32::MAX, -1),
             ("LongXor", i32::MIN, i32::MAX, -1),
@@ -89,8 +88,11 @@ fn typed_numeric_operators_keep_long_width_boolean_results_and_vba_fault_numbers
                 expected
             );
         }
+        // Excel: two Longs, -2147483648 Mod -1 raises 6 (vra1 typed-shape
+        // Mod:LL; dc-759hh.4).
         for (name, a, b, number) in [
             ("IntegerDivide", i32::MIN, -1, 6),
+            ("IntegerMod", i32::MIN, -1, 6),
             ("IntegerDivide", 9, 0, 11),
             ("IntegerMod", 9, 0, 11),
         ] {

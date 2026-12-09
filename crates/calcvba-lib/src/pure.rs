@@ -118,18 +118,11 @@ fn string_units(value: &Variant) -> LibResult<Vec<u16>> {
 fn string_bytes(value: &Variant) -> LibResult<Vec<u8>> {
     // A Byte array reads as the String whose storage is those bytes, as its Let conversion does
     // (Excel 16.0.20625, ww33 win32.bas: `MidB(tz, 5, 64)` over `Dim tz(0 To 171) As Byte`).
-    if let Some(array) = value.as_safearray()
-        && array.element_vartype() == VT_UI1_VALUE
-    {
-        return array
-            .variant_elements()
-            .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))?
-            .iter()
-            .map(|byte| {
-                byte.as_u8()
-                    .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))
-            })
-            .collect();
+    if let Some(text) = calcvba_runtime::coerce::byte_array_string(value) {
+        return Ok(Variant::from_string(text?)
+            .borrowed_string_bytes()
+            .unwrap_or_default()
+            .to_vec());
     }
     match value.borrowed_string_bytes() {
         Some(bytes) => Ok(bytes.to_vec()),
@@ -2501,7 +2494,7 @@ pub fn len_b(args: &[Variant]) -> LibResult<Variant> {
         },
         VarType::Empty | VarType::Null => 0,
         VarType::Error => return Err(LibError::type_mismatch("LenB of an error value")),
-        _ => as_str(value)?.encode_utf16().count() * 2,
+        _ => string_bytes(value)?.len(),
     };
     Ok(vi32(bytes as i32))
 }

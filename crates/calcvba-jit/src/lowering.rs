@@ -3085,14 +3085,16 @@ impl<'a> LowerFunc<'a> {
         type_name: &str,
     ) -> Result<(), JitError> {
         self.ensure_bool_place(dst)?;
-        // A constant is never an object, so `TypeOf <constant> Is <type>` is False (as in VM3).
-        if matches!(object, CalcOperand::Const(_)) {
+        // A constant that is not Nothing is never an object, so `TypeOf <constant> Is <type>`
+        // is False (as in VM3).
+        if matches!(object, CalcOperand::Const(value) if *value != CalcConst::Nothing) {
             let false_value = builder.ins().iconst(types::I32, 0);
             return self.emit_store_bool(builder, module, dst, false_value);
         }
         let iid = self.program.named_interface_iid(type_name);
         let bare = type_name.rsplit('.').next().unwrap_or(type_name);
         let known = iid.is_some()
+            || matches!(object, CalcOperand::Const(CalcConst::Nothing))
             || bare.eq_ignore_ascii_case("Collection")
             || calcvba_lib::objects::class_name(type_name).is_some()
             || bare.eq_ignore_ascii_case("Object")
@@ -3128,13 +3130,6 @@ impl<'a> LowerFunc<'a> {
         let (area, index) = place_addr(dst);
         let area = builder.ins().iconst(types::I32, i64::from(area));
         let index = builder.ins().iconst(types::I32, index as i64);
-        // `TypeOf` on an `As Object` variable holding Nothing raises 91 (Excel); on a
-        // class-typed variable or a Variant it is False.
-        let untyped = matches!(
-            operand_static_ty(self.program, self.func, object)?,
-            CalcTy::Object(calcvba_ir::ObjClass::Untyped)
-        );
-        let nothing_raises = builder.ins().iconst(types::I32, i64::from(untyped));
         let callee = self.import(builder, module, self.imports.type_of_is_slot);
         let call = builder.ins().call(
             callee,
@@ -3148,7 +3143,6 @@ impl<'a> LowerFunc<'a> {
                 iid_high,
                 area,
                 index,
-                nothing_raises,
             ],
         );
         let status = builder.inst_results(call)[0];

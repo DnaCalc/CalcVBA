@@ -61,7 +61,7 @@ pub fn time_value_text(s: &str) -> Option<f64> {
         return None;
     }
     if let Some((date_part, time_part)) = split_trailing_time(s) {
-        parse_date(date_part.trim(), Calendar::Gregorian)?;
+        parse_date(date_part.trim(), crate::calendar::current())?;
         return parse_time_only(&time_part);
     }
     if let Some(time) = parse_time_only(s) {
@@ -72,7 +72,7 @@ pub fn time_value_text(s: &str) -> Option<f64> {
         return parse_time_only(&time_part);
     }
     // A date with no time of day has the time 0.
-    parse_date(s, Calendar::Gregorian).map(|_| 0.0)
+    parse_date(s, crate::calendar::current()).map(|_| 0.0)
 }
 
 /// Date text and its trailing time ("2020/01/02 13:30", "Jan 5 3 PM"), split.

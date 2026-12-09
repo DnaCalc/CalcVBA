@@ -780,11 +780,31 @@ pub fn variant_to_vba_string(value: &Variant) -> Result<BStr, String> {
         VarType::Null => {
             return Err("runtime error: 13 (Type mismatch)".to_string());
         }
-        VarType::Object | VarType::ArrayVariant | VarType::Record | VarType::ProcRef => {
+        VarType::ArrayVariant => {
+            return byte_array_string(value)
+                .unwrap_or_else(|| Err("cannot convert ArrayVariant to String".to_string()));
+        }
+        VarType::Object | VarType::Record | VarType::ProcRef => {
             return Err(format!("cannot convert {:?} to String", value.vtype()));
         }
     };
     Ok(text)
+}
+
+/// The String whose storage is a Byte array's bytes, which is what the array Let-converts to
+/// (Excel: `bb = "AB": s = bb` gives "AB"; an odd byte stays, portable-host-cpa1 c7d). `None` for
+/// any other value.
+pub fn byte_array_string(value: &Variant) -> Option<Result<BStr, String>> {
+    let array = value
+        .as_safearray()
+        .filter(|array| array.element_vartype() == crate::safe_array::VT_UI1_VALUE)?;
+    let bytes: Option<Vec<u8>> = array
+        .variant_elements()
+        .and_then(|elements| elements.iter().map(Variant::as_u8).collect());
+    Some(match bytes {
+        Some(bytes) => BStr::from_bytes(&bytes),
+        None => Err("Byte array has no elements".to_string()),
+    })
 }
 
 /// Convert a `Decimal96` to the nearest `f64`. The 96-bit magnitude is divided

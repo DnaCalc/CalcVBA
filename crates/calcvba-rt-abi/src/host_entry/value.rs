@@ -410,7 +410,7 @@ pub unsafe extern "C" fn evaluate(
                             false
                         }
                     } else {
-                        false
+                        return Err(91);
                     };
                     (*dst, Variant::from_bool(matched))
                 }

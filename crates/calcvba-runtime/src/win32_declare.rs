@@ -28,6 +28,8 @@ pub enum Win32Declare {
     CoCreateGuid,
     SetCurrentDirectoryAnsi,
     SetCurrentDirectoryWide,
+    StringCopyAnsi,
+    StringCopyWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -142,6 +144,18 @@ impl Win32Declare {
             }
         };
 
+        // A NUL-terminated byte string: a ByVal String's ANSI copy, an address, or the first byte
+        // of a buffer.
+        let ansi_buffer = |param: (&str, bool)| {
+            matches!(
+                param,
+                ("String" | "LongPtr", false) | ("Any" | "Byte", true)
+            )
+        };
+        // A NUL-terminated UTF-16 string: an address (StrPtr) or the first unit of a buffer.
+        let wide_buffer =
+            |param: (&str, bool)| matches!(param, ("LongPtr", false) | ("Any" | "Integer", true));
+
         // A structure: a record (`As SYSTEMTIME` binds as a ByRef `Any`) or a raw address.
         let record = |param: &(&str, bool)| matches!(*param, ("Any", true) | ("LongPtr", false));
 
@@ -192,6 +206,16 @@ impl Win32Declare {
             }
             ("RtlZeroMemory", [dest, ("Long", false)], None) if pointer(*dest) => {
                 Some(Self::ZeroMemoryLongCount)
+            }
+            ("lstrcpyA" | "lstrcpy", [dest, src], Some("Long" | "LongPtr"))
+                if ansi_buffer(*dest) && ansi_buffer(*src) =>
+            {
+                Some(Self::StringCopyAnsi)
+            }
+            ("lstrcpyW", [dest, src], Some("Long" | "LongPtr"))
+                if wide_buffer(*dest) && wide_buffer(*src) =>
+            {
+                Some(Self::StringCopyWide)
             }
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)

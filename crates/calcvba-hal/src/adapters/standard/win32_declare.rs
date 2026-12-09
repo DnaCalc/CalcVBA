@@ -55,6 +55,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::CoCreateGuid => co_create_guid as *const (),
         Win32Declare::SetCurrentDirectoryAnsi => set_current_directory_ansi as *const (),
         Win32Declare::SetCurrentDirectoryWide => set_current_directory_wide as *const (),
+        Win32Declare::StringCopyAnsi => string_copy_ansi as *const (),
+        Win32Declare::StringCopyWide => string_copy_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -131,6 +133,34 @@ unsafe extern "C" fn string_length_wide(text: *const u16) -> i32 {
         len += 1;
     }
     len as i32
+}
+
+/// lstrcpyA: the string and its terminating NUL into `dest`; `dest`, or NULL for a null
+/// pointer ("If the function fails, the return value is NULL").
+unsafe extern "C" fn string_copy_ansi(dest: *mut u8, src: *const std::ffi::c_char) -> usize {
+    if dest.is_null() || src.is_null() {
+        return 0;
+    }
+    // SAFETY: the Declare caller supplies a NUL-terminated source and a buffer large enough for
+    // it, as the native function requires.
+    unsafe {
+        let bytes = std::ffi::CStr::from_ptr(src).count_bytes() + 1;
+        std::ptr::copy(src.cast::<u8>(), dest, bytes);
+    }
+    dest.expose_provenance()
+}
+
+/// lstrcpyW: as lstrcpyA over UTF-16 units.
+unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize {
+    if dest.is_null() || src.is_null() {
+        return 0;
+    }
+    // SAFETY: as string_copy_ansi; the units before the NUL are counted first.
+    unsafe {
+        let units = string_length_wide(src) as usize + 1;
+        std::ptr::copy(src, dest, units);
+    }
+    dest.expose_provenance()
 }
 
 unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {

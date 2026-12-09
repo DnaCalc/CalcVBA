@@ -963,3 +963,37 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_lstrcpy_copies_terminated_strings() {
+    // Win32 reference: lstrcpy copies a string, its terminating null included, to a buffer and
+    // returns a pointer to the buffer; lstrcpyA copies bytes, lstrcpyW UTF-16 units. VBA copies
+    // a ByVal String's ANSI buffer back after the call (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-string-copy.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "True|hello|xx|5\nTrue|caf\u{e9}|0|y\nTrue|0|ab|z",
+            "{backend}"
+        );
+    }
+}

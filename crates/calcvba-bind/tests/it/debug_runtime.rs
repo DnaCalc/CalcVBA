@@ -442,7 +442,9 @@ fn frame_reads_follow_byref_aliases_and_expire_on_resume() {
     assert_eq!(string(read(&vm, &compiled, &frames[0], "t")), "abc!?!");
     assert_eq!(long(read(&vm, &compiled, &frames[0], "hits")), 2);
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
-    assert!(vm.debug_global(0, total).is_none());
+    // The module's variables keep their values after the run, and a watch with the module's
+    // context shows them in design mode (RUN-ON-WINDOWS Q7f).
+    assert_eq!(vm.debug_global(0, total).and_then(|v| v.as_i32()), Some(20));
 }
 
 #[test]
@@ -1541,6 +1543,25 @@ fn a_procedure_watch_is_evaluated_while_its_procedure_is_on_the_stack() {
             ("total = total + 100", 100, 2),
             ("End Sub", 200, 2),
             ("End Sub", 201, 1)
+        ])
+    );
+}
+
+/// A watch that comes into its context has not changed (the VBE, Q7e: `total` goes from
+/// `<Out of context>` to a value on entry, with no break), so one on a local does not break on
+/// the procedure's first line.
+#[test]
+fn a_watch_on_a_local_does_not_break_where_its_procedure_starts() {
+    use calcvba_vm3::debug::WatchBreak;
+    assert_eq!(
+        watch_stops("Main", "i", WatchBreak::WhenChanged),
+        stops(&[
+            ("total = total + i", 0, 1),
+            ("total = total + i", 1, 1),
+            ("total = total + i", 3, 1),
+            ("total = total + i", 6, 1),
+            ("total = total + i", 10, 1),
+            ("total = total * 2", 15, 1),
         ])
     );
 }

@@ -1980,7 +1980,9 @@ impl<'h> Vm3<'h> {
         debugger.stop_watch
     }
 
-    /// Evaluate the break watches at a statement entry of the top frame (its position saved).
+    /// Evaluate the break watches at a statement entry of the top frame (its position saved)
+    /// where VBA can stop: before a procedure's first line its variables have no value yet, and
+    /// a change seen at an entry with no line would show nowhere.
     /// `true` if any watch ran code, so the dispatch loop must reload its frame state.
     pub(crate) fn debug_watches(&mut self) -> bool {
         let run_depth = self.run_depth;
@@ -1993,6 +1995,16 @@ impl<'h> Vm3<'h> {
             || debugger.immediate > 0
             || !debugger.may_stop_at_depth(run_depth)
         {
+            return false;
+        }
+        let stops = self.frames.last().is_some_and(|frame| {
+            debugger.site(CodeLocation {
+                unit: frame.prog,
+                func: frame.func,
+                block: frame.block,
+            }) != Site::None
+        });
+        if !stops {
             return false;
         }
         let mut ran = false;

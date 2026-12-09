@@ -79,8 +79,8 @@ struct Watched {
     /// The id the adapter knows it by (numbered with the breakpoints).
     id: u64,
     watch: BreakWatch,
-    /// The VM's watch, while the watch binds.
-    vm: Option<u64>,
+    /// The VM's watches, while the watch binds: one, or one in each procedure of a property.
+    vm: Vec<u64>,
 }
 
 /// What a break watch's context names: a module of a linked unit (the Watch dialog's All
@@ -731,7 +731,7 @@ impl<'p> Session<'p> {
                 .and_then(|triggered| {
                     self.watches
                         .iter()
-                        .find(|watched| watched.vm == Some(triggered))
+                        .find(|watched| watched.vm.contains(&triggered))
                         .map(|watched| watched.id)
                 }),
         };
@@ -2299,7 +2299,7 @@ impl<'p> Session<'p> {
         watches: &[BreakWatch],
     ) -> Vec<BreakpointState> {
         for watched in std::mem::take(&mut self.watches) {
-            if let Some(id) = watched.vm {
+            for id in watched.vm {
                 vm.remove_break_watch(id);
             }
         }
@@ -2312,7 +2312,7 @@ impl<'p> Session<'p> {
                     self.watches.push(Watched {
                         id,
                         watch: watch.clone(),
-                        vm: Some(installed),
+                        vm: installed,
                     });
                     BreakpointState {
                         id,
@@ -2339,19 +2339,19 @@ impl<'p> Session<'p> {
     fn rebind_watches(&mut self, vm: &mut Vm3<'_>) {
         let mut watches = std::mem::take(&mut self.watches);
         for watched in &mut watches {
-            if watched.vm.is_some_and(|id| vm.has_break_watch(id)) {
+            let was = !watched.vm.is_empty();
+            if was && watched.vm.iter().all(|id| vm.has_break_watch(*id)) {
                 continue;
             }
-            let was = watched.vm.is_some();
+            for id in std::mem::take(&mut watched.vm) {
+                vm.remove_break_watch(id);
+            }
             let (verified, message) = match self.add_break_watch(vm, &watched.watch) {
-                Ok(id) => {
-                    watched.vm = Some(id);
+                Ok(installed) => {
+                    watched.vm = installed;
                     (true, None)
                 }
-                Err(message) => {
-                    watched.vm = None;
-                    (false, Some(message))
-                }
+                Err(message) => (false, Some(message)),
             };
             // One that binds again as before needs no word; one that fails, or binds after
             // failing, does.
@@ -2369,7 +2369,15 @@ impl<'p> Session<'p> {
         self.watches = watches;
     }
 
-    fn add_break_watch(&mut self, vm: &mut Vm3<'_>, watch: &BreakWatch) -> Result<u64, String> {
+    /// Set a break watch in the VM: one watch, or with a property as its context one in each
+    /// of the property's procedures that has the names it uses.
+    fn add_break_watch(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        watch: &BreakWatch,
+    ) -> Result<Vec<u64>, String> {
+        let mut installed = Vec::new();
+        let mut first_error = None;
         // (All Modules): the first module whose context defines every name the watch uses.
         if watch.procedure.trim().is_empty() {
             let modules: Vec<(usize, String)> = self
@@ -2377,10 +2385,9 @@ impl<'p> Session<'p> {
                 .iter()
                 .map(|source| (source.unit, source.name.clone()))
                 .collect();
-            let mut first_error = None;
             for (unit, name) in modules {
                 match self.add_module_watch(vm, unit, &name, watch) {
-                    Ok(id) => return Ok(id),
+                    Ok(id) => return Ok(vec![id]),
                     Err(error) => {
                         first_error.get_or_insert(error);
                     }
@@ -2388,13 +2395,34 @@ impl<'p> Session<'p> {
             }
             return Err(first_error.unwrap_or_else(|| "no module to evaluate a watch in".into()));
         }
-        let contexts = self.watch_contexts(watch.procedure.trim())?;
-        let (unit, func) = match &contexts[0] {
-            WatchContext::Module(unit, name) => {
-                return self.add_module_watch(vm, *unit, name, watch);
+        for context in self.watch_contexts(watch.procedure.trim())? {
+            let (unit, func) = match context {
+                WatchContext::Module(unit, name) => {
+                    return Ok(vec![self.add_module_watch(vm, unit, &name, watch)?]);
+                }
+                WatchContext::Procedure(unit, func) => (unit, func),
+            };
+            match self.add_procedure_watch(vm, unit, func, watch) {
+                Ok(id) => installed.push(id),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
-            WatchContext::Procedure(unit, func) => (*unit, *func),
-        };
+        }
+        match first_error {
+            Some(error) if installed.is_empty() => Err(error),
+            _ => Ok(installed),
+        }
+    }
+
+    /// A break watch in procedure `func` of unit `unit`.
+    fn add_procedure_watch(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        unit: usize,
+        func: FuncId,
+        watch: &BreakWatch,
+    ) -> Result<u64, String> {
         let program = self.programs[unit].clone();
         let map = self.map(unit).ok_or("the procedure has no source")?;
         let compiler = self

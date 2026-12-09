@@ -867,8 +867,9 @@ impl<'p> Session<'p> {
                 Ok(self.breakpoint_locations(vm, module, &revision, line, end_line)),
                 Flow::Stay,
             ),
-            // The VM takes an edit only while it runs no VBA: stopped, or before the run.
-            Command::ApplyEdits { edits } if paused || !self.configured => {
+            // The VM takes an edit only while it runs no VBA: stopped, before the run, or in
+            // a host between calls (the VBE's design mode).
+            Command::ApplyEdits { edits } if paused || !self.running => {
                 (self.apply_edits(vm, &edits), Flow::Stay)
             }
             Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),

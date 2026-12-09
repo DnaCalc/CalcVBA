@@ -14,5 +14,5 @@ mod run;
 mod server;
 
 pub use bridge::bridge;
-pub use listen::{listen, listen_until_idle};
+pub use listen::{connect, listen, listen_until_idle};
 pub use server::{Client, Reply, Server};

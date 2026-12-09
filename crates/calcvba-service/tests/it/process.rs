@@ -9,6 +9,18 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+/// The calcvba-service executable Cargo built, or the one beside this test
+/// executable when that path is not on this host (a test built on another
+/// host and copied over with the service, as the cross-built Windows runs are).
+fn service_exe() -> std::path::PathBuf {
+    let built = std::path::PathBuf::from(env!("CARGO_BIN_EXE_calcvba-service"));
+    if built.exists() {
+        return built;
+    }
+    let beside = std::env::current_exe().expect("this test executable");
+    beside.with_file_name(built.file_name().expect("an executable name"))
+}
+
 struct Client {
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -19,7 +31,7 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
+        let mut child = Command::new(service_exe())
             .arg("--stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -226,19 +238,14 @@ impl Drop for Service {
 type Stream = (Box<dyn std::io::Read + Send>, Box<dyn Write + Send>);
 
 /// Connect to the service listening at `endpoint`, waiting for it to listen.
+/// [`Connection`] reads on a thread of its own while the test writes, so this
+/// is the service's own client connection: a pipe opened with
+/// `std::fs::OpenOptions` is a synchronous handle, and on Windows its first
+/// write waited behind the pending read for good (dc-jz14k.21).
 fn connect(endpoint: &str) -> Stream {
     for _ in 0..400 {
-        #[cfg(unix)]
-        if let Ok(stream) = std::os::unix::net::UnixStream::connect(endpoint) {
-            return (Box::new(stream.try_clone().unwrap()), Box::new(stream));
-        }
-        #[cfg(windows)]
-        if let Ok(pipe) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(endpoint)
-        {
-            return (Box::new(pipe.try_clone().unwrap()), Box::new(pipe));
+        if let Ok(stream) = calcvba_service::connect(endpoint) {
+            return stream;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
@@ -263,7 +270,7 @@ fn listening(name: &str) -> (Service, String, std::path::PathBuf) {
         dir.join("service.sock").to_string_lossy().to_string()
     };
     let service = Service(
-        Command::new(env!("CARGO_BIN_EXE_calcvba-service"))
+        Command::new(service_exe())
             .arg("--listen")
             .arg(&endpoint)
             .stdin(Stdio::null())

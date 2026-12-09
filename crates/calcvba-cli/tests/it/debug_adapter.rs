@@ -42,13 +42,18 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
-        let mut adapter = Command::new(CLI)
+        Self::start_with(|_| {})
+    }
+
+    fn start_with(configure: impl FnOnce(&mut Command)) -> Self {
+        let mut adapter = Command::new(CLI);
+        adapter
             .arg("dap")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start the adapter");
+            .stderr(Stdio::inherit());
+        configure(&mut adapter);
+        let mut adapter = adapter.spawn().expect("start the adapter");
         let stdin = adapter.stdin.take().unwrap();
         let stdout = adapter.stdout.take().unwrap();
         let (tx, messages) = mpsc::channel();
@@ -683,6 +688,64 @@ fn an_executable_project_starts_in_its_own_startup_procedure() {
         client.finish();
     }
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The editor's unsaved text reaches the launched host through a pipe only the host reads: it
+/// is never in a file another user could read or a crash leave behind (cvr1 15:29 finding 15).
+#[cfg(unix)]
+#[test]
+fn a_launch_writes_no_file_of_the_editors_text() {
+    let path = demo_file("texts");
+    let folder = path.parent().unwrap();
+    let temp = folder.join("tmp");
+    std::fs::create_dir(&temp).unwrap();
+    // A host that notes the temporary folder's files, and its arguments, and then is the CLI.
+    let host = folder.join("host.sh");
+    let seen = folder.join("seen.txt");
+    let script = format!(
+        "#!/bin/sh\nfind \"$TMPDIR\" -type f > '{0}'\necho \"$@\" >> '{0}'\nexec '{CLI}' \"$@\"\n",
+        seen.display()
+    );
+    // Written by another process: a file this one has open for writing cannot be started.
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
+        .arg(&host)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(script.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
+    // Larger than a pipe holds.
+    let padding = "' a comment the host has not read yet\r\n".repeat(20_000);
+    let edited = format!("{}{padding}", DEMO.replace("r = 20", "r = 4"));
+    let mut client = Client::start_with(|adapter| {
+        adapter.env("TMPDIR", &temp);
+    });
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    let texts = json!([{"path": path, "text": edited}]);
+    client.request(
+        "launch",
+        json!({"program": path, "hostPath": host, "sourceTexts": texts}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("output")["output"], "r is 10\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+
+    // A host that ends without reading it fails the launch as any other.
+    let failed = client.response(
+        "launch",
+        json!({"program": path, "hostPath": "/bin/false", "sourceTexts": texts}),
+    );
+    assert_eq!(failed["success"], false, "{failed}");
+    client.finish();
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(seen.lines().count(), 1, "{seen}");
+    assert!(seen.contains("--texts - "), "{seen}");
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// A `.basproj` in design mode (dk3, jzs2 J12): Immediate lines and watches run in the project

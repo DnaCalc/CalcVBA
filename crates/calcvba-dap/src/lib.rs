@@ -183,15 +183,6 @@ fn file_text(path: &Path) -> Option<String> {
     )
 }
 
-/// A file the adapter writes for the host it launches, removed when the launch is over.
-struct TempFile(PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 fn same_path(a: &Path, b: &Path) -> bool {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let (a, b) = (canonical(a), canonical(b));
@@ -1422,30 +1413,27 @@ impl<W: Write> Adapter<W> {
         {
             process.arg("--stop-on-entry");
         }
-        // The editor's texts reach the host in a file: a command line has a length limit.
-        let _texts = if self.documents.is_empty() {
+        // The editor's texts, which may be saved nowhere, reach the host on its stdin: a pipe
+        // only the host reads.
+        let texts = if self.documents.is_empty() {
             None
         } else {
-            static LAUNCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let launch = LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let file = TempFile(std::env::temp_dir().join(format!(
-                "calcvba-dap-texts-{}-{launch}.json",
-                std::process::id()
-            )));
             let texts: Vec<Value> = self
                 .documents
                 .iter()
                 .map(|(path, document)| json!({"path": path, "text": document.text}))
                 .collect();
-            std::fs::write(&file.0, Value::Array(texts).to_string())
-                .map_err(|error| format!("cannot write {}: {error}", file.0.display()))?;
-            process.arg("--texts").arg(&file.0);
-            Some(file)
+            process.args(["--texts", "-"]);
+            Some(Value::Array(texts).to_string())
         };
         process
             .args(["--connect", &format!("127.0.0.1:{port}")])
             .env("CALCVBA_DEBUG_TOKEN", &token)
-            .stdin(Stdio::null())
+            .stdin(if texts.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(cwd) = str_arg(arguments, "cwd") {
@@ -1454,6 +1442,16 @@ impl<W: Write> Adapter<W> {
         let mut child = process
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", host.display()))?;
+        if let (Some(mut stdin), Some(texts)) = (child.stdin.take(), texts) {
+            // On its own thread: the pipe holds less than the texts may be, and a host that
+            // ends without reading them ends the launch below.
+            std::thread::Builder::new()
+                .name("calcvba-dap-texts".into())
+                .spawn(move || {
+                    let _ = stdin.write_all(texts.as_bytes());
+                })
+                .map_err(|e| e.to_string())?;
+        }
         if let Some(stdout) = child.stdout.take() {
             self.pipe(stdout, "stdout");
         }

@@ -42,20 +42,31 @@ pub fn load_project_closure_with_entry(
 /// A project of a closure, with the files it was read from.
 #[derive(Debug, Clone)]
 pub struct ClosureProject {
+    /// The project's own modules: not the startup shim a run or a build adds.
     pub manifest: sym::SymbolProjectManifest,
     /// The project file, canonical.
     pub path: PathBuf,
-    /// The files its modules were read from. A module the loader makes
-    /// (an entry-point shim) has none.
+    /// The startup procedure, `Module.Procedure`: the project's `EntryPoint`, or the one an
+    /// `OutputType=Exe` project starts in without it.
+    pub entry_point: Option<String>,
+    /// The files its modules were read from.
     pub module_files: Vec<crate::load::ModuleSourceFile>,
     /// Each direct project reference: the referenced project's name and its
     /// project file, canonical.
     pub referenced: Vec<(String, PathBuf)>,
 }
 
-/// As [`load_project_closure`], with each project's file and module files.
+/// As [`load_project_closure`], with each project's file, module files and startup procedure
+/// (in place of the startup shim).
 pub fn load_project_closure_files(path: &Path) -> Result<Vec<ClosureProject>, BasProjError> {
-    load_closure(path, None)
+    let mut closure = load_closure(path, None)?;
+    for project in &mut closure {
+        project
+            .manifest
+            .modules
+            .retain(|module| !crate::load::is_startup_shim_module_name(&module.module_name));
+    }
+    Ok(closure)
 }
 
 fn load_closure(
@@ -133,6 +144,7 @@ fn load_closure(
         manifests.push(ClosureProject {
             manifest,
             path: canonical_path.clone(),
+            entry_point: node.entry_point.clone(),
             module_files: node.module_files.clone(),
             referenced,
         });
@@ -151,6 +163,7 @@ struct ProjectNode {
     conditional_compilation_target: calcvba_symbol::cond_comp::ConditionalCompilationTarget,
     codepage: Option<u16>,
     direct_refs: Vec<PathBuf>,
+    entry_point: Option<String>,
     module_files: Vec<crate::load::ModuleSourceFile>,
 }
 
@@ -261,6 +274,7 @@ fn build_node(
         conditional_compilation_target: loaded.conditional_compilation_target,
         codepage: loaded.codepage,
         direct_refs,
+        entry_point: loaded.entry_point,
         module_files: loaded.module_files,
     })
 }

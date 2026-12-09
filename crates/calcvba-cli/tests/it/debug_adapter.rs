@@ -598,6 +598,93 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// An `OutputType=Exe` project debugs from its startup procedure with no `entry` (cvr1 15:29
+/// finding 8): the Sub Main the loader resolves, or the project's `EntryPoint`, stopped in and
+/// shown as the project's own procedure, though another module has a `Main` of its own.
+#[test]
+fn an_executable_project_starts_in_its_own_startup_procedure() {
+    let folder = std::env::temp_dir().join(format!(
+        "calcvba-dap-exe-{}-{:?}",
+        std::process::id(),
+        Instant::now()
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write(
+        "App.bas",
+        "Attribute VB_Name = \"App\"\r\nPublic runs As Long\r\nPublic Sub Main()\r\n    runs = runs + 1\r\n    Debug.Print \"Main\" & runs\r\n    If runs < 2 Then Again\r\nEnd Sub\r\n",
+    );
+    write(
+        "Other.bas",
+        "Attribute VB_Name = \"Other\"\r\nPublic Sub Again()\r\n    Main\r\nEnd Sub\r\n\r\nPublic Sub Boot()\r\n    Debug.Print \"Boot\"\r\nEnd Sub\r\n",
+    );
+    write(
+        "Third.bas",
+        "Attribute VB_Name = \"Third\"\r\nPrivate Sub Main()\r\nEnd Sub\r\n\r\nPublic Sub Work(ByVal n As Long)\r\nEnd Sub\r\n",
+    );
+    let project = |entry_point: &str| {
+        format!(
+            "<Project><PropertyGroup><ProjectName>Exe</ProjectName><OutputType>Exe</OutputType>{entry_point}</PropertyGroup><ItemGroup><Module Include=\"App.bas\"/><Module Include=\"Other.bas\"/><Module Include=\"Third.bas\"/></ItemGroup></Project>"
+        )
+    };
+    write("Exe.basproj", &project(""));
+    write(
+        "Boot.basproj",
+        &project("<EntryPoint>Other.Boot</EntryPoint>"),
+    );
+    for (file, entry, stop, line, outputs) in [
+        (
+            "Exe.basproj",
+            None,
+            "Exe.App.Main",
+            3,
+            &["Main1\n", "Main2\n"][..],
+        ),
+        ("Boot.basproj", None, "Exe.Other.Boot", 6, &["Boot\n"][..]),
+        // A bare name is the one procedure the host can run: Third's Main is Private.
+        (
+            "Boot.basproj",
+            Some("Main"),
+            "Exe.App.Main",
+            3,
+            &["Main1\n", "Main2\n"][..],
+        ),
+    ] {
+        let mut client = Client::start();
+        client.request("initialize", json!({"adapterID": "calcvba"}));
+        let mut launch = json!({"program": folder.join(file), "stopOnEntry": true});
+        if let Some(entry) = entry {
+            launch["entry"] = json!(entry);
+        }
+        client.request("launch", launch);
+        client.event("initialized");
+        let loaded = client.request("loadedSources", json!({}));
+        let names: Vec<&str> = loaded["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|source| source["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["App.bas", "Other.bas", "Third.bas"], "{file}");
+        client.request("configurationDone", json!({}));
+        assert_eq!(client.event("stopped")["reason"], "entry");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        assert_eq!(stack["stackFrames"][0]["name"], stop, "{file}: {stack}");
+        assert_eq!(stack["stackFrames"][0]["line"], line, "{file}: {stack}");
+        // It and the `[<Non-Basic Code>]` row below it: no shim called it.
+        assert_eq!(stack["totalFrames"], 2, "{file}: {stack}");
+        client.request("continue", json!({"threadId": 1}));
+        for output in outputs {
+            assert_eq!(client.event("output")["output"], *output, "{file}");
+        }
+        assert_eq!(client.event("exited")["exitCode"], 0);
+        client.event("terminated");
+        client.finish();
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// A `.basproj` in design mode (dk3, jzs2 J12): Immediate lines and watches run in the project
 /// and the projects it references, and a line stops at a breakpoint in a referenced project.
 #[test]

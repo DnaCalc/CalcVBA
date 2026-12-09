@@ -361,3 +361,29 @@ fn class_method_indexed_put_on_com_field_mutates_dictionary() {
 
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// The startup shim's own `Sub Main` hides none of the project's names: another module's call
+/// to the project's `Main` is not ambiguous (cvr1 15:29 finding 8).
+#[test]
+fn another_module_of_an_executable_project_calls_its_main() {
+    let root = unique_root("exe_main");
+    let app = write_project(
+        &root,
+        "App",
+        "Exe",
+        None,
+        &[
+            (
+                "App.bas",
+                "Public runs As Long\nPublic Sub Main()\nruns = runs + 1\nIf runs < 2 Then Again\nIf runs <> 2 Then Err.Raise 5\nEnd Sub\n",
+            ),
+            ("Other.bas", "Public Sub Again()\nMain\nEnd Sub\n"),
+        ],
+        &[],
+    );
+    let closure = calcvba_project::load_project_closure(&app).expect("closure");
+    let result =
+        Engine::new(HostConfig::default()).execute_project_closure_with_variant_snapshot(&closure);
+    let _ = std::fs::remove_dir_all(&root);
+    result.expect("the run calls Main from another module");
+}

@@ -1297,6 +1297,14 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             Ok(result)
         }
         NumericCoerceTarget::Currency => {
+            // A LongLong scales by 10,000 in 64 bits and wraps (Excel: 2^63-1 is -1@).
+            if v.vtype() == VarType::LongLong {
+                let scaled = v
+                    .as_i64()
+                    .unwrap_or(0)
+                    .wrapping_mul(typed::CURRENCY_SCALE as i64);
+                return Ok(Variant::from_currency_scaled_i64(scaled));
+            }
             if let Some(scaled) = exact_currency_operand(v) {
                 return checked_currency(scaled?);
             }
@@ -1541,6 +1549,24 @@ mod tests {
                 .map(|_| ()),
             Err(6)
         );
+    }
+
+    /// A LongLong converts to Currency by scaling in 64 bits, wrapping (Excel, conv-edges.6262:
+    /// Let of 2^63-1 to a Currency is -1@; conv-shape.974/.978 for CCur).
+    #[test]
+    fn longlong_to_currency_wraps_as_excel_vba() {
+        let cy = |n: i64| {
+            coerce_numeric(&Variant::from_i64(n), NumericCoerceTarget::Currency)
+                .map(|v| v.as_currency_scaled_i64())
+                .map_err(|e| e.code)
+        };
+        assert_eq!(cy(i64::MAX), Ok(Some(-10_000)));
+        assert_eq!(cy(i64::MIN), Ok(Some(0)));
+        assert_eq!(
+            cy(9_007_199_254_740_993),
+            Ok(Some(-2_161_727_821_137_828_080))
+        );
+        assert_eq!(cy(-2_147_483_649), Ok(Some(-21_474_836_490_000)));
     }
 
     #[test]

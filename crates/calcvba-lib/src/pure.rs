@@ -3208,9 +3208,10 @@ pub fn ccur(args: &[Variant]) -> LibResult<Variant> {
             .as_decimal96()
             .and_then(|d| d.round_scaled_i128(4))
             .and_then(|n| i64::try_from(n).ok()),
+        // A LongLong scales in 64 bits and wraps (Excel: CCur(2^63-1) is -1@).
         VarType::LongLong => arg
             .as_i64()
-            .and_then(|n| n.checked_mul(calcvba_runtime::CurrencyValue::SCALE)),
+            .map(|n| n.wrapping_mul(calcvba_runtime::CurrencyValue::SCALE)),
         _ => calcvba_runtime::coerce::currency_scaled_from_f64(conv_f64(arg)?),
     };
     Ok(Variant::from_currency_scaled_i64(
@@ -4682,6 +4683,23 @@ mod tests {
                 assert_eq!(shown(format_percent(&nan)), Ok("na\u{a0}n00.00%".into()));
             },
         );
+    }
+
+    /// CCur of a LongLong scales in 64 bits and wraps (Excel, conv-shape.974/.975/.978).
+    #[test]
+    fn ccur_of_a_longlong_wraps_as_excel_vba() {
+        let cy = |n: i64| {
+            ccur(&[Variant::from_i64(n)])
+                .map(|v| v.as_currency_scaled_i64())
+                .map_err(|e| e.code)
+        };
+        assert_eq!(cy(i64::MIN), Ok(Some(0)));
+        assert_eq!(cy(i64::MAX), Ok(Some(-10_000)));
+        assert_eq!(
+            cy(9_007_199_254_740_993),
+            Ok(Some(-2_161_727_821_137_828_080))
+        );
+        assert_eq!(cy(-1), Ok(Some(-10_000)));
     }
 
     /// CDate of number text: too large for a Double is Overflow, outside the Date range a type

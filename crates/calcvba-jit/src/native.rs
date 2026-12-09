@@ -95,6 +95,51 @@ impl NativeScalar {
         }
     }
 }
+/// How a late-bound call with `count` arguments meets a project class member that has the
+/// call's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassCallArity {
+    /// The call is compiled: every parameter has its argument, or the ones left out at the
+    /// end are Optional Variants, which get Missing.
+    Fits,
+    /// The call has too many arguments or leaves a required one out: it is an error at run
+    /// time, and only when the receiver is of this class.
+    Raises,
+    /// A ParamArray, or a typed Optional parameter left out: not compiled.
+    Open,
+}
+
+fn class_call_arity(callee: &CalcFunc, count: usize) -> ClassCallArity {
+    let parameters = &callee.locals[1..callee.param_count];
+    let facts = |local: &calcvba_ir::CalcLocal| {
+        local
+            .param
+            .as_ref()
+            .map_or((false, false), |param| (param.optional, param.variadic))
+    };
+    if parameters.iter().any(|local| facts(local).1) {
+        return if count == parameters.len() {
+            ClassCallArity::Fits
+        } else {
+            ClassCallArity::Open
+        };
+    }
+    if count > parameters.len() {
+        return ClassCallArity::Raises;
+    }
+    let left_out = &parameters[count..];
+    if left_out.iter().any(|local| !facts(local).0) {
+        return ClassCallArity::Raises;
+    }
+    if left_out.iter().all(|local| {
+        calcvba_rt_abi::host_entry::native_scalar_type(&local.ty) == Some(ScalarType::Variant)
+    }) {
+        ClassCallArity::Fits
+    } else {
+        ClassCallArity::Open
+    }
+}
+
 fn problem(func: &CalcFunc, detail: impl std::fmt::Display) -> JitError {
     JitError::unsupported(format!("native export procedure {}: {detail}", func.name))
 }
@@ -283,14 +328,21 @@ pub fn compile_native_scalars(
                                 continue;
                             }
                             let callee = &program.funcs[procedure.0];
-                            if args.len() + 1 != callee.param_count {
-                                return Err(problem(
-                                    func,
-                                    format!(
-                                        "native class call arity at block {:?} instruction {index}",
-                                        block.id
-                                    ),
-                                ));
+                            match class_call_arity(callee, args.len()) {
+                                ClassCallArity::Fits => {}
+                                // The call fails when the receiver is of this class; the
+                                // receiver may as well be a Collection or a client's object
+                                // with a member of the same name.
+                                ClassCallArity::Raises => continue,
+                                ClassCallArity::Open => {
+                                    return Err(problem(
+                                        func,
+                                        format!(
+                                            "native class call arity at block {:?} instruction {index}",
+                                            block.id
+                                        ),
+                                    ));
+                                }
                             }
                             for (argument, parameter) in
                                 args.iter().zip(&callee.locals[1..callee.param_count])
@@ -1134,7 +1186,9 @@ pub fn compile_native_scalars(
                             b.ins().brif(matches, selected, &[], next, &[]);
                             b.switch_to_block(selected);
                             let callee = &plans[&procedure.0];
-                            if args.len() + 1 != callee.layout.parameters.len() {
+                            if class_call_arity(&program.funcs[procedure.0], args.len())
+                                != ClassCallArity::Fits
+                            {
                                 let status = b.ins().iconst(types::I32, 450);
                                 lower.check_status(&mut b, status);
                                 b.ins().jump(end, &[]);
@@ -1159,6 +1213,9 @@ pub fn compile_native_scalars(
                                     _ => unreachable!("admitted class argument"),
                                 });
                             }
+                            // Trailing Optional Variants the call leaves out are Missing.
+                            arguments
+                                .resize_with(callee.layout.parameters.len(), || CalcArg::Omitted);
                             emit_native_call(
                                 module,
                                 &mut b,

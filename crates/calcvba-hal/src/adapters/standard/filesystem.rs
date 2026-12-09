@@ -1947,6 +1947,27 @@ impl FileSystemHal for StandardHostServices {
                         .with_host_error_code(13)
                 },
             )?
+        } else if let Some(array) = value.as_safearray() {
+            // Put statement: Binary mode writes any array's data alone ("No descriptor is
+            // written"), and Random mode a fixed-size array's data alone. A dynamic array in a
+            // Random file is written behind a descriptor of 2 + 8 * dimensions bytes whose
+            // layout the reference does not give: refused rather than guessed.
+            if mode == MODE_RANDOM && !array.is_fixed_size() {
+                return Err(self.unsupported(capability, "put_dynamic_array_random"));
+            }
+            let element = VarType::from_u16(array.element_vartype()).unwrap_or(VarType::Empty);
+            if record_size(element).is_none() {
+                return Err(self.unsupported(capability, "put_array_element_type"));
+            }
+            let mut bytes = Vec::with_capacity(array.len());
+            for index in 0..array.len() {
+                let item = array.variant_element(index).map_err(|message| {
+                    HalError::adapter_fault(self.profile, capability, "put", message)
+                        .with_host_error_code(13)
+                })?;
+                bytes.extend(serialize_record(&item, mode, false));
+            }
+            bytes
         } else {
             serialize_record(&value, mode, fixed)
         };

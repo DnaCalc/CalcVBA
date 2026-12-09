@@ -249,6 +249,48 @@ fn row22_get_into_a_fixed_size_byte_array() {
 }
 
 #[test]
+fn put_writes_array_data() {
+    // Put statement: in Binary mode "for any array other than an array in a user-defined type,
+    // Put writes only the data. No descriptor is written"; in Random mode "if the variable being
+    // written is a fixed-size array, Put writes only the data". Before, Put wrote no bytes for
+    // any array.
+    for executor in [Executor::Vm3, Executor::Jit] {
+        let dir = std::env::temp_dir().join(format!(
+            "calcvba-put-array-{executor:?}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("b.bin");
+        let random = dir.join("r.bin");
+        let src = format!(
+            "Public r As Variant\nSub Main()\n    Dim dynBuf() As Byte\n    Dim fixedInts(1 To 2) As Integer\n    Dim longs() As Long\n    dynBuf = ChrB(65) & ChrB(66) & ChrB(67)\n    fixedInts(1) = 258: fixedInts(2) = -1\n    ReDim longs(0 To 1): longs(0) = 1: longs(1) = 16909060\n    Open \"{0}\" For Binary As #1\n    Put #1, , dynBuf\n    Put #1, , fixedInts\n    Put #1, , longs\n    Close #1\n    Open \"{1}\" For Random As #1 Len = 4\n    Put #1, 2, fixedInts\n    Close #1\n    r = \"done\"\nEnd Sub\n",
+            binary.display(),
+            random.display()
+        );
+        let outcome = calcvba_differential::run_with_engine_setup(executor, &src, &|engine| {
+            engine.set_hal_profile(native_profile());
+            engine.set_host_policy(calcvba_hal::model::HostPolicy::native());
+        });
+        let written = (std::fs::read(&binary), std::fs::read(&random));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(outcome.unsupported.is_none(), "{executor:?}: {:?}", outcome.unsupported);
+        outcome
+            .result
+            .unwrap_or_else(|e| panic!("{executor:?}: run failed: {e}"));
+        assert_eq!(
+            written.0.unwrap(),
+            [65, 66, 67, 2, 1, 255, 255, 1, 0, 0, 0, 4, 3, 2, 1],
+            "{executor:?} Binary"
+        );
+        assert_eq!(
+            written.1.unwrap(),
+            [0, 0, 0, 0, 2, 1, 255, 255],
+            "{executor:?} Random"
+        );
+    }
+}
+
+#[test]
 fn row23_missing_required_argument_is_refused_in_a_value_context() {
     let src = "Public r As Variant\nSub Main()\n    Dim c As New Collection\n    Dim x As Variant\n    x = c.Add\n    r = \"compiled\"\nEnd Sub\n";
     for executor in [Executor::Vm3, Executor::Jit] {

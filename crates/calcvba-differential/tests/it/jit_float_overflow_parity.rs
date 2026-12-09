@@ -92,3 +92,19 @@ fn admitted_scalar_callee_overflow_reaches_caller_handler() {
         );
     }
 }
+
+#[test]
+fn boolean_division_widens_both_operands_to_double() {
+    // `/` of two Boolean variables divides -1 or 0 as Doubles. In a procedure with only Boolean
+    // locals, the JIT's typed path passed the raw Boolean words to the float divide and failed
+    // Cranelift's verifier.
+    for body in [
+        "    x1 = True: x2 = True\n    x1 = x1 / x2\n    r = x1\n",
+        "    x1 = False: x2 = True\n    x1 = x1 / x2\n    r = x1\n",
+        "    On Error Resume Next\n    x1 = True: x2 = False\n    x1 = x1 / x2\n    r = Err.Number\n",
+    ] {
+        assert_jit_matches_vm3(&format!(
+            "Public r As Variant\nSub Main()\n    Dim x1 As Boolean, x2 As Boolean\n{body}End Sub\n"
+        ));
+    }
+}

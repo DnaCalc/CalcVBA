@@ -94,3 +94,33 @@ fn declared_number_comparison_keeps_nonnumeric_variant_order() {
         &canon(&Variant::from_bool(true)),
     );
 }
+
+#[test]
+fn currency_compares_with_integer_operands_on_both_engines() {
+    // A Currency variable against an Integer, Long or Byte variable or an integer literal
+    // (`If c > 0 Then`): the JIT declined the whole module when only one side was Currency.
+    assert_first(
+        "    Dim c As Currency, l As Long, i As Integer, y As Byte\n\
+         \x20   c = 2.5: l = 3: i = 2: y = 2\n\
+         \x20   r = (c < 3) & (c = l) & (c > i) & (3 = c) & (c >= y) & (c <> 2) & (c * 2 = 5)\n\
+         \x20   If c > 0 Then r = r & \"+\"\n",
+        &canon(&Variant::from_string(
+            "TrueFalseTrueFalseTrueTrueTrue+".to_string(),
+        )),
+    );
+}
+
+#[test]
+fn like_of_typed_numeric_and_boolean_variables_on_both_engines() {
+    // `Like` over a Long, Double, Boolean, Currency or Byte variable matches its text: the JIT
+    // declined the whole module for any typed operand other than a String.
+    assert_first(
+        "    Dim l As Long, d As Double, b As Boolean, c As Currency, y As Byte, s As String\n\
+         \x20   l = 35: d = 25: b = True: c = 15: y = 7: s = \"3*\"\n\
+         \x20   r = (l Like s) & (l Like \"3?\") & (d Like \"2#\") & (b Like \"True\") & (c Like \"1*\")\n\
+         \x20   r = r & (y Like \"[0-9]\") & (s Like l) & (l Like \"4*\")\n",
+        &canon(&Variant::from_string(
+            "TrueTrueTrueTrueTrueTrueFalseFalse".to_string(),
+        )),
+    );
+}

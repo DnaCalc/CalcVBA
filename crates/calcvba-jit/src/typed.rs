@@ -868,7 +868,8 @@ impl ScalarLower<'_> {
                 b.ins().stack_load(types::I64, output, 0)
             }
         };
-        if from == ScalarType::Long && to == ScalarType::Double {
+        // A Boolean is its -1/0 word: `/` of Booleans divides them as Doubles.
+        if matches!(from, ScalarType::Long | ScalarType::Boolean) && to == ScalarType::Double {
             b.ins().fcvt_from_sint(types::F64, value)
         } else {
             value

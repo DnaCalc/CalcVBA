@@ -1586,6 +1586,20 @@ impl<'a> LowerFunc<'a> {
                     }
                     let lhs_lane = self.compare_i64_lane(lhs)?;
                     let rhs_lane = self.compare_i64_lane(rhs)?;
+                    // Currency against an integer operand (`c > 0`, `c = l`) compares as the
+                    // Variant compare does, the integer converted to Currency.
+                    if lhs_lane != rhs_lane
+                        && (lhs_lane == Some(I64CompareLane::Currency)
+                            || rhs_lane == Some(I64CompareLane::Currency))
+                    {
+                        return self.emit_variant_compare_slot_call(
+                            builder,
+                            module,
+                            *dst,
+                            (*op, *mode, *coercion),
+                            BinaryVariantOperands { lhs, rhs },
+                        );
+                    }
                     let cmp = if lhs_float_lane.is_some() || rhs_float_lane.is_some() {
                         match (lhs_float_lane, rhs_float_lane) {
                             (Some(FloatCompareLane::Single), Some(FloatCompareLane::Single)) => {
@@ -1624,17 +1638,8 @@ impl<'a> LowerFunc<'a> {
                                 ));
                             }
                         }
-                    } else if matches!(
-                        (lhs_lane, rhs_lane),
-                        (Some(I64CompareLane::Currency), _) | (_, Some(I64CompareLane::Currency))
-                    ) {
-                        if lhs_lane != Some(I64CompareLane::Currency)
-                            || rhs_lane != Some(I64CompareLane::Currency)
-                        {
-                            return Err(JitError::unsupported(
-                                "M4-4 Currency compare lowering requires both operands in the Currency lane",
-                            ));
-                        }
+                    } else if lhs_lane == Some(I64CompareLane::Currency) {
+                        // Both Currency (mixed lanes took the Variant compare above).
                         let lhs = self.lower_operand_currency_i64(builder, module, lhs)?;
                         let rhs = self.lower_operand_currency_i64(builder, module, rhs)?;
                         builder.ins().icmp(int_compare_cc(*op), lhs, rhs)
@@ -1740,9 +1745,11 @@ impl<'a> LowerFunc<'a> {
             CalcInst::Truthy { dst, src } => {
                 self.ensure_bool_place(*dst)?;
                 let use_variant_truthy = match src {
-                    CalcOperand::Use(place) => {
-                        matches!(place_ty(self.program, self.func, *place)?, CalcTy::Variant)
-                    }
+                    // `If s Then` converts a String's text as a Variant String does.
+                    CalcOperand::Use(place) => matches!(
+                        place_ty(self.program, self.func, *place)?,
+                        CalcTy::Variant | CalcTy::Str | CalcTy::FixedStr(_)
+                    ),
                     CalcOperand::Const(CalcConst::Empty | CalcConst::Null) => true,
                     _ => false,
                 };
@@ -7557,9 +7564,26 @@ impl<'a> LowerFunc<'a> {
                             "M4-4 CallNative {shape} subset lowers only Variant operands followed by a compare constant"
                         )));
                     };
-                    if !self.is_supported_variant_extern_operand(operand)? {
+                    // A typed number, Date or Boolean goes to the library as a Variant of its
+                    // type, which matches its text (`l Like "3*"`), as on VM3.
+                    let typed_scalar = match operand {
+                        CalcOperand::Use(place) => matches!(
+                            place_ty(self.program, self.func, *place)?,
+                            CalcTy::Long
+                                | CalcTy::LongLong
+                                | CalcTy::Currency
+                                | CalcTy::Single
+                                | CalcTy::Double
+                                | CalcTy::Date
+                                | CalcTy::Byte
+                                | CalcTy::Integer
+                                | CalcTy::Bool
+                        ),
+                        _ => false,
+                    };
+                    if !typed_scalar && !self.is_supported_variant_extern_operand(operand)? {
                         return Err(JitError::unsupported(format!(
-                            "M4-4 CallNative {shape} subset lowers only supported Variant operands, got {operand:?}"
+                            "M4-4 CallNative {shape} subset lowers only supported Variant, String and typed scalar operands, got {operand:?}"
                         )));
                     }
                 }

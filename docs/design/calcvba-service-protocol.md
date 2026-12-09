@@ -148,7 +148,9 @@ its project closed) has `text: null` and `removed: true`. A client that
 opens a project another client already has open gets one, right after its
 `workspace.open` response, for each module whose text is not what its file
 held when this service last read or wrote it (the other client's unsaved
-edit): the client read the file. A client's own edits (`module.set_text`,
+edit): the client read the file. So does a client that opens a project
+beside another client's unsaved text of a file both projects include (cvr1
+15:29 finding 7). A client's own edits (`module.set_text`,
 `module.change`, `module.add`, and the listing changes their responses
 carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
@@ -383,8 +385,19 @@ the workspace; the file is not written.
   `module`, with the same `version`, in the same snapshot: no snapshot has
   the file's new text in one project and its old text in another. An
   editor of such a file sends its text once this way, not once per
-  project. `ModuleInfo` then has `linked: [ModuleInfo]`, the other modules
-  written. A module with no file of its own has none.
+  project, for a revert to the file's text too. `ModuleInfo` then has
+  `linked: [ModuleInfo]`, the other modules written. A module with no file
+  of its own has none. A service before 1.5 ignores `linked`: it writes the
+  one module, and its answer has no `linked`. There an editor can only
+  write each module in a request of its own, which another client sees as
+  two snapshots, and a refusal of the second leaves the file with two
+  texts; so an editor that shares a file between projects asks for 1.5
+  (`initialize`'s `protocol`) and refuses an older service.
+- A file has one text in the workspace (cvr1 15:29 finding 7): a project
+  opened while the open projects that include one of its files hold
+  unsaved text there, all the same, starts with that text, not the disk's
+  (a `module_text` event says so). Its save is checked against the file
+  that text was made from.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.
@@ -520,6 +533,10 @@ changed. The rules are what Excel 365's VBE was seen to do
   also where it names something else; any other name takes the spelling the
   project has (its declaration's, else the VBA library's, else its uses'),
   and a name new to the project keeps its own.
+- a file two projects include (cvr1 15:29 finding 7) has one text: the
+  edits to it are made in every open module read from it that has the text
+  listed, each a `ModuleChange` of its own with the same edits (also in a
+  module command's `changes` with `pretty_list: true`).
 
 Spacing the VBE was not seen to change (literals, comments, the space
 before a comment or `(`, named arguments, tabs) is left as written.

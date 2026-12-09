@@ -28,7 +28,7 @@
 //! VBA library's, else its uses'), and a name new to the project keeps its
 //! own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use calcvba_symbol::model::fold_identifier;
 use calcvba_syntax::{SyntaxKind, SyntaxNode};
@@ -41,8 +41,11 @@ impl Solution {
     /// The edits that pretty-list the lines of `module` that `ranges` touch
     /// (each extended over its line continuations), as the VBE does to lines
     /// it takes in: on those lines and, for a name they declare, across the
-    /// module's project. Lines between the ranges are not listed. Ranges are
-    /// this snapshot's; none when nothing changes.
+    /// module's project. Lines between the ranges are not listed. A file
+    /// another project includes too has one text, so the edits to it are
+    /// made in each module read from it that has the text edited (cvr1
+    /// 15:29 finding 7). Ranges are this snapshot's; none when nothing
+    /// changes.
     pub fn pretty_list(&self, module: ModuleId, ranges: &[TextRange]) -> Vec<TextEdit> {
         let (Some(text), Some(project)) = (self.module_text(module), self.module_project(module))
         else {
@@ -142,8 +145,31 @@ impl Solution {
                 }
             }
         }
+        self.link_edits(&mut edits);
         edits.sort();
         edits
+    }
+
+    /// Add to `edits` the same edits in each other module read from an
+    /// edited module's file, when it has the edited module's text.
+    fn link_edits(&self, edits: &mut Vec<TextEdit>) {
+        let edited: BTreeSet<ModuleId> = edits.iter().map(|edit| edit.module).collect();
+        for module in edited {
+            for other in self.linked_modules(module) {
+                if self.module_text(other) != self.module_text(module) {
+                    continue;
+                }
+                let linked: Vec<TextEdit> = edits
+                    .iter()
+                    .filter(|edit| edit.module == module)
+                    .map(|edit| TextEdit {
+                        module: other,
+                        ..edit.clone()
+                    })
+                    .collect();
+                edits.extend(linked);
+            }
+        }
     }
 
     /// This solution with [`pretty_list`](Self::pretty_list)'s edits made,

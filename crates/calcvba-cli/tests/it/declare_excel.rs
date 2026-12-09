@@ -237,25 +237,12 @@ fn decl4_move_create_and_attributes_answer_as_excel() {
     );
 }
 
-/// `before`: GetEnvironmentVariableW of a missing name leaves 203, and after `Err.Clear`
-/// LastDllError reads 0.
+/// SetEnvironmentVariableW and what GetEnvironmentVariableW and Environ see after it: a set,
+/// replaced or removed variable is read back whatever the name's case, Environ and its count
+/// never change, a name that is empty or holds "=" fails with 87, and removing a missing
+/// variable succeeds. `before`: GetEnvironmentVariableW of a missing name leaves 203, and after
+/// `Err.Clear` LastDllError reads 0.
 #[test]
 fn env1_environment_variables_answer_as_excel() {
-    assert_matches_excel(
-        "env1",
-        &[],
-        &[
-            "create",
-            "lowerRead",
-            "replace",
-            "lowerSet",
-            "emptyValue",
-            "remove",
-            "removeMissing",
-            "unicode",
-            "equalsInName",
-            "emptyName",
-            "cleanup",
-        ],
-    );
+    assert_matches_excel("env1", &[], &[]);
 }

@@ -149,7 +149,7 @@ pub type DirectiveError = (String, (u32, u32));
 /// comes, in text order, with the byte range of its directive (an open
 /// `#If`: the `#If`).
 pub fn preprocess_collecting(source: &str, base: &CcConstants) -> (String, Vec<DirectiveError>) {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = calcvba_syntax::lines::split_inclusive(source).collect();
     let mut cc = base.clone();
     let mut stack: Vec<Frame> = Vec::new();
     let mut defined: HashSet<String> = HashSet::new();
@@ -669,7 +669,7 @@ mod tests {
             "../../../conformance/vm_package/identity_seed/vmr05_array_shape_bounds.bas"
         );
 
-        for eol in ["\n", "\r\n"] {
+        for eol in ["\n", "\r\n", "\r"] {
             let prefix = [
                 "#If Mac Then",
                 "' 非active branch must be blanked",

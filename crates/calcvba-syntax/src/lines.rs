@@ -51,6 +51,21 @@ pub fn previous_line_start(text: &[u8], start: usize) -> Option<usize> {
     Some(line_start(text, at))
 }
 
+/// The physical lines of `text`, each with its line break: `str::split_inclusive`
+/// on CRLF, CR and LF, as the lexer breaks lines.
+pub fn split_inclusive(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        (start < bytes.len()).then(|| {
+            let next = next_line_start(bytes, line_end(bytes, start));
+            let line = &text[start..next];
+            start = next;
+            line
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +90,12 @@ mod tests {
         assert_eq!(previous_line_start(text, 7), Some(4));
         assert_eq!(previous_line_start(text, 4), Some(0));
         assert_eq!(previous_line_start(text, 0), None);
+        let lines: Vec<_> = split_inclusive("ab\r\ncd\ref\ngh").collect();
+        assert_eq!(lines, ["ab\r\n", "cd\r", "ef\n", "gh"]);
+        assert_eq!(split_inclusive("").count(), 0);
+        assert_eq!(
+            split_inclusive("\r\r\n\n").collect::<Vec<_>>(),
+            ["\r", "\r\n", "\n"]
+        );
     }
 }

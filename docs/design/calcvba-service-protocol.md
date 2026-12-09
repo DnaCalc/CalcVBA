@@ -337,7 +337,9 @@ the workspace; the file is not written.
   the files), and only replaced if it still holds the bytes this service
   last read or wrote there, or those with `expected_sha256`; else
   `hash_mismatch` (`details.actual` is the SHA-256 the file holds) and
-  nothing is written. A module with no file of its own (made in memory,
+  nothing is written. When another program saves twice as the file is
+  replaced (cvr1 06:00 finding 3), neither save is deleted: the file holds
+  one and `details.recovery` names the file beside it with the other. A module with no file of its own (made in memory,
   or inside an Office file) is `not_editable`. An IDE that saves this way
   never interleaves with a vbacli edit; a program that writes the file
   directly can still race the replace where the filesystem has no
@@ -345,7 +347,9 @@ the workspace; the file is not written.
   finding 5): every other open module read from it takes the saved text
   (a `module_text` event, the saving client's included), unless it holds
   other unsaved text of its own: then `conflicting_edits`
-  (`details.module` names it) and nothing is written.
+  (`details.module` names it) and nothing is written. An Include that is
+  a symlink is the file it names (cvr1 06:00 finding 2): the save writes
+  that file and the link stays a link, as vbacli's edits do.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

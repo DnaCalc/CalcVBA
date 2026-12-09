@@ -172,7 +172,8 @@ impl XlValue {
 
     /// The Variant VBA gets for this worksheet value: a number is a Double, an error value
     /// `CVErr(2000 + code)`, an empty cell Empty, an omitted argument Missing, an array a
-    /// two-dimensional Variant array based at 1.
+    /// Variant array based at 1: one-dimensional for one row, else two-dimensional (xll1 X2:
+    /// `{1,2,3}` is `(1 To 3)`, `{1;2;3}` `(1 To 3, 1 To 1)`).
     pub fn to_variant(&self) -> Variant {
         match self {
             Self::Num(value) => Variant::from_f64(*value),
@@ -186,6 +187,15 @@ impl XlValue {
                 columns,
                 values,
             } => {
+                if *rows == 1 {
+                    return Variant::from_safearray(SafeArray::from_variants_nd(
+                        vec![SafeArrayBound {
+                            count: *columns,
+                            lower: 1,
+                        }],
+                        values.iter().map(Self::to_variant).collect(),
+                    ));
+                }
                 // Variant arrays store the first dimension (rows) fastest.
                 let mut stored = Vec::with_capacity(values.len());
                 for column in 0..*columns as usize {
@@ -212,9 +222,10 @@ impl XlValue {
     }
 
     /// The worksheet value of a worksheet function's result: numbers, dates and Currency are
-    /// numbers, `CVErr(2000 + code)` that worksheet error, Empty an empty value, an array of
-    /// one or two dimensions an array (one dimension is one row). What a cell cannot hold is
-    /// `#VALUE!`.
+    /// numbers, `CVErr(2000 + code)` that worksheet error, Empty and Null an empty value (0 in
+    /// the cell; xll1 X2), an array of one or two dimensions an array (one dimension is one
+    /// row). What a cell cannot hold is `#VALUE!`, and so is an array holding an array (X2:
+    /// `Array(1, Array(2, 3))`).
     pub fn from_result(value: &Variant) -> Self {
         Self::from_variant(value, true)
     }
@@ -222,6 +233,7 @@ impl XlValue {
     fn from_variant(value: &Variant, top: bool) -> Self {
         match value.vtype() {
             VarType::Empty => Self::Nil,
+            VarType::Null if top => Self::Nil,
             VarType::Boolean => Self::Bool(value.as_bool().unwrap_or(false)),
             VarType::String => {
                 let units = value
@@ -289,6 +301,7 @@ impl XlValue {
             // Stored first dimension fastest: element `index` is row `index % rows`.
             let (row, column) = (index % rows as usize, index / rows as usize);
             let element = match value.safearray_element(index) {
+                Some(Ok(element)) if element.holds_array() => return Self::Err(XLERR_VALUE),
                 Some(Ok(element)) => Self::from_variant(&element, false),
                 _ => Self::Err(XLERR_VALUE),
             };

@@ -1050,7 +1050,11 @@ impl StandardHostServices {
             if !replace {
                 return Err(refused());
             }
-            self.files.remove_file(&target).map_err(|_| refused())?;
+            // One replacing rename: a rename that fails keeps the destination.
+            return self
+                .files
+                .replace_file(&source, &target)
+                .map_err(|_| refused());
         }
         self.files.rename(&source, &target).map_err(|_| refused())
     }

@@ -15,6 +15,7 @@ workspace = true
 calcvba-bundle.workspace = true
 calcvba-debug-agent.workspace = true
 calcvba-hal.workspace = true
+calcvba-lib.workspace = true
 calcvba-host.workspace = true
 calcvba-ir.workspace = true
 calcvba-project.workspace = true

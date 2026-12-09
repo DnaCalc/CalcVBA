@@ -674,6 +674,55 @@ End Sub
 }
 
 #[test]
+fn faithful_declare_move_file_replace_that_fails_keeps_the_destination() {
+    // MoveFileExW with MOVEFILE_REPLACE_EXISTING either replaces the destination or leaves it
+    // alone (Win32 reference). Here the host rename fails after every check passed: the source
+    // sits in a folder the process may not change, as a source on another Linux mount fails
+    // with EXDEV. The refused move must keep b.txt (cvr1 06:00 finding 1).
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("calcvba-movefail-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function MoveFileExW Lib "kernel32" (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal dwFlags As Long) As Long
+
+Sub Main()
+    Dim r As Long
+    On Error Resume Next
+    r = MoveFileExW(StrPtr("C:\Data\Locked\in.txt"), StrPtr("C:\Data\b.txt"), 1)
+    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") = "b.txt", Dir$("C:\Data\Locked\in.txt") = "in.txt"
+    Debug.Print FileLen("C:\Data\b.txt")
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        let locked = drive.join("Data").join("Locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("in.txt"), "incoming\r\n").unwrap();
+        fs::write(drive.join("Data").join("b.txt"), "bb\r\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // A process that may still change the folder (root) cannot see the failure.
+        let privileged = fs::write(locked.join("probe"), b"").is_ok();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        let output = run_mapped_path_probe(&entry, backend);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        (backend, privileged, output)
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, privileged, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        if privileged {
+            continue;
+        }
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["True", "True", "True", "4"],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
 fn faithful_declare_find_files_lists_a_mapped_folder() {
     // Win32 reference: FindFirstFile returns a search handle and the first matching entry
     // (WIN32_FIND_DATA: attributes, three FILETIMEs, size, name), or INVALID_HANDLE_VALUE with
@@ -871,6 +920,48 @@ End Sub
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
             ["1", "Two", "True", "1", "Three", "1", "1", "5"],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn faithful_declare_wnet_get_connection_reports_a_mapped_drive_as_local() {
+    // Win32 reference (WNetGetConnectionW): the return value is the error code, and
+    // ERROR_NOT_CONNECTED (2250) means "the device specified by lpLocalName is not a redirected
+    // device". The path map's drives are host folders, never network redirections, so a mapped
+    // drive answers 2250 and leaves the buffer and its length alone. Other names are refused
+    // until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-wnet-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function WNetGetConnectionW Lib "mpr.dll" (ByVal lpszLocalName As LongPtr, ByVal lpszRemoteName As LongPtr, cbRemoteName As Long) As Long
+
+Sub Main()
+    Dim buffer As String, size As Long, r As Long
+    buffer = String$(260, "x")
+    size = 260
+    r = WNetGetConnectionW(StrPtr("C:"), StrPtr(buffer), size)
+    Debug.Print r, size, buffer = String$(260, "x")
+    Debug.Print WNetGetConnectionW(StrPtr("c:"), StrPtr(buffer), size)
+    On Error Resume Next
+    r = WNetGetConnectionW(StrPtr("\\server\share"), StrPtr(buffer), size)
+    Debug.Print Err.Number
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(&drive).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["2250", "260", "True", "2250", "5"],
             "{backend}"
         );
     }

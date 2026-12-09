@@ -149,6 +149,16 @@ impl LocalFileSystem {
         fs::rename(source, destination)
     }
 
+    /// Rename a file over an existing file in one step: POSIX rename replaces the destination
+    /// atomically, so a rename that fails (EXDEV across mounts, EACCES) leaves it in place.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn replace_file(&self, source: &Path, destination: &Path) -> io::Result<()> {
+        if let Some(tree) = &self.virtual_tree {
+            return tree.borrow_mut().replace_file(source, destination);
+        }
+        fs::rename(source, destination)
+    }
+
     pub(super) fn len(&self, path: &Path, mapped: bool) -> io::Result<u64> {
         if let Some(tree) = &self.virtual_tree {
             return tree.borrow().len(path).map(|len| len as u64);

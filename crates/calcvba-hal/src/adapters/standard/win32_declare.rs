@@ -38,6 +38,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::CreateDirectoryWide
             | Win32Declare::GetFileAttributesWide
             | Win32Declare::GetShortPathNameWide
+            | Win32Declare::GetTempPathAnsi
+            | Win32Declare::WNetGetConnectionWide
             | Win32Declare::MakeSureDirectoryPathExists
             | Win32Declare::FindFirstFileAnsi
             | Win32Declare::FindFirstFileWide
@@ -111,6 +113,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::CreateDirectoryWide => create_directory_wide as *const (),
         Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
         Win32Declare::GetShortPathNameWide => get_short_path_name_wide as *const (),
+        Win32Declare::GetTempPathAnsi => get_temp_path_ansi as *const (),
+        Win32Declare::WNetGetConnectionWide => wnet_get_connection_wide as *const (),
         Win32Declare::MakeSureDirectoryPathExists => make_sure_directory_path_exists as *const (),
         Win32Declare::FindFirstFileAnsi => find_first_file_ansi as *const (),
         Win32Declare::FindFirstFileWide => find_first_file_wide as *const (),
@@ -464,6 +468,75 @@ unsafe extern "C" fn string_length_ansi(text: *const std::ffi::c_char) -> i32 {
 /// GetEnvironmentVariableW over the session's Windows environment (the one Environ reads): the
 /// characters stored without the terminating null; with too small a buffer, the size needed
 /// with it and the buffer untouched; 0 and ERROR_ENVVAR_NOT_FOUND (203) for a missing name.
+/// GetTempPathA (Win32 reference): the path named by TMP, else TEMP, else USERPROFILE, fully
+/// qualified and ending with a backslash, in the active code page; its length, or the size needed
+/// (terminator included) when the buffer is too small. The Windows directory fallback, a value
+/// that is not a plain `X:\` path, one the code page cannot hold and one over MAX_PATH are
+/// refused: the reference does not give those answers here.
+unsafe extern "C" fn get_temp_path_ansi(
+    host: *const StandardHostServices,
+    capacity: u32,
+    buffer: *mut u8,
+) -> u32 {
+    const MAX_PATH: usize = 260;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    let refuse = || {
+        host.refuse_declare(
+            host.unsupported(crate::model::CapabilityId::ProcessEnv, "declare_temp_path"),
+        );
+        0
+    };
+    let environment = host.windows_environment();
+    let value = ["TMP", "TEMP", "USERPROFILE"].iter().find_map(|wanted| {
+        environment
+            .iter()
+            .find(|(key, _)| {
+                key.to_str()
+                    .is_some_and(|key| fold_env_name(key) == *wanted)
+            })
+            .map(|(_, value)| value.clone())
+    });
+    let Some(mut text) = value.and_then(|value| value.into_string().ok()) else {
+        return refuse();
+    };
+    if !text.ends_with('\\') {
+        text.push('\\');
+    }
+    let bytes = text.as_bytes();
+    // The folders between `X:\` and the final backslash.
+    let folders = text.get(3..text.len() - 1).unwrap_or("");
+    let plain = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !text.contains(['/', '*', '?'])
+        && (folders.is_empty()
+            || folders
+                .split('\\')
+                .all(|name| !matches!(name, "" | "." | "..")));
+    if !plain {
+        return refuse();
+    }
+    let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
+    let Some((encoded, false)) = encode_codepage(&text, codepage, false, b"?") else {
+        return refuse();
+    };
+    if encoded.len() > MAX_PATH || (buffer.is_null() && capacity != 0) {
+        return refuse();
+    }
+    let length = encoded.len() as u32;
+    if buffer.is_null() || capacity <= length {
+        return length + 1;
+    }
+    // SAFETY: the buffer holds `capacity` bytes, more than the path and its terminator.
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded.as_ptr(), buffer, encoded.len());
+        buffer.add(encoded.len()).write(0);
+    }
+    length
+}
+
 unsafe extern "C" fn get_environment_variable_wide(
     host: *const StandardHostServices,
     name: *const u16,
@@ -958,6 +1031,34 @@ unsafe extern "C" fn make_sure_directory_path_exists(
             0
         }
     }
+}
+
+/// WNetGetConnectionW (Win32 reference): a drive letter and colon naming a mapped drive is "not
+/// a redirected device" (ERROR_NOT_CONNECTED): the path map's drives are host folders. The
+/// buffer and its length are not touched. Any other name is refused until Excel answers it.
+unsafe extern "C" fn wnet_get_connection_wide(
+    host: *const StandardHostServices,
+    local: *const u16,
+    _remote: *mut u16,
+    _length: *mut u32,
+) -> u32 {
+    const ERROR_NOT_CONNECTED: u32 = 2250;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    let name = unsafe { wide_argument(local) };
+    let letter = match name.as_deref().map(str::as_bytes) {
+        Some([letter, b':']) if letter.is_ascii_alphabetic() => Some(char::from(*letter)),
+        _ => None,
+    };
+    if letter.is_some_and(|letter| host.declare_drive_is_mapped(letter)) {
+        return ERROR_NOT_CONNECTED;
+    }
+    host.refuse_declare(host.unsupported(
+        crate::model::CapabilityId::FileSystemIo,
+        "declare_wnet_connection",
+    ));
+    0
 }
 
 /// A search handle as the Declare passed it: a Long's upper half is not defined, and the

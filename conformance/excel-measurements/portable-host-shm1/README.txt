@@ -194,3 +194,13 @@ wnet1 -> dc-8svfs.7: WNetGetConnectionW where the Win32 reference leaves the ans
 with the length variable, the buffer and LastDllError after each. Touches no files. CalcVBA's
 windows_paths faithful_declare_wnet_get_connection_reports_a_mapped_drive_as_local asserts the
 documented case.
+
+env1 -> dc-8svfs.7: SetEnvironmentVariableW and what Environ$ and GetEnvironmentVariableW see
+after it: create, read in another case, replace, set in another case, an empty value, remove
+(NULL value), remove a missing name, a non-ASCII value, = in the name, an empty name, with the
+Environ$(n) count. Uses only SHM1ENV1 and SHM1ENV2 and removes them. CalcVBA has no
+SetEnvironmentVariableW yet; the answers decide what it does to Environ$.
+
+cmp1 -> dc-8svfs.7: StrCmpLogicalW over 34 pairs (digit runs, leading zeros, case, accents, ß,
+punctuation, spaces, empty strings, a 20-digit number, a full-width digit). The reference says the
+order can change between Windows releases, so CalcVBA waits for these answers.

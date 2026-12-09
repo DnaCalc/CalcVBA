@@ -37,9 +37,9 @@ Public Sub Main()
     ft.dwLowDateTime = 0: ft.dwHighDateTime = &H80000000
     On Error Resume Next
     r = FileTimeToSystemTime(ft, st)
-    Debug.Print "top", Err.Number
+    Debug.Print "top", r, Err.LastDllError, Err.Number
     Err.Clear
     st.wYear = 2001: st.wMonth = 2: st.wDay = 29
     r = SystemTimeToFileTime(st, ft)
-    Debug.Print "invalid", Err.Number
+    Debug.Print "invalid", r, Err.LastDllError, Err.Number
 End Sub

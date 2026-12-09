@@ -1741,8 +1741,9 @@ unsafe fn converted(
 const FILE_TIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
 /// FileTimeToSystemTime: the UTC date and time, weekday included, of a count of 100-nanosecond
-/// intervals since 1601. A value from 0x8000000000000000 up fails (Win32 reference) and one past
-/// SYSTEMTIME's year 30827 is outside its range; both are refused until Excel answers.
+/// intervals since 1601. Excel 16.0.20625 (vbe2, time1.bas): the last positive count is
+/// 30828-09-14 02:48:05.477; one from 0x8000000000000000 up returns 0 with LastDllError 87 and
+/// leaves the SYSTEMTIME alone.
 unsafe extern "C" fn file_time_to_system_time(
     host: *const StandardHostServices,
     file_time: *const u8,
@@ -1754,7 +1755,7 @@ unsafe extern "C" fn file_time_to_system_time(
     let ticks = u64::from_le_bytes(unsafe { file_time.cast::<[u8; 8]>().read_unaligned() });
     let time = i64::try_from(ticks)
         .ok()
-        .and_then(|ticks| SystemTime::from_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
+        .and_then(|ticks| SystemTime::at_unix_ms(ticks / 10_000 - FILE_TIME_EPOCH_MS));
     match time {
         Some(time) => {
             // SAFETY: the Declare plan checked the argument is a SYSTEMTIME-sized record.
@@ -1762,17 +1763,17 @@ unsafe extern "C" fn file_time_to_system_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_file_time_to_system_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }
 }
 
-/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference); a date or time outside
-/// SYSTEMTIME's ranges fails with an error the reference does not give, so it is refused.
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
+/// SystemTimeToFileTime: wDayOfWeek is ignored (Win32 reference). Excel 16.0.20625 (vbe2,
+/// time1.bas): a year outside 1601 to 30827, a day the month lacks or a field out of range
+/// returns 0 with LastDllError 87 and leaves the FILETIME alone.
 unsafe extern "C" fn system_time_to_file_time(
     host: *const StandardHostServices,
     system: *const u8,
@@ -1794,10 +1795,7 @@ unsafe extern "C" fn system_time_to_file_time(
             1
         }
         None => {
-            host.refuse_declare(host.unsupported(
-                crate::model::CapabilityId::TimeLocale,
-                "declare_system_time_to_file_time",
-            ));
+            host.last_dll_error.set(ERROR_INVALID_PARAMETER);
             0
         }
     }

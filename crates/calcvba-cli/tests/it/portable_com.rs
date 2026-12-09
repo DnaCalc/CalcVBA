@@ -299,11 +299,12 @@ fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one
     // without names the copy, and an existing folder of that name receives the contents;
-    // Overwrite False stops at an existing file (58); moving onto an existing folder fails.
+    // Overwrite False stops at an existing file (58); moving onto an existing folder fails; a
+    // copy into the source's own subfolder is refused.
     assert_probe(
         "fso-copy-folder",
         include_str!("../fixtures/portable-fso-copy-folder.bas"),
-        "True|True|True|58|True|False:True|True|58:True",
+        "True|True|True|58|True|False:True|True|58:True|True:False",
     );
 }
 

@@ -34,6 +34,11 @@ Sub Main()
     fso.MoveFolder "C:\Data\Copy", "C:\Data\Shelf"
     out = out & "|" & Err.Number & ":" & fso.FolderExists("C:\Data\Copy")
     On Error GoTo 0
+    ' A copy into the source's own subfolder is refused before anything is copied.
+    On Error Resume Next
+    fso.CopyFolder "C:\Data\Src", "C:\Data\Src\Inner\Self"
+    out = out & "|" & (Err.Number <> 0) & ":" & fso.FolderExists("C:\Data\Src\Inner\Self")
+    On Error GoTo 0
     ' Leave the folder as it was for the next backend.
     fso.DeleteFolder "C:\Data\Src"
     fso.DeleteFolder "C:\Data\Copy"

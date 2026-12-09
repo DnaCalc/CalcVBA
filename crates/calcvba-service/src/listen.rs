@@ -291,7 +291,15 @@ mod platform {
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -302,7 +310,9 @@ mod platform {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
-    use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken,
+    };
 
     use super::{Reader, Writer};
 
@@ -326,8 +336,95 @@ mod platform {
 
     pub(super) struct Listener {
         name: Vec<u16>,
+        /// Who may open the pipe: every instance is made with it.
+        security: OwnerOnly,
         /// The pipe instance waiting for the next client.
         first: Option<Handle>,
+    }
+
+    /// A security descriptor whose DACL lets this process's user, and no
+    /// one else, open the pipe (as the Unix socket's mode 0600 does). Not
+    /// the default DACL, which also lets Everyone and Anonymous read.
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+    // SAFETY: the descriptor is memory this value owns and frees once; the
+    // kernel only reads it.
+    unsafe impl Send for OwnerOnly {}
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor came from LocalAlloc (through
+            // ConvertStringSecurityDescriptorToSecurityDescriptorW).
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    impl OwnerOnly {
+        fn new() -> io::Result<Self> {
+            let sddl = format!("D:P(A;;GA;;;{})", user_sid()?);
+            let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            // SAFETY: `sddl` is NUL-terminated and `descriptor` is a valid
+            // place for the new descriptor's address.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(descriptor))
+        }
+    }
+
+    /// This process's user's SID, as text (`S-1-5-21-...`).
+    pub(super) fn user_sid() -> io::Result<String> {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: the pseudo-handle of this process needs no closing and
+        // `token` is a valid place for the token's handle.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = Handle(token);
+        let mut len = 0u32;
+        // SAFETY: a null buffer of length 0 asks only for the length.
+        unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut len) };
+        // u64s, so the TOKEN_USER at its start is aligned.
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        // SAFETY: `buffer` holds at least `len` bytes.
+        let ok = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                len,
+                &mut len,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: GetTokenInformation wrote a TOKEN_USER at the buffer's
+        // start (aligned for it) and the SID it points to after it.
+        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let mut text = ptr::null_mut();
+        // SAFETY: `sid` is a valid SID inside `buffer`, which is alive.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `text` is a NUL-terminated UTF-16 string from LocalAlloc;
+        // it is read up to its NUL and then freed once.
+        let string = unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let string = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            string
+        };
+        Ok(string)
     }
 
     /// Nothing to remove: a named pipe goes when its last handle closes.
@@ -357,7 +454,8 @@ mod platform {
 
     /// Make the first instance of the pipe `endpoint` (a bare name is put
     /// under `\\.\pipe\`). It must be the first: another process serving
-    /// the name is an error. Remote clients are refused.
+    /// the name is an error. Remote clients are refused, and only this
+    /// process's user may open it.
     pub(super) fn bind(endpoint: &str) -> io::Result<(Listener, Endpoint)> {
         let full = if endpoint.starts_with(r"\\") {
             endpoint.to_string()
@@ -365,23 +463,30 @@ mod platform {
             format!(r"\\.\pipe\{endpoint}")
         };
         let name: Vec<u16> = full.encode_utf16().chain(Some(0)).collect();
-        let first = instance(&name, true)?;
+        let security = OwnerOnly::new()?;
+        let first = instance(&name, &security, true)?;
         Ok((
             Listener {
                 name,
+                security,
                 first: Some(first),
             },
             Endpoint,
         ))
     }
 
-    fn instance(name: &[u16], first: bool) -> io::Result<Handle> {
+    fn instance(name: &[u16], security: &OwnerOnly, first: bool) -> io::Result<Handle> {
         let mut open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if first {
             open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the
-        // call; a null security-attributes pointer asks for the defaults.
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: `name` is a NUL-terminated UTF-16 string and `attributes`
+        // points to a valid descriptor; both outlive the call.
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -391,7 +496,7 @@ mod platform {
                 65536,
                 65536,
                 0,
-                ptr::null(),
+                &attributes,
             )
         };
         if handle == INVALID_HANDLE_VALUE {
@@ -404,7 +509,7 @@ mod platform {
         pub(super) fn accept(&mut self) -> io::Result<(Reader, Writer, Closer)> {
             let pipe = match self.first.take() {
                 Some(pipe) => pipe,
-                None => instance(&self.name, false)?,
+                None => instance(&self.name, &self.security, false)?,
             };
             let mut overlapped = Overlapped::new()?;
             // SAFETY: `pipe` is an open overlapped pipe instance and
@@ -422,7 +527,7 @@ mod platform {
             }
             // The next client's instance, made now so that the name always
             // has one waiting.
-            self.first = Some(instance(&self.name, false)?);
+            self.first = Some(instance(&self.name, &self.security, false)?);
             let writer = Arc::new(duplicate(&pipe)?);
             let pipe = Arc::new(pipe);
             let closer = Closer {
@@ -558,6 +663,82 @@ mod platform {
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ptr;
+
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+            SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+        use super::{bind, user_sid};
+
+        /// The DACL of a pipe instance, as SDDL.
+        fn dacl(handle: &super::Handle) -> String {
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            // SAFETY: `handle` is an open pipe instance with READ_CONTROL;
+            // the descriptor is written to `descriptor` and freed below.
+            let error = unsafe {
+                GetSecurityInfo(
+                    handle.0,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut descriptor,
+                )
+            };
+            assert_eq!(error, 0, "GetSecurityInfo");
+            let mut text = ptr::null_mut();
+            // SAFETY: `descriptor` is the valid descriptor read above.
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    ptr::null_mut(),
+                )
+            };
+            assert_ne!(
+                ok, 0,
+                "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+            );
+            // SAFETY: `text` is a NUL-terminated UTF-16 string from
+            // LocalAlloc, read up to its NUL; both allocations are freed once.
+            unsafe {
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+                sddl
+            }
+        }
+
+        #[test]
+        fn every_pipe_instance_lets_only_this_user_open_it() {
+            let name = format!(r"\\.\pipe\calcvba-service-dacl-{}", std::process::id());
+            let (mut listener, _endpoint) = bind(&name).unwrap();
+            let sid = user_sid().unwrap();
+            let first = listener.first.take().unwrap();
+            let later = super::instance(&listener.name, &listener.security, false).unwrap();
+            for handle in [&first, &later] {
+                let sddl = dacl(handle);
+                // Protected, so nothing is inherited, with one ACE: this user's.
+                assert!(sddl.starts_with("D:P"), "{sddl}");
+                let aces: Vec<&str> = sddl.split('(').skip(1).collect();
+                assert_eq!(aces.len(), 1, "{sddl}");
+                assert!(aces[0].starts_with("A;;"), "{sddl}");
+                assert!(aces[0].ends_with(&format!(";;;{sid})")), "{sddl}");
+            }
         }
     }
 }

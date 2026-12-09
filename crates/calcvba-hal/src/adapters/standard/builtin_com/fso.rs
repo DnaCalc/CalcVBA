@@ -479,10 +479,25 @@ fn transfer_folder(
     if !copy {
         return fs::rename(from, to).map_err(|error| com_file_error(host, op, to, error));
     }
-    if matches!(
-        (fs::canonicalize(from), fs::canonicalize(to)),
-        (Ok(from), Ok(to)) if to.starts_with(&from)
-    ) {
+    // A copy into the source's own subfolder would copy itself without end: refused before
+    // anything is copied. A new destination is compared through its nearest existing folder.
+    let mut known = to.to_path_buf();
+    let mut below = Vec::new();
+    let canonical_to = loop {
+        if let Ok(found) = fs::canonicalize(&known) {
+            break Some(found.join(below.iter().rev().collect::<PathBuf>()));
+        }
+        match (known.file_name().map(ToOwned::to_owned), known.parent()) {
+            (Some(name), Some(parent)) => {
+                below.push(name);
+                known = parent.to_path_buf();
+            }
+            _ => break None,
+        }
+    };
+    if let (Ok(from), Some(to)) = (fs::canonicalize(from), canonical_to)
+        && to.starts_with(&from)
+    {
         return Err(fault(host, 5));
     }
     copy_tree(host, op, from, to, overwrite)

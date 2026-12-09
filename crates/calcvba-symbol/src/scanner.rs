@@ -1562,10 +1562,19 @@ fn set_accessor(group: &mut PropertyGroup, accessor: PropertyAccessor, sig: Sign
 }
 
 /// The declared visibility of a top-level declaration: an explicit
-/// `Public`/`Private`/`Friend` modifier token wins; otherwise `default` (the VBA
-/// default for that declaration kind). The modifier is a direct child token of
-/// the decl node — read the same way [`property_accessor`] reads Get/Let/Set.
+/// `Public`/`Private`/`Friend` modifier token wins, and `Global` (an identifier
+/// token leading a module-level `Dim`/`Const` statement, [MS-VBAL] 5.2.3.1) is
+/// `Public`; otherwise `default` (the VBA default for that declaration kind).
+/// The modifier is a direct child token of the decl node — read the same way
+/// [`property_accessor`] reads Get/Let/Set.
 pub fn decl_visibility(node: SyntaxNode<'_>, default: Visibility) -> Visibility {
+    let leads_with_global = matches!(node.kind(), SyntaxKind::DimStmt | SyntaxKind::ConstStmt)
+        && node
+            .first_significant_token()
+            .is_some_and(|t| t.kind == SyntaxKind::Ident && t.text.eq_ignore_ascii_case("global"));
+    if leads_with_global {
+        return Visibility::Public;
+    }
     for t in node.child_tokens() {
         match t.kind {
             SyntaxKind::KwPublic => return Visibility::Public,

@@ -1,7 +1,8 @@
 use calcvba_differential::{Canon, Executor, run};
 
+/// Excel: CLngLng("&HFFFFFFFF") is -1, as a Long (conv-text-edges.405).
 #[test]
-fn clnglng_keeps_exact_endpoints_and_target_radix_width() {
+fn clnglng_keeps_exact_endpoints_and_reads_hex_text_by_its_width() {
     let source = r#"
 Option Explicit
 Public result As String
@@ -33,6 +34,6 @@ End Sub
         let values = outcome
             .result
             .unwrap_or_else(|e| panic!("{executor:?}: {e}"));
-        assert!(values.contains(&Canon::Str("9223372036854775807;9223372036854775807;-9223372036854775808;4294967295;-1;-9223372036854775808;4;-2;41,6;41,6".into())), "{executor:?}: {values:?}");
+        assert!(values.contains(&Canon::Str("9223372036854775807;9223372036854775807;-9223372036854775808;-1;-1;-9223372036854775808;4;-2;41,6;41,6".into())), "{executor:?}: {values:?}");
     }
 }

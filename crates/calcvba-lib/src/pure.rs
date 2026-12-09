@@ -12,6 +12,7 @@ use crate::{
 };
 use calcvba_runtime::ObjectRefExt;
 use calcvba_runtime::calendar::Calendar;
+use calcvba_runtime::coerce::RadixTarget;
 use calcvba_runtime::date_text::{self, DateTextError};
 use calcvba_runtime::regional::TwoLetters;
 use calcvba_runtime::{
@@ -2400,6 +2401,26 @@ pub(crate) fn week_of_year(
     ((day - start) / 7 + 1).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
+/// [`week_of_year`] as `Format "ww"` gives it. Under `vbFirstFourDays` a year's last week, when
+/// it starts on 29-31 December and the next year is a leap year, is week 53 and not 1 as
+/// `DatePart` has it (Excel: 2019-12-30 by Mondays is 53; wfx1's week-shape, 2009-2029).
+pub(crate) fn format_week_of_year(
+    y: i64,
+    m: i64,
+    d: i64,
+    first_day: i32,
+    first_week: i32,
+    calendar: Calendar,
+) -> i64 {
+    if calendar == Calendar::Gregorian && first_week == 2 && m == 12 && d >= 29 {
+        let weekday = (i128::from(calendar.days(y, m, d)) + 4).rem_euclid(7) as i32 + 1;
+        if weekday == first_day && calcvba_runtime::vba_date::is_leap_year(y.saturating_add(1)) {
+            return 53;
+        }
+    }
+    week_of_year(y, m, d, first_day, first_week, calendar)
+}
+
 fn weekday_number(year: i32, month: u32, day: u32, first: i32) -> i32 {
     let dow0 = day_of_week(year, month, day);
     (dow0 - (first - 1)).rem_euclid(7) + 1
@@ -2849,11 +2870,22 @@ fn conv_i64(value: &Variant) -> LibResult<i64> {
     as_i64(value)
 }
 
-fn conv_literal_width_radix_i64(value: &Variant) -> LibResult<Option<i64>> {
+/// A hex or octal text argument as a conversion to `target` reads it; `None` for any other
+/// value (see [`calcvba_runtime::coerce::radix_text`]).
+fn conv_radix(value: &Variant, target: RadixTarget) -> LibResult<Option<i64>> {
     if value.vtype() != VarType::String {
         return Ok(None);
     }
-    Ok(parse_vba_prefixed_integer(&as_str(value)?))
+    calcvba_runtime::coerce::radix_text(&as_str(value)?, target)
+        .transpose()
+        .map_err(|error| LibError::new(error.code(), default_error_message(error.code())))
+}
+
+fn conv_i64_as(value: &Variant, target: RadixTarget) -> LibResult<i64> {
+    match conv_radix(value, target)? {
+        Some(n) => Ok(n),
+        None => conv_i64(value),
+    }
 }
 
 const DECIMAL96_MAX_MAGNITUDE: u128 = (1u128 << 96) - 1;
@@ -3143,7 +3175,11 @@ pub fn cdbl(args: &[Variant]) -> LibResult<Variant> {
 }
 /// `CSng` — to `Single`; a value outside the `Single` range overflows.
 pub fn csng(args: &[Variant]) -> LibResult<Variant> {
-    let value = conv_f64(need(args, 0)?)?;
+    let arg = need(args, 0)?;
+    let value = match conv_radix(arg, RadixTarget::Single)? {
+        Some(n) => n as f64,
+        None => conv_f64(arg)?,
+    };
     let narrowed = value as f32;
     // Values just above MAX can still round to MAX. Check after rounding.
     if value.is_finite() && !narrowed.is_finite() {
@@ -3153,18 +3189,14 @@ pub fn csng(args: &[Variant]) -> LibResult<Variant> {
 }
 /// `CInt` — to `Integer` (banker's rounding, range −32768..32767).
 pub fn cint(args: &[Variant]) -> LibResult<Variant> {
-    let arg = need(args, 0)?;
-    let value = match conv_literal_width_radix_i64(arg)? {
-        Some(value) => value,
-        None => conv_i64(arg)?,
-    };
+    let value = conv_i64_as(need(args, 0)?, RadixTarget::Integer)?;
     let narrowed =
         i16::try_from(value).map_err(|_| LibError::overflow("value does not fit in Integer"))?;
     Ok(Variant::from_i16(narrowed))
 }
 /// `CLng` — to `Long` (banker's rounding, range −2^31..2^31−1).
 pub fn clng(args: &[Variant]) -> LibResult<Variant> {
-    let value = conv_i64(need(args, 0)?)?;
+    let value = conv_i64_as(need(args, 0)?, RadixTarget::Long)?;
     let narrowed =
         i32::try_from(value).map_err(|_| LibError::overflow("value does not fit in Long"))?;
     Ok(vi32(narrowed))
@@ -3176,33 +3208,12 @@ pub fn clnglng(args: &[Variant]) -> LibResult<Variant> {
     if let Some(value) = arg.as_i64() {
         return Ok(Variant::from_i64(value));
     }
+    if let Some(value) = conv_radix(arg, RadixTarget::LongLong)? {
+        return Ok(Variant::from_i64(value));
+    }
     let decimal = if arg.vtype() == VarType::String {
         let text = as_str(arg)?;
         let text = text.trim();
-        let (negative, body) = match text.as_bytes().first() {
-            Some(b'-') => (true, &text[1..]),
-            Some(b'+') => (false, &text[1..]),
-            _ => (false, text),
-        };
-        if let Some(body) = body.strip_prefix('&') {
-            let (radix, digits) = match body.as_bytes().first() {
-                Some(b'h' | b'H') => (16, &body[1..]),
-                Some(b'o' | b'O') => (8, &body[1..]),
-                _ => (8, body),
-            };
-            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                return Err(LibError::type_mismatch("expected a numeric value"));
-            }
-            // A CLngLng string uses the target's 64-bit two's-complement width,
-            // including when the same token would be a signed Long literal.
-            let value = u64::from_str_radix(digits, radix).map_err(|_| overflow())? as i64;
-            let value = if negative {
-                value.checked_neg().ok_or_else(overflow)?
-            } else {
-                value
-            };
-            return Ok(Variant::from_i64(value));
-        }
         parse_decimal96_text(text)
     } else {
         arg.as_decimal96().or_else(|| {
@@ -3237,7 +3248,7 @@ pub fn cbyte(args: &[Variant]) -> LibResult<Variant> {
             0
         }));
     }
-    let value = conv_i64(arg)?;
+    let value = conv_i64_as(arg, RadixTarget::Integer)?;
     let narrowed =
         u8::try_from(value).map_err(|_| LibError::overflow("value does not fit in Byte"))?;
     Ok(Variant::from_u8(narrowed))
@@ -5321,6 +5332,16 @@ mod tests {
         assert_eq!(week_of_year(2005, 1, 1, 2, 2, Calendar::Gregorian), 53);
         // 12/29/2003 (Monday) belongs to week 1 of 2004 under Monday / four-day weeks.
         assert_eq!(week_of_year(2003, 12, 29, 2, 2, Calendar::Gregorian), 1);
+        // Format calls a last week that starts on 29-31 December 53 before a leap year (Excel,
+        // wfx1's week-shape: 12/30/2019 is a Monday, 12/29/2014 a Monday).
+        let format = |y, d, first_day, first_week| {
+            format_week_of_year(y, 12, d, first_day, first_week, Calendar::Gregorian)
+        };
+        assert_eq!(week_of_year(2019, 12, 30, 2, 2, Calendar::Gregorian), 1);
+        assert_eq!(format(2019, 30, 2, 2), 53);
+        assert_eq!(format(2019, 31, 2, 2), 1);
+        assert_eq!(format(2019, 30, 2, 3), 52);
+        assert_eq!(format(2014, 29, 2, 2), 1);
     }
 
     #[test]

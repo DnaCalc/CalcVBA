@@ -19,7 +19,7 @@ use calcvba_runtime::decimal::DecimalError;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{
     Variant, arithmetic as rt,
-    coerce::{coerce_to, is_date_serial, parse_vba_integer_text, parse_vba_number},
+    coerce::{RadixTarget, coerce_to, is_date_serial, parse_vba_integer_text, parse_vba_number},
     variant_to_vba_string,
 };
 
@@ -206,6 +206,31 @@ pub fn num(v: &Variant) -> Result<f64, ArithError> {
             }
         }),
         _ => read_f64(v),
+    }
+}
+
+/// Hex or octal text as a conversion to `target` reads it; `None` for any other value (see
+/// [`calcvba_runtime::coerce::radix_text`]).
+fn radix_of(v: &Variant, target: RadixTarget) -> Result<Option<i64>, ArithError> {
+    if v.vtype() != VarType::String {
+        return Ok(None);
+    }
+    with_string_text(v, |text| calcvba_runtime::coerce::radix_text(text, target))
+        .transpose()
+        .map_err(|e| {
+            if e.code() == 6 {
+                ArithError::overflow()
+            } else {
+                ArithError::type_mismatch()
+            }
+        })
+}
+
+/// [`int`], with hex and octal text read as a conversion to `target` reads it.
+fn int_of(v: &Variant, target: RadixTarget) -> Result<i64, ArithError> {
+    match radix_of(v, target)? {
+        Some(n) => Ok(n),
+        None => int(v),
     }
 }
 
@@ -1314,7 +1339,7 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
                     0
                 }));
             }
-            let n = int(v)?;
+            let n = int_of(v, RadixTarget::Integer)?;
             if (0..=255).contains(&n) {
                 Ok(Variant::from_u8(n as u8))
             } else {
@@ -1322,17 +1347,7 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             }
         }
         NumericCoerceTarget::Integer => {
-            // Hex and octal text of up to 16 bits is an Integer's two's complement, as for
-            // CInt (Excel: an Integer Let of "&HFFFF" is -1; vra1's conv-edges.5412).
-            let radix = if v.vtype() == VarType::String {
-                calcvba_runtime::coerce::parse_vba_radix_text_as_integer(&as_string(v))
-            } else {
-                None
-            };
-            let n = match radix {
-                Some(n) => n,
-                None => int(v)?,
-            };
+            let n = int_of(v, RadixTarget::Integer)?;
             if n >= i64::from(i16::MIN) && n <= i64::from(i16::MAX) {
                 Ok(Variant::from_i16(n as i16))
             } else {
@@ -1343,7 +1358,7 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             if let Some(value) = v.as_f64() {
                 return typed::long_from_f64(value).map(Variant::from_i32);
             }
-            let n = int(v)?;
+            let n = int_of(v, RadixTarget::Long)?;
             if n >= i64::from(i32::MIN) && n <= i64::from(i32::MAX) {
                 Ok(Variant::from_i32(n as i32))
             } else {
@@ -1352,7 +1367,10 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
         }
         NumericCoerceTarget::LongLong => Ok(Variant::from_i64(int(v)?)),
         NumericCoerceTarget::Single => {
-            let x = num(v)?;
+            let x = match radix_of(v, RadixTarget::Single)? {
+                Some(n) => n as f64,
+                None => num(v)?,
+            };
             if x.is_finite() && x.abs() <= f64::from(f32::MAX) {
                 Ok(Variant::from_f32(x as f32))
             } else {

@@ -20,7 +20,7 @@ pub fn date_time_text_serial(s: &str, calendar: Calendar) -> Result<f64, DateTex
     if let Some(time) = parse_time_only(s) {
         return Ok(time);
     }
-    if let Some((date_part, time_part)) = split_trailing_time(s) {
+    if let Some((date_part, time_part)) = split_trailing_time(s).or_else(|| split_leading_time(s)) {
         let (y, m, d) = parse_date(date_part.trim(), calendar).ok_or(DateTextError::NotADate)?;
         let time = time_value_text(&time_part).ok_or(DateTextError::NotADate)?;
         let day = calendar.serial(y, m, d);
@@ -62,6 +62,10 @@ pub fn time_value_text(s: &str) -> Option<f64> {
     if let Some(time) = parse_time_only(s) {
         return Some(time);
     }
+    if let Some((date_part, time_part)) = split_leading_time(s) {
+        parse_date(date_part, Calendar::Gregorian)?;
+        return parse_time_only(&time_part);
+    }
     // A date with no time of day has the time 0.
     parse_date(s, Calendar::Gregorian).map(|_| 0.0)
 }
@@ -69,10 +73,7 @@ pub fn time_value_text(s: &str) -> Option<f64> {
 /// Date text and its trailing time ("2020/01/02 13:30", "Jan 5 3 PM"), split.
 pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
     let (before, last) = s.trim().rsplit_once(' ')?;
-    if ["am", "pm", "a", "p"]
-        .iter()
-        .any(|designator| last.eq_ignore_ascii_case(designator))
-    {
+    if is_designator(last) {
         let (date_part, time_part) = before.trim_end().rsplit_once(' ')?;
         if time_part.contains([':', '.']) || time_part.bytes().all(|b| b.is_ascii_digit()) {
             return Some((date_part.trim(), format!("{time_part} {last}")));
@@ -81,6 +82,28 @@ pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
         return Some((before.trim(), last.trim().to_string()));
     }
     None
+}
+
+/// Date text and the time before it, split (Excel reads "1:30 a 2020/01/02" as 2 January 2020
+/// at 1:30 AM; wfx1's conv-text-edges).
+fn split_leading_time(s: &str) -> Option<(&str, String)> {
+    let (time, rest) = s.trim().split_once(' ')?;
+    if !time.contains(':') {
+        return None;
+    }
+    let rest = rest.trim_start();
+    match rest.split_once(' ') {
+        Some((designator, date)) if is_designator(designator) => {
+            Some((date.trim(), format!("{time} {designator}")))
+        }
+        _ => Some((rest, time.to_string())),
+    }
+}
+
+fn is_designator(s: &str) -> bool {
+    ["am", "pm", "a", "p"]
+        .iter()
+        .any(|designator| s.eq_ignore_ascii_case(designator))
 }
 
 /// A time of day alone ("13:30", "1.2.3", "3 PM", "1:30 a") as a fraction of a day.
@@ -261,6 +284,8 @@ mod tests {
         assert_eq!(read(" 2026-02-28 "), Ok(46_081.0));
         assert_eq!(read("February 28, 2026"), Ok(46_081.0));
         assert_eq!(read("2026-02-28 12:00"), Ok(46_081.5));
+        assert_eq!(read("1:30 a 2020/01/02"), Ok(43_832.062_5));
+        assert_eq!(read("1:30 a b"), Err(DateTextError::NotADate));
         assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
         assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
     }

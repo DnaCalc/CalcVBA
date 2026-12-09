@@ -773,14 +773,22 @@ impl SymbolTable {
         let Some(name) = self.lookup_name(name) else {
             return Ok(None);
         };
-        Ok(self
-            .symbols_by_key
+        Ok(self.find_interned_in_scope(scope, namespace, name))
+    }
+
+    pub(crate) fn find_interned_in_scope(
+        &self,
+        scope: ScopeId,
+        namespace: SymbolNamespace,
+        name: InternedNameId,
+    ) -> Option<SymbolId> {
+        self.symbols_by_key
             .get(&SymbolKey {
                 scope,
                 name,
                 namespace,
             })
-            .copied())
+            .copied()
     }
 
     /// Walk the parent chain from `scope` upward, returning the nearest match.
@@ -796,15 +804,7 @@ impl SymbolTable {
         let mut current = Some(scope);
         while let Some(scope_id) = current {
             let scope = self.scope(scope_id)?;
-            if let Some(symbol) = self
-                .symbols_by_key
-                .get(&SymbolKey {
-                    scope: scope_id,
-                    name,
-                    namespace,
-                })
-                .copied()
-            {
+            if let Some(symbol) = self.find_interned_in_scope(scope_id, namespace, name) {
                 return Ok(Some(symbol));
             }
             current = scope.parent;

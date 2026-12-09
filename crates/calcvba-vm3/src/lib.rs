@@ -495,27 +495,6 @@ impl<'h> Vm3<'h> {
         ty == Some(&CalcTy::Variant)
     }
 
-    /// Whether `operand` is a place declared `As Object` (an untyped object variable).
-    fn operand_is_untyped_object(&self, operand: &CalcOperand) -> bool {
-        let Some(frame) = self.frames.last() else {
-            return false;
-        };
-        let function = &self.cur_program().funcs[frame.func.0];
-        let ty = match operand {
-            CalcOperand::Use(CalcPlace::Local(id)) => {
-                function.locals.get(id.0).map(|local| &local.ty)
-            }
-            CalcOperand::Use(CalcPlace::Temp(id)) => function.temps.get(id.0),
-            CalcOperand::Use(CalcPlace::Global(id)) => self
-                .cur_program()
-                .globals
-                .get(id.0)
-                .map(|global| &global.ty),
-            _ => None,
-        };
-        matches!(ty, Some(CalcTy::Object(calcvba_ir::ObjClass::Untyped)))
-    }
-
     /// Initial slot value for a statically typed VBA variable. Dynamic array variables are
     /// arrays before allocation for `IsArray`, but have no SAFEARRAY descriptor/bounds until
     /// `ReDim`.
@@ -7304,21 +7283,16 @@ impl<'h> Vm3<'h> {
     /// delegate to the host (unreachable until `CreateObject` lands in M3-8, but mirrors vm2).
     fn type_of_is(&mut self, object: &CalcOperand, type_name: &str) -> Result<bool, Vm3Error> {
         let v = self.operand(object)?;
-        // `TypeOf` on a non-object (`Empty`, `Null`, a number) is False, and so is it on
-        // `Nothing` — except for an `As Object` variable holding Nothing, which raises 91
-        // (Excel: `Set o = Nothing: TypeOf o Is Collection`).
+        // `TypeOf` on a non-object (`Empty`, `Null`, a number) is False; on `Nothing` it
+        // raises 91, whatever holds it (Excel, portable-host-cpa1 d10).
         if v.vtype() != VarType::Object {
             return Ok(false);
         }
         if is_nothing(&v) {
-            return if self.operand_is_untyped_object(object) {
-                Err(Vm3Error::Fault(Fault::new(
-                    91,
-                    "Object variable or With block variable not set",
-                )))
-            } else {
-                Ok(false)
-            };
+            return Err(Vm3Error::Fault(Fault::new(
+                91,
+                "Object variable or With block variable not set",
+            )));
         }
         let obj = variant_to_object(&v)?;
         calcvba_rt_abi::object_types::matches_type(

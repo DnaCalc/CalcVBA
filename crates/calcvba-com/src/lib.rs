@@ -24,6 +24,9 @@ mod early_args;
 #[cfg(any(test, feature = "fixture-typelibs"))]
 #[path = "fixtures/typelib_catalog.rs"]
 mod fixture_typelib_catalog;
+pub mod hresult;
+#[cfg(not(target_os = "windows"))]
+pub mod late_dispatch;
 #[cfg(any(test, feature = "fixture-typelibs"))]
 pub use fixture_typelib_catalog::TEST_DISPID_COUNT;
 pub mod invoke_policy;

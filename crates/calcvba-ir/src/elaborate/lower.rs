@@ -260,7 +260,9 @@ pub fn elaborate_with_source_map_keeping_interfaces(
         com_class_exports: program.com_class_exports.clone(),
         exports: program.exports.clone(),
         imports: program.imports.clone(),
+        // The project's settings, which a compiled image's builder fills in.
         codepage: None,
+        mac_dialect: false,
     };
     retype_compound_byref_temps(&mut ox_program);
     normalize_assigns(&mut ox_program);

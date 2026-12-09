@@ -2041,7 +2041,6 @@ pub(crate) fn declare_imports(module: &mut impl Module) -> Result<Imports, JitEr
     type_of_is_slot_sig.params.push(AbiParam::new(types::I64));
     type_of_is_slot_sig.params.push(AbiParam::new(types::I32));
     type_of_is_slot_sig.params.push(AbiParam::new(types::I32));
-    type_of_is_slot_sig.params.push(AbiParam::new(types::I32));
     type_of_is_slot_sig.returns.push(AbiParam::new(types::I32));
     let type_of_is_slot = module
         .declare_function(
@@ -8643,7 +8642,6 @@ pub(crate) unsafe extern "C" fn rt_jit_type_of_is_to_bool_slot(
     iid_high: u64,
     dst_area: u32,
     dst_index: u32,
-    nothing_raises: i32,
 ) -> i32 {
     status_guard(|| {
         if state.is_null()
@@ -8670,18 +8668,15 @@ pub(crate) unsafe extern "C" fn rt_jit_type_of_is_to_bool_slot(
             Err(status) => return status,
         };
         // `TypeOf` on a value that is no object (`Empty`, `Null`, a number) is False; on
-        // `Nothing` it is False too, except for an `As Object` operand, which raises 91 (Excel).
+        // `Nothing` it raises 91 (Excel, portable-host-cpa1 d10).
         let matches = if value.vtype() != VarType::Object {
             false
         } else if value
             .as_object_ref()
             .is_none_or(|object| object.is_nothing_placeholder())
         {
-            if nothing_raises != 0 {
-                // SAFETY: live unique state for this synchronous helper.
-                return unsafe { rt_raise_runtime_error_number(state, 91) };
-            }
-            false
+            // SAFETY: live unique state for this synchronous helper.
+            return unsafe { rt_raise_runtime_error_number(state, 91) };
         } else {
             // SAFETY: the current compiled-run boundary owns the live unique state handle;
             // typed references and owned values remain live and nonaliasing for this call.

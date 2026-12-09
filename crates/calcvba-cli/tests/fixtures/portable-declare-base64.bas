@@ -47,14 +47,17 @@ Public Sub Main()
     On Error Resume Next
     n = 0
     r = CryptBinaryToStringW(b(0), 3, CRYPT_STRING_BASE64, 0, n)
-    out = CStr(Err.Number <> 0)
-    Err.Clear
+    out = r & " " & n & " " & (Err.Number <> 0)
+    s = "SGVsbG8="
     n = 1
-    r = Base64Decode(StrPtr("SGVsbG8="), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
-    out = out & "|" & CStr(Err.Number <> 0)
-    Err.Clear
+    r = Base64Decode(StrPtr(s), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
+    out = out & "|" & r & " " & n & " " & Err.LastDllError & " " & (Err.Number <> 0)
+    s = "SGV sbG8="
     n = 10
-    r = Base64Decode(StrPtr("SGV sbG8="), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
-    out = out & "|" & CStr(Err.Number <> 0)
+    r = Base64Decode(StrPtr(s), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
+    out = out & "|" & r & " " & n & " " & (Err.Number <> 0)
+    s = "SGVsb"
+    r = Base64Decode(StrPtr(s), 0, CRYPT_STRING_BASE64, d(0), n, 0, 0)
+    out = out & "|" & (Err.Number <> 0)
     Debug.Print out
 End Sub

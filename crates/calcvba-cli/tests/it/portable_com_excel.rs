@@ -171,3 +171,68 @@ fn xml_writing_matches_excel() {
 fn xml_parse_errors_match_excel() {
     assert_matches_excel("xmlerr", &[]);
 }
+
+/// Runs the probe `case` of `portable-host-cpa1` off Windows on both engines and compares every
+/// line with Excel's. `own` names the lines that read the PC rather than the class.
+fn assert_lines_match_excel(case: &str, own: &[&str]) {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/excel-measurements/portable-host-cpa1"
+    );
+    let answers = fs::read_to_string(format!("{folder}/excel-answers.json")).unwrap();
+    let answers: serde_json::Value = serde_json::from_str(&answers).unwrap();
+    let excel: Vec<&str> = answers["answers"][case]
+        .as_array()
+        .unwrap_or_else(|| panic!("no Excel answer for {case}"))
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    let source = fs::read_to_string(format!("{folder}/{case}.bas")).unwrap()
+        + "\nPublic Sub Main()\n    Debug.Print Run()\nEnd Sub\n";
+    for backend in ["vm3", "jit"] {
+        let root = std::env::temp_dir().join(format!(
+            "calcvba-excel-{case}-{backend}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("Scratch")).unwrap();
+        let path = root.join("Probe.bas");
+        fs::write(&path, &source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["--portability-mode", "windows-faithful"])
+            .arg(&path)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{case} {backend}: {stderr}");
+        let ours: Vec<&str> = stderr.trim_end().lines().collect();
+        assert_eq!(ours.len(), excel.len(), "{case} {backend}: {stderr}");
+        let different: Vec<String> = ours
+            .iter()
+            .zip(&excel)
+            .filter(|(ours, excel)| {
+                ours != excel && !own.iter().any(|label| excel.starts_with(label))
+            })
+            .map(|(ours, excel)| format!("Excel {excel}\n ours {ours}"))
+            .collect();
+        assert!(
+            different.is_empty(),
+            "{case} {backend}: {} of {} lines differ\n{}",
+            different.len(),
+            excel.len(),
+            different.join("\n")
+        );
+    }
+}
+
+#[test]
+fn type_of_nothing_matches_excel() {
+    assert_lines_match_excel("d10", &[]);
+}
+
+#[test]
+fn text_stream_edges_match_excel() {
+    assert_lines_match_excel("c1", &[]);
+}

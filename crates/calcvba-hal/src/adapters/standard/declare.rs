@@ -229,7 +229,9 @@ pub(super) fn plan(
         return Ok(plan);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(shim) = win32_shim(descriptor) {
+    if !host.policy.mac_dialect
+        && let Some(shim) = win32_shim(descriptor)
+    {
         let mut plan = prepare(
             host,
             descriptor,

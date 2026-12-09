@@ -3635,7 +3635,7 @@ fn jit_declines_project_object_instructions_with_specific_diagnostics() {
 }
 
 #[test]
-fn jit_typeof_nothing_is_false_without_object_descriptors() {
+fn jit_typeof_nothing_raises_91_without_object_descriptors() {
     let main = CalcFunc {
         name: "Main".to_string(),
         kind: ProcedureKind::Sub,
@@ -3667,8 +3667,12 @@ fn jit_typeof_nothing_is_false_without_object_descriptors() {
     };
     assert_eq!(verify_program(&program), Ok(()));
 
-    let outcome = run_jit_program(&program);
-    assert_eq!(outcome.values[0].as_bool(), Some(false));
+    let compiled = JitEngine.compile_image(&[&program]).expect("compile");
+    let outcome = compiled
+        .run(&NullHostServices::new(HostPolicy::default()))
+        .expect("run");
+    assert!(outcome.raised);
+    assert_eq!(outcome.err.number, 91);
 }
 
 #[test]

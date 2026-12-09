@@ -583,6 +583,20 @@ fn check_project_inner(
                             TypeLibraryState::Unknown
                         };
                         (FeatureClass::Windows, support, state)
+                    } else if normalized_guid.eq_ignore_ascii_case(
+                        crate::providers::vba_library::VBSCRIPT_REGEXP_LIBRARY,
+                    ) {
+                        // The registered library on Windows, the engine's RegExp elsewhere.
+                        let support = if scanner.report.host == Host::Windows {
+                            Support::Native
+                        } else {
+                            Support::Replace
+                        };
+                        (
+                            FeatureClass::Windows,
+                            support,
+                            TypeLibraryState::Implemented,
+                        )
                     } else if MSFORMS_LIBRARIES
                         .iter()
                         .any(|id| normalized_guid.eq_ignore_ascii_case(id))

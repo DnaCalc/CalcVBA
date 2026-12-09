@@ -371,3 +371,51 @@ fn early_bound_scripting_reference_distinguishes_portable_dictionary_from_other_
         "{text_stream:#?}"
     );
 }
+
+/// VBScript_RegExp_55 is the registered library on Windows and the engine's RegExp elsewhere
+/// (`PORTABLE_EXECUTION.md` 5.2: implemented).
+#[test]
+fn vbscript_regexp_reference_is_implemented_on_every_host() {
+    use calcvba_symbol::manifest::{ModuleAttributes, ModuleKind, ModuleUnit};
+    use calcvba_symbol::portability::TypeLibraryState;
+
+    let project = SymbolProjectManifest {
+        project_name: "Book".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![ModuleUnit {
+            module_name: "M".into(),
+            module_kind: ModuleKind::Procedural,
+            attributes: ModuleAttributes::named("M"),
+            source: "Public Function Test() As Boolean\nDim re As New VBScript_RegExp_55.RegExp\nre.Pattern = \"a\"\nTest = re.Test(\"cat\")\nEnd Function\n".into(),
+        }],
+        references: vec![ProjectReference::TypeLibrary {
+            name: "VBScript_RegExp_55".into(),
+            guid: Some("{3F4DACA7-160D-11D2-A8E9-00104B365C9F}".into()),
+            version_major: Some(5),
+            version_minor: Some(5),
+            lcid: Some(0),
+            import_lib: None,
+        }],
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    for (host, support, verdict) in [
+        (Host::Windows, Support::Native, Verdict::Portable),
+        (Host::MacOs, Support::Replace, Verdict::PortableWithShims),
+        (Host::Linux, Support::Replace, Verdict::PortableWithShims),
+        (Host::Wasi, Support::Replace, Verdict::PortableWithShims),
+        (Host::Browser, Support::Replace, Verdict::PortableWithShims),
+    ] {
+        let report = check_project(std::slice::from_ref(&project), host).unwrap();
+        assert_eq!(report.verdict, verdict, "{host:?}: {report:#?}");
+        let reference = report
+            .findings
+            .iter()
+            .find(|finding| finding.feature == "Early-bound reference")
+            .unwrap();
+        assert_eq!(reference.verdict, support, "{host:?}");
+        assert_eq!(report.references[0].state, TypeLibraryState::Implemented);
+    }
+}

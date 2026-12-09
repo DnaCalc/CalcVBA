@@ -2767,8 +2767,16 @@ fn val_decimal_prefix(text: &str) -> Option<(f64, &str)> {
         }
     }
 
-    let token = text[..pos].replace(['d', 'D'], "E");
-    token.parse::<f64>().ok().map(|value| (value, &text[pos..]))
+    let signed = text.starts_with(['+', '-']);
+    let exponent = if pos > mantissa_end {
+        &text[mantissa_end + 1..pos]
+    } else {
+        "0"
+    };
+    let mantissa = &text[usize::from(signed)..mantissa_end];
+    let value = calcvba_runtime::coerce::decimal_text_value(mantissa, exponent, 30)?;
+    let value = if text.starts_with('-') { -value } else { value };
+    Some((value, &text[pos..]))
 }
 pub fn cdate(args: &[Variant]) -> LibResult<Variant> {
     let v = need(args, 0)?;
@@ -5013,6 +5021,20 @@ mod tests {
     }
     fn bstr_units(result: LibResult<Variant>) -> Vec<u16> {
         result.unwrap().as_bstr().unwrap().payload_units().to_vec()
+    }
+
+    /// Excel VBA, wfx1's numtext-shape.
+    #[test]
+    fn val_reads_thirty_significant_digits() {
+        assert_eq!(
+            val_("1.00000000000000011102230246252E0"),
+            1.000_000_000_000_000_2
+        );
+        assert_eq!(val_("1.000000000000000111022302462516E0"), 1.0);
+        assert_eq!(
+            val_("4.4501477170144033E-308").to_bits(),
+            0x0020_0000_0000_0000
+        );
     }
 
     /// Excel VBA under code page 1252 (the atlas's text-edges.2085-2126): the case conversions

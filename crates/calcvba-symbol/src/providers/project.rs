@@ -20,6 +20,10 @@ struct MemberEntry {
     kind: SymbolKind,
     visibility: Visibility,
     accessors: PropertyAccessors,
+    /// A `Declare` statement's external-call descriptor: such a member is called as the
+    /// external procedure it declares, from any module that sees it ([MS-VBAL] 5.2.3.5: an
+    /// external procedure declaration follows the procedure declaration rules).
+    declare: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -64,6 +68,10 @@ impl ProjectProvider {
                     kind: member.kind,
                     visibility: member.visibility,
                     accessors: property_accessors(symbols, member.symbol, member.kind),
+                    declare: match symbols.symbol(member.symbol).map(|sym| &sym.imp) {
+                        Some(SymbolImpl::Declare(declare)) => Some(declare.descriptor_id),
+                        _ => None,
+                    },
                 };
                 module_entry
                     .entry(member.name_folded.clone())
@@ -276,6 +284,9 @@ fn is_public_member_kind(kind: SymbolKind) -> bool {
 }
 
 fn binding_for(entry: MemberEntry) -> Binding {
+    if let Some(descriptor_id) = entry.declare {
+        return Binding::new(Some(entry.symbol), DispatchRoute::Declare { descriptor_id });
+    }
     let route = match entry.kind {
         SymbolKind::Procedure | SymbolKind::Function | SymbolKind::Event => {
             DispatchRoute::ProjectMember {

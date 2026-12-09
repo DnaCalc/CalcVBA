@@ -6018,6 +6018,64 @@ fn declare_byref_arg_emits_byref() {
     );
 }
 
+#[test]
+fn a_public_declare_is_called_from_another_module() {
+    // [MS-VBAL] 5.2.3.5: an external procedure declaration follows the procedure declaration
+    // rules, so a Public Declare is a project-wide name like a Public Sub, bare or qualified
+    // by its module (and project). Each call is the external call, as in the declaring module.
+    let decls = "Public Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long\n\
+                 Declare PtrSafe Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\n";
+    for body in [
+        "    Dim r As Long\n    r = GetTickCount()\n",
+        "    Dim r As Long\n    r = GetTickCount\n",
+        "    Dim r As Long\n    r = Decls.GetTickCount()\n",
+        "    Dim r As Long\n    r = Proj.Decls.GetTickCount()\n",
+        "    GetTickCount\n",
+        "    Call Decls.GetTickCount\n",
+        "    Sleep 1\n",
+        "    Decls.Sleep 1\n",
+        "    Call Sleep(1)\n",
+    ] {
+        let manifest = manifest_modules(&[
+            ("Decls", ModuleKind::Procedural, decls),
+            ("Mod1", ModuleKind::Procedural, &main_sub(body)),
+        ]);
+        let program = bind_program(&manifest, &NullTypeLibs)
+            .unwrap_or_else(|error| panic!("{body:?}: {error:?}"));
+        assert!(
+            top_level_callees(&program)
+                .iter()
+                .any(|c| matches!(c, CoreCallee::Declare { .. })),
+            "{body:?}: expected a Declare callee"
+        );
+    }
+}
+
+#[test]
+fn a_private_declare_is_not_visible_from_another_module() {
+    let decls = "Private Declare PtrSafe Function PrivTick Lib \"kernel32\" Alias \"GetTickCount\" () As Long\n";
+    for (body, expected) in [
+        (
+            "    Dim r As Long\n    r = PrivTick()\n",
+            "SubOrFunctionNotDefined",
+        ),
+        (
+            "    Dim r As Long\n    r = Decls.PrivTick()\n",
+            "MethodOrDataMemberNotFound",
+        ),
+    ] {
+        let manifest = manifest_modules(&[
+            ("Decls", ModuleKind::Procedural, decls),
+            ("Mod1", ModuleKind::Procedural, &main_sub(body)),
+        ]);
+        let error = format!(
+            "{:?}",
+            bind_program(&manifest, &NullTypeLibs).expect_err("bind should fail")
+        );
+        assert!(error.contains(expected), "{body:?}: {error}");
+    }
+}
+
 // ── File I/O (structural — bind emits cross-bundle ExternProc calls; not run) ──
 
 #[test]

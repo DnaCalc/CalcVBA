@@ -15,15 +15,30 @@ impl Directory {
     }
 
     fn project(&self, output_type: &str, exports: &str, source: &str) -> NativeLibraryBuildOptions {
+        self.project_modules(output_type, exports, &[("Code", source)])
+    }
+
+    fn project_modules(
+        &self,
+        output_type: &str,
+        exports: &str,
+        modules: &[(&str, &str)],
+    ) -> NativeLibraryBuildOptions {
         let project_path = self.0.join("Project.basproj");
+        let items: String = modules
+            .iter()
+            .map(|(name, _)| format!("<Module Include=\"{name}.bas\"/>"))
+            .collect();
         std::fs::write(
             &project_path,
             format!(
-                "<Project><PropertyGroup><OutputType>{output_type}</OutputType>                 <ProjectName>LinuxFixture</ProjectName></PropertyGroup>                 <ItemGroup><Module Include=\"Code.bas\"/>{exports}</ItemGroup></Project>"
+                "<Project><PropertyGroup><OutputType>{output_type}</OutputType>                 <ProjectName>LinuxFixture</ProjectName></PropertyGroup>                 <ItemGroup>{items}{exports}</ItemGroup></Project>"
             ),
         )
         .unwrap();
-        std::fs::write(self.0.join("Code.bas"), source).unwrap();
+        for (name, source) in modules {
+            std::fs::write(self.0.join(format!("{name}.bas")), source).unwrap();
+        }
         NativeLibraryBuildOptions {
             project_path,
             out_dir: self.0.join("out"),
@@ -386,6 +401,46 @@ End Sub
             .map(str::trim)
             .collect::<Vec<_>>(),
         ["0.25|3", "0.5|7", "-1|9", "53", "453"]
+    );
+}
+
+/// dc-nk6k4: a Public Declare is a project-wide name; the native executable calls it from
+/// another module, bare and qualified by its module, as VM3 and the JIT do.
+#[test]
+fn linux_native_executable_calls_a_public_declare_from_another_module() {
+    let directory = Directory::new("public-declare");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Decls",
+                "Attribute VB_Name = \"Decls\"\n\
+Public Declare PtrSafe Function AbsL Lib \"libc.so.6\" Alias \"abs\" (ByVal a As Long) As Long\n\
+Declare PtrSafe Sub CopyMemory Lib \"libc.so.6\" Alias \"memcpy\" (ByRef dst As Any, ByRef src As Any, ByVal n As LongPtr)\n",
+            ),
+            (
+                "Code",
+                "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+    Dim a As Long, b As Long, c As Long\n\
+    b = 42\n\
+    CopyMemory a, b, 4\n\
+    Decls.CopyMemory c, a, 4\n\
+    Debug.Print CStr(AbsL(-5)) & \"|\" & CStr(Decls.AbsL(-6)) & \"|\" & CStr(a) & \"|\" & CStr(c)\n\
+End Sub\n",
+            ),
+        ],
+    );
+    let output = build_native_executable(&options).unwrap();
+    let result = run_written::output(&mut Command::new(output.exe_path));
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr)
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["5|6|42|42"]
     );
 }
 

@@ -16,6 +16,8 @@ use calcvba_symbol::manifest::{
 };
 use serde_json::{Map, Value, json};
 
+use calcvba_skills::sha256::sha256_hex;
+
 use crate::convert::{Encoding, PositionError, offset_of, range_json};
 use crate::protocol::{COMMANDS, PROTOCOL_VERSION, SERVER_NAME, codes};
 use crate::run::{RunRequest, Runner, argument, backend_arg};
@@ -52,6 +54,9 @@ pub struct Server {
     /// The workspaces vbacli's commands (`skills.call`) work on, kept
     /// loaded between calls.
     skills: calcvba_skills::Sessions,
+    /// The SHA-256 of each module file's bytes as this service last read or
+    /// wrote them: `module.save` writes only over those.
+    saved: std::collections::HashMap<ModuleId, String>,
 }
 
 /// One client session's settings: what `initialize` set, and the
@@ -63,6 +68,12 @@ pub struct Client {
     encoding: Encoding,
     /// Whether the client asked for diagnostics events.
     diagnostics_events: bool,
+    /// Whether the client asked for `module_text` events.
+    text_events: bool,
+    /// The solution whose module texts the client has: as of its own last
+    /// request (whose edits it made itself) or the last `module_text`
+    /// events it was sent.
+    texts_seen: Option<Solution>,
     /// The snapshot the last events were for.
     published_snapshot: Option<u64>,
     /// Each project's last published diagnostics, by folded project name:
@@ -93,6 +104,7 @@ impl Server {
             runner: Runner::default(),
             client: Client::default(),
             skills,
+            saved: Default::default(),
         }
     }
 
@@ -140,6 +152,11 @@ impl Server {
                     if self.client.initialized && snapshot.is_none() {
                         snapshot = Some(self.ws.snapshot());
                     }
+                    // The client has the texts it gave; what a vbacli
+                    // command wrote it hears of as other clients do.
+                    if self.client.text_events && command != "skills.call" {
+                        self.client.texts_seen = Some(self.ws.current_solution());
+                    }
                     outcome
                 }
             }
@@ -177,10 +194,78 @@ impl Server {
         }
     }
 
-    /// The event lines to write after the last response: with diagnostics
-    /// events on and the snapshot moved, a `diagnostics` event for each
-    /// project whose diagnostics changed (empty for a closed project).
+    /// The event lines to write after the last response: the client's
+    /// `module_text` events, then its `diagnostics` events.
     pub fn events(&mut self) -> Vec<String> {
+        let mut lines = self.text_events();
+        lines.extend(self.diagnostics_events());
+        lines
+    }
+
+    /// With `module_text` events on, one for each module whose text is not
+    /// the text the client has (another client's edit, or a file a vbacli
+    /// command wrote), and one with `removed` for each module it had that
+    /// is gone.
+    fn text_events(&mut self) -> Vec<String> {
+        if !self.client.text_events {
+            return Vec::new();
+        }
+        let current = self.ws.current_solution();
+        let Some(seen) = self.client.texts_seen.replace(current.clone()) else {
+            return Vec::new();
+        };
+        if seen.snapshot() == current.snapshot() {
+            return Vec::new();
+        }
+        let same = |a: &str, b: &str| (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || a == b;
+        let event = |data: Value| {
+            json!({
+                "event": "module_text",
+                "protocol": PROTOCOL_VERSION,
+                "snapshot": current.snapshot(),
+                "data": data,
+            })
+            .to_string()
+        };
+        let mut lines = Vec::new();
+        for project in current.projects() {
+            for module in current.modules(project) {
+                let Some(text) = current.module_text(module) else {
+                    continue;
+                };
+                if seen
+                    .module_text(module)
+                    .is_some_and(|before| same(before, text))
+                {
+                    continue;
+                }
+                lines.push(event(json!({
+                    "project": current.project_name(project),
+                    "module": current.module_name(module),
+                    "text": text,
+                    "version": current.module_version(module),
+                })));
+            }
+        }
+        for project in seen.projects() {
+            for module in seen.modules(project) {
+                if current.module_text(module).is_none() {
+                    lines.push(event(json!({
+                        "project": seen.project_name(project),
+                        "module": seen.module_name(module),
+                        "text": Value::Null,
+                        "removed": true,
+                    })));
+                }
+            }
+        }
+        lines
+    }
+
+    /// With diagnostics events on and the snapshot moved, a `diagnostics`
+    /// event for each project whose diagnostics changed (empty for a closed
+    /// project).
+    fn diagnostics_events(&mut self) -> Vec<String> {
         let snapshot = self.ws.snapshot();
         if !self.client.diagnostics_events || self.client.published_snapshot == Some(snapshot) {
             return Vec::new();
@@ -295,6 +380,7 @@ impl Server {
             "module.remove" => self.module_remove(args),
             "module.set_text" => self.module_set_text(args),
             "module.change" => self.module_change(args),
+            "module.save" => self.module_save(args),
             "syntax.tree" => self.syntax_tree(args),
             "syntax.classify" => self.classify(args),
             "outline" => self.outline(args),
@@ -351,10 +437,14 @@ impl Server {
                 for name in names {
                     match name.as_str() {
                         Some("diagnostics") => events.push("diagnostics"),
+                        Some("module_text") => events.push("module_text"),
                         _ => {
+                            let name = name.as_str().map_or(name.to_string(), str::to_string);
                             return Err(fail(
                                 codes::INVALID_ARGS,
-                                format!("no event `{name}`: the events are `diagnostics`"),
+                                format!(
+                                    "no event `{name}`: the events are `diagnostics` and `module_text`"
+                                ),
                             ));
                         }
                     }
@@ -365,6 +455,8 @@ impl Server {
         self.client.encoding = encoding;
         self.client.initialized = true;
         self.client.diagnostics_events = events.contains(&"diagnostics");
+        self.client.text_events = events.contains(&"module_text");
+        self.client.texts_seen = Some(self.ws.current_solution());
         self.client.published_snapshot = None;
         self.client.published.clear();
         Ok(json!({
@@ -403,9 +495,21 @@ impl Server {
         if ran.is_ok()
             && let Some(written) = self.skills.finish_shared()
         {
+            let before = self.ws.current_solution();
             self.ws
                 .try_apply(base, written)
                 .map_err(workspace_failure)?;
+            // What vbacli wrote is in the files now.
+            for project in self.ws.projects() {
+                for module in self.ws.modules(project) {
+                    if self.ws.module_file(module).is_some()
+                        && let Some(text) = self.ws.module_text(module)
+                        && before.module_text(module) != Some(text)
+                    {
+                        self.saved.insert(module, sha256_hex(text.as_bytes()));
+                    }
+                }
+            }
         }
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
@@ -437,6 +541,17 @@ impl Server {
             self.ws.load_project_file(path).map_err(workspace_failure)?
         };
         self.hold(&ids);
+        // The module files as read: what `module.save` may write over.
+        for project in &ids {
+            for module in self.ws.modules(*project) {
+                if self.ws.module_file(module).is_some()
+                    && !self.saved.contains_key(&module)
+                    && let Some(text) = self.ws.module_text(module)
+                {
+                    self.saved.insert(module, sha256_hex(text.as_bytes()));
+                }
+            }
+        }
         Ok(json!({"projects": self.project_infos(&ids)}))
     }
 
@@ -531,6 +646,61 @@ impl Server {
             .map_err(workspace_failure)?;
         let listed = self.list_given(args, module, &changed_ranges(&before, text))?;
         Ok(self.with_changes(self.module_info(module), listed))
+    }
+
+    /// Write the module's text to its file (an IDE's save), under the
+    /// write lock vbacli's edits take, if the file still holds the bytes
+    /// this service last read or wrote there, or `expected_sha256`.
+    fn module_save(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let name = self.ws.module_name(module).unwrap_or_default().to_string();
+        let project = self
+            .ws
+            .module_project(module)
+            .map(|p| self.ws.project_name(p).to_string())
+            .unwrap_or_default();
+        let Some(path) = self.ws.module_file(module).map(Path::to_path_buf) else {
+            return Err(fail(
+                codes::NOT_EDITABLE,
+                format!(
+                    "module {name} has no file of its own (it was made in memory or is inside an Office file)"
+                ),
+            ));
+        };
+        let expected = match args.get("expected_sha256") {
+            None | Some(Value::Null) => self.saved.get(&module).cloned().ok_or_else(|| {
+                fail(
+                    codes::INVALID_ARGS,
+                    format!("no record of what {name}'s file held: give `expected_sha256`"),
+                )
+            })?,
+            Some(Value::String(sha)) => sha.clone(),
+            Some(_) => {
+                return Err(fail(codes::INVALID_ARGS, "`expected_sha256` is a string"));
+            }
+        };
+        let text = self.ws.module_text(module).unwrap_or_default().to_string();
+        calcvba_skills::commands::write_checked(&path, &expected, text.as_bytes()).map_err(
+            |error| {
+                let code = match error.code {
+                    "hash_mismatch" => codes::HASH_MISMATCH,
+                    _ => codes::IO_ERROR,
+                };
+                Failure {
+                    code,
+                    message: error.message,
+                    details: error.details,
+                }
+            },
+        )?;
+        let sha = sha256_hex(text.as_bytes());
+        self.saved.insert(module, sha.clone());
+        Ok(json!({
+            "module": name,
+            "project": project,
+            "file": path.to_string_lossy(),
+            "sha256": sha,
+        }))
     }
 
     fn module_change(&mut self, args: &Value) -> Outcome {

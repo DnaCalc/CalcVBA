@@ -511,3 +511,53 @@ fn compile_compiles_the_referenced_projects_the_host_runs() {
         2
     );
 }
+
+// cvr1 0249 findings 2 and 8: an IDE saves through the service, under the
+// write lock vbacli's edits take, and only over the file it read: a file
+// changed on disk since is not overwritten (`hash_mismatch`) unless the
+// save names the bytes it is replacing.
+#[test]
+fn module_save_writes_the_text_under_the_edit_lock_and_only_over_what_was_read() {
+    let app = app_and_lib("module-save");
+    let lib_code = app.parent().unwrap().join("../Lib/LibCode.bas");
+    let mut session = Session::started();
+    session.open(&app);
+    let edited = LIB_CODE.replace("Twice = x * 2", "Twice = x + x");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": edited}),
+    );
+    let saved = session.ok("module.save", json!({"module": "LibCode"}));
+    assert_eq!(std::fs::read_to_string(&lib_code).unwrap(), edited);
+    assert_eq!(saved["module"], json!("LibCode"), "{saved}");
+    assert_eq!(saved["project"], json!("Lib"), "{saved}");
+    let sha = saved["sha256"].as_str().unwrap().to_string();
+    assert_eq!(sha.len(), 64, "{saved}");
+
+    // Another program writes the file; the next save is refused.
+    let theirs = LIB_CODE.replace("Twice = x * 2", "Twice = 2 * x");
+    std::fs::write(&lib_code, &theirs).unwrap();
+    let again = edited.replace("x + x", "x + x + 0");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": again}),
+    );
+    let error = session.error("module.save", json!({"module": "LibCode"}));
+    assert_eq!(error["code"], json!("hash_mismatch"), "{error}");
+    assert_eq!(std::fs::read_to_string(&lib_code).unwrap(), theirs);
+    // Saved over the bytes the IDE names (after it showed the user).
+    let theirs_sha = error["details"]["actual"].clone();
+    session.ok(
+        "module.save",
+        json!({"module": "LibCode", "expected_sha256": theirs_sha}),
+    );
+    assert_eq!(std::fs::read_to_string(&lib_code).unwrap(), again);
+
+    // A module with no file of its own is not saved.
+    session.ok(
+        "workspace.open_inline",
+        json!({"project": {"name": "Inline", "modules": [{"name": "M", "kind": "standard", "text": "Sub Main()\r\nEnd Sub\r\n"}]}}),
+    );
+    let error = session.error("module.save", json!({"module": "M"}));
+    assert_eq!(error["code"], json!("not_editable"), "{error}");
+}

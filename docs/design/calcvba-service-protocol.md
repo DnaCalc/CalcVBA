@@ -89,7 +89,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.2",
+  "protocol": "1.3",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -122,11 +122,26 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.2", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.3", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
 that snapshot. A query makes no event.
+
+A client that asks for `module_text` events (1.3) gets one, before any
+`diagnostics` events, for each module whose text is not the text the client
+has: a change another connection made, or a file a `skills.call` command
+wrote (vbacli on the shared service, cvr1 0249 finding 8), with the
+module's whole text and version; a module the client had that is gone
+(removed, or its project closed) has `text: null` and `removed: true`. A
+client's own edits (`module.set_text`, `module.change`, `module.add`, and
+the listing changes their responses carry) make no `module_text` event for
+it. An IDE on the shared service uses it to replace the text of a document
+another client changed:
+
+```json
+{"event": "module_text", "protocol": "1.3", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+```
 
 ### Error codes
 
@@ -147,6 +162,9 @@ that snapshot. A query makes no event.
 | `rename_refused` | the rename is not valid; `details.reason` says why |
 | `compile_failed` | `run`: the project does not compile; the message is the compiler's |
 | `run_failed` | `run`: the backend could not run the procedure (budget spent, construct it does not run) |
+| `not_editable` | `module.save`: the module has no file of its own |
+| `hash_mismatch` | `module.save`: the file changed on disk since it was read or saved |
+| `io_error` | `module.save`: the file could not be read or written |
 | `internal_error` | a fault in the service; the message says where |
 
 ## Handshake
@@ -154,14 +172,14 @@ that snapshot. A query makes no event.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.2", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.3", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.2",
+  "protocol": "1.3",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -172,11 +190,12 @@ The response data:
 - `protocol` is `major.minor`. A client asking for another major version
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
-  the module commands).
+  the module commands, 1.3 the `module_text` event and `module.save`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
-- `events` lists the events the client wants (`diagnostics`, see Events);
-  none by default. An unknown event is `invalid_args`.
+- `events` lists the events the client wants (`diagnostics`,
+  `module_text`, see Events); none by default. An unknown event is
+  `invalid_args`.
 
 ## Positions and names
 
@@ -299,10 +318,22 @@ the workspace; the file is not written.
 | `module.remove` | `module` | `{}` |
 | `module.set_text` | `module`, `text`, `version?`, `pretty_list?` | `ModuleInfo` |
 | `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?` | `ModuleInfo` |
+| `module.save` | `module`, `expected_sha256?` | `{module, project, file, sha256}` |
 
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
   `ModuleInfo` is `{name, project, kind, version, line_count}`.
 - `kind` is `standard`, `class`, `document` or `form`.
+- `module.save` (1.3) writes the module's text to its file, as an IDE's
+  save, under the write lock vbacli's edits take (cvr1 0249 findings 2 and
+  8): the file is checked again as it is replaced (on Linux by exchanging
+  the files), and only replaced if it still holds the bytes this service
+  last read or wrote there, or those with `expected_sha256`; else
+  `hash_mismatch` (`details.actual` is the SHA-256 the file holds) and
+  nothing is written. A module with no file of its own (made in memory,
+  or inside an Office file) is `not_editable`. An IDE that saves this way
+  never interleaves with a vbacli edit; a program that writes the file
+  directly can still race the replace where the filesystem has no
+  exchange (Windows).
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.

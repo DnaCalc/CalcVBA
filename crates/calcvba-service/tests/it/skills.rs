@@ -835,6 +835,8 @@ struct Ide {
     stdin: std::process::ChildStdin,
     lines: std::sync::mpsc::Receiver<String>,
     next: u64,
+    /// Event lines `call` skipped.
+    skipped: usize,
 }
 
 impl Ide {
@@ -865,6 +867,7 @@ impl Ide {
             stdin,
             lines,
             next: 0,
+            skipped: 0,
         }
     }
 
@@ -890,6 +893,7 @@ impl Ide {
                 assert_eq!(line["ok"], json!(true), "{command}: {line}");
                 return line;
             }
+            self.skipped += 1;
         }
     }
 
@@ -1007,5 +1011,49 @@ fn an_ides_projects_close_when_the_last_ide_that_opened_them_leaves() {
         "{gone}"
     );
     assert_eq!(gone["transport"]["mode"], json!("service"), "{gone}");
+    assert!(Router::new(Ok(config), "cli").stop_service());
+}
+
+// cvr1 0249 finding 8: an IDE on the shared service that asks for
+// `module_text` events hears of the text vbacli writes to a module it has
+// open, at once, and not of its own edits.
+#[test]
+fn an_ide_hears_of_the_text_vbacli_writes() {
+    let config = config("ide-hears");
+    let project = shared_project("ide-hears-project");
+    let mut ide = Ide::start(&config.endpoint);
+    let hello = ide.call("initialize", json!({"events": ["module_text"]}));
+    assert_eq!(hello["data"]["events"], json!(["module_text"]), "{hello}");
+    ide.call("workspace.open", json!({"path": project}));
+    // The IDE's own edit makes no event for it.
+    let edited = SHARED_MODULE1.replace("Base = 1", "Base = 3");
+    ide.call(
+        "module.set_text",
+        json!({"module": "Module1", "text": edited}),
+    );
+    ide.call(
+        "module.set_text",
+        json!({"module": "Module1", "text": SHARED_MODULE1}),
+    );
+    assert_eq!(ide.skipped, 0, "events for the IDE's own edits");
+
+    let renamed = Router::new(Ok(config.clone()), "cli").run(
+        "edit.rename_symbol",
+        &json!({"workspace_path": project, "symbol": "Module2.Helper", "new_name": "Assist", "apply": true}),
+    );
+    assert_eq!(renamed["ok"], json!(true), "{renamed}");
+    let written = std::fs::read_to_string(project.with_file_name("Module2.bas")).unwrap();
+    let event = ide.line();
+    assert_eq!(event["event"], json!("module_text"), "{event}");
+    assert_eq!(event["data"]["project"], json!("Shared"), "{event}");
+    assert_eq!(event["data"]["module"], json!("Module2"), "{event}");
+    assert_eq!(event["data"]["text"], json!(written), "{event}");
+    // Nothing else came: the next line is the next response.
+    let skipped = ide.skipped;
+    let pong = ide.call("ping", json!({}));
+    assert_eq!(pong["command"], json!("ping"));
+    assert_eq!(ide.skipped, skipped, "events after the module_text event");
+    ide.call("shutdown", json!({}));
+    assert!(ide.exit().success());
     assert!(Router::new(Ok(config), "cli").stop_service());
 }

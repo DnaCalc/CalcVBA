@@ -8,6 +8,8 @@ mod info;
 mod nav;
 mod rename;
 
+pub use edit::write_checked;
+
 use std::time::Instant;
 
 use serde_json::{Map, Value, json};

@@ -9,12 +9,14 @@
 //! environment, `xlAutoOpen` also loads that project and registers its public functions as
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
 //! on its calculation (main) thread. Each is registered with as many arguments as
-//! `xlfRegister` takes, up to 255, Excel's limit for a function call
-//! ([`crate::udf::Registrar`]; `CALCVBA.STATUS()` says when Excel took fewer); the XLL exports
-//! 1024 of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
-//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose` unregisters every function it registered and deletes the hidden
-//! name `xlfRegister` defined for it ([`crate::udf::Registrations`]), so an unloaded project
-//! leaves no names behind. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
+//! `xlfRegister` takes, up to 255, Excel's limit for a function call: the registrar
+//! ([`crate::udf::Registrar`]) asks Excel first through a probe, `CALCVBA.PROBE`, registered and
+//! taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The XLL exports 1024
+//! of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
+//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose`
+//! unregisters every function it registered and deletes the hidden name `xlfRegister` defined
+//! for it ([`crate::udf::Registrations`]), so an unloaded project leaves no names behind.
+//! `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
 //! `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
 //! process id (`calcvba-cli dap`, `attach {processId}`).
@@ -40,7 +42,7 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
-use crate::slots::{SLOTS, set_handler};
+use crate::slots::{PROBE, SLOTS, set_handler};
 use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
@@ -80,6 +82,9 @@ const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
 const IID_IDISPATCH: GUID = GUID::from_u128(0x0002_0400_0000_0000_c000_0000_0000_0046);
+
+/// The worksheet function name the width probe is registered under, and taken back.
+const PROBE_NAME: &str = "CALCVBA.PROBE";
 
 /// The environment variables that choose the project and how it runs.
 const PROJECT_VARIABLE: &str = "CALCVBA_XLL_PROJECT";
@@ -274,7 +279,18 @@ pub extern "system" fn xlAutoOpen() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    loaded.registered.unregister(|call| {
+    unregister(&loaded.registered);
+    if let Some(host) = &loaded.host {
+        let _ = host.stop_debugging();
+    }
+    drop(loaded);
+    1
+}
+
+/// Takes `registrations` back: `xlfUnregister` of each register id and `xlfSetName` deleting
+/// its name.
+fn unregister(registrations: &Registrations) {
+    registrations.unregister(|call| {
         let result = match call {
             Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
             Unregister::Name(text) => {
@@ -286,11 +302,18 @@ pub extern "system" fn xlAutoClose() -> i32 {
             let _ = excel(XL_FREE, &mut [&mut result]);
         }
     });
-    if let Some(host) = &loaded.host {
-        let _ = host.stop_debugging();
-    }
-    drop(loaded);
-    1
+}
+
+/// Whether Excel registers the probe export ([`PROBE`]) with type text `types`, as
+/// [`PROBE_NAME`]; a probe Excel registers is taken back at once.
+fn probe(dll: &mut Xloper12, types: &str) -> bool {
+    let Some(id) = register_function(dll, PROBE, types, PROBE_NAME, "") else {
+        return false;
+    };
+    let mut probe = Registrations::default();
+    probe.push(id, PROBE_NAME);
+    unregister(&probe);
+    true
 }
 
 /// Gives back a result the XLL made (`xlbitDLLFree`).
@@ -344,7 +367,11 @@ fn open_project(
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
-    let mut registrar = Registrar::default();
+    let mut registrar = if host.functions().is_empty() {
+        Registrar::default()
+    } else {
+        Registrar::negotiate(|types| probe(dll, types))
+    };
     for (index, function) in host.functions().iter().enumerate() {
         if index >= slots {
             skipped.push(function.name.clone());

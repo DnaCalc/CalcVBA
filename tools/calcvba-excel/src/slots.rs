@@ -99,3 +99,9 @@ macro_rules! slot {
 
 // The exports, `SLOTS` and `ENTRIES` (build.rs).
 include!(concat!(env!("OUT_DIR"), "/udf_slots.rs"));
+
+/// The export the registrar's width probe is registered to ([`crate::udf::Registrar::negotiate`]):
+/// no function's slot. A call reaches the handler with an index past every slot.
+pub const PROBE: &str = "calcvba_udf_probe";
+
+slot!(calcvba_udf_probe, 4294967295);

@@ -65,6 +65,17 @@ pub unsafe extern "C" fn cvb_library(
                     metadata.add(index + 2).read(),
                 )?);
             }
+            // A library function reads an object argument's default member, except those
+            // that take the object itself.
+            if calcvba_bundle::NativeImplId::ALL
+                .get(native as usize)
+                .is_some_and(|id| !id.keeps_object_args())
+            {
+                for value in &mut values {
+                    let object = std::mem::replace(value, Variant::empty());
+                    *value = super::members::own_value(context, object)?;
+                }
+            }
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
             let status = calcvba_rt_abi::rt_lib_invoke_with_policy(
@@ -328,8 +339,8 @@ pub unsafe extern "C" fn cvb_value_binary(
         // SAFETY: generated operands are borrowed only while materializing values;
         // all runtime calls receive private, nonaliasing input/output Variants.
         unsafe {
-            let a = read(context, a, ak)?;
-            let b = read(context, b, bk)?;
+            let a = super::members::own_value(context, read(context, a, ak)?)?;
+            let b = super::members::own_value(context, read(context, b, bk)?)?;
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
             let state = calcvba_rt_abi::exec_state_as_raw(&mut *state);
@@ -399,7 +410,7 @@ pub unsafe extern "C" fn cvb_value_unary(
         // SAFETY: inputs are materialized before calling shared runtime helpers;
         // output is private and cannot alias the owned input Variant.
         unsafe {
-            let input = read(context, input, from)?;
+            let input = super::members::own_value(context, read(context, input, from)?)?;
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
             let state = calcvba_rt_abi::exec_state_as_raw(&mut *state);

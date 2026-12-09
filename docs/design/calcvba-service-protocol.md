@@ -452,10 +452,18 @@ an edit; any edit, or the other backend, starts on a fresh session.
 is `vbacli list-commands`) and answers its envelope, `{ok, command_id,
 version, data, errors, timings, transport}`, with `transport.mode`
 `service`; a failed command is an envelope with `ok: false` in a response
-with `ok: true`. The service keeps each workspace these commands name
-loaded between calls, apart from the projects of `workspace.open`, and
-reloads it when its files change on disk (`transport.workspace` is `cold`,
-`warm` or `reloaded`). `cwd` is the client's absolute folder: relative
+with `ok: true`. A workspace whose project (`.basproj`, `.vbp` or Office
+file) is open through `workspace.open` is the service's own: the command
+reads the current snapshot, an IDE's unsaved text included
+(`transport.workspace` is `shared`, positions are in that text). Its
+writes go to the files of modules whose text the files hold, through
+vbacli's checked transaction, and the service then holds the written text
+(a new snapshot, with `diagnostics` events); a module with text a file
+does not have (an editor's unsaved changes) is not written
+(`unsaved_changes`, nothing written). The service keeps each other
+workspace these commands name loaded between calls and reloads it when its
+files change on disk (`transport.workspace` is `cold`, `warm` or
+`reloaded`). `cwd` is the client's absolute folder: relative
 paths in `input` are read from it and paths in the envelope are shown
 against it. vbacli and `vbacli mcp` send every workspace command this way
 (see `tools/calcvba-skills/README.md`).

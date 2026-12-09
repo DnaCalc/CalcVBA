@@ -355,12 +355,23 @@ impl Server {
             Some(Value::String(cwd)) if Path::new(cwd).is_absolute() => Some(Path::new(cwd)),
             Some(_) => return Err(fail(codes::INVALID_ARGS, "`cwd` is an absolute path")),
         };
+        // A project open here is read from this workspace's snapshot, and
+        // the texts the call writes to their files come back to it.
+        let base = self.ws.snapshot();
+        self.skills.share(self.ws.current_solution());
         let skills = &mut self.skills;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             calcvba_skills::session::in_folder(folder, || {
                 calcvba_skills::run(skills, command, input, "service")
             })
         }));
+        if ran.is_ok()
+            && let Some(written) = self.skills.finish_shared()
+        {
+            self.ws
+                .try_apply(base, written)
+                .map_err(workspace_failure)?;
+        }
         ran.map_err(|panic| {
             // A command that panicked may have left its workspace half
             // changed: load the workspaces again on the next call.

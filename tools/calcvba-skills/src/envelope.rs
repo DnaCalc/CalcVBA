@@ -26,6 +26,7 @@ pub mod code {
     pub const TEXT_NOT_FOUND: &str = "text_not_found";
     pub const TEXT_AMBIGUOUS: &str = "text_ambiguous";
     pub const NOT_EDITABLE: &str = "not_editable";
+    pub const UNSAVED_CHANGES: &str = "unsaved_changes";
     pub const IO_ERROR: &str = "io_error";
 }
 
@@ -88,8 +89,10 @@ pub struct Timings {
 pub struct Transport {
     /// `cli` (one process per call) or `mcp` (a warm server).
     pub mode: &'static str,
-    /// `cold` (loaded for this call), `warm` (reused unchanged) or
-    /// `reloaded` (files changed on disk since the last call).
+    /// `cold` (loaded for this call), `warm` (reused unchanged),
+    /// `reloaded` (files changed on disk since the last call) or `shared`
+    /// (calcvba-service's workspace, where the project is open: an IDE's
+    /// unsaved text included).
     pub workspace: Option<&'static str>,
 }
 

@@ -420,8 +420,8 @@ impl Solution {
         Ok(id)
     }
 
-    /// The open project read from `origin` (canonical).
-    fn project_by_origin(&self, origin: &Path) -> Option<ProjectId> {
+    /// The open project read from `origin` (a canonical path).
+    pub fn project_by_origin(&self, origin: &Path) -> Option<ProjectId> {
         self.projects
             .iter()
             .position(|p| !p.closed && p.origin.as_deref() == Some(origin))
@@ -886,6 +886,14 @@ impl Workspace {
         Self {
             current: Solution::new(typelibs),
         }
+    }
+
+    /// A workspace whose current snapshot is `solution`: another holder of
+    /// a snapshot moves on from it with its own edits, and its
+    /// [`Self::current_solution`] can be applied back where it came from
+    /// ([`Self::try_apply`]).
+    pub fn from_solution(solution: Solution) -> Self {
+        Self { current: solution }
     }
 
     /// The current snapshot.

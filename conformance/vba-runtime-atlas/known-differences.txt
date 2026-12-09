@@ -4,7 +4,7 @@
 
 # dc-759hh.3: a Variant holding an infinite or NaN Double. VM3 raises 6 when the probe copies it
 # into a Double field ("unreadable 6"); the JIT copies the bits (and quiets the signalling NaN
-# 7ff0000000000001 in Sqr and Round). Excel's answers to maths-edges and probe-cells decide
+# 7ff0000000000001 in Sqr, Round, Int and Fix on every host). Excel's answers to maths-edges and probe-cells decide
 # which engine moves.
 vm3-jit maths-edges maths-edges.5
 vm3-jit maths-edges maths-edges.6

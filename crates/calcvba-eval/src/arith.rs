@@ -781,7 +781,7 @@ pub fn pow(l: &Variant, r: &Variant) -> R {
         if a == 0.0 && b < 0.0 {
             return Err(ArithError::invalid_call());
         }
-        let value = a.powf(b);
+        let value = calcvba_runtime::pow::pow(a, b);
         if value.is_nan() {
             Err(ArithError::invalid_call())
         } else {

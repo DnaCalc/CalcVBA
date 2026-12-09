@@ -149,3 +149,32 @@ End Function
 Public Function Alike(ByVal source As Object, ByVal other As Object) As Boolean
     Alike = source Is other
 End Function
+Public Function Unset() As String
+    Dim z As Variant, o As Object, n As Variant, s As String
+    Set z = Nothing
+    On Error Resume Next
+    n = z + 1: Unset = CStr(Err.Number): Err.Clear
+    n = 1 - z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z * 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z / 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z \ 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z Mod 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z ^ 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    s = z & "x": Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    s = "x" & z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = (z < 1): Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = (z = "a"): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z And 1: Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = z Or 1: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Not z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = -z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    s = CStr(z): Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    s = CStr(o): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Len(z): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Abs(z): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z Like "x": Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = o + 1: Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = z + Null: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Null + z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Null & z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+End Function

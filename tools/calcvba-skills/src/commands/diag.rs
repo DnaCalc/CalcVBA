@@ -15,7 +15,7 @@ pub(crate) struct Found {
 }
 
 /// A diagnostic as agents see it, located in file coordinates.
-fn found(
+pub(crate) fn found(
     session: &Session,
     project: ProjectId,
     module: Option<ModuleId>,

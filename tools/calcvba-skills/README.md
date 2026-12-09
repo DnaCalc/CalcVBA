@@ -28,9 +28,10 @@ What it copies from RoslynSkills:
 
 Names come from the binder's semantic model (`calcvba_bind::analyze_program`:
 every bound name linked to a symbol with a stable key), so references, call
-hierarchies and rename agree with what the compiler compiles; a rename is
-bound again before it is written and refused if any name would bind
-differently. Outlines, completions and the Debug > Compile view of
+hierarchies and rename agree with what the compiler compiles. The rename is
+`calcvba-language-service`'s, the one calcvba-service's `edit.rename` uses:
+it is bound again before it is written and refused if any name would bind
+differently or a compile error is added. Outlines, completions and the Debug > Compile view of
 diagnostics come from `calcvba-language-service`. Positions are file lines and
 columns: a class file's `VERSION`/`BEGIN … END` header lines count, as an
 agent reads the file, though the compiler does not see them.

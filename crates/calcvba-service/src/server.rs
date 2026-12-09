@@ -991,16 +991,33 @@ impl Server {
             self.position_arg(args)?
         };
         let read = self.ws.current_solution();
-        let edits = read
-            .rename(module, offset, new_name)
-            .map_err(|error| match error {
+        let plan = read
+            .rename_plan(module, offset, new_name)
+            .map_err(|error| match &error {
                 RenameError::NotRenamable => rename_refused("not_renamable", &error.to_string()),
                 RenameError::InvalidName(_) => rename_refused("invalid_name", &error.to_string()),
                 RenameError::Conflict(_) => rename_refused("conflict", &error.to_string()),
+                RenameError::BreaksCompile { new_errors, .. } => Failure {
+                    code: codes::RENAME_REFUSED,
+                    message: error.to_string(),
+                    details: Some(json!({
+                        "reason": "breaks_compile",
+                        "new_errors": self.diagnostics_json(new_errors),
+                    })),
+                },
             })?;
+        let edits = plan.edits;
         let changes = self.changes_json(&read, &edits);
         *snapshot = Some(read.snapshot());
         let mut data = json!({"changes": changes});
+        if !plan.late_bound.is_empty() {
+            data["late_bound_uses"] = json!(
+                plan.late_bound
+                    .iter()
+                    .map(|l| self.location_json(*l))
+                    .collect::<Vec<_>>()
+            );
+        }
         if apply {
             let after = read.with_edits(&edits);
             let applied = self

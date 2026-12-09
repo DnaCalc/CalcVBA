@@ -617,3 +617,32 @@ fn a_transaction_pretty_lists_the_text_it_gives() {
     assert!(read(&dir, "Module1.bas").contains("\r\ndim counter as long\r\n"));
     assert!(read(&dir, "Class1.cls").contains("COUNTER = COUNTER + 1"));
 }
+
+#[test]
+fn a_rename_that_adds_a_compile_error_is_refused_with_the_error_in_file_lines() {
+    let dir = scratch("rename-breaks");
+    let one = "Attribute VB_Name = \"One\"\nPublic Sub Foo()\nEnd Sub\n";
+    let two = "Attribute VB_Name = \"Two\"\nPublic Sub Bar()\nEnd Sub\n";
+    let caller = "Attribute VB_Name = \"Caller\"\nSub Main()\n    Foo\nEnd Sub\n";
+    std::fs::write(dir.join("One.bas"), one).unwrap();
+    std::fs::write(dir.join("Two.bas"), two).unwrap();
+    std::fs::write(dir.join("Caller.bas"), caller).unwrap();
+    let mut sessions = Sessions::default();
+    let envelope = run(
+        &mut sessions,
+        &dir,
+        "edit.rename_symbol",
+        json!({"symbol": "One.Foo", "new_name": "Bar", "apply": true}),
+    );
+    // `Foo` in Caller becomes a second `Bar`, which Two also declares.
+    assert_eq!(error_code(&envelope), "rename_refused", "{envelope:#}");
+    let details = &envelope["errors"][0]["details"];
+    assert_eq!(details["reason"], "breaks_compile", "{envelope:#}");
+    let new_errors = details["new_errors"].as_array().unwrap();
+    assert_eq!(new_errors.len(), 1, "{envelope:#}");
+    assert_eq!(new_errors[0]["module"], "Caller");
+    assert_eq!(new_errors[0]["line"], 3);
+    assert_eq!(new_errors[0]["line_text"], "Bar");
+    assert_eq!(read(&dir, "One.bas"), one);
+    assert_eq!(read(&dir, "Caller.bas"), caller);
+}

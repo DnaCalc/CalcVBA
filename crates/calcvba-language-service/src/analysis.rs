@@ -1,7 +1,7 @@
 //! One project's analysis: the compiler's resolution environment and its
 //! compile result, built from the workspace's current texts.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use calcvba_bind::{BindError, LocatedBindError, SemanticModel};
 use calcvba_symbol::cond_comp;
@@ -20,7 +20,7 @@ pub(crate) struct ProjectAnalysis {
     /// `env.all_modules()` index → the workspace module it was parsed from.
     pub(crate) env_modules: Vec<Option<ModuleId>>,
     compile: OnceLock<Option<CompileFailure>>,
-    semantic: OnceLock<SemanticModel>,
+    semantic: OnceLock<Arc<SemanticModel>>,
 }
 
 /// The compiler's first compile error for a project, and where it is.
@@ -110,12 +110,17 @@ impl ProjectAnalysis {
 
     /// The binder's error-tolerant analysis of the original project text.
     pub(crate) fn semantic(&self, ws: &Solution) -> &SemanticModel {
+        self.semantic_model(ws)
+    }
+
+    /// [`Self::semantic`], shared.
+    pub(crate) fn semantic_model(&self, ws: &Solution) -> &Arc<SemanticModel> {
         self.semantic.get_or_init(|| {
-            calcvba_bind::analyze_program(
+            Arc::new(calcvba_bind::analyze_program(
                 &self.manifest,
                 ws.typelibs(),
                 ws.portability_mode(self.project),
-            )
+            ))
         })
     }
 

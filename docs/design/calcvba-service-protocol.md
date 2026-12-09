@@ -361,15 +361,25 @@ of the original text. `message` and `code` are the compiler's own.
 
 | command | args | data |
 |---|---|---|
-| `edit.rename` | `symbol_id` or `module` + `position`, `new_name`, `apply?` (default `false`) | `{changes: [ModuleChange], snapshot_after?}` |
+| `edit.rename` | `symbol_id` or `module` + `position`, `new_name`, `apply?` (default `false`) | `{changes: [ModuleChange], late_bound_uses?: [Location], snapshot_after?}` |
 
 - `ModuleChange` is `{module, edits: [{range, new_text}]}`, ranges in the
   text of the snapshot the command read.
-- A rename is checked before it is returned: in a copy of the solution with
-  the edits made, every renamed name must still resolve to the renamed
-  declaration and the project must compile as it did. Otherwise the
-  command fails with `rename_refused` and `details.reason` one of
-  `not_renamable`, `invalid_name`, `conflict`, `breaks_compile`.
+- The edits are the declaration, every name the compiler binds to it (a
+  type-declaration character or `[...]` around a name is kept) and, for a
+  module-level member, its `Attribute Name.VB_...` lines.
+  `late_bound_uses` are calls of a member of the old name on an `Object`
+  or `Variant` value, made by name at run time; they are not renamed.
+  vbacli's `edit.rename_symbol` is the same rename.
+- A rename is checked before it is returned, in a copy of the solution
+  with the edits made. It fails with `rename_refused` and
+  `details.reason`: `not_renamable` (no declaration in the workspace's
+  source, or a module or project), `invalid_name` (not an identifier, or
+  it does not parse there, as a keyword does), `conflict` (the name is
+  already declared in the scope, or any name in the workspace would bind
+  to something else) or `breaks_compile` (a project gains a compile
+  error; `details.new_errors` lists them as `diagnostics` does, placed in
+  the renamed texts).
 - With `apply: true` the edits become the workspace's next snapshot
   (`snapshot_after`); the envelope's `snapshot` is the one read.
 

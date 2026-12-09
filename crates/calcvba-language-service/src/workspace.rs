@@ -843,6 +843,14 @@ impl Solution {
             .ok_or(WorkspaceError::UnknownModule)
     }
 
+    /// The binder's error-tolerant semantic model of `project` in this
+    /// snapshot (`calcvba_bind::analyze_program`): every name the compiler
+    /// binds and the symbol it binds to. Made once per snapshot and shared
+    /// by every query on it.
+    pub fn semantic_model(&self, project: ProjectId) -> Arc<calcvba_bind::SemanticModel> {
+        self.analysis(project).semantic_model(self).clone()
+    }
+
     /// The project's analysis for this snapshot.
     pub(crate) fn analysis(&self, project: ProjectId) -> Arc<ProjectAnalysis> {
         self.analyses[project.0 as usize]

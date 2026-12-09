@@ -34,7 +34,7 @@ pub use diagnostics::WorkspaceDiagnostic;
 pub use document::{DocumentElement, DocumentNode, DocumentToken, DocumentTokenKind};
 pub use navigate::{Hover, Location, NameKind};
 pub use outline::{OutlineItem, OutlineKind};
-pub use rename::{RenameError, TextEdit};
+pub use rename::{RenameError, RenamePlan, TextEdit};
 pub use signature::{SignatureHelp, SignatureParameter};
 pub use symbols::Symbol;
 pub use text::{LineIndex, LineRange, Position, TextRange};

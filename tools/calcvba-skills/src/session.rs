@@ -201,7 +201,6 @@ pub struct Session {
     project_files: Vec<PathBuf>,
     scan_dirs: Vec<PathBuf>,
     fingerprint: Fingerprint,
-    pub(crate) models: crate::semantic::ModelCache,
     /// The Office file an `OfficeFile` workspace was read from, as last read
     /// or written.
     pub(crate) office: Option<calcvba_office::OfficeFile>,
@@ -289,7 +288,6 @@ impl Session {
             project_files,
             scan_dirs,
             fingerprint: Vec::new(),
-            models: Default::default(),
             office: office_file,
             office_sha256,
             stale: false,
@@ -320,7 +318,6 @@ impl Session {
             project_files: Vec::new(),
             scan_dirs: Vec::new(),
             fingerprint: Vec::new(),
-            models: Default::default(),
             office: None,
             office_sha256: None,
             stale: false,
@@ -779,7 +776,6 @@ impl Session {
         file.text = file_text;
         let version = self.ws.module_version(module).unwrap_or(0) + 1;
         let _ = self.ws.set_module_text(module, &module_text, version);
-        self.models.clear();
     }
 }
 

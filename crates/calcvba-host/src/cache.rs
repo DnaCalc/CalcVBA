@@ -129,8 +129,13 @@ impl OwnedSession {
         args: &[Variant],
         max_steps: u64,
     ) -> Result<Variant, Error> {
-        self.cell
-            .with_dependent(|_, s| s.call_bound(handle, args, max_steps))
+        self.cell.with_dependent(|_, s| {
+            let value = s.call_bound(handle, args, max_steps);
+            // A Reset the IDE asked for during the call happens once it has returned.
+            let reset = s.reset_if_the_debugger_asked();
+            let value = value?;
+            reset.map(|()| value)
+        })
     }
     pub fn call_bound_reentrant(
         &self,

@@ -49,10 +49,11 @@ class DigestsAgainst(unittest.TestCase):
         self.assertEqual(sorted(here), [("a", "jit"), ("a", "vm3"), ("b", "vm3"), ("c", "vm3")])
         # Windows ran a.vm3 (same answers) and b.vm3 (other answers) and a set Linux did not;
         # it never ran a.jit or c.vm3.
-        b_other = here[("b", "vm3")].rsplit("\t", 1)[0] + "\t" + "0" * 64
+        fields = here[("b", "vm3")].split("\t")
+        b_other = "\t".join(fields[:3] + ["0" * 64] + fields[4:])
         windows = os.path.join(self.dir, "windows.tsv")
         with open(windows, "w", encoding="utf-8") as f:
-            f.write("\n".join([here[("a", "vm3")], b_other, "d\tjit\t1\t" + "1" * 64]) + "\n")
+            f.write("\n".join([here[("a", "vm3")], b_other, "\t".join(["d", "jit", "1", "1" * 64, "1", "2" * 64])]) + "\n")
         lines = output(self.report, "--against", windows)
         self.assertEqual(lines[:-1], [
             "differs\t" + here[("b", "vm3")],
@@ -60,8 +61,79 @@ class DigestsAgainst(unittest.TestCase):
             "unpaired\tc\tvm3",
             "missing\td\tjit",
         ])
-        self.assertEqual(lines[-1], "1 of 2 paired set/backend digests equal, 1 differ;"
-                         " 2 run here are not in windows.tsv, 1 in windows.tsv not run here")
+        self.assertEqual(lines[-1], "1 of 2 complete paired set/backend digests equal, 1 differ; 0 paired"
+                         " incomplete, 0 paired with other rows; 2 run here are not in windows.tsv,"
+                         " 1 in windows.tsv not run here")
+
+
+class DigestsIncomplete(unittest.TestCase):
+    """Captures that did not answer every planned row are never counted as equal (cvr1 0249
+    finding 9): an empty file and two files that both answer only the same first row."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="atlas-incomplete-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.rows = [("1", "f", "x"), ("2", "f", "y")]
+        patcher = mock.patch.object(atlas, "all_sets", return_value={"a": (self.rows, None, {})})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def report(self, host, text):
+        path = os.path.join(self.dir, host)
+        os.mkdir(path)
+        with open(os.path.join(path, "a.vm3.tsv"), "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def against(self, here, there):
+        other = os.path.join(self.dir, "windows.tsv")
+        with open(other, "w", encoding="utf-8") as f:
+            f.write("\n".join(output(there)) + "\n")
+        return output(here, "--against", other)
+
+    def test_empty_captures_are_incomplete(self):
+        lines = self.against(self.report("linux", ""), self.report("windows", ""))
+        self.assertEqual(lines, [
+            "incomplete\ta\tvm3\t0 of 2 rows answered here, 0 of 2 in windows.tsv",
+            "0 of 0 complete paired set/backend digests equal, 0 differ; 1 paired incomplete,"
+            " 0 paired with other rows; 0 run here are not in windows.tsv, 0 in windows.tsv not run here",
+        ])
+
+    def test_matching_partial_captures_are_incomplete(self):
+        partial = "1\tr8:3ff0000000000000\t\n"
+        lines = self.against(self.report("linux", partial), self.report("windows", partial))
+        self.assertEqual(lines[0], "incomplete\ta\tvm3\t1 of 2 rows answered here, 1 of 2 in windows.tsv")
+        self.assertTrue(lines[-1].startswith("0 of 0 complete paired set/backend digests equal"), lines[-1])
+
+    def test_missing_marker_is_not_an_answer(self):
+        # The test harness writes <missing> for a row the run did not answer.
+        text = "1\tr8:3ff0000000000000\t\n2\t<missing>\n"
+        lines = self.against(self.report("linux", text), self.report("windows", text))
+        self.assertEqual(lines[0], "incomplete\ta\tvm3\t1 of 2 rows answered here, 1 of 2 in windows.tsv")
+
+    def test_complete_captures_pair(self):
+        full = "1\tr8:3ff0000000000000\t\n2\t-\t13\n"
+        lines = self.against(self.report("linux", full), self.report("windows", full))
+        self.assertEqual(lines, [
+            "1 of 1 complete paired set/backend digests equal, 0 differ; 0 paired incomplete,"
+            " 0 paired with other rows; 0 run here are not in windows.tsv, 0 in windows.tsv not run here",
+        ])
+
+    def test_other_rows_or_an_old_line_do_not_pair(self):
+        full = "1\tr8:3ff0000000000000\t\n2\t-\t13\n"
+        here = self.report("linux", full)
+        line = output(here)[0]
+        fields = line.split("\t")
+        other = os.path.join(self.dir, "windows.tsv")
+        # Another host's rows (its row-set digest differs), then a line without the answered
+        # count and row-set digest (the four-column format before cvr1 0249 finding 9).
+        for there, want in ((fields[:5] + ["0" * 64], "rows differ\ta\tvm3"),
+                            (fields[:4], "incomplete\ta\tvm3\t2 of 2 rows answered here, ? of 2 in windows.tsv")):
+            with open(other, "w", encoding="utf-8") as f:
+                f.write("\t".join(there) + "\n")
+            lines = output(here, "--against", other)
+            self.assertEqual(lines[0], want)
+            self.assertTrue(lines[-1].startswith("0 of 0 complete paired"), lines[-1])
 
 
 if __name__ == "__main__":

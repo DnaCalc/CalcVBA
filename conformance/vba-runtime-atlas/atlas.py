@@ -19,9 +19,11 @@
                                               readably (numbers in decimal, text quoted)
   python -I atlas.py digests <report-dir> [--against <file>]
                                               one answers digest per set and backend of a CalcVBA
-                                              run, to compare hosts; --against prints the differences,
-                                              the sets only one side ran, and counts as equal only
-                                              sets both ran (tests: test_atlas.py)
+                                              run, with its answered-row count and rows digest, to
+                                              compare hosts; --against prints the differences, the
+                                              incomplete pairs and the sets only one side ran, and
+                                              counts as equal only sets both answered in full over
+                                              the same rows (tests: test_atlas.py)
 """
 
 import csv
@@ -1467,33 +1469,64 @@ def cmd_judge(report_dir, *opts):
             print("bank:", path, len(entry["rows"]), "rows")
 
 
+def answered_count(rows, answers):
+    """How many of the set's rows a report answers (the test writes <missing> for the others)."""
+    return sum(1 for r in rows if answers.get(r[0], ("<missing>",))[0] != "<missing>")
+
+
 def cmd_digests(report_dir, *opts):
-    """CalcVBA's answers per set and backend as one digest line each, so two hosts (Linux and
-    Windows) compare with one file; --against <file> prints the lines that differ from it
-    ("differs"), the sets run here that it does not have ("unpaired") and those it has that
-    were not run here ("missing"). Only a set and backend in both counts as equal."""
+    """CalcVBA's answers per set and backend as one line each, so two hosts (Linux and Windows)
+    compare with one file: <set> <backend> <rows> <answers digest> <answered rows> <rows digest>.
+    --against <file> prints the lines that differ from it ("differs"), the pairs where either
+    side did not answer every row ("incomplete") or asked other rows ("rows differ"), the sets
+    run here that it does not have ("unpaired") and those it has that were not run here
+    ("missing"). Only a set and backend that both answered in full over the same rows counts."""
     lines = []
     for name, (rows, _, _) in all_sets().items():
         for backend in BACKENDS:
             path = os.path.join(report_dir, f"{name}.{backend}.tsv")
             if os.path.exists(path):
                 _, ours = read_answers(path)
-                lines.append("\t".join([name, backend, str(len(rows)), answers_digest(rows, ours)]))
+                answered = answered_count(rows, ours)
+                if answered < len(rows):
+                    print(f"{name} {backend}: {answered} of {len(rows)} rows answered", file=sys.stderr)
+                lines.append("\t".join([name, backend, str(len(rows)), answers_digest(rows, ours),
+                                        str(answered), rows_digest(rows)]))
     if "--against" not in opts:
         print("\n".join(lines))
         return
     against = opts[list(opts).index("--against") + 1]
     with open(against, encoding="utf-8") as f:
-        other = {tuple(l.split("\t")[:2]): l for l in f.read().replace("\r", "").split("\n") if l}
-    key = lambda l: tuple(l.split("\t")[:2])
-    paired = [l for l in lines if key(l) in other]
-    differ = [l for l in paired if other[key(l)] != l]
-    unpaired = [key(l) for l in lines if key(l) not in other]
-    missing = sorted(set(other) - {key(l) for l in lines})
-    print("\n".join(["differs\t" + l for l in differ] + ["unpaired\t" + "\t".join(k) for k in unpaired]
-                    + ["missing\t" + "\t".join(k) for k in missing]))
+        other = {tuple(l.split("\t")[:2]): l.split("\t") for l in f.read().replace("\r", "").split("\n") if l}
     name = os.path.basename(against)
-    print(f"{len(paired) - len(differ)} of {len(paired)} paired set/backend digests equal, {len(differ)} differ;"
+    out, equal, differ, incomplete, other_rows, unpaired = [], 0, 0, 0, 0, []
+    for line in lines:
+        here = line.split("\t")
+        key = tuple(here[:2])
+        if key not in other:
+            unpaired.append(key)
+            continue
+        there = other[key]
+        # A line in the four-column format before the answered count says nothing of completeness.
+        there_answered = there[4] if len(there) >= 6 else "?"
+        if here[4] != here[2] or there_answered != there[2]:
+            incomplete += 1
+            out.append("incomplete\t" + "\t".join(key) + f"\t{here[4]} of {here[2]} rows answered here,"
+                       f" {there_answered} of {there[2]} in {name}")
+        elif here[2] != there[2] or here[5] != there[5]:
+            other_rows += 1
+            out.append("rows differ\t" + "\t".join(key))
+        elif here[3] != there[3]:
+            differ += 1
+            out.append("differs\t" + line)
+        else:
+            equal += 1
+    missing = sorted(set(other) - {tuple(l.split("\t")[:2]) for l in lines})
+    out += ["unpaired\t" + "\t".join(k) for k in unpaired] + ["missing\t" + "\t".join(k) for k in missing]
+    if out:
+        print("\n".join(out))
+    print(f"{equal} of {equal + differ} complete paired set/backend digests equal, {differ} differ;"
+          f" {incomplete} paired incomplete, {other_rows} paired with other rows;"
           f" {len(unpaired)} run here are not in {name}, {len(missing)} in {name} not run here")
 
 

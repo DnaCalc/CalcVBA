@@ -90,9 +90,11 @@ Bank rows are `dnacalc-witness-set/1` files, one per set and function, with Exce
 `expected_bits` and CalcVBA's as `calc_func` (each backend's when VM3 and the JIT disagree).
 Only differing rows are written.
 
-CalcVBA must answer the same on every host. `atlas.py digests <dir>` prints one answers digest per
-set and backend of such a report directory; `--against <file>` compares it with another host's
-digests and prints only the sets that differ.
+CalcVBA must answer the same on every host. `atlas.py digests <dir>` prints one line per set and
+backend of such a report directory: set, backend, rows, answers digest, answered rows and rows
+digest. `--against <file>` compares it with another host's digests and prints the sets that
+differ; a pair counts as equal only when both sides answered every row of the same row set
+(`incomplete` and `rows differ` lines name the others).
 
 In Excel (Windows, with the DnaCalc clone beside this one):
 

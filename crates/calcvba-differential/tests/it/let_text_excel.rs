@@ -45,3 +45,23 @@ fn hex_text_let_into_an_integer_reads_as_cint_as_excel_vba() {
     let body = "    Dim l As Long\n    l = \"&HFFFF\"\n    r = l\n";
     assert_eq!(answers(body), [long.clone(), long], "{body}");
 }
+
+/// A time followed by the one-letter designator "a" is a morning time, as "am" is (conv-edges
+/// 1861 and 1908, date-edges 3141 and 3188: CDate, IsDate, TimeValue and DateValue of "1:30 a";
+/// MS-VBAL 3.3.3 gives `a` and `p` beside `am` and `pm` in date literals).
+#[test]
+fn a_time_with_the_designator_a_is_a_morning_time_as_excel_vba() {
+    let date = |serial: f64| Ok(canon(&Variant::from_date_f64(serial)));
+    for (expr, want) in [
+        ("CDate(\"1:30 a\")", date(0.0625)),
+        ("TimeValue(\"1:30 a\")", date(0.0625)),
+        ("DateValue(\"1:30 a\")", date(0.0)),
+        ("IsDate(\"1:30 a\")", Ok(canon(&Variant::from_bool(true)))),
+        ("CDate(\"1:30 p\")", date(13.5 / 24.0)),
+    ] {
+        let body = format!("    r = {expr}\n");
+        assert_eq!(answers(&body), [want.clone(), want.clone()], "{body}");
+    }
+    let body = "    Dim d As Date\n    d = \"1:30 a\"\n    r = d\n";
+    assert_eq!(answers(body), [date(0.0625), date(0.0625)], "{body}");
+}

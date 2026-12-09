@@ -69,7 +69,10 @@ pub fn time_value_text(s: &str) -> Option<f64> {
 /// Date text and its trailing time ("2020/01/02 13:30", "Jan 5 3 PM"), split.
 pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
     let (before, last) = s.trim().rsplit_once(' ')?;
-    if last.eq_ignore_ascii_case("am") || last.eq_ignore_ascii_case("pm") {
+    if ["am", "pm", "a", "p"]
+        .iter()
+        .any(|designator| last.eq_ignore_ascii_case(designator))
+    {
         let (date_part, time_part) = before.trim_end().rsplit_once(' ')?;
         if time_part.contains([':', '.']) || time_part.bytes().all(|b| b.is_ascii_digit()) {
             return Some((date_part.trim(), format!("{time_part} {last}")));
@@ -80,7 +83,7 @@ pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
     None
 }
 
-/// A time of day alone ("13:30", "1.2.3", "3 PM") as a fraction of a day.
+/// A time of day alone ("13:30", "1.2.3", "3 PM", "1:30 a") as a fraction of a day.
 pub fn parse_time_only(s: &str) -> Option<f64> {
     let mut text = s.trim();
     let mut meridian = None;
@@ -88,6 +91,10 @@ pub fn parse_time_only(s: &str) -> Option<f64> {
     if lower.ends_with("am") || lower.ends_with("pm") {
         meridian = Some(&lower[lower.len() - 2..]);
         text = text[..text.len() - 2].trim_end();
+    } else if lower.ends_with('a') || lower.ends_with('p') {
+        // The one-letter designators, as in a date literal (Excel reads "1:30 a" as 1:30 AM).
+        meridian = Some(if lower.ends_with('a') { "am" } else { "pm" });
+        text = text[..text.len() - 1].trim_end();
     }
 
     let parts: Vec<&str> = text.split([':', '.']).collect();

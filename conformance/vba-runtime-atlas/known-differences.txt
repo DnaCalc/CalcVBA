@@ -270,8 +270,8 @@ jit typed-shape typed-shape.13236
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
 # vbTuesday and vbFirstFourDays, Let of a Variant number past the Date range (13, not 6), Date
-# and String subtraction, CVDate of NaN, "1:30 a", CVar of infinities.
-# conv-edges 50/50; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
+# and String subtraction, CVDate of NaN, CVar of infinities.
+# conv-edges 48/48; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195
 vm3 conv-edges conv-edges.383
@@ -280,8 +280,6 @@ vm3 conv-edges conv-edges.647
 vm3 conv-edges conv-edges.758
 vm3 conv-edges conv-edges.1454
 vm3 conv-edges conv-edges.1570
-vm3 conv-edges conv-edges.1861
-vm3 conv-edges conv-edges.1908
 vm3 conv-edges conv-edges.2301
 vm3 conv-edges conv-edges.2333
 vm3 conv-edges conv-edges.2365
@@ -330,8 +328,6 @@ jit conv-edges conv-edges.647
 jit conv-edges conv-edges.758
 jit conv-edges conv-edges.1454
 jit conv-edges conv-edges.1570
-jit conv-edges conv-edges.1861
-jit conv-edges conv-edges.1908
 jit conv-edges conv-edges.2301
 jit conv-edges conv-edges.2333
 jit conv-edges conv-edges.2365
@@ -699,7 +695,7 @@ jit typelib-edges typelib-edges.144
 
 # dc-759hh.6: Dates: DateDiff/DatePart week options, DateSerial/TimeSerial carries, DateValue and
 # TimeValue texts, and the date parts of negative and fractional serials.
-# date-edges 47/47; date-shape 17/17; typelib-edges 2/2
+# date-edges 45/45; date-shape 17/17; typelib-edges 2/2
 vm3 date-edges date-edges.19
 vm3 date-edges date-edges.22
 vm3 date-edges date-edges.24
@@ -744,8 +740,6 @@ vm3 date-edges date-edges.2901
 vm3 date-edges date-edges.2902
 vm3 date-edges date-edges.2903
 vm3 date-edges date-edges.2944
-vm3 date-edges date-edges.3141
-vm3 date-edges date-edges.3188
 vm3 date-edges date-edges.3199
 jit date-edges date-edges.19
 jit date-edges date-edges.22
@@ -791,8 +785,6 @@ jit date-edges date-edges.2901
 jit date-edges date-edges.2902
 jit date-edges date-edges.2903
 jit date-edges date-edges.2944
-jit date-edges date-edges.3141
-jit date-edges date-edges.3188
 jit date-edges date-edges.3199
 vm3 date-shape date-shape.8
 vm3 date-shape date-shape.48

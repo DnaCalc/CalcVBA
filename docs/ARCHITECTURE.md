@@ -266,9 +266,13 @@ temporary HKCU registration and exact owned-process cleanup.
 ComLibrary is the in-process form of the same compiled server: the image
 exports `DllGetClassObject` and `DllCanUnloadNow`, generated code that hands
 the template the image's entry table and class table (JSON in the image).
-The template's `com_library.rs` supplies class factories, instances and
-`IDispatch` from that table, calling the typed vtable entries through libffi,
-so it uses no type library, registry or oleaut32 and runs on GNU/Linux, where
+An instance is the project object itself, as on VM3 and the JIT (one COM
+object, `calcvba-runtime` `class_dispatch.rs`): the template's
+`com_library.rs` gives a public class's descriptor the COM table's interface
+identity and puts the compiled entries in the dual vtable's member slots, and
+it is the image's `MemberInvoker`, which runs a member for the runtime's
+`IDispatch::Invoke` through libffi. It also serves the class factories. So the
+server uses no type library, registry or oleaut32 and runs on GNU/Linux, where
 there is no system COM. The Windows templates do not carry it yet. Broader
 language coverage remains unfinished. No XLL target,
 registration metadata or conversion code belongs to CalcVBA.

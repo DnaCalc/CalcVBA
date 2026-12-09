@@ -2,11 +2,43 @@
 //! vbCalHijri` setting).
 
 use crate::{days_from_civil, days_in_month, serial_to_ymd, ymd_to_serial};
+use std::cell::Cell;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Calendar {
     Gregorian,
     Hijri,
+}
+
+/// The Hijri months' names, full and abbreviated alike, in Windows' Arabic, whatever the region:
+/// Excel 16.0.20625 under en-ZA has answered the first and the last (P_CalendarHijri.11, .14 and
+/// .15), and P_HijriMonths asks for the others.
+const HIJRI_MONTHS: [&str; 12] = [
+    "\u{645}\u{62d}\u{631}\u{645}",
+    "\u{635}\u{641}\u{631}",
+    "\u{631}\u{628}\u{64a}\u{639} \u{627}\u{644}\u{623}\u{648}\u{644}",
+    "\u{631}\u{628}\u{64a}\u{639} \u{627}\u{644}\u{62b}\u{627}\u{646}\u{64a}",
+    "\u{62c}\u{645}\u{627}\u{62f}\u{649} \u{627}\u{644}\u{623}\u{648}\u{644}\u{649}",
+    "\u{62c}\u{645}\u{627}\u{62f}\u{649} \u{627}\u{644}\u{62b}\u{627}\u{646}\u{64a}\u{629}",
+    "\u{631}\u{62c}\u{628}",
+    "\u{634}\u{639}\u{628}\u{627}\u{646}",
+    "\u{631}\u{645}\u{636}\u{627}\u{646}",
+    "\u{634}\u{648}\u{627}\u{644}",
+    "\u{630}\u{648} \u{627}\u{644}\u{642}\u{639}\u{62f}\u{629}",
+    "\u{630}\u{648} \u{627}\u{644}\u{62d}\u{62c}\u{629}",
+];
+
+thread_local! {
+    static CURRENT: Cell<Calendar> = const { Cell::new(Calendar::Gregorian) };
+}
+
+/// The VBA thread's calendar, the `Calendar` property: the one its dates are read and shown in.
+pub fn current() -> Calendar {
+    CURRENT.get()
+}
+
+pub fn set_current(calendar: Calendar) {
+    CURRENT.set(calendar);
 }
 
 impl Calendar {
@@ -41,6 +73,10 @@ impl Calendar {
         }
         let days =
             i128::from(days_from_civil(year, month, day)) - i128::from(days_from_civil(622, 7, 18));
+        // A date before the calendar's first is its first (Excel: the Year of #1/1/100# is 1).
+        if days < hijri_year_start(1) {
+            return (1, 1, 1);
+        }
         // Invert the 10,631 days of a 30-year Hijri cycle.
         let year = (30 * days + 10_646).div_euclid(10_631);
         let day_of_year = days - hijri_year_start(year);
@@ -55,6 +91,12 @@ impl Calendar {
             Self::Hijri => self.days(year, month + 1, 1) - self.days(year, month, 1),
         }
     }
+}
+
+/// The name of a Hijri month, 1 to 12.
+pub fn hijri_month_name(month: i64) -> Option<&'static str> {
+    let index = usize::try_from(month).ok()?.checked_sub(1)?;
+    HIJRI_MONTHS.get(index).copied()
 }
 
 // Eleven years in each 30-year cycle add a day to the last month.

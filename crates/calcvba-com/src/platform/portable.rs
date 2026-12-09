@@ -19,7 +19,9 @@ pub enum BuiltinProgId {
     WshShell,
     WshNetwork,
     ScriptletTypeLib,
+    /// MSXML 3.0's DOMDocument.
     XmlDocument,
+    XmlDocument60,
 }
 
 impl BuiltinProgId {
@@ -32,12 +34,85 @@ impl BuiltinProgId {
             "wscript.shell" | "wscript.shell.1" => Self::WshShell,
             "wscript.network" | "wscript.network.1" => Self::WshNetwork,
             "scriptlet.typelib" => Self::ScriptletTypeLib,
-            "msxml2.domdocument" | "msxml2.domdocument.3.0" | "msxml2.domdocument.6.0" => {
-                Self::XmlDocument
-            }
+            "msxml2.domdocument"
+            | "msxml2.domdocument.3.0"
+            | "msxml.domdocument"
+            | "microsoft.xmldom" => Self::XmlDocument,
+            "msxml2.domdocument.6.0" => Self::XmlDocument60,
             _ => return None,
         })
     }
+}
+
+/// The portable classes by the name TypeName gives them, and the other types of their libraries
+/// that each one is.
+const CLASS_TYPES: &[(&str, &[&str])] = &[
+    ("FileSystemObject", &["IFileSystem", "IFileSystem3"]),
+    ("TextStream", &["ITextStream"]),
+    ("File", &["IFile"]),
+    ("Folder", &["IFolder"]),
+    ("Drive", &["IDrive"]),
+    ("Files", &["IFileCollection"]),
+    ("Folders", &["IFolderCollection"]),
+    ("Drives", &["IDriveCollection"]),
+    (
+        "DOMDocument",
+        &[
+            "IXMLDOMNode",
+            "IXMLDOMDocument",
+            "IXMLDOMDocument2",
+            "IXMLDOMDocument3",
+            "DOMDocument30",
+        ],
+    ),
+    (
+        "DOMDocument60",
+        &[
+            "IXMLDOMNode",
+            "IXMLDOMDocument",
+            "IXMLDOMDocument2",
+            "IXMLDOMDocument3",
+        ],
+    ),
+    ("IXMLDOMElement", &["IXMLDOMNode"]),
+    ("IXMLDOMAttribute", &["IXMLDOMNode"]),
+    ("IXMLDOMText", &["IXMLDOMNode", "IXMLDOMCharacterData"]),
+    (
+        "IXMLDOMCDATASection",
+        &["IXMLDOMNode", "IXMLDOMCharacterData", "IXMLDOMText"],
+    ),
+    ("IXMLDOMComment", &["IXMLDOMNode", "IXMLDOMCharacterData"]),
+    ("IXMLDOMProcessingInstruction", &["IXMLDOMNode"]),
+    ("IXMLDOMDocumentType", &["IXMLDOMNode"]),
+    ("IXMLDOMDocumentFragment", &["IXMLDOMNode"]),
+    ("IXMLDOMNodeList", &[]),
+    ("IXMLDOMSelection", &["IXMLDOMNodeList"]),
+    ("IXMLDOMNamedNodeMap", &[]),
+    ("IXMLDOMParseError", &[]),
+    ("IXMLDOMParseError2", &["IXMLDOMParseError"]),
+    ("Stream", &["_Stream"]),
+    ("IWshShell3", &["WshShell", "IWshShell", "IWshShell2"]),
+    ("IWshNetwork2", &["WshNetwork", "IWshNetwork"]),
+];
+
+/// Whether `type_name`, without its library, is a type of a portable class.
+pub fn is_class_type(type_name: &str) -> bool {
+    CLASS_TYPES.iter().any(|(class, types)| {
+        class.eq_ignore_ascii_case(type_name)
+            || types.iter().any(|ty| ty.eq_ignore_ascii_case(type_name))
+    })
+}
+
+/// Whether an object whose TypeName is `class` is a `type_name`; `None` when `class` is not a
+/// portable class.
+pub fn class_is_type(class: &str, type_name: &str) -> Option<bool> {
+    let (class, types) = CLASS_TYPES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(class))?;
+    Some(
+        class.eq_ignore_ascii_case(type_name)
+            || types.iter().any(|ty| ty.eq_ignore_ascii_case(type_name)),
+    )
 }
 
 /// Factory for creating portable dispatch objects.

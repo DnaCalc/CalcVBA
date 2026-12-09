@@ -2,7 +2,7 @@ Attribute VB_Name = "P_CalendarHijri"
 Option Explicit
 ' Calendar = vbCalHijri beyond P_LibraryNamesEdges 1-9 (dc-q6brh.3): the range ends, month and
 ' weekday names, named formats, date text, the interval functions and Date$ (MS-VBAL: Hijri
-' mm-dd-yyyy). Every case resets Calendar to 0. Not yet measured.
+' mm-dd-yyyy). Every case resets Calendar to 0.
 Private Const N As Long = 36
 
 Private Function T(ByVal k As Long) As String

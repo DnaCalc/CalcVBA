@@ -10,7 +10,7 @@ use calcvba_com::{
     DynamicCallArg, DynamicCallKind, DynamicCallRequest, DynamicMemberSelector, DynamicValue,
 };
 use calcvba_runtime::{
-    ObjectRef, ObjectRefExt, RuntimeCallResult, VarType, Variant, coerce::coerce_to,
+    ObjectRef, ObjectRefExt, RuntimeCallResult, VarType, Variant, safe_array::SafeArray,
     variant_to_vba_string,
 };
 use std::cell::RefCell;
@@ -22,7 +22,7 @@ use super::StandardHostServices;
 use crate::{HalError, HalResult, model::CapabilityId};
 use ado_stream::AdoStream;
 use text_stream::TextStream;
-use xml::{NodeKind, XmlElement};
+use xml::XmlObject;
 
 pub(super) enum BuiltinObject {
     FileSystem,
@@ -46,33 +46,8 @@ pub(super) enum BuiltinObject {
     WshNetwork,
     /// A Scriptlet.TypeLib, by the GUID text it made.
     ScriptletTypeLib(Vec<u16>),
-    Document(RefCell<Document>),
-    /// A DOMDocument's `parseError`: whether the load it describes failed, and whether that
-    /// load read a file.
-    ParseError {
-        failed: bool,
-        from_file: bool,
-    },
-    Element(XmlElement),
-    /// A node list, or with `named` an element's attributes: the nodes, and `nextNode`'s
-    /// position.
-    NodeList {
-        items: Vec<Variant>,
-        cursor: RefCell<usize>,
-        named: bool,
-    },
-}
-
-pub(super) struct Document {
-    asynchronous: bool,
-    preserve_white_space: bool,
-    /// The document node of what was loaded (an empty document before a load or after a
-    /// failed one).
-    tree: XmlElement,
-    /// The last load failed.
-    failed: bool,
-    /// The last load read a file (`load`, not `loadXML`).
-    from_file: bool,
+    /// A DOMDocument, or a node, list or parse error of one.
+    Xml(XmlObject),
 }
 
 impl BuiltinObject {
@@ -90,18 +65,7 @@ impl BuiltinObject {
             Self::WshShell => "IWshShell3",
             Self::WshNetwork => "IWshNetwork2",
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
-            Self::ParseError { .. } => "IXMLDOMParseError",
-            Self::Document(_) => "DOMDocument",
-            Self::Element(node) => match node.kind {
-                NodeKind::Attribute => "IXMLDOMAttribute",
-                NodeKind::Text => "IXMLDOMText",
-                NodeKind::Comment => "IXMLDOMComment",
-                NodeKind::Instruction => "IXMLDOMProcessingInstruction",
-                NodeKind::Element => "IXMLDOMElement",
-                NodeKind::Document => "DOMDocument",
-            },
-            Self::NodeList { named: false, .. } => "IXMLDOMNodeList",
-            Self::NodeList { named: true, .. } => "IXMLDOMNamedNodeMap",
+            Self::Xml(object) => object.name(),
         }
     }
 
@@ -110,6 +74,7 @@ impl BuiltinObject {
         match self {
             Self::FileSystem => member == "drives",
             Self::Entry { folder: true, .. } => matches!(member, "files" | "subfolders"),
+            Self::Xml(object) => object.gives_collection(member),
             _ => false,
         }
     }
@@ -119,6 +84,7 @@ impl BuiltinObject {
         Some(match self {
             Self::Entry { .. } | Self::Drive(_) => "path",
             Self::Entries { .. } | Self::Drives => "item",
+            Self::Xml(object) => return object.default_member(),
             _ => return None,
         })
     }
@@ -132,14 +98,11 @@ impl BuiltinObject {
             }
             Some(BuiltinProgId::WshShell) if host.policy.windows_faithful => Self::WshShell,
             Some(BuiltinProgId::WshNetwork) if host.policy.windows_faithful => Self::WshNetwork,
-            Some(BuiltinProgId::ScriptletTypeLib) => Self::ScriptletTypeLib(wsh_shell::guid_text()),
-            Some(BuiltinProgId::XmlDocument) => Self::Document(RefCell::new(Document {
-                asynchronous: true,
-                preserve_white_space: false,
-                failed: false,
-                from_file: false,
-                tree: XmlElement::empty(),
-            })),
+            Some(BuiltinProgId::ScriptletTypeLib) if host.policy.windows_faithful => {
+                Self::ScriptletTypeLib(wsh_shell::guid_text())
+            }
+            Some(BuiltinProgId::XmlDocument) => Self::Xml(XmlObject::document(false)),
+            Some(BuiltinProgId::XmlDocument60) => Self::Xml(XmlObject::document(true)),
             _ => return Ok(None),
         };
         object.retain(host).map(Some)
@@ -147,8 +110,12 @@ impl BuiltinObject {
 
     fn retain(self, host: &StandardHostServices) -> HalResult<Variant> {
         let identity = match &self {
-            Self::Element(node) => node.identity(host)?,
-            _ => host
+            Self::Xml(object) => object.identity(host)?,
+            _ => None,
+        };
+        let identity = match identity {
+            Some(identity) => identity,
+            None => host
                 .borrow_projection(CapabilityId::ComActivationDispatch, "create_object")?
                 .allocate_handle(),
         };
@@ -193,13 +160,6 @@ impl BuiltinObject {
             Some(args) => object.call(host, &member, request.call_kind_hint, &args)?,
             None => object.call(host, &member, request.call_kind_hint, &request.args)?,
         };
-        if let Self::Document(document) = &*object {
-            let identity = request.object.compat_identity();
-            document
-                .borrow()
-                .tree
-                .link_document(identity, Rc::downgrade(&object));
-        }
         Ok(Some(RuntimeCallResult::value(value)))
     }
 
@@ -253,7 +213,7 @@ impl BuiltinObject {
         match object.local_state::<Self>().as_deref() {
             Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
             Some(Self::Drives) => drive::items(host).map(Some),
-            Some(Self::NodeList { items, .. }) => Ok(Some(items.clone())),
+            Some(Self::Xml(object)) => object.items(host),
             _ => Ok(None),
         }
     }
@@ -376,131 +336,7 @@ impl BuiltinObject {
                     });
                 Ok(Variant::from_bool(found))
             }
-            Self::Document(doc) if member == "async" && kind == Some(PropertyLet) => {
-                let value = argument(host, args, "")?;
-                let value = coerce_to(value, VarType::Boolean).map_err(|_| fault(host, 13))?;
-                doc.borrow_mut().asynchronous = value.as_bool().unwrap_or(false);
-                Ok(Variant::empty())
-            }
-            Self::Document(doc) if member == "async" && !put && args.is_empty() => {
-                Ok(Variant::from_bool(doc.borrow().asynchronous))
-            }
-            Self::Document(doc) if member == "preservewhitespace" && kind == Some(PropertyLet) => {
-                let value = argument(host, args, "")?;
-                let value = coerce_to(value, VarType::Boolean).map_err(|_| fault(host, 13))?;
-                doc.borrow_mut().preserve_white_space = value.as_bool().unwrap_or(false);
-                Ok(Variant::empty())
-            }
-            Self::Document(doc) if member == "preservewhitespace" && !put && args.is_empty() => {
-                Ok(Variant::from_bool(doc.borrow().preserve_white_space))
-            }
-            Self::Document(doc) if matches!(member, "loadxml" | "load") && !put => {
-                let text = if member == "load" {
-                    xml::read_file(host, argument(host, args, "xmlSource")?)?
-                } else {
-                    let xml = variant_to_vba_string(argument(host, args, "bstrXML")?)
-                        .map_err(|_| fault(host, 13))?;
-                    String::from_utf16(xml.payload_units()).ok()
-                };
-                let mut doc = doc.borrow_mut();
-                let tree = match text {
-                    Some(text) => match XmlElement::parse(&text, doc.preserve_white_space) {
-                        // The parser refuses document type declarations; whether MSXML loads
-                        // one depends on the version (ProhibitDTD), which this object does not
-                        // know.
-                        None if text.contains("<!DOCTYPE") => {
-                            return Err(
-                                host.unsupported(CapabilityId::ComActivationDispatch, "xml_dtd")
-                            );
-                        }
-                        tree => tree,
-                    },
-                    None => None,
-                };
-                let loaded = tree.is_some();
-                doc.tree = tree.unwrap_or_else(XmlElement::empty);
-                doc.failed = !loaded;
-                doc.from_file = member == "load";
-                Ok(Variant::from_bool(loaded))
-            }
-            Self::Document(doc) if member == "parseerror" && !put && args.is_empty() => {
-                let doc = doc.borrow();
-                Self::ParseError {
-                    failed: doc.failed,
-                    from_file: doc.from_file,
-                }
-                .retain(host)
-            }
-            // After a good load (or none) there is no error. MSXML's codes, reasons and
-            // positions for a failed one are not known here yet.
-            // `url` names the document that held the error; whether a good file load leaves its
-            // own URL there is not known here yet.
-            Self::ParseError {
-                failed: false,
-                from_file,
-            } if !put && args.is_empty() => match member {
-                "errorcode" | "line" | "linepos" | "filepos" => Ok(Variant::from_i32(0)),
-                "reason" | "srctext" => Ok(Variant::from_string("")),
-                "url" if !from_file => Ok(Variant::from_string("")),
-                "url" => {
-                    Err(host.unsupported(CapabilityId::ComActivationDispatch, "xml_parse_error"))
-                }
-                _ => Err(fault(host, 438)),
-            },
-            Self::ParseError { failed: true, .. } if !put && args.is_empty() => {
-                Err(host.unsupported(CapabilityId::ComActivationDispatch, "xml_parse_error"))
-            }
-            Self::Document(doc) if member == "documentelement" && !put && args.is_empty() => {
-                doc.borrow().tree.document_element(host)
-            }
-            Self::Document(doc) if !put => {
-                let doc = doc.borrow();
-                doc.tree
-                    .member(host, member, args)?
-                    .ok_or_else(|| fault(host, 438))
-            }
-            Self::Element(node) if !put => node
-                .member(host, member, args)?
-                .ok_or_else(|| fault(host, 438)),
-            Self::NodeList { items, .. } if member == "length" && !put && args.is_empty() => Ok(
-                Variant::from_i32(i32::try_from(items.len()).map_err(|_| fault(host, 6))?),
-            ),
-            // "The first item is zero"; "returns Null if the index is out of range".
-            Self::NodeList { items, .. } if member == "item" && !put => {
-                let index = text_stream::long_arg(host, Some(argument(host, args, "index")?), 0)?;
-                Ok(usize::try_from(index)
-                    .ok()
-                    .and_then(|index| items.get(index).cloned())
-                    .unwrap_or_else(Variant::nothing))
-            }
-            Self::NodeList { items, cursor, .. }
-                if member == "nextnode" && !put && args.is_empty() =>
-            {
-                let mut cursor = cursor.borrow_mut();
-                let next = items.get(*cursor).cloned().unwrap_or_else(Variant::nothing);
-                *cursor = (*cursor + 1).min(items.len());
-                Ok(next)
-            }
-            Self::NodeList { cursor, .. } if member == "reset" && !put && args.is_empty() => {
-                *cursor.borrow_mut() = 0;
-                Ok(Variant::empty())
-            }
-            // The attribute of that name, or Null.
-            Self::NodeList {
-                items, named: true, ..
-            } if member == "getnameditem" && !put => {
-                let name = variant_to_vba_string(argument(host, args, "name")?)
-                    .map_err(|_| fault(host, 13))?;
-                let name = String::from_utf16_lossy(name.payload_units());
-                let found = items.iter().find(|item| {
-                    item.as_object_ref()
-                        .and_then(|object| object.local_state::<Self>())
-                        .is_some_and(
-                            |state| matches!(&*state, Self::Element(node) if node.name() == name),
-                        )
-                });
-                Ok(found.cloned().unwrap_or_else(Variant::nothing))
-            }
+            Self::Xml(object) => object.call(host, member, put, args),
             _ => Err(fault(host, 438)),
         }
     }
@@ -574,6 +410,30 @@ fn ordered_arguments<'a, const N: usize>(
         values[index] = argument.value.as_ref().map(|value| value.variant());
     }
     Ok(values)
+}
+
+/// The bytes of a Byte array.
+fn byte_array(value: &Variant) -> Option<Vec<u8>> {
+    let (bounds, length) = value.safearray_bounds_len()?;
+    if bounds.len() != 1 || value.array_element_vartype() != Some(VarType::Byte as u16) {
+        return None;
+    }
+    (0..length)
+        .map(|index| {
+            value
+                .safearray_element(index)
+                .and_then(Result::ok)
+                .and_then(|byte| byte.as_u8())
+        })
+        .collect()
+}
+
+/// Bytes as a Byte array.
+fn byte_variant(host: &StandardHostServices, bytes: &[u8]) -> HalResult<Variant> {
+    let items = bytes.iter().copied().map(Variant::from_u8).collect();
+    SafeArray::from_typed_variants(VarType::Byte as u16, items)
+        .map(Variant::from_safearray)
+        .map_err(|_| fault(host, 7))
 }
 
 fn com_file_path(

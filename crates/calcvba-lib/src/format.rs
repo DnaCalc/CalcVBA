@@ -20,7 +20,7 @@ use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{Decimal96, Variant, variant_to_vba_string};
 
 use crate::pure::{day_of_week, format_week_of_year, serial_to_ymd};
-use calcvba_runtime::calendar::Calendar;
+use calcvba_runtime::calendar::{self, Calendar};
 
 #[cfg(test)]
 fn apply(value: &Variant, mask: &str) -> String {
@@ -372,7 +372,7 @@ fn num(value: &Variant) -> f64 {
     if value.vtype() == VarType::String {
         let text = value.as_bstr().map(|b| b.as_str()).unwrap_or_default();
         return parse_vba_numeric_string(&text)
-            .or_else(|| crate::pure::date_time_text_serial_in(&text, Calendar::Gregorian).ok())
+            .or_else(|| crate::pure::date_time_text_serial_in(&text, calendar::current()).ok())
             .unwrap_or(0.0);
     }
     coerce_to(value, VarType::Double)
@@ -428,7 +428,7 @@ fn named(value: &Variant, mask: &str, calendar: Calendar) -> Option<String> {
         // Format pads the year as with no mask (Excel: a NaN shows "0000/01/01 ...").
         "general date" => Some(
             regional::current()
-                .format_general_date_with(serial_of(value, Calendar::Gregorian), true),
+                .format_general_date_with(serial_of(value, calendar::current()), true),
         ),
         "long date" => format_date_time(value, 1),
         "medium date" => Some(format_date(value, "dd-mmm-yy", Weeks::DEFAULT, calendar)),
@@ -510,7 +510,7 @@ pub fn format_percent(
 /// constants; regional settings are bounded to this module's existing masks.
 pub fn format_date_time(value: &Variant, named_format: i32) -> Option<String> {
     let region = regional::current();
-    let serial = serial_of(value, Calendar::Gregorian);
+    let serial = serial_of(value, calendar::current());
     let pattern = |mask| region.format_date_pattern(serial, mask, true);
     Some(match named_format {
         0 => region.format_general_date(serial),
@@ -1174,7 +1174,10 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
     let serial = serial_of(value, calendar);
     let p = decompose(serial, calendar);
     let region = regional::current();
-    let month = (p.month.clamp(1, 12) - 1) as usize;
+    let month_name = |abbreviated| {
+        let name = region.month_name(p.month, abbreviated, calendar);
+        name.unwrap_or_default().to_owned()
+    };
     let lower = mask.to_ascii_lowercase();
     let use_12h = lower.contains("am/pm") || lower.contains("ampm") || lower.contains("a/p");
     let chars: Vec<char> = mask.chars().collect();
@@ -1236,9 +1239,9 @@ fn format_date(value: &Variant, mask: &str, weeks: Weeks, calendar: Calendar) ->
         } else if starts_ci(rest, "q") {
             (((p.month - 1) / 3 + 1).to_string(), 1, false, true)
         } else if starts_ci(rest, "mmmm") {
-            (region.months[month].clone(), 4, false, true)
+            (month_name(false), 4, false, true)
         } else if starts_ci(rest, "mmm") {
-            (region.abbreviated_months[month].clone(), 3, false, true)
+            (month_name(true), 3, false, true)
         } else if starts_ci(rest, "mm") {
             let v = if after_hour { p.minute } else { p.month };
             (field(v, 2), 2, false, true)

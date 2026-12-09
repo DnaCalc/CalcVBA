@@ -377,58 +377,83 @@ operations.
 ## In-process COM library
 
 `OutputType=ComLibrary` builds a compiled in-process COM server from the
-project's exposed, creatable classes: a shared object on GNU/Linux x86-64 now,
-a DLL on Windows once its templates carry the two helpers below. The compiler
-generates the same entries as for ComExe (one constructor per class, one
-HRESULT-returning entry per member with the instance as its receiver, one
-release), but exports none of them. The image exports:
+project's exposed classes: a shared object on GNU/Linux x86-64 now, a DLL on
+Windows once its templates carry the two helpers below. The compiler generates
+one constructor for each creatable class and, for each member of an exposed
+class (creatable or PublicNotCreatable), one HRESULT-returning entry with the
+member's dual-interface signature, whose first argument is the instance. It
+exports none of them. The image exports:
 
 - `HRESULT DllGetClassObject(REFCLSID, REFIID, void **)`: generated code stores
   the address of each entry in a writable entry table and calls the helper
-  `cvb_com_class_object(state, table, count, metadata, len, clsid, iid, out)`.
-  `metadata` is the `NativeComLibrary` JSON in the image: per class its CLSID,
-  default interface IID, constructor and release entry, and per member its name,
-  DISPID, invoke kind, entry, parameter `VARTYPE`s (`VT_BYREF` for ByRef),
-  parameter names, Optional flags and result type.
+  `cvb_com_class_object(state, table, count, metadata, len, clsid, iid, out)`
+  (helper version 2). `metadata` is the `NativeComLibrary` JSON in the image:
+  per class its CLSID, default interface IID and constructor entry (none for a
+  PublicNotCreatable class), and per member its DISPID, invoke kind, entry,
+  parameter `VARTYPE`s (`VT_BYREF` for ByRef) and result type. Member and
+  parameter names and Optional flags are in the class metadata every native
+  image has.
 - `HRESULT DllCanUnloadNow(void)`: calls `cvb_com_can_unload(state)`, S_OK when
-  no instance and no `LockServer` lock is alive.
+  no project object and no `LockServer` lock is alive.
 - `CalcVbaGetLastError`, `CalcVbaGetLastErrorHelp`, `CalcVbaShutdown` (and
   `CalcVbaFreeBstr` on ELF), as a NativeLibrary.
 
 The template builds its class table on the first `DllGetClassObject`. A class
-object is `IUnknown` and `IClassFactory`; aggregation is refused. An instance
-answers `IUnknown`, `IDispatch` and its class's dual interface with one
-pointer: slots 0 to 6 are the template's, slot `7 + n` is member `n`'s compiled
-entry. The object's second word is the project instance, which the entries
-load. `IDispatch` uses no type library: `GetTypeInfoCount` is 0,
-`GetIDsOfNames` resolves the member (case-insensitively) and gives a parameter
-name its position, and `Invoke`
+object is `IUnknown` and `IClassFactory`; aggregation is refused, and a class
+with no constructor has no class object (`CLASS_E_CLASSNOTAVAILABLE`).
+`CreateInstance` runs the compiled constructor and asks the new object for the
+requested interface.
 
-- selects the member by DISPID and by get/method against put/putref;
-- places positional arguments, named arguments and `DISPID_PROPERTYPUT`; an
-  omitted Optional parameter gets the Missing value;
-- converts each by-value argument to the parameter's type with VBA's
-  conversion (`DISP_E_TYPEMISMATCH` or `DISP_E_OVERFLOW` with the argument's
-  index);
-- passes a ByRef parameter the caller's own storage when its type is the
-  parameter's (`VT_BYREF | type`, or a `VT_BYREF | VT_VARIANT` holding that
-  type); otherwise a converted temporary, written back to the caller's Variant
-  (which takes the parameter's type) or typed cell;
-- calls the typed entry through a prepared libffi call interface;
-- returns `DISP_E_EXCEPTION` for a VBA error, with the error's HRESULT in
-  `scode` and its source, description and help in `EXCEPINFO`.
+An instance is the project object itself, the one COM object the runtime gives
+every VBA class instance (`calcvba-runtime` `class_dispatch.rs`): it answers
+`IUnknown`, `IDispatch` and its class's dual interface with one pointer and
+one reference count. So a member that returns `Me`, or any other object of the
+server, gives the client that object; an object the client passes back is the
+instance, to `Is` and to its own class's members; and an instance of a
+PublicNotCreatable class is a full COM object that a client reaches through a
+member. For a class in the COM table the template
+
+- gives the class descriptor the table's default interface IID;
+- puts member `n`'s compiled entry in vtable slot `7 + n`
+  (`set_class_compiled_slots`), when the class metadata gives that member the
+  same slot;
+- runs a member for `IDispatch::Invoke` as the image's `MemberInvoker`.
+
+`IDispatch` is the runtime's, from the class metadata, with no type library:
+`GetIDsOfNames` resolves the member (case-insensitively) and gives a parameter
+name its position; `Invoke` selects the member by DISPID and kind, places
+positional arguments, named arguments and `DISPID_PROPERTYPUT`, gives an
+omitted Optional parameter the Missing value and writes ByRef arguments back
+to the caller's cells. The invoker converts each argument to the entry's
+parameter type with VBA's conversion, gives a ByRef parameter storage of its
+own type (one storage for a variable passed twice), calls the typed entry
+through a prepared libffi call interface, and reads the ByRef values and the
+result back. A conversion failure is the VBA error a VBA caller gets (13, 6;
+449 for the Missing value where the parameter is required), and it and every
+error of the member come back as `DISP_E_EXCEPTION` with the error's HRESULT in
+`scode` and its source, description and help in `EXCEPINFO`. A call that
+arrives while a member is running (the member's own code called out) runs
+through the same invoker.
 
 Other failures are `DISP_E_MEMBERNOTFOUND`, `DISP_E_BADPARAMCOUNT`,
 `DISP_E_PARAMNOTOPTIONAL`, `DISP_E_PARAMNOTFOUND` and `DISP_E_UNKNOWNNAME`.
 The first thread to call the library owns it. Calls from other threads return
-`RPC_E_WRONG_THREAD` without running VBA; `AddRef` and `Release` are atomic,
-and an instance whose last reference a foreign thread releases is queued: its
-`Class_Terminate` runs at the owning thread's next call into the server. Call
-`CalcVbaShutdown` on the owning thread after `DllCanUnloadNow` answers S_OK and
-before unloading. The Automation boundary and its refusals are ComExe's
-(events, implemented interfaces, Optional parameters that are not Variants).
-An early-bound caller gets a member's VBA error as its HRESULT and reads its
-text with `CalcVbaGetLastError`; the server sets no `IErrorInfo`.
+`RPC_E_WRONG_THREAD` without running VBA; `AddRef` and `Release` are atomic.
+The owning thread's last `Release` of an object runs its `Class_Terminate`
+before it returns when no VBA code is running (inside VBA code the next
+statement boundary runs it); an object whose last reference a foreign thread
+releases is queued, and its `Class_Terminate` runs when the owning thread next
+calls `DllGetClassObject`, `CreateInstance`, `IDispatch::Invoke` or
+`DllCanUnloadNow`, or next ends an object itself (an early-bound member call
+alone does not look at the queue). `DllCanUnloadNow` counts every live project object, also
+one only the image's own variables hold. Call `CalcVbaShutdown` on the owning
+thread after `DllCanUnloadNow` answers S_OK and before unloading. The parameter
+and result types and their refusals are ComExe's (events, implemented
+interfaces, Optional parameters that are not Variants). An instance of a class
+that is not exposed answers `IDispatch` names, but its members fail with error
+438: it has no compiled entries. An early-bound caller gets a member's VBA
+error as its HRESULT and reads its text with `CalcVbaGetLastError`; the server
+sets no `IErrorInfo` for it.
 
 ## 10. Primary references and corrected historical claims
 

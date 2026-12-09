@@ -3,11 +3,12 @@ use std::io::Write;
 
 use calcvba_com::DynamicCallArg;
 use calcvba_com::call::ComFault;
-use calcvba_runtime::{
-    ObjectRefExt, VarType, Variant, ansi, safe_array::SafeArray, variant_to_vba_string,
-};
+use calcvba_runtime::{ObjectRefExt, VarType, Variant, ansi, variant_to_vba_string};
 
-use super::{BuiltinObject, com_file_path, fault, ordered_arguments, text_stream::long_arg};
+use super::{
+    BuiltinObject, byte_array, byte_variant, com_file_path, fault, ordered_arguments,
+    text_stream::long_arg,
+};
 use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
 use crate::error::HalError;
@@ -375,22 +376,7 @@ impl AdoStream {
             ("write", false) if self.binary || self.contents.is_empty() => {
                 let [value] = ordered_arguments(host, args, ["buffer"])?;
                 let array = value.ok_or_else(|| fault(host, 449))?;
-                let (bounds, length) = array
-                    .safearray_bounds_len()
-                    .ok_or_else(|| ado_error(host, 3001))?;
-                if bounds.len() != 1 || array.array_element_vartype() != Some(VarType::Byte as u16)
-                {
-                    return Err(ado_error(host, 3001));
-                }
-                let data: Vec<u8> = (0..length)
-                    .map(|index| {
-                        array
-                            .safearray_element(index)
-                            .and_then(Result::ok)
-                            .and_then(|byte| byte.as_u8())
-                            .ok_or_else(|| ado_error(host, 3001))
-                    })
-                    .collect::<HalResult<_>>()?;
+                let data = byte_array(array).ok_or_else(|| ado_error(host, 3001))?;
                 self.write(host, &data)?;
                 self.binary = true;
             }
@@ -407,17 +393,9 @@ impl AdoStream {
                     0.. => data.len().min(count as usize),
                     _ => return Err(ado_error(host, 3001)),
                 };
-                let array = SafeArray::from_typed_variants(
-                    VarType::Byte as u16,
-                    data[..count]
-                        .iter()
-                        .copied()
-                        .map(Variant::from_u8)
-                        .collect(),
-                )
-                .map_err(|_| ado_error(host, 3001))?;
+                let array = byte_variant(host, &data[..count])?;
                 self.position += count;
-                return Ok(Variant::from_safearray(array));
+                return Ok(array);
             }
             ("writetext", false) if !self.binary => {
                 let [value, options] = ordered_arguments(host, args, ["data", "options"])?;
@@ -587,6 +565,25 @@ impl AdoStream {
             return Err(ado_error(host, ACCESS_DENIED));
         }
         Ok(())
+    }
+
+    /// What is left to read, for an object that reads the stream as bytes; `None` when it cannot
+    /// be read.
+    pub(super) fn take_rest(&mut self) -> Option<Vec<u8>> {
+        if !self.open || self.mode & 3 == 2 {
+            return None;
+        }
+        let rest = self.contents[self.position..].to_vec();
+        self.position = self.contents.len();
+        Some(rest)
+    }
+
+    /// Writes bytes at the position, for an object that writes itself to the stream.
+    pub(super) fn put_bytes(&mut self, host: &StandardHostServices, data: &[u8]) -> HalResult<()> {
+        if !self.open {
+            return Err(ado_error(host, 3704));
+        }
+        self.write(host, data)
     }
 
     fn grow(&mut self, host: &StandardHostServices, length: usize) -> HalResult<()> {

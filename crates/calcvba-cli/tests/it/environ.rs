@@ -71,7 +71,7 @@ End Sub
                 r"C:\Tmp",
                 "C:\\",
                 r"C:\Config",
-                "probehost",
+                "PROBEHOST",
                 "probeuser"
             ]
         );

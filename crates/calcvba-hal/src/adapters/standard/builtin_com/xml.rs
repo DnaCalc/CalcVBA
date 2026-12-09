@@ -94,8 +94,20 @@ fn flag(host: &StandardHostServices, value: &Variant) -> HalResult<bool> {
         .ok_or_else(|| fault(host, 13))
 }
 
+/// The text of an argument the type library gives as a Variant: a Boolean is its number (Excel,
+/// portable-host-cpa1 c6b).
+fn value_text(host: &StandardHostServices, value: &Variant) -> HalResult<String> {
+    match value.as_bool() {
+        Some(flag) if value.vtype() == VarType::Boolean => Ok(if flag { "-1" } else { "0" }.into()),
+        _ => text_of(host, value),
+    }
+}
+
 /// A node passed as an argument.
 fn node_of(host: &StandardHostServices, value: &Variant) -> HalResult<NodeRef> {
+    if value.vtype() == VarType::Object && value.as_object_ref().is_none() {
+        return Err(fault(host, 5));
+    }
     let object = value
         .as_object_ref()
         .and_then(|object| object.local_state::<BuiltinObject>())
@@ -244,7 +256,7 @@ fn parse_error_member(
         "line" => Variant::from_i32(error.line),
         "linepos" => Variant::from_i32(error.line_position),
         "filepos" => Variant::from_i32(error.file_position),
-        "srctext" => Variant::from_string(error.source_text.as_str()),
+        "srctext" => Variant::from_utf16_units(&error.source_text),
         "url" => Variant::from_string(error.url.as_str()),
         _ => return Err(fault(host, 438)),
     })
@@ -323,7 +335,7 @@ fn list_member(
 }
 
 /// Why MSXML will not make a node of this name (Excel, xml3).
-fn check_name(host: &StandardHostServices, kind: Kind, name: &str) -> HalResult<()> {
+fn check_name(host: &StandardHostServices, six: bool, kind: Kind, name: &str) -> HalResult<()> {
     let text = if name.is_empty() {
         format!(
             "To create nodes of type '{}', a valid name must be specified.\r\n",
@@ -344,7 +356,7 @@ fn check_name(host: &StandardHostServices, kind: Kind, name: &str) -> HalResult<
         let (before, after) = (&name[..at], &name[at + c.len_utf8()..]);
         format!("This name may not {verb} the '{c}' character:\r\n\r\n{before}-->{c}<--{after}\r\n")
     };
-    Err(file::error(host, E_FAIL, &text))
+    Err(file::error(host, six, E_FAIL, &text))
 }
 
 impl NodeRef {
@@ -355,6 +367,7 @@ impl NodeRef {
     fn style(&self, encoding: bool) -> write::Style {
         write::Style {
             lines: !(self.dom.six && self.preserve()),
+            six: self.dom.six,
             encoding,
         }
     }
@@ -392,7 +405,7 @@ impl NodeRef {
                 "Only one top level element is allowed in an XML document.\r\n".into(),
             ),
         };
-        file::error(host, number, &text)
+        file::error(host, six, number, &text)
     }
 
     fn insert_child(
@@ -551,6 +564,7 @@ impl NodeRef {
                     }
                     self.insert_child(host, &new, None)?;
                 }
+                "text" | "nodevalue" => return Err(self.refusal(host, &Refusal::Kind(kind))),
                 _ => return Err(refused(host, "xml_property")),
             }
             return Ok(Variant::empty());
@@ -560,24 +574,26 @@ impl NodeRef {
                 let text = line_feeds(&text_of(host, value)?);
                 dom::set_only_text(&mut self.dom.nodes.borrow_mut(), self.id, &text);
             }
-            "nodevalue" | "text" if has_data => self.set_data(host, value)?,
-            "value" if kind == Kind::Attribute => self.set_data(host, value)?,
-            "data" if has_data && kind != Kind::Attribute => self.set_data(host, value)?,
+            "text" if has_data => self.set_data(&text_of(host, value)?),
+            "nodevalue" if has_data => self.set_data(&value_text(host, value)?),
+            "nodevalue" => return Err(self.refusal(host, &Refusal::Kind(kind))),
+            "value" if kind == Kind::Attribute => self.set_data(&value_text(host, value)?),
+            "data" if has_data && kind != Kind::Attribute => {
+                self.set_data(&text_of(host, value)?);
+            }
             "datatype" if kind == Kind::Element => {
                 let name = text_of(host, value)?;
                 self.set_data_type(host, &name)?;
             }
             "nodetypedvalue" if kind == Kind::Element => self.set_typed_value(host, value)?,
-            "nodetypedvalue" if has_data => self.set_data(host, value)?,
+            "nodetypedvalue" if has_data => self.set_data(&text_of(host, value)?),
             _ => return Err(refused(host, "xml_property")),
         }
         Ok(Variant::empty())
     }
 
-    fn set_data(&self, host: &StandardHostServices, value: &Variant) -> HalResult<()> {
-        let text = line_feeds(&text_of(host, value)?);
-        dom::set_value(&mut self.dom.nodes.borrow_mut(), self.id, &text);
-        Ok(())
+    fn set_data(&self, text: &str) {
+        dom::set_value(&mut self.dom.nodes.borrow_mut(), self.id, &line_feeds(text));
     }
 
     fn typed_value(&self, host: &StandardHostServices) -> HalResult<Variant> {
@@ -602,10 +618,11 @@ impl NodeRef {
             Some(bytes) => super::byte_variant(host, &bytes),
             None if self.dom.six => Err(file::error(
                 host,
+                true,
                 E_INVALIDARG,
                 "The parameter is incorrect.\r\n",
             )),
-            None => Err(bad_typed_text(host, &text, &name)),
+            None => Err(self.bad_typed_text(host, &text, &name)),
         }
     }
 
@@ -618,7 +635,7 @@ impl NodeRef {
             (binary, None) => {
                 let text = text_of(host, value)?;
                 if binary.is_some_and(|binary| binary.decode(&text).is_none()) {
-                    return Err(bad_typed_text(host, &text, &name.unwrap_or_default()));
+                    return Err(self.bad_typed_text(host, &text, &name.unwrap_or_default()));
                 }
                 line_feeds(&text)
             }
@@ -634,7 +651,7 @@ impl NodeRef {
         let text = dom::string_value(&nodes, self.id);
         if !self.dom.six && Binary::named(name).is_some_and(|binary| binary.decode(&text).is_none())
         {
-            return Err(bad_typed_text(host, &text, name));
+            return Err(self.bad_typed_text(host, &text, name));
         }
         match data_type_attribute(&nodes, self.id) {
             Some(id) => dom::set_value(&mut nodes, id, name),
@@ -643,6 +660,11 @@ impl NodeRef {
             }
         }
         Ok(())
+    }
+
+    fn bad_typed_text(&self, host: &StandardHostServices, text: &str, name: &str) -> HalError {
+        let text = format!("Error parsing '{text}' as {name} datatype.\r\n");
+        file::error(host, self.dom.six, E_FAIL, &text)
     }
 
     fn method(
@@ -692,9 +714,21 @@ impl NodeRef {
                     .map_err(|refusal| self.refusal(host, &refusal))?;
                 give_node(host, Some(child))
             }
-            "clonenode" if kind != Kind::Document => {
+            "clonenode" => {
                 let deep = flag(host, one("deep")?)?;
                 let mut copied = Vec::new();
+                if kind == Kind::Document {
+                    let nodes = self.dom.nodes.borrow();
+                    dom::copy(&nodes, 0, deep, &mut copied, &mut Vec::new());
+                    let dom = Dom::new(self.dom.six);
+                    dom.nodes.replace(copied);
+                    dom.settings.replace(self.dom.settings.borrow().clone());
+                    let document = Self {
+                        dom: Rc::new(dom),
+                        id: 0,
+                    };
+                    return give_node(host, Some(document));
+                }
                 dom::copy(
                     &self.dom.nodes.borrow(),
                     self.id,
@@ -769,7 +803,10 @@ impl NodeRef {
             xpath: settings.xpath,
             namespaces: &settings.namespaces,
         };
-        query::select(source, self.id, query).ok_or_else(|| refused(host, "xml_query"))
+        query::select(source, self.id, query).map_err(|error| match error {
+            Some(text) => file::error(host, self.dom.six, E_FAIL, &text),
+            None => refused(host, "xml_query"),
+        })
     }
 
     fn element_method(
@@ -793,8 +830,8 @@ impl NodeRef {
             "setattribute" => {
                 let [name, value] = ordered_arguments(host, args, ["name", "value"])?;
                 let name = text_of(host, required(host, name)?)?;
-                let value = text_of(host, required(host, value)?)?;
-                check_name(host, Kind::Attribute, &name)?;
+                let value = line_feeds(&value_text(host, required(host, value)?)?);
+                check_name(host, self.dom.six, Kind::Attribute, &name)?;
                 let mut nodes = self.dom.nodes.borrow_mut();
                 match attribute(&nodes, self.id, &name) {
                     Some(id) => dom::set_value(&mut nodes, id, &value),
@@ -808,6 +845,10 @@ impl NodeRef {
                         parse::add_attribute(&mut nodes, self.id, &name, &namespace, &value);
                     }
                 }
+                Ok(Variant::empty())
+            }
+            "normalize" if args.is_empty() => {
+                dom::normalize(&mut self.dom.nodes.borrow_mut(), self.id);
                 Ok(Variant::empty())
             }
             "removeattribute" => {
@@ -866,7 +907,7 @@ impl NodeRef {
         target: &str,
         data: &str,
     ) -> HalResult<Variant> {
-        check_name(host, Kind::Instruction, target)?;
+        check_name(host, self.dom.six, Kind::Instruction, target)?;
         let id = self.dom.add(Node::new(Kind::Instruction, target, data));
         if target == "xml" {
             let mut nodes = self.dom.nodes.borrow_mut();
@@ -887,12 +928,12 @@ impl NodeRef {
         match member {
             "createelement" => {
                 let name = text_of(host, one("tagName")?)?;
-                check_name(host, Kind::Element, &name)?;
+                check_name(host, self.dom.six, Kind::Element, &name)?;
                 self.create(host, Node::new(Kind::Element, &name, ""))
             }
             "createattribute" => {
                 let name = text_of(host, one("name")?)?;
-                check_name(host, Kind::Attribute, &name)?;
+                check_name(host, self.dom.six, Kind::Attribute, &name)?;
                 self.create(host, Node::new(Kind::Attribute, &name, ""))
             }
             "createtextnode" | "createcomment" | "createcdatasection" => {
@@ -931,7 +972,7 @@ impl NodeRef {
                 .ok_or_else(|| refused(host, "xml_create_node"))?;
                 match kind {
                     Kind::Element | Kind::Attribute => {
-                        check_name(host, kind, &name)?;
+                        check_name(host, self.dom.six, kind, &name)?;
                         let mut node = Node::new(kind, &name, "");
                         node.namespace = namespace;
                         self.create(host, node)
@@ -951,8 +992,27 @@ impl NodeRef {
                 self.add_copy(host, copied)
             }
             "loadxml" => {
-                let text = text_of(host, one("bstrXML")?)?;
-                Ok(self.load(Ok(text), ""))
+                let text = variant_to_vba_string(one("bstrXML")?).map_err(|_| fault(host, 13))?;
+                let mut units = text.payload_units();
+                while let Some((0, rest)) = units.split_last() {
+                    units = rest;
+                }
+                let half = char::decode_utf16(units.iter().copied())
+                    .find_map(|c| c.err().map(|half| half.unpaired_surrogate()));
+                let text: String = char::decode_utf16(units.iter().copied())
+                    .map(|c| c.unwrap_or(parse::HALF_CHARACTER))
+                    .collect();
+                let loaded = self.load(Ok(text), "", "");
+                if let (Some(half), Some(error)) =
+                    (half, Rc::get_mut(&mut self.dom.error.borrow_mut()))
+                {
+                    let place = parse::HALF_CHARACTER as u16;
+                    let text = &mut error.source_text;
+                    if let Some(unit) = text.iter_mut().find(|unit| **unit == place) {
+                        *unit = half;
+                    }
+                }
+                Ok(loaded)
             }
             "load" => self.load_source(host, one("xmlSource")?),
             "save" => self.save(host, one("destination")?),
@@ -993,11 +1053,14 @@ impl NodeRef {
                         settings.namespaces_text = text;
                     }
                     "prohibitdtd" => settings.prohibit_dtd = flag(host, value)?,
+                    "maxelementdepth" => {
+                        settings.max_element_depth =
+                            usize::try_from(long_arg(host, Some(value), 0)?).unwrap_or(0);
+                    }
                     // XSLT, schemas and documents from the network, which are not served here.
                     "allowdocumentfunction"
                     | "allowxsltscript"
                     | "forcedresync"
-                    | "maxelementdepth"
                     | "maxxmlsize"
                     | "multipleerrormessages"
                     | "newparser"
@@ -1014,20 +1077,25 @@ impl NodeRef {
         }
     }
 
-    /// Makes `text` the document, and gives whether it could.
-    fn load(&self, text: Result<String, ParseError>, url: &str) -> Variant {
-        let (preserve, dtd) = {
+    /// Makes `text`, which came from the file `path`, the document, and gives whether it could.
+    fn load(&self, text: Result<String, ParseError>, path: &str, url: &str) -> Variant {
+        let reading = {
             let mut settings = self.dom.settings.borrow_mut();
             url.clone_into(&mut settings.url);
-            (settings.preserve_white_space, !settings.prohibit_dtd)
+            parse::Reading {
+                preserve: settings.preserve_white_space,
+                prohibit_type: settings.prohibit_dtd,
+                validate: settings.validate_on_parse,
+                deepest: Some(settings.max_element_depth).filter(|&deepest| deepest > 0),
+            }
         };
-        let parsed = text.and_then(|text| parse::parse(&text, preserve, dtd));
+        let parsed = text.and_then(|text| parse::parse(&text, reading));
         // The document object and this call hold the tree; any other reference is to a node.
         let others = Rc::strong_count(&self.dom) > 2;
         let (nodes, error, loaded) = match parsed {
             Ok(nodes) => (nodes, ParseError::default(), true),
             Err(mut error) => {
-                url.clone_into(&mut error.url);
+                path.clone_into(&mut error.url);
                 (vec![Node::document()], error, false)
             }
         };
@@ -1040,7 +1108,7 @@ impl NodeRef {
         let Some(object) = source.as_object_ref() else {
             let path = text_of(host, source)?;
             let text = file::read_file(host, &path)?;
-            return Ok(self.load(text, &path));
+            return Ok(self.load(text, &path, &file::file_url(host, &path)));
         };
         let object = object
             .local_state::<BuiltinObject>()
@@ -1048,7 +1116,7 @@ impl NodeRef {
         match &*object {
             BuiltinObject::Xml(XmlObject(Object::Node(node))) if node.kind() == Kind::Document => {
                 let text = node.xml();
-                Ok(self.load(Ok(text), ""))
+                Ok(self.load(Ok(text), "", ""))
             }
             BuiltinObject::AdoStream(stream) => {
                 let bytes = stream
@@ -1059,7 +1127,7 @@ impl NodeRef {
                     unknown: true,
                     ..ParseError::default()
                 });
-                Ok(self.load(text, ""))
+                Ok(self.load(text, "", ""))
             }
             _ => Err(refused(host, "xml_load")),
         }
@@ -1079,7 +1147,8 @@ impl NodeRef {
         let bytes = write::encoded(&text, encoding.trim_matches(is_space))
             .ok_or_else(|| refused(host, "xml_save"))?;
         let Some(object) = destination.as_object_ref() else {
-            file::write_file(host, &text_of(host, destination)?, &bytes)?;
+            let path = text_of(host, destination)?;
+            file::write_file(host, self.dom.six, &path, &bytes)?;
             return Ok(Variant::empty());
         };
         let object = object
@@ -1089,7 +1158,7 @@ impl NodeRef {
             BuiltinObject::Xml(XmlObject(Object::Node(node)))
                 if node.kind() == Kind::Document && !node.is(self) =>
             {
-                node.load(Ok(self.xml()), "");
+                node.load(Ok(self.xml()), "", "");
             }
             BuiltinObject::AdoStream(stream) => stream.borrow_mut().put_bytes(host, &bytes)?,
             _ => return Err(refused(host, "xml_save")),
@@ -1107,9 +1176,4 @@ fn data_type_attribute(nodes: &[Node], id: usize) -> Option<usize> {
 
 fn data_type(nodes: &[Node], id: usize) -> Option<String> {
     data_type_attribute(nodes, id).map(|id| dom::value(nodes, id))
-}
-
-fn bad_typed_text(host: &StandardHostServices, text: &str, name: &str) -> HalError {
-    let text = format!("Error parsing '{text}' as {name} datatype.\r\n");
-    file::error(host, E_FAIL, &text)
 }

@@ -1,11 +1,11 @@
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::{Variant, variant_to_vba_string};
 
-use super::{argument, fault, ordered_arguments, text_stream::long_arg};
-use crate::HalResult;
+use super::{BuiltinObject, argument, fault, ordered_arguments, text_stream::long_arg};
 use crate::adapters::standard::{StandardHostServices, process::fold_env_name};
 use crate::model::CapabilityId;
 use crate::traits::UiInteractionHal;
+use crate::{HalError, HalResult};
 
 pub(super) fn call(
     host: &StandardHostServices,
@@ -52,11 +52,78 @@ pub(super) fn call(
             let [prompt, seconds, title, style] =
                 ordered_arguments(host, args, ["Text", "SecondsToWait", "Title", "Type"])?;
             let prompt = prompt.ok_or_else(|| fault(host, 449))?;
-            if long_arg(host, seconds, 0)? != 0 || title.is_some() {
-                return Err(host.unsupported(CapabilityId::UiInteraction, "wscript_popup"));
-            }
-            host.msg_box_variant(prompt.clone(), Variant::from_i32(long_arg(host, style, 0)?))
+            let title = match title {
+                Some(title) => variant_to_vba_string(title)
+                    .map_err(|_| fault(host, 13))?
+                    .as_str(),
+                None => "Windows Script Host".into(),
+            };
+            host.popup(
+                prompt,
+                &title,
+                long_arg(host, style, 0)?,
+                long_arg(host, seconds, 0)?,
+            )
         }
+        ("environment", false) => {
+            let kind = variant_to_vba_string(argument(host, args, "Type")?)
+                .map_err(|_| fault(host, 13))?;
+            if !kind.as_str().eq_ignore_ascii_case("process") {
+                return Err(refused(host));
+            }
+            BuiltinObject::WshEnvironment.retain(host)
+        }
+        ("sendkeys", false) => {
+            let [keys, wait] = ordered_arguments(host, args, ["Keys", "Wait"])?;
+            let keys = keys.ok_or_else(|| fault(host, 449))?;
+            host.send_keys_variant(keys.clone(), wait.cloned().unwrap_or_else(Variant::empty))
+        }
+        // It answers whether there is such a window, where the AppActivate statement raises 5.
+        ("appactivate", false) => {
+            let [window, wait] = ordered_arguments(host, args, ["App", "Wait"])?;
+            let window = window.ok_or_else(|| fault(host, 449))?;
+            let wait = wait.cloned().unwrap_or_else(Variant::empty);
+            match host.app_activate_variant(window.clone(), wait) {
+                Ok(_) => Ok(Variant::from_bool(true)),
+                Err(error) if error.host_error_code == Some(5) => Ok(Variant::from_bool(false)),
+                Err(error) => Err(error),
+            }
+        }
+        // Other programs, the registry, shortcuts and the event log.
+        (
+            "run" | "exec" | "regread" | "regwrite" | "regdelete" | "createshortcut" | "logevent",
+            false,
+        ) => Err(refused(host)),
+        _ => Err(fault(host, 438)),
+    }
+}
+
+fn refused(host: &StandardHostServices) -> HalError {
+    host.unsupported(CapabilityId::ComActivationDispatch, "wscript_shell")
+}
+
+/// `WScript.Shell`'s `Environment("Process")`: the variables Environ gives, for reading.
+pub(super) fn process_environment(
+    host: &StandardHostServices,
+    member: &str,
+    put: bool,
+    args: &[DynamicCallArg],
+) -> HalResult<Variant> {
+    match (member, put) {
+        ("item", false) => {
+            let name = variant_to_vba_string(argument(host, args, "Name")?)
+                .map_err(|_| fault(host, 13))?;
+            Ok(Variant::from_string(
+                environment(host, &fold_env_name(&name.as_str())).unwrap_or_default(),
+            ))
+        }
+        ("count" | "length", false) if args.is_empty() => {
+            let count = host.windows_environment().len();
+            Ok(Variant::from_i32(
+                i32::try_from(count).map_err(|_| fault(host, 6))?,
+            ))
+        }
+        ("item", true) | ("remove", false) => Err(refused(host)),
         _ => Err(fault(host, 438)),
     }
 }

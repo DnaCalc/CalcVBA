@@ -517,7 +517,9 @@ fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
     assert_probe(
         "wscript-environment",
         include_str!("../fixtures/portable-wscript-shell.bas"),
-        "True|True\nTrue",
+        "True|True\nTrue\nTrue|True|0|True\n\
+         [calcvba-hal] linux-stdio msg_box prompt=finished style=68\n\
+         [calcvba-hal] linux-stdio msg_box prompt=finished style=1\n68|1\nFalse\nTrue\nTrue",
     );
 }
 

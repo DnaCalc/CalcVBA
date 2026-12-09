@@ -269,6 +269,17 @@ pub fn radix_text(text: &str, target: RadixTarget) -> Option<Result<i64, NumberT
     }))
 }
 
+/// Hex or octal text of up to 32 bits as an unsigned number, as Excel's `CLngLng` and `CLngPtr`
+/// read a string literal: "&HFFFFFFFF" is 4294967295 (P_CLngLng.17), where a Variant holding the
+/// text is -1 ([`radix_text`]; wfx1's conv-text-edges.405).
+pub fn unsigned_radix_text(text: &str) -> Option<u32> {
+    let (negative, radix, digits, rest) = radix_text_parts(text.trim())?;
+    if negative || !rest.trim().is_empty() {
+        return None;
+    }
+    u32::from_str_radix(digits, radix).ok()
+}
+
 /// The sign, radix, digits and remaining text of a `&H`/`&O`/`&` prefixed number.
 fn radix_text_parts(t: &str) -> Option<(bool, u32, &str, &str)> {
     let (negative, body) = match t.strip_prefix('-') {

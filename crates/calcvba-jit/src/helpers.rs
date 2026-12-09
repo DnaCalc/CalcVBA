@@ -8669,14 +8669,13 @@ pub(crate) unsafe extern "C" fn rt_jit_type_of_is_to_bool_slot(
             Ok(value) => value,
             Err(status) => return status,
         };
-        // `TypeOf` on `Empty`/`Null` is False; on `Nothing` it is False too, except for an
-        // `As Object` operand, which raises 91 (Excel).
-        let matches = if matches!(value.vtype(), VarType::Empty | VarType::Null) {
+        // `TypeOf` on a value that is no object (`Empty`, `Null`, a number) is False; on
+        // `Nothing` it is False too, except for an `As Object` operand, which raises 91 (Excel).
+        let matches = if value.vtype() != VarType::Object {
             false
-        } else if value.vtype() == VarType::Object
-            && value
-                .as_object_ref()
-                .is_none_or(|object| object.is_nothing_placeholder())
+        } else if value
+            .as_object_ref()
+            .is_none_or(|object| object.is_nothing_placeholder())
         {
             if nothing_raises != 0 {
                 // SAFETY: live unique state for this synchronous helper.

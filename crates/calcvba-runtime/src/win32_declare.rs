@@ -28,6 +28,8 @@ pub enum Win32Declare {
     CoCreateGuid,
     SetCurrentDirectoryAnsi,
     SetCurrentDirectoryWide,
+    DeleteFileAnsi,
+    DeleteFileWide,
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
@@ -36,6 +38,9 @@ pub enum Win32Declare {
     SysStringLen,
     SysReAllocString,
     GuidFromString,
+    SetLastError,
+    CryptBinaryToStringWide,
+    CryptStringToBinaryWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -137,6 +142,41 @@ impl Win32Declare {
                 _ => None,
             };
         }
+        if library.eq_ignore_ascii_case("crypt32") || library.eq_ignore_ascii_case("crypt32.dll") {
+            // A byte buffer: the first element of a Byte array or an address.
+            let bytes =
+                |param: (&str, bool)| matches!(param, ("Byte" | "Any", true) | ("LongPtr", false));
+            // A DWORD out-parameter: a Long variable or an address (ByVal 0 for NULL).
+            let dword = |param: (&str, bool)| matches!(param, ("Long", true) | ("LongPtr", false));
+            return match (entry, params, result) {
+                (
+                    "CryptBinaryToStringW",
+                    [binary, ("Long", false), ("Long", false), text, length],
+                    Some("Long"),
+                ) if bytes(*binary)
+                    && matches!(*text, ("LongPtr", false) | ("Integer" | "Any", true))
+                    && dword(*length) =>
+                {
+                    Some(Self::CryptBinaryToStringWide)
+                }
+                (
+                    "CryptStringToBinaryW",
+                    [
+                        ("LongPtr", false),
+                        ("Long", false),
+                        ("Long", false),
+                        binary,
+                        size,
+                        skip,
+                        used,
+                    ],
+                    Some("Long"),
+                ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
+                    Some(Self::CryptStringToBinaryWide)
+                }
+                _ => None,
+            };
+        }
         if library.eq_ignore_ascii_case("ole32") || library.eq_ignore_ascii_case("ole32.dll") {
             return match (entry, params, result) {
                 ("CoCreateGuid", [("Any" | "Byte", true) | ("LongPtr", false)], Some("Long")) => {
@@ -218,6 +258,7 @@ impl Win32Declare {
                 }
             }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
+            ("SetLastError", [("Long", false)], None) => Some(Self::SetLastError),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
             ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),
             ("GetTickCount", [], Some("Long")) => Some(Self::GetTickCount),
@@ -261,6 +302,8 @@ impl Win32Declare {
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)
             }
+            ("DeleteFileA", [("String", false)], Some("Long")) => Some(Self::DeleteFileAnsi),
+            ("DeleteFileW", [("LongPtr", false)], Some("Long")) => Some(Self::DeleteFileWide),
             ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryWide)
             }

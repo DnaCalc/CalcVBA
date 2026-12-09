@@ -1455,7 +1455,7 @@ impl<'h> Vm3<'h> {
         // keeps the reference (see `run_in_frame`).
         let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
         let outcome = self.run_in_frame(
-            frame.index,
+            Some(frame.index),
             frame.at.unit,
             swapped,
             func,
@@ -1474,6 +1474,67 @@ impl<'h> Vm3<'h> {
             if let Some(debugger) = self.debugger.as_mut() {
                 debugger.terminated = true;
             }
+        }
+        outcome
+    }
+
+    /// Run debugger input compiled for no procedure
+    /// (`calcvba_bind::frame_code::compile_in_project`) in unit `unit` while no VBA runs on
+    /// this VM: the VBE's Immediate window and Watches in design mode (RUN-ON-WINDOWS Q7,
+    /// Q7f). A watch gives its value; what the input assigns, module-level and Static state
+    /// included, stays assigned, as after any call. With `host`, a breakpoint, `Stop` or error
+    /// stop in a procedure the input calls stops there (the VBE ran Q2c's `Recurse 2` from the
+    /// Immediate window this way) and `host` handles it; the stack shows the input's own frame,
+    /// whose function is not in the unit's source map, below the procedure. Without a host
+    /// nothing stops. Input that runs `End` gives [`Vm3Error::Halted`].
+    pub fn debug_execute_idle(
+        &mut self,
+        unit: usize,
+        code: FrameCode,
+        host: Option<Box<dyn DebugHost<'h> + 'h>>,
+    ) -> Result<Option<Variant>, Vm3Error> {
+        let debugger = self
+            .debugger
+            .as_ref()
+            .ok_or_else(|| malformed("debugging is not enabled"))?;
+        if !self.frames.is_empty()
+            || debugger.invocation.is_some()
+            || debugger.in_host
+            || debugger.current.is_some()
+        {
+            return Err(malformed("VBA is running: input runs in a stopped frame"));
+        }
+        let count = self
+            .exec
+            .programs
+            .get(unit)
+            .ok_or_else(|| malformed("unit out of range"))?
+            .program
+            .funcs
+            .len();
+        if code.func.0 != count
+            || code.program.funcs.len() != count + 1
+            || !code.aliases.is_empty()
+            || code.program.funcs[count].blocks.len() <= code.entry.0
+        {
+            return Err(malformed("the input was not compiled for this program"));
+        }
+        let FrameCode {
+            program,
+            func,
+            entry,
+            aliases: _,
+            value,
+        } = code;
+        let terminated = debugger.terminated;
+        let program = Box::new(program);
+        // SAFETY: as in `execute_in_frame`.
+        let swapped: &'h CalcProgram = unsafe { &*std::ptr::from_ref::<CalcProgram>(&*program) };
+        let outcome = self.run_in_frame(None, unit, swapped, func, entry, &[], value, host);
+        drop(program);
+        // A Reset at a stop in it ended the input only: no host call is there to report to.
+        if let Some(debugger) = self.debugger.as_mut() {
+            debugger.terminated = terminated;
         }
         outcome
     }
@@ -1563,7 +1624,8 @@ impl<'h> Vm3<'h> {
     }
 
     /// Run `func` of `program` (unit `unit`'s program with that function appended) with its
-    /// variables aliased to frame `paused`'s, from block `entry`. The unit runs `program` only
+    /// variables aliased to frame `paused`'s (with no frame: on an empty stack), from block
+    /// `entry`. The unit runs `program` only
     /// meanwhile: compiled bytecode is owned and the appended function's entry is removed
     /// afterwards, typed entries are off while debugging, and class descriptors were built at
     /// link time, so no reference to `program` outlives the call.
@@ -1573,7 +1635,7 @@ impl<'h> Vm3<'h> {
     )]
     fn run_in_frame(
         &mut self,
-        paused: usize,
+        paused: Option<usize>,
         unit: usize,
         program: &'h CalcProgram,
         func: FuncId,
@@ -1628,7 +1690,7 @@ impl<'h> Vm3<'h> {
 
     fn run_frame_code(
         &mut self,
-        paused: usize,
+        paused: Option<usize>,
         unit: usize,
         aliases: &[(usize, usize)],
         func: FuncId,
@@ -1637,10 +1699,12 @@ impl<'h> Vm3<'h> {
     ) -> Result<Option<Variant>, Vm3Error> {
         let base = self.frames.len();
         let mut input = self.new_frame_in(unit, func)?;
-        let frame = &self.frames[paused];
-        for &(local, target) in aliases {
-            let loc = frame.alias_of(target).unwrap_or(Loc::Local(paused, target));
-            input.set_alias(local, loc);
+        if let Some(paused) = paused {
+            let frame = &self.frames[paused];
+            for &(local, target) in aliases {
+                let loc = frame.alias_of(target).unwrap_or(Loc::Local(paused, target));
+                input.set_alias(local, loc);
+            }
         }
         let code = self.get_or_compile(unit, func);
         input.block = entry;
@@ -1821,7 +1885,7 @@ impl<'h> Vm3<'h> {
             );
             let current = self
                 .run_in_frame(
-                    paused,
+                    Some(paused),
                     unit,
                     program,
                     appended,

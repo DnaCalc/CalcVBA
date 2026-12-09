@@ -16,7 +16,8 @@
 //! Under the debugger a worksheet function stops at a breakpoint inside its XLL call, below
 //! Excel's recalculation, as the VBE stops a VBA worksheet function (dba1 D1): the agent's
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
-//! Excel decides what its windows do with input meanwhile. While stopped the XLL answers
+//! Keyboard input is dropped meanwhile, as Excel ignores it with the VBE stopped there
+//! ([`crate::stopped`]). While stopped the XLL answers
 //! incoming COM calls on this thread `SERVERCALL_RETRYLATER` through its own message filter
 //! (Excel rejected every external COM call while the VBE was stopped in a recalculation:
 //! `RPC_E_CALL_REJECTED`), and a call Excel makes into the stopped project (a conditional
@@ -29,6 +30,7 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
+use crate::stopped::{Pumped, while_stopped};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Run, UdfHost};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
@@ -52,7 +54,7 @@ use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumThreadWindows, GetClassNameW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, TranslateMessage, WM_APP, WM_QUIT, WNDCLASSW,
+    PostQuitMessage, RegisterClassW, TranslateMessage, WM_APP, WNDCLASSW,
 };
 use windows_sys::core::GUID;
 
@@ -518,7 +520,8 @@ impl Drop for Call {
 }
 
 /// The agent's pump while a worksheet function is stopped: Excel's messages, so its windows
-/// paint and answer UI Automation, with external COM calls refused.
+/// paint and answer UI Automation, with external COM calls refused and keyboard input
+/// dropped ([`while_stopped`]).
 fn pump() {
     if CALLS.with(Cell::get) > 0 && FILTER.with(|filter| filter.get().is_none()) {
         let mut previous: *mut core::ffi::c_void = core::ptr::null_mut();
@@ -541,12 +544,17 @@ fn pump() {
     unsafe {
         let mut message: MSG = core::mem::zeroed();
         while PeekMessageW(&mut message, core::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-            if message.message == WM_QUIT {
-                QUIT.with(|quit| quit.set(Some(message.wParam as i32)));
-                break;
+            match while_stopped(message.message) {
+                Pumped::Quit => {
+                    QUIT.with(|quit| quit.set(Some(message.wParam as i32)));
+                    break;
+                }
+                Pumped::Drop => {}
+                Pumped::Dispatch => {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
         }
     }
 }

@@ -25,6 +25,11 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
             | Win32Declare::GuidFromString
+            | Win32Declare::DeleteFileAnsi
+            | Win32Declare::DeleteFileWide
+            | Win32Declare::SetLastError
+            | Win32Declare::CryptBinaryToStringWide
+            | Win32Declare::CryptStringToBinaryWide
     )
 }
 
@@ -68,6 +73,11 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SysStringLen => sys_string_len as *const (),
         Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
         Win32Declare::GuidFromString => guid_from_string as *const (),
+        Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
+        Win32Declare::DeleteFileWide => delete_file_wide as *const (),
+        Win32Declare::SetLastError => set_last_error as *const (),
+        Win32Declare::CryptBinaryToStringWide => crypt_binary_to_string_wide as *const (),
+        Win32Declare::CryptStringToBinaryWide => crypt_string_to_binary_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -94,6 +104,123 @@ extern "C" fn sleep(milliseconds: u32) {
         },
         ms => std::thread::sleep(Duration::from_millis(u64::from(ms))),
     }
+}
+
+/// SetLastError: the calling thread's last-error code, which VBA reads into LastDllError after
+/// the call (the Win32 and VBA references).
+unsafe extern "C" fn set_last_error(host: *const StandardHostServices, code: u32) {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.last_dll_error.set(code as i32);
+}
+
+const CRYPT_STRING_BASE64: u32 = 1;
+const CRYPT_STRING_NOCRLF: u32 = 0x4000_0000;
+
+fn refuse_crypt(host: &StandardHostServices, operation: &'static str) -> i32 {
+    host.refuse_declare(host.unsupported(crate::model::CapabilityId::DynamicLinking, operation));
+    0
+}
+
+/// CryptBinaryToStringW with CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF (the Win32 reference): a
+/// NULL output stores the length including the NUL; otherwise the string and its NUL are written
+/// and the length without the NUL stored. The reference does not give the line length used
+/// without CRYPT_STRING_NOCRLF, nor what an empty input or a short buffer gives: refused.
+unsafe extern "C" fn crypt_binary_to_string_wide(
+    host: *const StandardHostServices,
+    binary: *const u8,
+    count: u32,
+    flags: u32,
+    output: *mut u16,
+    length: *mut u32,
+) -> i32 {
+    const OPERATION: &str = "crypt_binary_to_string";
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if flags != CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
+        || binary.is_null()
+        || count == 0
+        || length.is_null()
+    {
+        return refuse_crypt(host, OPERATION);
+    }
+    // SAFETY: the Declare caller supplies `count` readable bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(binary, count as usize) };
+    let text: Vec<u16> = super::base64::encode(bytes).encode_utf16().collect();
+    let Ok(needed) = u32::try_from(text.len() + 1) else {
+        return refuse_crypt(host, OPERATION);
+    };
+    if output.is_null() {
+        // SAFETY: the caller supplies a writable DWORD.
+        unsafe { length.write_unaligned(needed) };
+        return 1;
+    }
+    // SAFETY: the caller supplies a readable DWORD.
+    if unsafe { length.read_unaligned() } < needed {
+        return refuse_crypt(host, OPERATION);
+    }
+    for (index, unit) in text.iter().copied().chain([0]).enumerate() {
+        // SAFETY: the caller's DWORD says the buffer holds `needed` UTF-16 units.
+        unsafe { output.add(index).write_unaligned(unit) };
+    }
+    // SAFETY: as above.
+    unsafe { length.write_unaligned(needed - 1) };
+    1
+}
+
+/// CryptStringToBinaryW with CRYPT_STRING_BASE64 (the Win32 reference): cchString 0 reads to
+/// the NUL; a NULL output stores the bytes needed; pdwSkip reads 0 (no header) and pdwFlags the
+/// format used. Text other than a canonical padded encoding, and a short buffer (whose
+/// out-parameters the reference leaves open), are refused.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn crypt_string_to_binary_wide(
+    host: *const StandardHostServices,
+    text: *const u16,
+    count: u32,
+    flags: u32,
+    binary: *mut u8,
+    size: *mut u32,
+    skip: *mut u32,
+    used: *mut u32,
+) -> i32 {
+    const OPERATION: &str = "crypt_string_to_binary";
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if flags != CRYPT_STRING_BASE64 || text.is_null() || size.is_null() {
+        return refuse_crypt(host, OPERATION);
+    }
+    let units = if count == 0 {
+        // SAFETY: cchString 0 means a NUL-terminated string.
+        unsafe { wide_units(text) }
+    } else {
+        // SAFETY: the caller supplies `count` readable UTF-16 units.
+        unsafe { std::slice::from_raw_parts(text, count as usize) }.to_vec()
+    };
+    let Some(bytes) = super::base64::decode(&units) else {
+        return refuse_crypt(host, OPERATION);
+    };
+    let Ok(needed) = u32::try_from(bytes.len()) else {
+        return refuse_crypt(host, OPERATION);
+    };
+    if !binary.is_null() {
+        // SAFETY: the caller supplies a readable DWORD.
+        if unsafe { size.read_unaligned() } < needed {
+            return refuse_crypt(host, OPERATION);
+        }
+        // SAFETY: the caller's DWORD says the buffer holds `needed` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), binary, bytes.len()) };
+    }
+    // SAFETY: the caller supplies writable DWORDs; skip and used may be NULL.
+    unsafe {
+        size.write_unaligned(needed);
+        if !skip.is_null() {
+            skip.write_unaligned(0);
+        }
+        if !used.is_null() {
+            used.write_unaligned(CRYPT_STRING_BASE64);
+        }
+    }
+    1
 }
 
 extern "C" fn process_id() -> u32 {
@@ -340,20 +467,38 @@ unsafe extern "C" fn get_environment_variable_wide(
     length
 }
 
+/// The text of a ByVal String argument: VBA passes a NUL-terminated copy in the active code
+/// page; `None` for a NULL pointer.
+///
+/// # Safety
+/// `path` is NULL or a readable, NUL-terminated byte string.
+unsafe fn ansi_argument(path: *const std::ffi::c_char) -> Option<String> {
+    (!path.is_null()).then(|| {
+        // SAFETY: the caller guarantees a NUL-terminated string.
+        let bytes = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+        let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
+        decode_codepage(bytes, codepage, false)
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+    })
+}
+
+/// The text at a wide-string address; `None` for a NULL pointer.
+///
+/// # Safety
+/// `path` is NULL or a readable, NUL-terminated UTF-16 string.
+unsafe fn wide_argument(path: *const u16) -> Option<String> {
+    // SAFETY: the caller guarantees a NUL-terminated UTF-16 string.
+    (!path.is_null()).then(|| String::from_utf16_lossy(&unsafe { wide_units(path) }))
+}
+
 unsafe extern "C" fn set_current_directory_ansi(
     host: *const StandardHostServices,
     path: *const std::ffi::c_char,
 ) -> i32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    let text = (!path.is_null()).then(|| {
-        // SAFETY: VBA passes a ByVal String as a NUL-terminated copy in the active code page.
-        let bytes = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
-        let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
-        decode_codepage(bytes, codepage, false)
-            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
-    });
-    set_current_directory(host, text)
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    set_current_directory(host, unsafe { ansi_argument(path) })
 }
 
 unsafe extern "C" fn set_current_directory_wide(
@@ -362,11 +507,43 @@ unsafe extern "C" fn set_current_directory_wide(
 ) -> i32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    let text = (!path.is_null()).then(|| {
-        // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-        String::from_utf16_lossy(&unsafe { wide_units(path) })
-    });
-    set_current_directory(host, text)
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    set_current_directory(host, unsafe { wide_argument(path) })
+}
+
+unsafe extern "C" fn delete_file_ansi(
+    host: *const StandardHostServices,
+    path: *const std::ffi::c_char,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    delete_file(host, unsafe { ansi_argument(path) })
+}
+
+unsafe extern "C" fn delete_file_wide(host: *const StandardHostServices, path: *const u16) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    delete_file(host, unsafe { wide_argument(path) })
+}
+
+/// DeleteFile: nonzero on success; 0 with the error the Win32 reference names for a missing
+/// (ERROR_FILE_NOT_FOUND) or read-only (ERROR_ACCESS_DENIED) file. Other failures are refused:
+/// the reference does not give their error. A success leaves LastDllError as it was, which
+/// Excel may not (RUN-ON-WINDOWS asks).
+fn delete_file(host: &StandardHostServices, text: Option<String>) -> i32 {
+    match host.declare_delete_file(text.as_deref()) {
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
 }
 
 /// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is

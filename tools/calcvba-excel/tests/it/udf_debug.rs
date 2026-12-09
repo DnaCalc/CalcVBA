@@ -195,3 +195,183 @@ fn the_vbes_reset_at_a_stop_in_a_worksheet_function_gives_value_error() {
     // dba1 D1 d: B1 = #VALUE! after Run > Reset.
     assert_eq!(value, XlValue::Err(XLERR_VALUE));
 }
+
+/// RUN-ON-WINDOWS X1 steps 5-8 (xll1): one IDE stays attached over three recalculations of
+/// `=Twice(A1)`. F5 at the first stop gives 10; the VBE's Reset at the second gives
+/// `#VALUE!` (dba1 D1 d); the breakpoint still holds after the Reset, and the third stops
+/// there again and gives 14.
+#[test]
+fn the_breakpoint_holds_after_reset_and_the_next_recalculation_stops_there() {
+    let _one = ONE_DEBUGGER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Rc::new(host(&[("Udfs", UDFS)], Run::Debugging));
+    let twice = host
+        .functions()
+        .iter()
+        .position(|f| f.name == "Twice")
+        .unwrap();
+    let (wake, woken) = mpsc::channel();
+    host.listen(DebugOptions {
+        program: "Book1.xlsx".into(),
+        paths: Vec::new(),
+        wake: Some(Arc::new(move || {
+            let _ = wake.send(());
+        })),
+        pump: Some((Box::new(|| {}), Duration::from_millis(2))),
+    })
+    .unwrap();
+    let (ready, configured) = mpsc::channel();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"sourceReference": 1}, "breakpoints": [{"line": LINE}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+        ide.request("configurationDone", json!({}));
+        ready.send(()).unwrap();
+        let mut seen = Vec::new();
+        for at_stop in [AtStop::Continue, AtStop::Reset, AtStop::Continue] {
+            let stopped = ide.event("stopped");
+            let stack = ide.request("stackTrace", json!({"threadId": 1}));
+            let frame = stack["stackFrames"][0].clone();
+            let x = ide.request(
+                "evaluate",
+                json!({"expression": "x", "frameId": frame["id"], "context": "watch"}),
+            )["result"]
+                .clone();
+            seen.push((stopped["reason"].clone(), frame["line"].clone(), x));
+            match at_stop {
+                AtStop::Continue => ide.request("continue", json!({"threadId": 1})),
+                AtStop::Reset => ide.request("terminate", json!({})),
+            };
+        }
+        ide.request("disconnect", json!({}));
+        seen
+    });
+    idle_until(&host, &woken, || configured.try_recv().is_ok());
+    let values: Vec<XlValue> = [5.0, 6.0, 7.0]
+        .into_iter()
+        .map(|a1| host.call(twice, &[XlValue::Num(a1)]))
+        .collect();
+    idle_until(&host, &woken, || ide.is_finished());
+    let seen = ide.join().unwrap();
+    host.stop_debugging().unwrap();
+    assert_eq!(
+        values,
+        [
+            XlValue::Num(10.0),
+            XlValue::Err(XLERR_VALUE),
+            XlValue::Num(14.0)
+        ]
+    );
+    let stop = |x: &str| (json!("breakpoint"), json!(LINE), json!(x));
+    assert_eq!(seen, [stop("5"), stop("6"), stop("7")]);
+}
+
+/// RUN-ON-WINDOWS X1's project (xll1 windows/project): `XllDebug.bas` with CRLF line ends,
+/// read through a `.basproj` that references Excel, as `CALCVBA_XLL_PROJECT` names it. X1's
+/// module also has `SheetCount`, which reads `Application`: Excel's type library resolves from
+/// the registry on Windows and is not here.
+const XLL_DEBUG_BAS: &str = "Attribute VB_Name = \"XllDebug\"\r\n\
+Option Explicit\r\n\
+\r\n\
+Public Function Twice(ByVal x As Double) As Double\r\n\
+    Twice = x * 2\r\n\
+End Function\r\n\
+\r\n\
+Public Function SlowTwice(ByVal x As Double) As Double\r\n\
+    Dim i As Long\r\n\
+    For i = 1 To 20000000\r\n\
+    Next i\r\n\
+    SlowTwice = x * 2\r\n\
+End Function\r\n";
+
+const XLL_DEBUG_BASPROJ: &str = "<Project>\r\n\
+  <PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup>\r\n\
+  <ItemGroup>\r\n\
+    <Module Include=\"XllDebug.bas\"/>\r\n\
+    <COMReference Include=\"Excel\"><Guid>{00020813-0000-0000-C000-000000000046}</Guid><VersionMajor>1</VersionMajor><VersionMinor>9</VersionMinor><Lcid>0</Lcid></COMReference>\r\n\
+  </ItemGroup>\r\n\
+</Project>\r\n";
+
+/// X1 steps 2-6: the IDE finds the module by its file, sets the breakpoint on that file's
+/// line 5 (`Twice = x * 2`), and the recalculation stops there.
+#[test]
+fn the_ide_breaks_on_a_line_of_the_file_the_project_file_names() {
+    let _one = ONE_DEBUGGER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-x1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("XllDebug.bas"), XLL_DEBUG_BAS).unwrap();
+    std::fs::write(dir.join("XllDebug.basproj"), XLL_DEBUG_BASPROJ).unwrap();
+    let (host, paths) = UdfHost::load_file(
+        &dir.join("XllDebug.basproj"),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        None,
+        Run::Debugging,
+    )
+    .unwrap();
+    let names: Vec<&str> = host.functions().iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Twice", "SlowTwice"]);
+    let file = dir.join("XllDebug.bas").to_string_lossy().into_owned();
+    assert_eq!(paths, [("XllDebug".to_string(), file.clone())]);
+    let (wake, woken) = mpsc::channel();
+    host.listen(DebugOptions {
+        program: dir.join("XllDebug.basproj").to_string_lossy().into_owned(),
+        paths,
+        wake: Some(Arc::new(move || {
+            let _ = wake.send(());
+        })),
+        pump: Some((Box::new(|| {}), Duration::from_millis(2))),
+    })
+    .unwrap();
+    let (ready, configured) = mpsc::channel();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        let sources = ide.request("loadedSources", json!({}));
+        let source = sources["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            // A module read from a file is the file: the IDE shows its name.
+            .find(|source| source["name"] == "XllDebug.bas")
+            .unwrap_or_else(|| panic!("{sources}"))
+            .clone();
+        let path = source["path"].clone();
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": [{"line": 5}]}),
+        );
+        ide.request("configurationDone", json!({}));
+        ready.send(()).unwrap();
+        let stopped = ide.event("stopped");
+        let stack = ide.request("stackTrace", json!({"threadId": 1}));
+        ide.request("continue", json!({"threadId": 1}));
+        ide.request("disconnect", json!({}));
+        (path, set, stopped, stack["stackFrames"][0].clone())
+    });
+    idle_until(&host, &woken, || configured.try_recv().is_ok());
+    let value = host.call(0, &[XlValue::Num(5.0)]);
+    idle_until(&host, &woken, || ide.is_finished());
+    let (path, set, stopped, frame) = ide.join().unwrap();
+    host.stop_debugging().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(path, json!(file));
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    assert_eq!(set["breakpoints"][0]["line"], 5, "{set}");
+    assert_eq!(stopped["reason"], "breakpoint", "{stopped}");
+    assert_eq!(frame["name"], "VBAProject.XllDebug.Twice", "{frame}");
+    assert_eq!(frame["line"], 5, "{frame}");
+    assert_eq!(frame["source"]["path"], json!(file), "{frame}");
+    assert_eq!(value, XlValue::Num(10.0));
+}

@@ -57,6 +57,8 @@ pub struct Server {
     /// The SHA-256 of each module file's bytes as this service last read or
     /// wrote them: `module.save` writes only over those.
     saved: std::collections::HashMap<ModuleId, String>,
+    /// How many connected clients hold each project open ([`Client::opened`]).
+    holds: std::collections::HashMap<ProjectId, usize>,
 }
 
 /// One client session's settings: what `initialize` set, and the
@@ -83,6 +85,10 @@ pub struct Client {
     /// `workspace.open_inline`): with `--listen` they stay open while a
     /// client that opened them is connected ([`Server::release`]).
     opened: Vec<ProjectId>,
+    /// Modules whose text the client is owed a `module_text` event for
+    /// though its snapshot holds it: another client's unsaved text in a
+    /// project this client opened after it (the client read the file).
+    owed: Vec<ModuleId>,
 }
 
 impl Default for Server {
@@ -105,6 +111,7 @@ impl Server {
             client: Client::default(),
             skills,
             saved: Default::default(),
+            holds: Default::default(),
         }
     }
 
@@ -202,19 +209,20 @@ impl Server {
         lines
     }
 
-    /// With `module_text` events on, one for each module whose text is not
-    /// the text the client has (another client's edit, or a file a vbacli
-    /// command wrote), and one with `removed` for each module it had that
-    /// is gone.
+    /// With `module_text` events on, one for each module of a project the
+    /// client opened whose text is not the text the client has (another
+    /// client's edit, or a file a vbacli command wrote), and one with
+    /// `removed` for each such module it had that is gone.
     fn text_events(&mut self) -> Vec<String> {
         if !self.client.text_events {
             return Vec::new();
         }
+        let owed = std::mem::take(&mut self.client.owed);
         let current = self.ws.current_solution();
         let Some(seen) = self.client.texts_seen.replace(current.clone()) else {
             return Vec::new();
         };
-        if seen.snapshot() == current.snapshot() {
+        if seen.snapshot() == current.snapshot() && owed.is_empty() {
             return Vec::new();
         }
         let same = |a: &str, b: &str| (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || a == b;
@@ -227,15 +235,21 @@ impl Server {
             })
             .to_string()
         };
+        let opened = &self.client.opened;
         let mut lines = Vec::new();
-        for project in current.projects() {
+        for project in current
+            .projects()
+            .into_iter()
+            .filter(|p| opened.contains(p))
+        {
             for module in current.modules(project) {
                 let Some(text) = current.module_text(module) else {
                     continue;
                 };
-                if seen
-                    .module_text(module)
-                    .is_some_and(|before| same(before, text))
+                if !owed.contains(&module)
+                    && seen
+                        .module_text(module)
+                        .is_some_and(|before| same(before, text))
                 {
                     continue;
                 }
@@ -247,7 +261,7 @@ impl Server {
                 })));
             }
         }
-        for project in seen.projects() {
+        for project in seen.projects().into_iter().filter(|p| opened.contains(p)) {
             for module in seen.modules(project) {
                 if current.module_text(module).is_none() {
                     lines.push(event(json!({
@@ -310,26 +324,33 @@ impl Server {
         for project in projects {
             if !self.client.opened.contains(project) {
                 self.client.opened.push(*project);
+                *self.holds.entry(*project).or_default() += 1;
+            }
+        }
+    }
+
+    /// One client fewer holds `project`; whether another still does.
+    fn let_go(&mut self, project: ProjectId) -> bool {
+        match self.holds.get_mut(&project) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                true
+            }
+            _ => {
+                self.holds.remove(&project);
+                false
             }
         }
     }
 
     /// A client that has gone lets go of the projects it opened: each that
-    /// none of the clients still connected (`others`) opened is closed, as
-    /// by `workspace.close`, so an IDE's unsaved text goes with the IDE
-    /// (cvr1 0249 finding 8). Whether the workspace changed.
-    pub fn release<'a>(
-        &mut self,
-        gone: &Client,
-        others: impl IntoIterator<Item = &'a Client>,
-    ) -> bool {
-        let held: Vec<ProjectId> = others
-            .into_iter()
-            .flat_map(|client| client.opened.iter().copied())
-            .collect();
+    /// no other connected client opened is closed, as by `workspace.close`,
+    /// so an IDE's unsaved text goes with the IDE (cvr1 0249 finding 8).
+    /// Whether the workspace changed.
+    pub fn release(&mut self, gone: &Client) -> bool {
         let mut changed = false;
         for project in &gone.opened {
-            if !held.contains(project) && self.ws.projects().contains(project) {
+            if !self.let_go(*project) && self.ws.projects().contains(project) {
                 changed |= self.ws.close_project(*project).is_ok();
             }
         }
@@ -535,11 +556,31 @@ impl Server {
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| OFFICE_EXTENSIONS.iter().any(|o| o.eq_ignore_ascii_case(e)));
+        let live = self.ws.projects();
         let ids = if office {
             vec![self.ws.load_office_file(path).map_err(workspace_failure)?]
         } else {
             self.ws.load_project_file(path).map_err(workspace_failure)?
         };
+        // A project another client has open may hold its unsaved text,
+        // which this client, reading the files, does not have.
+        if self.client.text_events {
+            for project in &ids {
+                if !live.contains(project) || self.client.opened.contains(project) {
+                    continue;
+                }
+                for module in self.ws.modules(*project) {
+                    let unsaved = self.saved.get(&module).is_some_and(|sha| {
+                        self.ws
+                            .module_text(module)
+                            .is_some_and(|text| sha256_hex(text.as_bytes()) != *sha)
+                    });
+                    if unsaved {
+                        self.client.owed.push(module);
+                    }
+                }
+            }
+        }
         self.hold(&ids);
         // The module files as read: what `module.save` may write over.
         for project in &ids {
@@ -555,10 +596,20 @@ impl Server {
         Ok(json!({"projects": self.project_infos(&ids)}))
     }
 
+    /// Close a project, unless another connected client opened it: then
+    /// this client only lets go of it.
     fn close(&mut self, args: &Value) -> Outcome {
         let project = self.project_arg(args)?;
+        if let Some(at) = self.client.opened.iter().position(|p| *p == project) {
+            self.client.opened.remove(at);
+            if self.let_go(project) {
+                return Ok(json!({"closed": false}));
+            }
+        } else if self.holds.contains_key(&project) {
+            return Ok(json!({"closed": false}));
+        }
         self.ws.close_project(project).map_err(workspace_failure)?;
-        Ok(json!({}))
+        Ok(json!({"closed": true}))
     }
 
     fn open_inline(&mut self, args: &Value) -> Outcome {

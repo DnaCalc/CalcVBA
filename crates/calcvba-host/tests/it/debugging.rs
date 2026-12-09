@@ -344,6 +344,45 @@ fn an_edit_at_a_stop_runs_from_the_procedures_next_call_and_watches_see_it() {
     assert_eq!(seen.borrow().watches, [Some(21.0), Some(24.0)]);
 }
 
+/// The idle handler runs VBA too (the Immediate window and Watches in design mode,
+/// dc-jz14k.3), so a host's COM policy covers it as it covers a call: native COM is refused
+/// there under a host that denies it.
+#[test]
+fn the_idle_handler_runs_under_the_hosts_com_policy() {
+    struct Continue;
+    impl<'a> DebugHost<'a> for Continue {
+        fn stopped(&mut self, _vm: &mut Vm3<'a>, _stop: DebugStop) -> DebugResume {
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+    struct Probe(Rc<RefCell<Option<bool>>>);
+    impl DebugInstaller for Probe {
+        fn install<'a>(self: Box<Self>, _target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let refused = self.0;
+            DebugInstall {
+                host: Box::new(Continue),
+                idle: Box::new(move |_vm: &mut Vm3<'a>| {
+                    *refused.borrow_mut() =
+                        Some(calcvba_com::authorize_native_com("com.dispatch", "idle").is_err());
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+    let safe =
+        calcvba_hal::PolicyHost::safe(calcvba_hal::adapters::builder::HostBuilder::new().build());
+    let session = debug_module()
+        .with_host(safe.into_host())
+        .into_session(Backend::Interpreter)
+        .unwrap();
+    let refused = Rc::new(RefCell::new(None));
+    session
+        .attach_debugger(Box::new(Probe(Rc::clone(&refused))))
+        .unwrap();
+    session.debug_idle().unwrap();
+    assert_eq!(*refused.borrow(), Some(true));
+}
+
 /// A document module's event handler under the debugger (dc-95pu4): it has no typed entry, so
 /// the session attaches the document and runs the handler in VM3 frames, where it stops at a
 /// breakpoint like any call. Linux-runnable: the document type is the stand-in

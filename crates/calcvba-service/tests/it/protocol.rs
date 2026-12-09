@@ -805,7 +805,7 @@ fn an_office_file_opens_and_a_project_closes() {
 
     assert_eq!(
         session.ok("workspace.close", json!({"project": name})),
-        json!({})
+        json!({"closed": true})
     );
     let status = session.ok("workspace.status", json!({}));
     assert_eq!(status["projects"], json!([]));

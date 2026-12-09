@@ -1780,6 +1780,29 @@ impl Engine {
         )
     }
 
+    /// Compile an Immediate line or a watch expression for no procedure in a program that
+    /// [`Self::compile_with_source_map`] built from `manifest`, for `Vm3::debug_execute_idle`
+    /// while no VBA runs (the VBE's design mode).
+    pub fn compile_in_project(
+        &self,
+        manifest: &calcvba_symbol::manifest::SymbolProjectManifest,
+        program: &calcvba_ir::CalcProgram,
+        input: calcvba_bind::frame_code::FrameInput<'_>,
+    ) -> Result<calcvba_ir::source_map::FrameCode, calcvba_bind::frame_code::FrameCompileError>
+    {
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(self.effective_codepage(manifest.codepage));
+        let manifest = self.manifest_with_runtime_conditional_target(manifest);
+        let _policy = self.host_services.enter_com_policy();
+        calcvba_bind::frame_code::compile_in_project(
+            &manifest,
+            &self.bind_types(),
+            program,
+            input,
+            &calcvba_ir::elaborate::ElaborateOptions::default(),
+        )
+    }
+
     /// Like [`Self::execute_manifest_with_variant_snapshot_vm3`], but also surfaces the final
     /// `Err` object and distinguishes an uncaught VBA error from a vm3 defect — the observable
     /// the differential error-state axis needs. Keep the VM alive through entry

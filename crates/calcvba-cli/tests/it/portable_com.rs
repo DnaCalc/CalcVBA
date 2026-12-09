@@ -249,6 +249,17 @@ fn faithful_mode_file_system_object_takes_wildcards_in_the_last_component() {
 }
 
 #[test]
+fn faithful_mode_deletes_a_read_only_file_only_with_force() {
+    // DeleteFile and File.Delete: "force: True if files with the read-only attribute set are to
+    // be deleted; False (default) if they are not" (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-delete-read-only",
+        include_str!("../fixtures/portable-fso-delete-read-only.bas"),
+        "True:True|True:True|False|False",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

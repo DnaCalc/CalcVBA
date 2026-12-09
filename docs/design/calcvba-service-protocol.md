@@ -255,15 +255,22 @@ the next run on it; 73 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last; `duplicate_project` (nothing opened) when a project of the closure has the name of an open project read from another file or made in memory |
 | `workspace.close` | `project` | `{}`; its modules leave the workspace and projects referencing it no longer find it |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
 
-An Office file's project is read through `calcvba-office`; each module's
-text is its stream's source as the compiler compiles it, `Attribute` lines
-included (the VBE's code pane hides them). Edits stay in the workspace; the
-file is not written.
+A project is known by the file it was read from: opening a file whose
+project is already open (by any spelling of its path) answers that project
+and changes nothing. A project file's module text is its file's text as
+read: a class or form file keeps its export header (`VERSION`, the `BEGIN
+... END` designer block) and line breaks, and every position is a position
+in that file. The compiler compiles the text with the header blanked to
+spaces; a module the loader rewrites (a top-level mainline) keeps the
+loader's text. An Office file's project is read through `calcvba-office`;
+each module's text is its stream's source as the compiler compiles it,
+`Attribute` lines included (the VBE's code pane hides them). Edits stay in
+the workspace; the file is not written.
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text`, `pretty_list?` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
@@ -301,14 +308,17 @@ file is not written.
   in a branch that is not compiled, each without its indentation and line
   break. With `trivia: true` whitespace, line breaks, line continuations
   and comments are included too and the tokens' texts concatenate to the
-  module text exactly (the tree is lossless). `Directive` and
-  `InactiveText` tokens are included either way.
+  module text exactly (the tree is lossless). A class or form file's export
+  header lines are `ExportHeader` tokens. `Directive`, `InactiveText` and
+  `ExportHeader` tokens are included either way.
 - The `compiler` view is the tree the compiler parses: the same text with
   the excluded lines blanked to spaces (offsets are the module text's), and
-  `excluded` lists those lines (`kind` is `directive` or `inactive`).
+  `excluded` lists those lines (`kind` is `directive`, `inactive`, or
+  `header` for an export header line).
 - `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
   `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
-  directive line, `inactive` for a line conditional compilation leaves out),
+  directive line, `inactive` for a line conditional compilation leaves out
+  or an export header line),
   or for a name the kind of the symbol it resolves to (as in Symbols);
   `identifier` is a name that resolves to nothing. Spans are in text order;
   whitespace is not classified.

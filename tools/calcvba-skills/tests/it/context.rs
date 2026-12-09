@@ -457,3 +457,38 @@ fn all_diagnostics_list_every_compile_error_past_the_first() {
         first["diagnostics"][0]["message"]
     );
 }
+
+#[test]
+fn all_diagnostics_include_binding_errors_beside_syntax_errors() {
+    let dir = scratch("mixed-diagnostics");
+    std::fs::write(
+        dir.join("Broken.bas"),
+        "Attribute VB_Name = \"Broken\"\nSub Unfinished()\n    Dim result As Long\n    result = (2 + 3\nEnd Sub\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Calls.bas"),
+        "Attribute VB_Name = \"Calls\"\nOption Explicit\nSub Check()\n    MissingProcedure\nEnd Sub\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let first = ok(run(&mut sessions, &dir, "diag.get_diagnostics", json!({})));
+    assert_eq!(first["error_count"], 1, "{first:#}");
+    assert_eq!(first["diagnostics"][0]["code"], "SYN-E-PARSE");
+
+    let all = ok(run(
+        &mut sessions,
+        &dir,
+        "diag.get_diagnostics",
+        json!({"all": true}),
+    ));
+    assert_eq!(all["error_count"], 2, "{all:#}");
+    assert_eq!(all["diagnostics"][0], first["diagnostics"][0]);
+    assert_eq!(
+        all["diagnostics"][1]["code"],
+        "BIND-E-SUB-OR-FUNCTION-NOT-DEFINED"
+    );
+    assert_eq!(all["diagnostics"][1]["module"], "Calls");
+    assert_eq!(all["diagnostics"][1]["line"], 4);
+    assert_eq!(all["diagnostics"][1]["column"], 5);
+}

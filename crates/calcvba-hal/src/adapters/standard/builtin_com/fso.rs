@@ -12,7 +12,7 @@ use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
 use crate::adapters::standard::StandardHostServices;
-use crate::adapters::standard::filesystem::expand_host_wildcard_paths;
+use crate::adapters::standard::filesystem::{VB_READONLY, expand_host_wildcard_paths};
 use crate::traits::FileSystemHal;
 use crate::{CapabilityId, HalResult};
 
@@ -263,7 +263,14 @@ pub(super) fn file_operation(
             } else {
                 "fso_delete_folder"
             };
-            let [spec, _force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let [spec, force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let force = match force {
+                Some(value) => coerce_to(value, VarType::Boolean)
+                    .map_err(|_| fault(host, 13))?
+                    .as_bool()
+                    .unwrap_or(false),
+                None => false,
+            };
             let (paths, _) = matching(host, op, spec, !file, true)?;
             for path in paths {
                 let result = if file {
@@ -271,6 +278,21 @@ pub(super) fn file_operation(
                     // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
                     if path.is_dir() {
                         continue;
+                    }
+                    // "force: True if files with the read-only attribute set are to be
+                    // deleted; False (default) if they are not" (VBA reference). The error's
+                    // number is not yet observed (shm1 fso3 probe).
+                    if !force
+                        && host
+                            .file_attributes(&path)
+                            .is_ok_and(|bits| bits & VB_READONLY != 0)
+                    {
+                        return Err(com_file_error(
+                            host,
+                            op,
+                            &path,
+                            io::ErrorKind::PermissionDenied.into(),
+                        ));
                     }
                     fs::remove_file(&path)
                 } else if path.is_dir() {

@@ -33,6 +33,32 @@ pub fn load_project_closure_with_entry(
     path: &Path,
     entry_override: Option<&str>,
 ) -> Result<Vec<sym::SymbolProjectManifest>, BasProjError> {
+    Ok(load_closure(path, entry_override)?
+        .into_iter()
+        .map(|project| project.manifest)
+        .collect())
+}
+
+/// A project of a closure, with the files it was read from.
+#[derive(Debug, Clone)]
+pub struct ClosureProject {
+    pub manifest: sym::SymbolProjectManifest,
+    /// The project file, canonical.
+    pub path: PathBuf,
+    /// The files its modules were read from. A module the loader makes
+    /// (an entry-point shim) has none.
+    pub module_files: Vec<crate::load::ModuleSourceFile>,
+}
+
+/// As [`load_project_closure`], with each project's file and module files.
+pub fn load_project_closure_files(path: &Path) -> Result<Vec<ClosureProject>, BasProjError> {
+    load_closure(path, None)
+}
+
+fn load_closure(
+    path: &Path,
+    entry_override: Option<&str>,
+) -> Result<Vec<ClosureProject>, BasProjError> {
     // The entry project itself — a missing file here is the project, not a missing
     // *reference*, so report it as I/O rather than `ProjectReferenceNotFound`.
     let root = path.canonicalize().map_err(|e| BasProjError::Io {
@@ -86,7 +112,7 @@ pub fn load_project_closure_with_entry(
                 other => other.clone(),
             })
             .collect();
-        manifests.push(sym::SymbolProjectManifest {
+        let manifest = sym::SymbolProjectManifest {
             project_name: node.project_name.clone(),
             project_kind: node.project_kind,
             modules: node.modules.clone(),
@@ -95,6 +121,11 @@ pub fn load_project_closure_with_entry(
             conditional_constants: node.conditional_constants.clone(),
             conditional_compilation_target: node.conditional_compilation_target,
             codepage: node.codepage,
+        };
+        manifests.push(ClosureProject {
+            manifest,
+            path: canonical_path.clone(),
+            module_files: node.module_files.clone(),
         });
     }
     Ok(manifests)
@@ -111,6 +142,7 @@ struct ProjectNode {
     conditional_compilation_target: calcvba_symbol::cond_comp::ConditionalCompilationTarget,
     codepage: Option<u16>,
     direct_refs: Vec<PathBuf>,
+    module_files: Vec<crate::load::ModuleSourceFile>,
 }
 
 /// Post-order walk: load each project once (diamond dedup via `nodes`), recurse
@@ -220,6 +252,7 @@ fn build_node(
         conditional_compilation_target: loaded.conditional_compilation_target,
         codepage: loaded.codepage,
         direct_refs,
+        module_files: loaded.module_files,
     })
 }
 

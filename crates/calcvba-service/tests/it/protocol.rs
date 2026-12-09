@@ -761,9 +761,11 @@ fn an_office_file_opens_and_a_project_closes() {
     let name = projects[0]["name"].as_str().unwrap().to_string();
     let status = session.ok("workspace.status", json!({}));
     assert_eq!(status["projects"].as_array().unwrap().len(), 1);
-    // The second open of the same project is refused.
-    let error = session.error("workspace.open", json!({"path": path}));
-    assert_eq!(error["code"], json!("duplicate_project"));
+    // The second open of the same file is the project already open.
+    let again = session.ok("workspace.open", json!({"path": path}));
+    assert_eq!(again["projects"], opened["projects"]);
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 1);
 
     assert_eq!(
         session.ok("workspace.close", json!({"project": name})),

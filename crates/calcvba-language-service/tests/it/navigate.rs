@@ -290,3 +290,165 @@ impl WithLen for Location {
         self
     }
 }
+
+/// A descriptor-backed library (types only): hover on an early-bound
+/// variable's members shows each member's declaration from the descriptor.
+mod descriptor_hover {
+    use super::*;
+    use calcvba_com::{
+        OptionalParamDefault, TypeLibMemberInvokeKind as Kind, TypeLibMemberMetadata,
+        TypeLibMetadataBlob, TypeLibParamType as Ty, TypeLibResolveRequest,
+        TypeLibResolvedIdentity, TypeLibWireType,
+    };
+    use calcvba_symbol::TypeLibResolver;
+    use calcvba_symbol::manifest::ProjectReference;
+    use std::sync::Arc;
+
+    struct Widgets;
+
+    fn member(
+        name: &str,
+        token: i32,
+        invoke_kind: Kind,
+        parameters: &[(&str, Ty, bool)],
+        return_type: Option<TypeLibWireType>,
+    ) -> TypeLibMemberMetadata {
+        TypeLibMemberMetadata {
+            name: name.into(),
+            token,
+            vtable_slot: None,
+            requires_argument: parameters.iter().any(|p| !p.2),
+            invoke_kind,
+            parameter_names: parameters.iter().map(|p| p.0.to_string()).collect(),
+            parameter_optional: parameters.iter().map(|p| p.2).collect(),
+            parameter_optional_defaults: Vec::<OptionalParamDefault>::new(),
+            is_default_member: false,
+            parameter_wire_types: Vec::new(),
+            parameter_iids: Vec::new(),
+            parameter_types: parameters.iter().map(|p| p.1).collect(),
+            return_type: return_type.as_ref().map(|wire| match wire {
+                TypeLibWireType::Automation(ty) => *ty,
+                _ => Ty::Object,
+            }),
+            return_wire_type: return_type,
+            callconv_is_stdcall: false,
+            is_dual: false,
+            interface_iid: None,
+            source_typekind: None,
+            vtable_slot_bound: None,
+        }
+    }
+
+    impl TypeLibResolver for Widgets {
+        fn resolve(&self, request: &TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            if !request.reference_name.eq_ignore_ascii_case("Widgets") {
+                return None;
+            }
+            let long = Some(TypeLibWireType::Automation(Ty::Long));
+            let text = Some(TypeLibWireType::Automation(Ty::String));
+            let members = vec![
+                member("Count", 1, Kind::PropertyGet, &[], long),
+                member("Caption", 2, Kind::PropertyGet, &[], text.clone()),
+                member(
+                    "Caption",
+                    2,
+                    Kind::PropertyPut,
+                    &[("RHS", Ty::String, false)],
+                    None,
+                ),
+                member(
+                    "Move",
+                    3,
+                    Kind::Method,
+                    &[("Left", Ty::Single, false), ("Top", Ty::Variant, true)],
+                    None,
+                ),
+                member(
+                    "Find",
+                    4,
+                    Kind::Method,
+                    &[("Name", Ty::String, false)],
+                    Some(TypeLibWireType::InterfacePointer {
+                        name: "Widget".into(),
+                    }),
+                ),
+            ];
+            Some(TypeLibMetadataBlob {
+                constants: Vec::new(),
+                identity: TypeLibResolvedIdentity {
+                    reference_name: request.reference_name.clone(),
+                    requested_coclass: request.requested_coclass.clone(),
+                    importlib: "descriptor".into(),
+                    libid: request.libid_hint.clone(),
+                    major_version: 1,
+                    minor_version: 0,
+                    lcid: None,
+                    cache_key: "descriptor-hover-widgets".into(),
+                },
+                activation_prog_id: Some("Widgets.Widget".into()),
+                member_name_to_token: members.iter().map(|m| (m.name.clone(), m.token)).collect(),
+                members,
+                events: Vec::new(),
+                coclass_names: vec!["Widget".into()],
+                enum_type_names: Vec::new(),
+                coclass_prog_ids: vec![("Widget".into(), "Widgets.Widget".into())],
+                app_objects: Vec::new(),
+                extensible: false,
+            })
+        }
+    }
+
+    #[test]
+    fn hover_on_a_type_library_member_shows_its_descriptor_declaration() {
+        let text = "Sub Main(w As Widgets.Widget)\r
+    Debug.Print w.Count, w.Find(\"a\").Caption\r
+    w.Caption = \"b\"\r
+    w.Move 1\r
+End Sub\r
+";
+        let mut manifest = project(
+            "VBAProject",
+            vec![module("Module1", ModuleKind::Procedural, text)],
+            &[],
+        );
+        manifest.references.push(ProjectReference::TypeLibrary {
+            name: "Widgets".into(),
+            guid: Some("{1967BEAC-A012-4000-8000-000000000003}".into()),
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: Some(0),
+            import_lib: None,
+        });
+        let mut ws = Workspace::with_type_libraries(Arc::new(Widgets));
+        let project = ws.add_project(manifest).unwrap();
+        let m1 = module_id(&ws, project, "Module1");
+        for (needle, n, expected) in [
+            ("Count", 0, "Property Get Count() As Long"),
+            ("Find", 0, "Function Find(Name As String) As Widget"),
+            ("Caption", 0, "Property Get Caption() As String"),
+            ("Caption", 1, "Property Let Caption(RHS As String)"),
+            (
+                "Move",
+                0,
+                "Sub Move(Left As Single, Optional Top As Variant)",
+            ),
+        ] {
+            let at = find(text, needle, n);
+            let hover = ws
+                .hover(m1, at.start)
+                .unwrap_or_else(|| panic!("{needle} {n}: no hover"));
+            assert_eq!(hover.range, at, "{needle} {n}");
+            assert_eq!(hover.text, expected, "{needle} {n}");
+        }
+        // A member's returned interface is a receiver too.
+        let caret = find(text, "Caption", 0).start;
+        let labels: Vec<String> = ws
+            .completions(m1, caret)
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
+        for name in ["Caption", "Count", "Find", "Move"] {
+            assert!(labels.iter().any(|l| l == name), "{name}: {labels:?}");
+        }
+    }
+}

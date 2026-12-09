@@ -8,6 +8,7 @@ repository.workspace = true
 description = "VBA language service core: a workspace of projects with compiler diagnostics, outline, navigation, completion, rename, pretty listing and semantic tokens, as a Rust API."
 
 [dependencies]
+calcvba-com.workspace = true
 calcvba-diagnostics.workspace = true
 calcvba-syntax.workspace = true
 calcvba-symbol.workspace = true

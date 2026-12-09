@@ -431,11 +431,16 @@ impl<'a> Resolver<'a> {
                 Some(match binding.symbol {
                     Some(symbol) => self.resolved_symbol(symbol, name),
                     None => {
-                        let member = match &binding.route {
-                            calcvba_symbol::DispatchRoute::ComMember { member_name, .. } => {
-                                member_name.as_str()
-                            }
-                            _ => name,
+                        let (member, ty) = match &binding.route {
+                            calcvba_symbol::DispatchRoute::ComMember {
+                                member_name,
+                                member,
+                                ..
+                            } => (
+                                member_name.as_str(),
+                                Some(calcvba_bind::com_member_return_type(member)),
+                            ),
+                            _ => (name, None),
                         };
                         Resolved {
                             target: Target::External(ExternalName::member(
@@ -443,7 +448,7 @@ impl<'a> Resolver<'a> {
                                 member,
                             )),
                             kind: external_kind(&binding.route),
-                            ty: None,
+                            ty,
                             key: SymbolKey::of_binding(self.env, &binding, name),
                         }
                     }

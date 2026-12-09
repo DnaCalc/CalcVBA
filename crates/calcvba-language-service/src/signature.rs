@@ -8,6 +8,10 @@
 //! declaration as written; a VBA library function its catalogued parameters;
 //! a type library member its parameter names.
 
+use calcvba_bundle::ProjectMemberKind;
+use calcvba_com::{
+    TypeLibMemberInvokeKind, TypeLibMemberMetadata, TypeLibParamType, TypeLibWireType,
+};
 use calcvba_symbol::ResolutionContext;
 use calcvba_symbol::binding::{Binding, DispatchRoute};
 use calcvba_symbol::catalog::intrinsic_entry;
@@ -17,6 +21,7 @@ use calcvba_syntax::{SyntaxKind, SyntaxNode};
 use crate::completion::{path_at, receiver_text};
 use crate::resolve::{ModuleView, Receiver, Resolver, find_in_scope_any, walk_with_path};
 use crate::syntax::{header_text, name_text};
+use crate::text::TextRange;
 use crate::workspace::{ModuleId, Solution};
 
 /// The signature of the procedure being called.
@@ -247,6 +252,248 @@ impl Solution {
             active_parameter: None,
         })
     }
+}
+
+impl Solution {
+    /// The type-library member named at `offset` (`w.Count`, `w.Caption = x`,
+    /// `.Move 1`): the name's range and the member's declaration from the
+    /// library's descriptor. The target of an assignment is the member's `Let`
+    /// (or its `Set`, in a `Set` statement).
+    pub(crate) fn library_member_at(
+        &self,
+        module: ModuleId,
+        offset: u32,
+    ) -> Option<(TextRange, String)> {
+        let text = self.module_text(module)?;
+        let (start, end) = name_bounds(text, offset as usize)?;
+        if !text[..start].ends_with('.') {
+            return None;
+        }
+        let callee = receiver_text(&text[..end]);
+        let project = self.module_project(module)?;
+        let analysis = self.analysis(project);
+        let resolver = Resolver::new(self, &analysis)?;
+        let view = resolver.view(module)?;
+        let path = path_at(view.root, start as u32);
+        let parse = calcvba_syntax::parse_expression(&callee);
+        let expr = parse
+            .syntax()
+            .child_nodes()
+            .into_iter()
+            .find(|n| n.kind() == SyntaxKind::MemberExpr)?;
+        let token = expr.member_name_token()?;
+        let receiver = match expr.member_receiver() {
+            Some(inner) => resolver.receiver_of(&view, inner, &path)?,
+            None => resolver.with_receiver(&view, &path)?,
+        };
+        let Receiver::Value(ty) = receiver else {
+            return None;
+        };
+        let scope = resolver.scope_of(&view, &path);
+        let (read, write) = (None, Some(ProjectMemberKind::PropertyLet));
+        let set = Some(ProjectMemberKind::PropertySet);
+        let wants = match assignment_of(&path, text, start, end) {
+            Some(SyntaxKind::SetStmt) => [set, write, read],
+            Some(_) => [write, set, read],
+            None => [read, write, set],
+        };
+        let binding = wants.into_iter().find_map(|want| {
+            resolver
+                .env
+                .resolve_member_from_scope(scope, &ty, name_text(&token), want)
+        })?;
+        let DispatchRoute::ComMember {
+            member_name,
+            member,
+            ..
+        } = &binding.route
+        else {
+            return None;
+        };
+        Some((
+            TextRange::new(start as u32, end as u32),
+            descriptor_declaration(member_name, member),
+        ))
+    }
+}
+
+/// The identifier around `offset`, as byte bounds.
+fn name_bounds(text: &str, offset: usize) -> Option<(usize, usize)> {
+    if !text.is_char_boundary(offset) {
+        return None;
+    }
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_name(*c))
+        .last()
+        .map_or(offset, |(i, _)| i);
+    let end = text[offset..]
+        .char_indices()
+        .find(|(_, c)| !is_name(*c))
+        .map_or(text.len(), |(i, _)| offset + i);
+    (start < end).then_some((start, end))
+}
+
+/// The kind of assignment statement whose target ends with the name at
+/// `start..end`, if any.
+fn assignment_of(
+    path: &[SyntaxNode<'_>],
+    text: &str,
+    start: usize,
+    end: usize,
+) -> Option<SyntaxKind> {
+    let statement = path.iter().rev().find(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::AssignStmt | SyntaxKind::LetStmt | SyntaxKind::SetStmt
+        )
+    })?;
+    let (target_start, target_end) = statement.assign_target()?.text_range();
+    let (target_start, target_end) = (target_start as usize, target_end as usize);
+    (target_start <= start && end <= target_end && text.get(end..target_end)?.trim().is_empty())
+        .then_some(statement.kind())
+}
+
+/// A type-library member as a VBA declaration: `Property Get Count() As
+/// Long`, `Sub Move(Left As Single, Optional Top As Variant)`.
+fn descriptor_declaration(name: &str, member: &TypeLibMemberMetadata) -> String {
+    let parameters: Vec<String> = member
+        .parameter_names
+        .iter()
+        .enumerate()
+        .map(|(i, parameter)| {
+            let mut declared = String::new();
+            if member.parameter_optional.get(i).copied().unwrap_or(false) {
+                declared.push_str("Optional ");
+            }
+            let wire = member.parameter_wire_types.get(i);
+            let ty = member.parameter_types.get(i);
+            let by_ref = matches!(
+                wire,
+                Some(
+                    TypeLibWireType::ByRefSafeArray { .. }
+                        | TypeLibWireType::ByRefSafeArrayVariant
+                        | TypeLibWireType::ByRefRecord { .. }
+                )
+            ) || ty.is_some_and(|ty| type_name(*ty).1);
+            if by_ref {
+                declared.push_str("ByRef ");
+            }
+            declared.push_str(parameter);
+            if let Some(ty) = wire_type_name(wire, ty) {
+                declared.push_str(" As ");
+                declared.push_str(&ty);
+            }
+            declared
+        })
+        .collect();
+    let returns = wire_type_name(
+        member.return_wire_type.as_ref(),
+        member.return_type.as_ref(),
+    );
+    let head = match member.invoke_kind {
+        TypeLibMemberInvokeKind::PropertyGet => "Property Get",
+        TypeLibMemberInvokeKind::PropertyPut => "Property Let",
+        TypeLibMemberInvokeKind::PropertyPutRef => "Property Set",
+        TypeLibMemberInvokeKind::Method if returns.is_some() => "Function",
+        TypeLibMemberInvokeKind::Method => "Sub",
+    };
+    let mut declaration = format!("{head} {name}({})", parameters.join(", "));
+    if let Some(returns) = returns
+        && !matches!(
+            member.invoke_kind,
+            TypeLibMemberInvokeKind::PropertyPut | TypeLibMemberInvokeKind::PropertyPutRef
+        )
+    {
+        declaration.push_str(" As ");
+        declaration.push_str(&returns);
+    }
+    declaration
+}
+
+/// The VBA name of a descriptor type: the interface or record named by the
+/// wire type, an array of its element, else the Automation type.
+fn wire_type_name(wire: Option<&TypeLibWireType>, ty: Option<&TypeLibParamType>) -> Option<String> {
+    match wire {
+        Some(
+            TypeLibWireType::InterfacePointer { name }
+            | TypeLibWireType::Record { name, .. }
+            | TypeLibWireType::ByRefRecord { name, .. },
+        ) => Some(name.clone()),
+        Some(
+            TypeLibWireType::SafeArray { element_vt, .. }
+            | TypeLibWireType::ByRefSafeArray { element_vt, .. },
+        ) => vt_name(*element_vt).map(|element| format!("{element}()")),
+        Some(TypeLibWireType::SafeArrayVariant | TypeLibWireType::ByRefSafeArrayVariant) => {
+            Some("Variant()".into())
+        }
+        Some(TypeLibWireType::Automation(ty)) => Some(type_name(*ty).0)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string),
+        None => ty
+            .map(|ty| type_name(*ty).0)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string),
+    }
+}
+
+/// An Automation type's VBA name, and whether it is passed by reference. A
+/// record without its name has none.
+fn type_name(ty: TypeLibParamType) -> (&'static str, bool) {
+    use TypeLibParamType as T;
+    match ty {
+        T::Variant => ("Variant", false),
+        T::Long => ("Long", false),
+        T::Integer => ("Integer", false),
+        T::String => ("String", false),
+        T::Boolean => ("Boolean", false),
+        T::Double => ("Double", false),
+        T::Single => ("Single", false),
+        T::Currency => ("Currency", false),
+        T::Date => ("Date", false),
+        T::Decimal => ("Variant", false),
+        T::Object => ("Object", false),
+        T::Byte => ("Byte", false),
+        T::LongLong => ("LongLong", false),
+        T::LongPtr => ("LongPtr", false),
+        T::Record => ("", false),
+        T::ByRefVariant => ("Variant", true),
+        T::ByRefLong => ("Long", true),
+        T::ByRefInteger => ("Integer", true),
+        T::ByRefString => ("String", true),
+        T::ByRefDouble => ("Double", true),
+        T::ByRefSingle => ("Single", true),
+        T::ByRefCurrency => ("Currency", true),
+        T::ByRefDate => ("Date", true),
+        T::ByRefDecimal => ("Variant", true),
+        T::ByRefObject => ("Object", true),
+        T::ByRefByte => ("Byte", true),
+        T::ByRefBoolean => ("Boolean", true),
+        T::ByRefLongLong => ("LongLong", true),
+        T::ByRefLongPtr => ("LongPtr", true),
+        T::ByRefRecord => ("", true),
+    }
+}
+
+/// A safe array element's VBA type, by its `VARTYPE`.
+fn vt_name(vt: u16) -> Option<&'static str> {
+    Some(match vt {
+        2 => "Integer",
+        3 => "Long",
+        4 => "Single",
+        5 => "Double",
+        6 => "Currency",
+        7 => "Date",
+        8 => "String",
+        9 | 13 => "Object",
+        11 => "Boolean",
+        12 => "Variant",
+        17 => "Byte",
+        20 => "LongLong",
+        _ => return None,
+    })
 }
 
 /// A library member's signature, `Name(a, [b])`.

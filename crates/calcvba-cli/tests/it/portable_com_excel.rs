@@ -242,3 +242,8 @@ fn byte_array_text_matches_excel() {
     // Excel's description of that error is "Type mismatch".
     assert_lines_match_excel("c7d", &["LenB(a Variant array)"]);
 }
+
+#[test]
+fn ado_stream_edges_match_excel() {
+    assert_lines_match_excel("c4", &[]);
+}

@@ -590,7 +590,7 @@ fn faithful_mode_adodb_stream_charsets_lines_and_errors() {
     assert_probe(
         "ado-stream-charsets",
         include_str!("../fixtures/portable-adodb-stream-charsets.bas"),
-        "iso-8859-1:636166E9:True\nWindows-1252:8031:True\nus-ascii:6361663F:False\n\
+        "iso-8859-1:636166E9:True\nWindows-1252:8031:True\nus-ascii:63616665:False\n\
          shift_jis:93FA61:True\n8\none|t|5\n\
          type:3219:ADODB.Stream:Operation is not allowed in this context.\n\
          save:3004:ADODB.Stream:Write to file failed.\n\

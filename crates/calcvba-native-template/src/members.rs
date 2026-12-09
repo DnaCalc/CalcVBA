@@ -85,6 +85,50 @@ pub(super) unsafe fn own_enumeration(
     })
 }
 
+/// What a client's object is worth where a value is wanted (an operator's operand, a library
+/// function's argument): its default member, read with no arguments until the answer is no
+/// such object, as VM3 and the JIT read it. Every other value comes back as it is.
+///
+/// # Safety
+/// Context is the active frame's; an object in `value` is a live COM object of this thread.
+#[cfg(not(windows))]
+pub(super) unsafe fn own_value(context: *mut Context, mut value: Variant) -> Result<Variant, i32> {
+    for _ in 0..64 {
+        let Some(object) = value.as_object_ref().filter(foreign) else {
+            return Ok(value);
+        };
+        let call = DynamicMemberCall {
+            name: None,
+            kind: DynamicMemberKind::Get,
+            arguments: Vec::new(),
+        };
+        // SAFETY: inherited; a failure is published as the frame's error.
+        value = unsafe {
+            calcvba_com::late_dispatch::invoke(
+                &object,
+                &call,
+                &mut [],
+                &mut *context.cast::<TypedContext>(),
+            )
+            .map_err(|fault| {
+                super::execution::typed_fault(context, fault)
+                    .err()
+                    .unwrap_or(5)
+            })?
+        };
+    }
+    Err(28)
+}
+
+/// On Windows the host's COM stands for every object of a client.
+///
+/// # Safety
+/// None: the value is handed back.
+#[cfg(windows)]
+pub(super) unsafe fn own_value(_: *mut Context, value: Variant) -> Result<Variant, i32> {
+    Ok(value)
+}
+
 /// # Safety
 /// Array owns an initialized Variant; kinds/indices span rank native cells. Value is an
 /// initialized native cell of kind, writable for a get and borrowed for a store.

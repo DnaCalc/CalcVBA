@@ -19,6 +19,11 @@ pub(in crate::adapters::standard) struct AdoStream {
     open: bool,
     binary: bool,
     charset: Charset,
+    /// `Charset` as it was set; `None` for "Unicode".
+    charset_name: Option<String>,
+    /// The second half of a character beyond the BMP whose first half `ReadText` gave, and the
+    /// position that read left.
+    half_read: Option<(usize, u16)>,
     /// `Mode`, a ConnectModeEnum value: adModeUnknown (0) is the in-memory default.
     mode: i32,
     line_separator: LineSeparator,
@@ -57,12 +62,13 @@ fn refused(host: &StandardHostServices, operation: &'static str) -> HalError {
     host.unsupported(CapabilityId::ComActivationDispatch, operation)
 }
 
-/// A write to a stream opened read only: the stream's own HRESULT (Excel, adocopy).
+/// What the stream under ADO refuses: a write to a stream opened read only, and what it can make
+/// nothing of (Excel, c4).
 const ACCESS_DENIED: i32 = -2_147_287_035;
+const INVALID_ARGUMENT: i32 = -2_147_024_809;
 
-/// An ADO error: its number, ADO's text for it and "ADODB.Stream" as its source. 3001, 3219,
-/// 3704, 3705 and the HRESULT read so in Excel (adocopy), 3004 and the source too (ww27); 3002
-/// is the ADO reference's (ErrorValueEnum).
+/// An ADO error: its number, the text for it and who says so, "ADODB.Stream" or, of the stream
+/// under it, "Provider" (Excel, adocopy, c4 and ww27).
 fn ado_error(host: &StandardHostServices, number: i32) -> HalError {
     let description = match number {
         3001 => {
@@ -75,38 +81,49 @@ fn ado_error(host: &StandardHostServices, number: i32) -> HalError {
         3704 => "Operation is not allowed when the object is closed.",
         3705 => "Operation is not allowed when the object is open.",
         ACCESS_DENIED => "Access Denied.",
+        INVALID_ARGUMENT => "The parameter is incorrect.",
         _ => return fault(host, number),
     };
     host.com_call_fault(
         "dispatch_invoke",
         ComFault {
             description: Some(description.into()),
-            source: Some("ADODB.Stream".into()),
+            source: Some(
+                if number < 0 {
+                    "Provider"
+                } else {
+                    "ADODB.Stream"
+                }
+                .into(),
+            ),
             ..ComFault::number(number)
         },
     )
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 enum Charset {
     #[default]
     Unicode,
+    UnicodeBigEndian,
     Utf8,
-    /// A Windows code page, by the name it was set with.
-    CodePage {
-        name: String,
-        page: u16,
-    },
+    Utf7,
+    Ascii,
+    /// A Windows code page.
+    CodePage(u16),
 }
 
 impl Charset {
+    /// The charset of an Internet name (Excel takes these, c4; ISO 8859-1 is Windows-1252 there).
     fn named(name: &str) -> Option<Self> {
         let page = match name.to_ascii_lowercase().as_str() {
-            "unicode" | "utf-16" | "utf-16le" => return Some(Self::Unicode),
+            "unicode" | "utf-16" | "utf-16le" | "unicodefffe" => return Some(Self::Unicode),
+            "utf-16be" => return Some(Self::UnicodeBigEndian),
             "utf-8" => return Some(Self::Utf8),
-            "us-ascii" | "ascii" => ASCII,
-            "iso-8859-1" => LATIN_1,
-            "shift_jis" => 932,
+            "utf-7" => return Some(Self::Utf7),
+            "us-ascii" | "ascii" => return Some(Self::Ascii),
+            "iso-8859-1" | "x-user-defined" | "_autodetect_all" => 1252,
+            "shift_jis" | "_autodetect" => 932,
             "gb2312" => 936,
             "ks_c_5601-1987" | "euc-kr" => 949,
             "big5" => 950,
@@ -119,139 +136,236 @@ impl Charset {
                         .filter(|page| matches!(page, 874 | 1250..=1258))?
                 } else {
                     let part = lower.strip_prefix("iso-8859-")?.parse::<u16>().ok()?;
-                    LATIN_1 - 1 + Some(part).filter(|part| matches!(part, 2..=9 | 13 | 15))?
+                    28590 + Some(part).filter(|part| matches!(part, 2..=9 | 13 | 15))?
                 }
             }
         };
-        (matches!(page, ASCII | LATIN_1) || ansi::is_supported_codepage(page)).then(|| {
-            Self::CodePage {
-                name: name.to_owned(),
-                page,
-            }
-        })
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Self::Unicode => "Unicode",
-            Self::Utf8 => "utf-8",
-            Self::CodePage { name, .. } => name,
-        }
+        ansi::is_supported_codepage(page).then_some(Self::CodePage(page))
     }
 
     /// The byte order mark a text stream in this charset starts with.
-    fn marker(&self) -> &'static [u8] {
+    fn marker(self) -> &'static [u8] {
         match self {
             Self::Unicode => &[0xFF, 0xFE],
             Self::Utf8 => &[0xEF, 0xBB, 0xBF],
-            Self::CodePage { .. } => &[],
+            _ => &[],
         }
     }
 
-    /// `units` in this charset's bytes; a character it does not have is a question mark.
-    fn encode(&self, units: &[u16]) -> Vec<u8> {
+    /// `units` in this charset's bytes; a character it does not have is the nearest one it has,
+    /// or a question mark.
+    fn encode(self, units: &[u16]) -> Vec<u8> {
         match self {
             Self::Unicode => units.iter().flat_map(|unit| unit.to_le_bytes()).collect(),
+            Self::UnicodeBigEndian => units.iter().flat_map(|unit| unit.to_be_bytes()).collect(),
             Self::Utf8 => String::from_utf16_lossy(units).into_bytes(),
-            Self::CodePage {
-                page: page @ (ASCII | LATIN_1),
-                ..
-            } => {
-                let last = if *page == ASCII { 0x7F } else { 0xFF };
-                let byte = |unit: u16| u8::try_from(unit).ok().filter(|&byte| byte <= last);
-                units
-                    .iter()
-                    .map(|&unit| byte(unit).unwrap_or(b'?'))
-                    .collect()
-            }
-            Self::CodePage { page, .. } => {
+            Self::Utf7 => utf7_encode(units),
+            // Any code page has the same nearest ASCII character.
+            Self::Ascii => units
+                .iter()
+                .map(|&unit| match Self::CodePage(932).encode(&[unit])[..] {
+                    [byte @ 0..0x80] => byte,
+                    _ => b'?',
+                })
+                .collect(),
+            Self::CodePage(page) => {
                 let text = String::from_utf16_lossy(units);
-                ansi::encode_codepage(&text, *page, true, b"?")
+                ansi::encode_codepage(&text, page, true, b"?")
                     .map(|(bytes, _)| bytes)
                     .unwrap_or_default()
             }
         }
     }
 
-    /// The first `limit` characters of `data` and how many bytes they take.
-    fn decode(&self, data: &[u8], limit: usize) -> (Vec<u16>, usize) {
+    /// The first `limit` characters of `data` (surrogates count as one each), how many bytes
+    /// they take, and the second half of the last one when only its first half is among them.
+    fn decode(self, data: &[u8], limit: usize) -> Result<(Vec<u16>, usize, Option<u16>), ()> {
         match self {
-            Self::Unicode => {
+            Self::Unicode | Self::UnicodeBigEndian => {
                 let (chunks, _) = data.as_chunks::<2>();
-                let units = chunks.iter().copied().map(u16::from_le_bytes);
-                let units: Vec<u16> = units.take(limit).collect();
+                let unit = if matches!(self, Self::Unicode) {
+                    u16::from_le_bytes
+                } else {
+                    u16::from_be_bytes
+                };
+                let units: Vec<u16> = chunks.iter().copied().map(unit).take(limit).collect();
                 // An odd byte at the end is no character.
                 let used = if limit > chunks.len() {
                     data.len()
                 } else {
                     units.len() * 2
                 };
-                (units, used)
+                Ok((units, used, None))
             }
             Self::Utf8 => {
-                let (mut units, mut used, mut count) = (Vec::new(), 0, 0);
-                for chunk in data.utf8_chunks() {
-                    for character in chunk.valid().chars() {
-                        if count == limit {
-                            return (units, used);
+                let text = match std::str::from_utf8(data) {
+                    Ok(text) => text,
+                    // A character cut off at the end is dropped, or is all there is (c4).
+                    Err(error) if error.error_len().is_none() => {
+                        let text = str::from_utf8(&data[..error.valid_up_to()]).unwrap_or_default();
+                        if text.is_empty() && limit > 0 {
+                            return Ok((vec![0xFFFD], data.len(), None));
                         }
-                        units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
-                        used += character.len_utf8();
-                        count += 1;
+                        text
                     }
-                    if !chunk.invalid().is_empty() {
-                        if count == limit {
-                            return (units, used);
-                        }
-                        units.push(0xFFFD);
-                        used += chunk.invalid().len();
-                        count += 1;
+                    Err(_) => return Err(()),
+                };
+                let (mut units, mut used) = (Vec::new(), 0);
+                for character in text.chars() {
+                    if units.len() >= limit {
+                        break;
                     }
+                    units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+                    used += character.len_utf8();
                 }
-                (units, used)
+                if used == text.len() {
+                    used = data.len();
+                }
+                let half = (units.len() > limit).then(|| units.pop()).flatten();
+                Ok((units, used, half))
             }
-            Self::CodePage {
-                page: ASCII | LATIN_1,
-                ..
-            } => {
+            Self::Utf7 => {
+                let units = utf7_decode(data);
+                let some = units[..units.len().min(limit)].to_vec();
+                let used = if some.len() == units.len() {
+                    data.len()
+                } else {
+                    utf7_encode(&some).len().min(data.len())
+                };
+                Ok((some, used, None))
+            }
+            Self::Ascii => {
                 let data = &data[..data.len().min(limit)];
-                (data.iter().copied().map(u16::from).collect(), data.len())
+                let units = data.iter().map(|byte| u16::from(byte & 0x7F)).collect();
+                Ok((units, data.len(), None))
             }
-            Self::CodePage { page, .. } => {
-                let text = ansi::decode_codepage(data, *page, false).unwrap_or_default();
+            Self::CodePage(page) => {
+                let text = ansi::decode_codepage(data, page, false).unwrap_or_default();
                 let units: Vec<u16> = text.encode_utf16().take(limit).collect();
                 let used = if limit < text.encode_utf16().count() {
                     self.encode(&units).len().min(data.len())
                 } else {
                     data.len()
                 };
-                (units, used)
+                Ok((units, used, None))
             }
         }
     }
 
     /// The width of the stored code units (separators are searched on unit boundaries).
-    fn unit_bytes(&self) -> usize {
+    fn unit_bytes(self) -> usize {
         match self {
-            Self::Unicode => 2,
-            Self::Utf8 | Self::CodePage { .. } => 1,
+            Self::Unicode | Self::UnicodeBigEndian => 2,
+            _ => 1,
         }
     }
 }
 
-/// The code pages of us-ascii and iso-8859-1.
-const ASCII: u16 = 20127;
-const LATIN_1: u16 = 28591;
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// A value for `Mode`: adModeRead (1), adModeWrite (2), the share modes (4, 8, 16) and
-/// adModeRecursive (&H400000) together; any other bit is an error (Excel: 99, adocopy).
+/// UTF-7 (RFC 2152): a run of other characters is `+`, their UTF-16 in base 64, and `-`.
+fn utf7_encode(units: &[u16]) -> Vec<u8> {
+    let direct = |unit: u16| {
+        u8::try_from(unit)
+            .is_ok_and(|byte| byte.is_ascii_alphanumeric() || b"'(),-./:? \t\r\n".contains(&byte))
+    };
+    let mut out = Vec::new();
+    for run in units.chunk_by(|&a, &b| direct(a) == direct(b)) {
+        if direct(run[0]) {
+            out.extend(run.iter().map(|&unit| unit as u8));
+            continue;
+        }
+        for run in run.split_inclusive(|&unit| unit == u16::from(b'+')) {
+            let (run, plus) = match run.split_last() {
+                Some((&0x2B, run)) => (run, true),
+                _ => (run, false),
+            };
+            if !run.is_empty() {
+                out.push(b'+');
+                let (mut bits, mut held) = (0_u32, 0);
+                for &unit in run {
+                    (bits, held) = (bits << 16 | u32::from(unit), held + 16);
+                    while held >= 6 {
+                        held -= 6;
+                        out.push(BASE64[(bits >> held & 63) as usize]);
+                    }
+                }
+                if held > 0 {
+                    out.push(BASE64[(bits << (6 - held) & 63) as usize]);
+                }
+                out.push(b'-');
+            }
+            if plus {
+                out.extend(b"+-");
+            }
+        }
+    }
+    out
+}
+
+fn utf7_decode(data: &[u8]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut data = data.iter().copied().peekable();
+    while let Some(byte) = data.next() {
+        if byte != b'+' {
+            out.push(u16::from(byte));
+            continue;
+        }
+        if data.next_if_eq(&b'-').is_some() {
+            out.push(u16::from(b'+'));
+            continue;
+        }
+        let (mut bits, mut held) = (0_u32, 0);
+        while let Some(digit) = data
+            .peek()
+            .and_then(|&byte| BASE64.iter().position(|&digit| digit == byte))
+        {
+            data.next();
+            (bits, held) = (bits << 6 | digit as u32, held + 6);
+            if held >= 16 {
+                held -= 16;
+                out.push((bits >> held) as u16);
+            }
+        }
+        data.next_if_eq(&b'-');
+    }
+    out
+}
+
+/// A value for `Mode`: adModeRead (1), adModeWrite (2) and the share modes: 4, 8, both, 16 or 16
+/// and 4; anything else is an error (Excel, c4 and adocopy).
 fn connect_mode(host: &StandardHostServices, mode: i32) -> HalResult<i32> {
-    if mode & !0x40_001F == 0 {
+    if mode & !0x1F == 0 && mode & 0x18 != 0x18 {
         Ok(mode)
     } else {
         Err(ado_error(host, 3001))
     }
 }
+
+/// The members of a Stream object; a closed one knows them too.
+const MEMBERS: [&str; 21] = [
+    "cancel",
+    "charset",
+    "close",
+    "copyto",
+    "eos",
+    "flush",
+    "lineseparator",
+    "loadfromfile",
+    "mode",
+    "open",
+    "position",
+    "read",
+    "readtext",
+    "savetofile",
+    "seteos",
+    "size",
+    "skipline",
+    "state",
+    "type",
+    "write",
+    "writetext",
+];
 
 impl AdoStream {
     pub(super) fn call(
@@ -269,7 +383,8 @@ impl AdoStream {
                 return Ok(Variant::from_i32(if self.binary { 1 } else { 2 }));
             }
             ("charset", false) if args.is_empty() => {
-                return Ok(Variant::from_string(self.charset.name()));
+                let name = self.charset_name.as_deref().unwrap_or("Unicode");
+                return Ok(Variant::from_string(name));
             }
             ("type", true) if self.position == 0 => {
                 let [value] = ordered_arguments(host, args, [""])?;
@@ -284,8 +399,10 @@ impl AdoStream {
                 let [value] = ordered_arguments(host, args, [""])?;
                 let value = value.ok_or_else(|| fault(host, 449))?;
                 let label = variant_to_vba_string(value).map_err(|_| ado_error(host, 3001))?;
-                self.charset =
-                    Charset::named(&label.as_str()).ok_or_else(|| ado_error(host, 3001))?;
+                let label = label.as_str();
+                self.charset = Charset::named(&label).ok_or_else(|| ado_error(host, 3001))?;
+                self.charset_name =
+                    (!matches!(self.charset, Charset::Unicode)).then(|| label.to_string());
                 return Ok(Variant::empty());
             }
             ("mode", false) if args.is_empty() => return Ok(Variant::from_i32(self.mode)),
@@ -333,6 +450,9 @@ impl AdoStream {
             }
             _ => {}
         }
+        if !MEMBERS.contains(&member) {
+            return Err(fault(host, 438));
+        }
         if !self.open {
             return Err(ado_error(host, 3704));
         }
@@ -355,16 +475,14 @@ impl AdoStream {
                 let [value] = ordered_arguments(host, args, [""])?;
                 let position = usize::try_from(long_arg(host, value, -1)?)
                     .map_err(|_| ado_error(host, 3001))?;
-                if position > self.contents.len() {
-                    self.check_writable(host)?;
+                if position > self.contents.len() && self.read_only() {
+                    return Err(ado_error(host, INVALID_ARGUMENT));
                 }
                 self.grow(host, position)?;
                 self.position = position;
             }
-            ("seteos", false) if args.is_empty() => {
-                self.check_writable(host)?;
-                self.contents.truncate(self.position);
-            }
+            // Excel takes it of a stream opened read only (c4).
+            ("seteos", false) if args.is_empty() => self.contents.truncate(self.position),
             // Nothing is buffered for an underlying object and no call is pending: the stream
             // is in memory.
             ("flush" | "cancel", false) if args.is_empty() => {}
@@ -383,14 +501,14 @@ impl AdoStream {
                 let count = long_arg(host, count, -1)?;
                 self.check_readable(host)?;
                 let data = &self.contents[self.position..];
-                if data.is_empty() {
-                    return Ok(Variant::null());
-                }
                 let count = match count {
                     -1 => data.len(),
                     0.. => data.len().min(count as usize),
                     _ => return Err(ado_error(host, 3001)),
                 };
+                if count == 0 {
+                    return Ok(Variant::null());
+                }
                 let array = byte_variant(host, &data[..count])?;
                 self.position += count;
                 return Ok(array);
@@ -412,25 +530,38 @@ impl AdoStream {
                 let [count] = ordered_arguments(host, args, ["numchars"])?;
                 let count = long_arg(host, count, -1)?;
                 self.check_readable(host)?;
+                let half = self
+                    .half_read
+                    .filter(|&(position, _)| position == self.position && count != 0)
+                    .map(|(_, unit)| unit);
                 let (data, skipped) = self.text_from_position();
-                let (units, used) = match count {
-                    -1 => self.charset.decode(data, usize::MAX),
-                    // adReadLine: the line, without the separator it consumes.
-                    -2 => {
-                        let (line, used) = self.line(data);
-                        (self.charset.decode(line, usize::MAX).0, used)
-                    }
-                    0.. => self.charset.decode(data, count as usize),
+                let wanted = match count {
+                    -1 | -2 => usize::MAX,
+                    0.. => count as usize - half.map_or(0, |_| 1),
                     _ => return Err(ado_error(host, 3001)),
                 };
+                // adReadLine: the line, without the separator it consumes.
+                let line = (count == -2).then(|| self.line(data));
+                let (mut units, mut used, next_half) = self
+                    .charset
+                    .decode(line.map_or(data, |(line, _)| line), wanted)
+                    .map_err(|()| ado_error(host, INVALID_ARGUMENT))?;
+                if let Some((_, taken)) = line {
+                    used = taken;
+                }
+                units.splice(0..0, half);
                 // Nothing left to read is an empty string, not the reference's Null (Excel,
                 // adocopy).
                 self.position += skipped + used;
+                self.half_read = next_half.map(|unit| (self.position, unit));
                 return Ok(Variant::from_utf16_units(&units));
             }
             ("loadfromfile", false) => {
                 let [filename] = ordered_arguments(host, args, ["filename"])?;
                 let path = com_file_path(host, filename, "ado_stream_load", false)?;
+                if self.read_only() {
+                    return Err(ado_error(host, 3219));
+                }
                 let contents = host.files.read(&path).map_err(|_| ado_error(host, 3002))?;
                 if contents.len() > i32::MAX as usize {
                     return Err(fault(host, 3734));
@@ -513,9 +644,8 @@ impl AdoStream {
         };
         self.check_readable(host)?;
         let end = self.position + (self.contents.len() - self.position).min(limit);
-        // The stream itself, borrowed already: its contents stay as they are.
+        // The stream itself, borrowed already: it stays as it is (Excel, c4).
         let Ok(mut target) = target.try_borrow_mut() else {
-            self.position = end;
             return Ok(Variant::empty());
         };
         if !target.open {
@@ -528,7 +658,10 @@ impl AdoStream {
             return Err(ado_error(host, 3219));
         } else {
             let (data, skipped) = self.text_from_position();
-            let (units, used) = self.charset.decode(data, limit);
+            let (units, used, _) = self
+                .charset
+                .decode(data, limit)
+                .map_err(|()| ado_error(host, INVALID_ARGUMENT))?;
             target.write_text(host, &units)?;
             self.position += skipped + used;
         }
@@ -545,8 +678,12 @@ impl AdoStream {
         self.write(host, &data)
     }
 
+    fn read_only(&self) -> bool {
+        self.mode & 3 == 1
+    }
+
     fn check_writable(&self, host: &StandardHostServices) -> HalResult<()> {
-        if self.mode & 3 == 1 {
+        if self.read_only() {
             return Err(ado_error(host, ACCESS_DENIED));
         }
         Ok(())
@@ -554,7 +691,7 @@ impl AdoStream {
 
     fn check_readable(&self, host: &StandardHostServices) -> HalResult<()> {
         if self.mode & 3 == 2 {
-            return Err(ado_error(host, ACCESS_DENIED));
+            return Err(ado_error(host, 3219));
         }
         Ok(())
     }

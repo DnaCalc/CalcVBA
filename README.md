@@ -107,7 +107,8 @@ A member calls an object its client hands it as VBA calls any `Object`: late
 bound on that object's own `IDispatch` (methods, property get and put, named
 and ByRef arguments, its default member, `For Each` over its enumerator, the
 object's error as the VBA error), and the object may call the server back
-while the member waits.
+while the member waits. Where a value is wanted of such an object (an
+operator, a conversion, a `Let`), its default member is read for it.
 The parameter and result types are ComExe's. The first thread to call the library owns it; other
 threads' calls return `RPC_E_WRONG_THREAD`, and an object they release runs
 its `Class_Terminate` when the owner next calls a class object, `Invoke` or

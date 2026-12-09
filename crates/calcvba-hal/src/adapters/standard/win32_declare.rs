@@ -94,6 +94,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::StringCopyWide => string_copy_wide as *const (),
         Win32Declare::GetEnvironmentVariableWide => get_environment_variable_wide as *const (),
         Win32Declare::SetEnvironmentVariableWide => set_environment_variable_wide as *const (),
+        Win32Declare::StrCmpLogicalWide => str_cmp_logical_wide as *const (),
         Win32Declare::SysAllocString => sys_alloc_string as *const (),
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
@@ -633,6 +634,20 @@ unsafe extern "C" fn set_environment_variable_wide(
         .declared_environment
         .insert(fold_env_name(&name), value);
     1
+}
+
+/// shlwapi StrCmpLogicalW: -1, 0 or 1 by the logical ordering (a null pointer as an empty
+/// string).
+unsafe extern "C" fn str_cmp_logical_wide(left: *const u16, right: *const u16) -> i32 {
+    let units = |text: *const u16| {
+        if text.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+            unsafe { wide_units(text) }
+        }
+    };
+    calcvba_runtime::string_compare::compare_logical_utf16(&units(left), &units(right)) as i32
 }
 
 /// The text of a ByVal String argument: VBA passes a NUL-terminated copy in the active code

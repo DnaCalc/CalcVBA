@@ -40,12 +40,57 @@ struct WordSortKey {
     punctuation: Vec<(usize, u8)>,
 }
 
+/// shlwapi's `StrCmpLogicalW` off Windows: the text ordering with each run of digits compared
+/// as a number, whatever its length.
+///
+/// Excel 16.0.20625 on Windows 11 (vbe2, cmp1.bas, 34 pairs): "a2" before "a10"; of equal
+/// numbers the one with more leading zeros first ("x001", "x01", "x1"; "00" before "0"); case
+/// ignored; a hyphen or an apostrophe decides only between otherwise equal strings ("ab" before
+/// "a-b", "1" before "-1"); a sharp s equals "ss"; a fullwidth digit counts as its digit.
+pub fn compare_logical_utf16(left: &[u16], right: &[u16]) -> Ordering {
+    let (left, left_zeros) = sort_key(left, true);
+    let (right, right_zeros) = sort_key(right, true);
+    left.cmp(&right).then_with(|| right_zeros.cmp(&left_zeros))
+}
+
+fn word_sort_key(units: &[u16]) -> WordSortKey {
+    sort_key(units, false).0
+}
+
+/// The primary weight a number starts with: among the digits' own (script 13), so that numbers
+/// follow punctuation and precede letters as digits do.
+const NUMBER_WEIGHT: u32 = 0x0d00;
+
 // Use the default Latin weights on the portable path. Other characters
 // retain their folded code point order after the shared Latin range (a
 // character beyond the BMP after U+FFFF, as Excel VBA's text compare).
-fn word_sort_key(units: &[u16]) -> WordSortKey {
+//
+// With `numbers`, a run of digits is one number: its weight, the count of its digits after the
+// leading zeros, then those digits; the leading zeros it had are counted beside the key.
+fn sort_key(units: &[u16], numbers: bool) -> (WordSortKey, Vec<usize>) {
     let mut key = WordSortKey::default();
-    for point in fold(units) {
+    let mut zeros = Vec::new();
+    let points = fold(units);
+    let mut at = 0;
+    while at < points.len() {
+        let point = points[at];
+        at += 1;
+        let digit = |point: u32| (0x30..=0x39).contains(&point);
+        if numbers && digit(point) {
+            let start = at - 1;
+            while at < points.len() && digit(points[at]) {
+                at += 1;
+            }
+            let run = &points[start..at];
+            let leading = run.iter().take_while(|&&digit| digit == 0x30).count();
+            key.primary.push(NUMBER_WEIGHT);
+            key.primary.push((run.len() - leading) as u32);
+            key.primary.extend(&run[leading..]);
+            key.accents.push(2);
+            key.widths.push(2);
+            zeros.push(leading);
+            continue;
+        }
         let weight = match point {
             0..=0xff => LATIN1_WEIGHTS[point as usize],
             0x0300..=0x036f => COMBINING_WEIGHTS[(point - 0x0300) as usize],
@@ -75,7 +120,7 @@ fn word_sort_key(units: &[u16]) -> WordSortKey {
             }
         }
     }
-    key
+    (key, zeros)
 }
 
 // The default Latin-1 and Combining Diacritical Marks weights are from the
@@ -340,6 +385,59 @@ mod tests {
         ] {
             assert_eq!(portable(left, right), Ordering::Less, "{left:?} {right:?}");
         }
+    }
+
+    /// Excel 16.0.20625 on Windows 11 (vbe2, cmp1.bas): StrCmpLogicalW's sign for each pair.
+    #[test]
+    fn logical_compare_orders_the_pairs_excel_measured() {
+        let pairs = [
+            ("a2", "a10"),
+            ("a10", "a2"),
+            ("a", "A"),
+            ("abc", "ABD"),
+            ("1.5", "1.10"),
+            ("x01", "x1"),
+            ("x001", "x01"),
+            ("", "a"),
+            ("a", ""),
+            ("", ""),
+            ("-1", "1"),
+            ("1 2", "12"),
+            ("a b", "ab"),
+            ("\u{e9}", "f"),
+            ("\u{e4}", "b"),
+            ("Z", "\u{e4}"),
+            ("_a", "a"),
+            ("!a", "a"),
+            ("a-b", "ab"),
+            ("09", "9"),
+            ("99999999999999999999", "1"),
+            ("99999999999999999999", "99999999999999999998"),
+            ("a1b2", "a1b10"),
+            ("aa", "a"),
+            (" a", "a"),
+            ("\u{df}", "ss"),
+            ("1a", "a1"),
+            ("a\u{ff11}", "a2"),
+            ("file(2)", "file(10)"),
+            ("v1.2.10", "v1.2.9"),
+            ("0", "00"),
+            ("a0", "a00"),
+            ("~", "a"),
+            ("'a", "a"),
+        ];
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let signs: String = pairs
+            .iter()
+            .map(
+                |(left, right)| match compare_logical_utf16(&units(left), &units(right)) {
+                    Ordering::Less => '-',
+                    Ordering::Equal => '0',
+                    Ordering::Greater => '+',
+                },
+            )
+            .collect();
+        assert_eq!(signs, "-+0-----+0+----+--+-++-+-0---+++-+");
     }
 
     #[test]

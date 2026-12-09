@@ -251,6 +251,26 @@ impl<W: Write> Adapter<W> {
         }))
     }
 
+    /// A request the agent refused: the error carries the agent's code (`variables.code`,
+    /// `needsReset`, `compile`, ...), so an IDE offers the VBE's reset prompt for an edit that
+    /// needs a reset and not for one that does not compile.
+    fn fail_with(
+        &mut self,
+        seq: i64,
+        command: &str,
+        message: &str,
+        code: calcvba_debug_wire::ErrorCode,
+    ) -> io::Result<()> {
+        let code = serde_json::to_value(code).unwrap_or(Value::Null);
+        self.send(json!({
+            "type": "response", "request_seq": seq, "success": false,
+            "command": command, "message": message,
+            "body": {"error": {
+                "id": 1, "format": message, "showUser": true, "variables": {"code": code},
+            }},
+        }))
+    }
+
     fn poll_child(&mut self) -> io::Result<()> {
         let status = match self.child.as_mut().map(Child::try_wait) {
             Some(Ok(Some(status))) => status,
@@ -1177,8 +1197,8 @@ impl<W: Write> Adapter<W> {
                 match response.into_result() {
                     Ok(reply) => self.reply(pending, reply),
                     Err(_) if pending.internal => Ok(()),
-                    Err(WireError { message, .. }) => {
-                        self.fail(pending.seq, &pending.command, &message)
+                    Err(WireError { code, message }) => {
+                        self.fail_with(pending.seq, &pending.command, &message, code)
                     }
                 }
             }

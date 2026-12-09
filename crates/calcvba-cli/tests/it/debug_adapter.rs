@@ -442,6 +442,13 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
         refused["message"],
         "the edit needs a reset: procedures were added or removed"
     );
+    // The IDE offers the VBE's reset prompt for this failure only ("This action will reset
+    // your project, proceed anyway?", RUN-ON-WINDOWS Q8f, i, k, l), not for a compile error.
+    assert_eq!(refused["body"]["error"]["variables"]["code"], "needsReset");
+    std::fs::write(&path, DEMO.replace("v * 2", "v * * 2")).unwrap();
+    let broken = client.response("applyEdits", edit.clone());
+    assert_eq!(broken["success"], false);
+    assert_eq!(broken["body"]["error"]["variables"]["code"], "compile");
 
     std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
     let edited = client.request("applyEdits", edit);

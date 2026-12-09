@@ -7,8 +7,10 @@
 
 use std::collections::BTreeMap;
 
+use calcvba_bind::{BindError, bind_projects};
 use calcvba_differential::{Canon, Executor, RunOutcome, canon, run_modules, run_project_closure};
 use calcvba_runtime::Variant;
+use calcvba_symbol::CatalogTypeLibResolver;
 use calcvba_symbol::manifest::ModuleKind::{Class, Procedural};
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference,
@@ -971,7 +973,7 @@ fn private_referenced_project_withevents_source_should_be_rejected() {
         ],
         vec![referenced("LibProj", lib_modules())],
     );
-    assert_compile_rejected_with(run_scoping_closure(&[lib, app]), &["libproj", "clock"]);
+    assert_private_clock_source_rejected(&[lib, app]);
 }
 
 #[test]
@@ -999,5 +1001,18 @@ fn private_referenced_project_withevents_declaration_should_be_rejected() {
         ],
         vec![referenced("LibProj", lib_modules())],
     );
-    assert_compile_rejected_with(run_scoping_closure(&[lib, app]), &["libproj", "clock"]);
+    assert_private_clock_source_rejected(&[lib, app]);
+}
+
+fn assert_private_clock_source_rejected(closure: &[SymbolProjectManifest]) {
+    assert_compile_rejected_with(
+        run_scoping_closure(closure),
+        &["bind: User-defined type not defined"],
+    );
+    let error = bind_projects(closure, &CatalogTypeLibResolver)
+        .expect_err("expected the inaccessible event source type to fail binding");
+    assert!(
+        matches!(&error, BindError::UserDefinedTypeNotDefined { name } if name == "LibProj.Clock"),
+        "unexpected binding error: {error:?}"
+    );
 }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use calcvba_language_service::pretty::changed_range;
 use calcvba_language_service::{
     CompletionItem, Diagnostic, DiagnosticSeverity, DocumentElement, DocumentNode, ExcludedKind,
     Location, ModuleId, ModuleKind, NameKind, ProjectId, RenameError, Solution, Symbol, TextEdit,
@@ -273,6 +274,7 @@ impl Server {
             "type.info" => self.type_info(args),
             "type.members" => self.type_members(args),
             "edit.rename" => self.rename(args, snapshot),
+            "edit.pretty_list" => self.pretty_list(args, snapshot),
             "skills.call" => self.skills_call(args),
             "compile" => self.compile(args),
             "run" => self.run(args),
@@ -460,7 +462,8 @@ impl Server {
             .ws
             .add_module(project, name, kind, text)
             .map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, TextRange::new(0, text.len() as u32))?;
+        Ok(self.with_changes(self.module_info(module), listed))
     }
 
     fn module_remove(&mut self, args: &Value) -> Outcome {
@@ -473,10 +476,12 @@ impl Server {
         let module = self.module_arg(args)?;
         let text = str_arg(args, "text")?;
         let version = self.next_version(module, args);
+        let before = self.ws.module_text(module).unwrap_or("").to_string();
         self.ws
             .set_module_text(module, text, version)
             .map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, changed_range(&before, text))?;
+        Ok(self.with_changes(self.module_info(module), listed))
     }
 
     fn module_change(&mut self, args: &Value) -> Outcome {
@@ -498,8 +503,45 @@ impl Server {
                 .with_text_change(module, range, text, version)
                 .map_err(workspace_failure)?;
         }
+        let before = self.ws.module_text(module).unwrap_or("").to_string();
+        let given = changed_range(&before, next.module_text(module).unwrap_or(""));
         self.ws.try_apply(base, next).map_err(workspace_failure)?;
-        Ok(self.module_info(module))
+        let listed = self.list_given(args, module, given)?;
+        Ok(self.with_changes(self.module_info(module), listed))
+    }
+
+    /// With `pretty_list: true`, pretty-list the lines of `module` that
+    /// `given` (the text a module command gave) touches, as the VBE does
+    /// text given through `AddFromString`, `InsertLines` or `ReplaceLine`.
+    /// Returns the edits, ranges in the text the command left.
+    fn list_given(
+        &mut self,
+        args: &Value,
+        module: ModuleId,
+        given: TextRange,
+    ) -> Result<Option<Vec<Value>>, Failure> {
+        if !args
+            .get("pretty_list")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let read = self.ws.current_solution();
+        let (after, edits) = read.with_pretty_listing(module, given);
+        let changes = self.changes_json(&read, &edits);
+        self.ws
+            .try_apply(read.snapshot(), after)
+            .map_err(workspace_failure)?;
+        Ok(Some(changes))
+    }
+
+    /// `info` with the pretty listing's `changes`, when there was one.
+    fn with_changes(&self, mut info: Value, changes: Option<Vec<Value>>) -> Value {
+        if let Some(changes) = changes {
+            info["changes"] = json!(changes);
+        }
+        info
     }
 
     // ---- Syntax ------------------------------------------------------------
@@ -942,6 +984,32 @@ impl Server {
                 RenameError::InvalidName(_) => rename_refused("invalid_name", &error.to_string()),
                 RenameError::Conflict(_) => rename_refused("conflict", &error.to_string()),
             })?;
+        let changes = self.changes_json(&read, &edits);
+        *snapshot = Some(read.snapshot());
+        let mut data = json!({"changes": changes});
+        if apply {
+            let after = read.with_edits(&edits);
+            let applied = self
+                .ws
+                .try_apply(read.snapshot(), after)
+                .map_err(workspace_failure)?;
+            data["snapshot_after"] = json!(applied);
+        }
+        Ok(data)
+    }
+
+    /// `edit.pretty_list`: the edits that pretty-list the lines `range`
+    /// touches (the whole module without one), as the VBE does to a line it
+    /// takes in; made on the workspace with `apply`.
+    fn pretty_list(&mut self, args: &Value, snapshot: &mut Option<u64>) -> Outcome {
+        let module = self.module_arg(args)?;
+        let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+        let read = self.ws.current_solution();
+        let range = match args.get("range") {
+            Some(range) => self.range_in(&read, module, range)?,
+            None => TextRange::new(0, read.module_text(module).map_or(0, |t| t.len() as u32)),
+        };
+        let edits = read.pretty_list(module, range);
         let changes = self.changes_json(&read, &edits);
         *snapshot = Some(read.snapshot());
         let mut data = json!({"changes": changes});

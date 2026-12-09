@@ -322,3 +322,103 @@ fn a_form_file_is_its_own_document_with_file_coordinates() {
         .unwrap();
     assert_eq!(pick["selection_range"]["start"]["line"], json!(15));
 }
+
+const LIB_CODE: &str = "Attribute VB_Name = \"LibCode\"\r
+Option Explicit\r
+Public Function Twice(ByVal x As Long) As Long\r
+    Twice = x * 2\r
+End Function\r
+";
+
+const APP_CODE: &str = "Attribute VB_Name = \"AppCode\"\r
+Option Explicit\r
+Public Function UseLib() As Long\r
+    UseLib = Twice(21)\r
+End Function\r
+";
+
+/// `App/App.basproj` referencing `Lib/Lib.basproj`; the path of `App`.
+fn app_and_lib(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    write(&dir, "Lib/LibCode.bas", LIB_CODE);
+    write(
+        &dir,
+        "Lib/Lib.basproj",
+        &basproj("Lib", r#"<Module Include="LibCode.bas"/>"#),
+    );
+    write(&dir, "App/AppCode.bas", APP_CODE);
+    write(
+        &dir,
+        "App/App.basproj",
+        &basproj(
+            "App",
+            r#"<ProjectReference Include="../Lib/Lib.basproj"/><Module Include="AppCode.bas"/>"#,
+        ),
+    )
+}
+
+fn error_count(diagnostics: &Value) -> usize {
+    diagnostics["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == json!("error"))
+        .count()
+}
+
+// cvr1 finding 12: a referenced project the workspace opened is the one
+// its referrers bind against; closed, the reference finds nothing (the
+// loader's copy of the file's text does not come back), and opened again
+// it is found again.
+#[test]
+fn closing_a_referenced_project_leaves_the_reference_unresolved() {
+    let app = app_and_lib("close-dependency");
+    let mut session = Session::started();
+    let opened = session.open(&app);
+    let names: Vec<&Value> = opened["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names, [&json!("Lib"), &json!("App")]);
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    let ran = session.ok("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(ran["result"]["text"], json!("42"), "{ran}");
+
+    // The open dependency's current text is what the referrer binds.
+    let without_twice = LIB_CODE.replace("Twice", "Twice2");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": without_twice}),
+    );
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        1
+    );
+
+    // Closed, the dependency is not found: not its edited text, nor the
+    // text its file had when the referrer was opened.
+    session.ok("workspace.close", json!({"project": "Lib"}));
+    let diagnostics = session.ok("diagnostics", json!({"project": "App"}));
+    assert_eq!(error_count(&diagnostics), 1, "{diagnostics}");
+    let twice = at(APP_CODE, "Twice(21)");
+    let error = session.error("symbol.at", json!({"module": "AppCode", "position": twice}));
+    assert_eq!(error["code"], json!("symbol_not_found"), "{error}");
+    let compiled = session.ok("compile", json!({"project": "App"}));
+    assert_eq!(compiled["ok"], json!(false), "{compiled}");
+    let error = session.error("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(error["code"], json!("compile_failed"), "{error}");
+
+    // Opened again, it is found again, from its file.
+    session.open(&app.parent().unwrap().join("../Lib/Lib.basproj"));
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    let symbol = session.ok("symbol.at", json!({"module": "AppCode", "position": twice}));
+    assert_eq!(symbol["symbol"]["declaration"]["project"], json!("Lib"));
+}

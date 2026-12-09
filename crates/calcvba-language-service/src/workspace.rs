@@ -397,6 +397,13 @@ impl Solution {
                 return Err(WorkspaceError::DuplicateModule(unit.module_name.clone()));
             }
         }
+        // A referenced project open in the workspace is bound from the
+        // workspace, its current text, for as long as it is open. The
+        // loader's copy of it is not kept: closed, the reference finds
+        // nothing, as the project's run closure does (cvr1 finding 12).
+        manifest
+            .reference_projects
+            .retain(|referenced| self.project_by_name(&referenced.project_name).is_none());
         let id = ProjectId(self.projects.len() as u32);
         let units = std::mem::take(&mut manifest.modules);
         self.projects.push(Arc::new(ProjectState {

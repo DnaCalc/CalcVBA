@@ -422,3 +422,49 @@ fn closing_a_referenced_project_leaves_the_reference_unresolved() {
     let symbol = session.ok("symbol.at", json!({"module": "AppCode", "position": twice}));
     assert_eq!(symbol["symbol"]["declaration"]["project"], json!("Lib"));
 }
+
+// cvr1 finding 11: `compile` compiles what `run` compiles, the project and
+// every project it references, and reports an error in a referenced
+// project at its own project and module. `diagnostics` stays per project.
+#[test]
+fn compile_compiles_the_referenced_projects_the_host_runs() {
+    let app = app_and_lib("compile-closure");
+    let mut session = Session::started();
+    session.open(&app);
+    assert_eq!(
+        session.ok("compile", json!({"project": "App"})),
+        json!({"ok": true, "diagnostics": []})
+    );
+    let undeclared = LIB_CODE.replace("Twice = x * 2", "y = x * 2\r\n    Twice = y");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": undeclared}),
+    );
+    let error = session.error("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(error["code"], json!("compile_failed"), "{error}");
+
+    let compiled = session.ok("compile", json!({"project": "App"}));
+    assert_eq!(compiled["ok"], json!(false), "{compiled}");
+    let first = &compiled["diagnostics"][0];
+    assert_eq!(first["project"], json!("Lib"), "{compiled}");
+    assert_eq!(first["module"], json!("LibCode"));
+    assert_eq!(
+        first["range"]["start"]["line"],
+        at(&undeclared, "y = x")["line"]
+    );
+    assert_eq!(
+        session.ok("compile", json!({"project": "Lib"}))["diagnostics"],
+        compiled["diagnostics"]
+    );
+
+    // The editor's diagnostics are each project's own: none in App, both
+    // uses of `y` in Lib.
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "Lib"}))),
+        2
+    );
+}

@@ -401,10 +401,13 @@ before a comment or `(`, named arguments, tabs) is left as written.
 |---|---|---|
 | `compile` | `project` | `{ok, diagnostics: [Diagnostic]}` |
 
-`compile` binds the project as the host does when it loads it and reports
-what the VBE's Debug > Compile does: every module that does not parse, then
-the compiler's first compile error once the project parses (the compile
-stops at the first). `ok` is `false` when there is an error.
+`compile` compiles what `run` compiles, as the host does when it loads the
+project: each open project it references, referenced projects first, then
+the project, up to the first that fails. For each it reports what the VBE's
+Debug > Compile does: every module that does not parse, then the compiler's
+first compile error once the project parses (the compile stops at the
+first). Each diagnostic names its own project and module. `ok` is `false`
+when there is an error. `diagnostics` stays per project.
 
 ### Run
 

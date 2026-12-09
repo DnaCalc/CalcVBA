@@ -280,3 +280,13 @@ fn short1_short_path_names_answer_as_excel() {
     let temp = [("TMPDIR", "./Users/PERSON~1/AppData/Local/Temp")];
     assert_matches_excel("short1", &temp, &[]);
 }
+
+/// CryptBinaryToStringW and CryptStringToBinaryW with CRYPT_STRING_BASE64: lines of 64
+/// characters ending CR LF (LF under NOCR, none under NOCRLF); no bytes is 0 with 87; a short
+/// string buffer is 0 with 234; white space and missing padding decode; a decode buffer too
+/// small and URL-safe text with padding are 0 with 13; URL-safe text without padding decodes
+/// with pdwFlags 13; an empty text is 0 with 87.
+#[test]
+fn b64_base64_conversions_answer_as_excel() {
+    assert_matches_excel("b64", &[], &[]);
+}

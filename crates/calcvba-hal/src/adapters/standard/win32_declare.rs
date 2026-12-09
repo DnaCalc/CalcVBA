@@ -175,17 +175,24 @@ unsafe extern "C" fn get_last_error(host: *const StandardHostServices) -> u32 {
 }
 
 const CRYPT_STRING_BASE64: u32 = 1;
+const CRYPT_STRING_BASE64URI: u32 = 0x0d;
 const CRYPT_STRING_NOCRLF: u32 = 0x4000_0000;
+const CRYPT_STRING_NOCR: u32 = 0x8000_0000;
+const ERROR_INVALID_DATA: i32 = 13;
+const ERROR_MORE_DATA: i32 = 234;
 
 fn refuse_crypt(host: &StandardHostServices, operation: &'static str) -> i32 {
     host.refuse_declare(host.unsupported(crate::model::CapabilityId::DynamicLinking, operation));
     0
 }
 
-/// CryptBinaryToStringW with CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF (the Win32 reference): a
-/// NULL output stores the length including the NUL; otherwise the string and its NUL are written
-/// and the length without the NUL stored. The reference does not give the line length used
-/// without CRYPT_STRING_NOCRLF, nor what an empty input or a short buffer gives: refused.
+/// CryptBinaryToStringW with CRYPT_STRING_BASE64 (the Win32 reference): a NULL output stores
+/// the length including the NUL; otherwise the string and its NUL are written and the length
+/// without the NUL stored. Excel 16.0.20625 (vbe2, b64.bas): lines of 64 characters each end
+/// with CR LF, with LF alone under CRYPT_STRING_NOCR, and there are none under
+/// CRYPT_STRING_NOCRLF; no bytes is 0 with ERROR_INVALID_PARAMETER; a buffer with room for the
+/// text but not its NUL is 0 with ERROR_MORE_DATA and the size stored, a smaller one the same
+/// with the count left as passed; neither is written to. Success leaves the last error alone.
 unsafe extern "C" fn crypt_binary_to_string_wide(
     host: *const StandardHostServices,
     binary: *const u8,
@@ -197,16 +204,26 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
     const OPERATION: &str = "crypt_binary_to_string";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    if flags != CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
-        || binary.is_null()
-        || count == 0
-        || length.is_null()
-    {
+    let line_break = match flags ^ CRYPT_STRING_BASE64 {
+        0 => Some("\r\n"),
+        CRYPT_STRING_NOCR => Some("\n"),
+        CRYPT_STRING_NOCRLF => None,
+        _ => return refuse_crypt(host, OPERATION),
+    };
+    if binary.is_null() || length.is_null() {
         return refuse_crypt(host, OPERATION);
+    }
+    if count == 0 {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
     }
     // SAFETY: the Declare caller supplies `count` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(binary, count as usize) };
-    let text: Vec<u16> = super::base64::encode(bytes).encode_utf16().collect();
+    let text = match line_break {
+        Some(line_break) => super::base64::encode_lines(bytes, line_break),
+        None => super::base64::encode(bytes),
+    };
+    let text: Vec<u16> = text.encode_utf16().collect();
     let Ok(needed) = u32::try_from(text.len() + 1) else {
         return refuse_crypt(host, OPERATION);
     };
@@ -216,8 +233,14 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
         return 1;
     }
     // SAFETY: the caller supplies a readable DWORD.
-    if unsafe { length.read_unaligned() } < needed {
-        return refuse_crypt(host, OPERATION);
+    let room = unsafe { length.read_unaligned() };
+    if room < needed {
+        if room == needed - 1 {
+            // SAFETY: the caller supplies a writable DWORD.
+            unsafe { length.write_unaligned(needed) };
+        }
+        host.last_dll_error.set(ERROR_MORE_DATA);
+        return 0;
     }
     for (index, unit) in text.iter().copied().chain([0]).enumerate() {
         // SAFETY: the caller's DWORD says the buffer holds `needed` UTF-16 units.
@@ -230,8 +253,11 @@ unsafe extern "C" fn crypt_binary_to_string_wide(
 
 /// CryptStringToBinaryW with CRYPT_STRING_BASE64 (the Win32 reference): cchString 0 reads to
 /// the NUL; a NULL output stores the bytes needed; pdwSkip reads 0 (no header) and pdwFlags the
-/// format used. Text other than a canonical padded encoding, and a short buffer (whose
-/// out-parameters the reference leaves open), are refused.
+/// format used. Excel 16.0.20625 (vbe2, b64.bas): an empty text is 0 with
+/// ERROR_INVALID_PARAMETER and nothing stored; invalid text and a buffer too small are 0 with
+/// ERROR_INVALID_DATA, pdwSkip and pdwFlags 0, and the count and the buffer as they were; a
+/// text in the URL-safe alphabet decodes with pdwFlags CRYPT_STRING_BASE64URI. Success leaves
+/// the last error alone. What `Decoded::Unknown` covers is refused.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn crypt_string_to_binary_wide(
     host: *const StandardHostServices,
@@ -243,6 +269,7 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     skip: *mut u32,
     used: *mut u32,
 ) -> i32 {
+    use super::base64::Decoded;
     const OPERATION: &str = "crypt_string_to_binary";
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
@@ -256,8 +283,29 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
         // SAFETY: the caller supplies `count` readable UTF-16 units.
         unsafe { std::slice::from_raw_parts(text, count as usize) }.to_vec()
     };
-    let Some(bytes) = super::base64::decode(&units) else {
-        return refuse_crypt(host, OPERATION);
+    if units.is_empty() {
+        host.last_dll_error.set(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    let store = |skipped: u32, format: u32| {
+        // SAFETY: the caller supplies writable DWORDs or NULL.
+        unsafe {
+            if !skip.is_null() {
+                skip.write_unaligned(skipped);
+            }
+            if !used.is_null() {
+                used.write_unaligned(format);
+            }
+        }
+    };
+    let (bytes, url_safe) = match super::base64::decode(&units) {
+        Decoded::Bytes(bytes, url_safe) => (bytes, url_safe),
+        Decoded::Invalid => {
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
+        }
+        Decoded::Unknown => return refuse_crypt(host, OPERATION),
     };
     let Ok(needed) = u32::try_from(bytes.len()) else {
         return refuse_crypt(host, OPERATION);
@@ -265,21 +313,23 @@ unsafe extern "C" fn crypt_string_to_binary_wide(
     if !binary.is_null() {
         // SAFETY: the caller supplies a readable DWORD.
         if unsafe { size.read_unaligned() } < needed {
-            return refuse_crypt(host, OPERATION);
+            store(0, 0);
+            host.last_dll_error.set(ERROR_INVALID_DATA);
+            return 0;
         }
         // SAFETY: the caller's DWORD says the buffer holds `needed` bytes.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), binary, bytes.len()) };
     }
-    // SAFETY: the caller supplies writable DWORDs; skip and used may be NULL.
-    unsafe {
-        size.write_unaligned(needed);
-        if !skip.is_null() {
-            skip.write_unaligned(0);
-        }
-        if !used.is_null() {
-            used.write_unaligned(CRYPT_STRING_BASE64);
-        }
-    }
+    // SAFETY: the caller supplies a writable DWORD.
+    unsafe { size.write_unaligned(needed) };
+    store(
+        0,
+        if url_safe {
+            CRYPT_STRING_BASE64URI
+        } else {
+            CRYPT_STRING_BASE64
+        },
+    );
     1
 }
 

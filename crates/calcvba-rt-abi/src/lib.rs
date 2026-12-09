@@ -2537,7 +2537,7 @@ pub unsafe extern "C" fn rt_err_clear(state: *mut RawExecState) -> i32 {
         let Some(exec) = (unsafe { state_from_raw(state) }) else {
             return ST_FAULT;
         };
-        exec.err_engine.clear_err();
+        exec.err_engine.clear_all();
         ST_OK
     })
 }
@@ -3163,6 +3163,14 @@ impl ErrEngine {
     pub fn clear_err(&mut self) {
         self.err = ErrState::default();
         self.erl_line = 0;
+    }
+
+    /// The `Err.Clear` statement: "clears all property settings of the Err object" (VBA
+    /// reference), LastDllError among them. Excel 16.0.20625 (vbe2, env1.bas): after a
+    /// GetEnvironmentVariableW that failed with 203, `Err.Clear`, then `Err.LastDllError` is 0.
+    pub fn clear_all(&mut self) {
+        self.clear_err();
+        self.last_dll_error = 0;
     }
 
     pub fn field_value(&self, field: ErrField) -> Variant {

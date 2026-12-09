@@ -60,7 +60,7 @@ pub fn invoke_library_object(
             if !args.is_empty() {
                 return Err(error(450));
             }
-            exec.err_engine.clear_err();
+            exec.err_engine.clear_all();
             Ok(Variant::empty())
         }
         "raise" => {

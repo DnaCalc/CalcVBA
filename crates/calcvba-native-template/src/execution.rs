@@ -156,7 +156,7 @@ pub unsafe extern "C" fn cvb_error_control(
                         calcvba_rt_abi::rt_set_error_handler(state, action, argument as u32);
                     finish(context, status)?;
                 }
-                4 => runtime.exec.err_engine.clear_err(),
+                4 => runtime.exec.err_engine.clear_all(),
                 5 => runtime.frames.last_mut().ok_or(5)?.2 = argument,
                 6 => {
                     if runtime

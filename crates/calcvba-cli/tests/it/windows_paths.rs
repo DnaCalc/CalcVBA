@@ -631,8 +631,12 @@ Sub Main()
     Debug.Print r <> 0, Dir$("C:\Data\a.txt") = "", FileLen("C:\Data\c.txt")
     r = MoveFileExW(StrPtr("C:\Data\c.txt"), StrPtr("C:\Data\b.txt"), 1)
     Debug.Print r <> 0, Dir$("C:\Data\c.txt") = "", FileLen("C:\Data\b.txt")
+    ' Excel (decl4 created=1:5): the call follows SetLastError at once, with no string built
+    ' in between, and leaves the 5.
+    Dim folder As String
+    folder = "C:\Data\Sub"
     SetLastError 5
-    r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
+    r = CreateDirectoryW(StrPtr(folder), 0)
     Debug.Print r <> 0, GetAttr("C:\Data\Sub") And vbDirectory, Err.LastDllError
     r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
     Debug.Print r, Err.LastDllError

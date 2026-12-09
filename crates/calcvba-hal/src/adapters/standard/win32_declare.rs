@@ -28,6 +28,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::DeleteFileAnsi
             | Win32Declare::DeleteFileWide
             | Win32Declare::SetLastError
+            | Win32Declare::GetLastError
             | Win32Declare::CryptBinaryToStringWide
             | Win32Declare::CryptStringToBinaryWide
             | Win32Declare::GetPrivateProfileStringAnsi
@@ -99,6 +100,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
         Win32Declare::DeleteFileWide => delete_file_wide as *const (),
         Win32Declare::SetLastError => set_last_error as *const (),
+        Win32Declare::GetLastError => get_last_error as *const (),
         Win32Declare::CryptBinaryToStringWide => crypt_binary_to_string_wide as *const (),
         Win32Declare::CryptStringToBinaryWide => crypt_string_to_binary_wide as *const (),
         Win32Declare::GetPrivateProfileStringAnsi => get_private_profile_string_ansi as *const (),
@@ -156,6 +158,15 @@ unsafe extern "C" fn set_last_error(host: *const StandardHostServices, code: u32
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     host.last_dll_error.set(code as i32);
+}
+
+/// GetLastError: the calling thread's last-error code. Excel 16.0.20625 (vbe2, tz1.bas): 0 when
+/// VBA built a string since the call that set it (`SetLastError 5`, a concatenation,
+/// `GetLastError()` reads 0), which the caller of every built-in entry applies.
+unsafe extern "C" fn get_last_error(host: *const StandardHostServices) -> u32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.last_dll_error.get() as u32
 }
 
 const CRYPT_STRING_BASE64: u32 = 1;

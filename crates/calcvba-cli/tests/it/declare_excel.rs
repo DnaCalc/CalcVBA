@@ -1,0 +1,234 @@
+#![cfg(target_os = "linux")]
+//! Excel's answers to the Declare probes (vbe2: Excel 16.0.20625 64-bit, Windows 11, South Africa
+//! Standard Time, 2026-12-09; `excel-answers-declare.tsv`) against CalcVBA's portable entry
+//! points in windows-faithful mode, on both backends (dc-8svfs.7).
+use std::{fs, process::Command};
+
+const FOLDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../conformance/excel-measurements/portable-host-shm1"
+);
+
+/// Excel's line for `case`.
+fn excel(case: &str) -> String {
+    let answers = fs::read_to_string(format!("{FOLDER}/excel-answers-declare.tsv")).unwrap();
+    answers
+        .lines()
+        .find_map(|line| {
+            let mut columns = line.split('\t');
+            (columns.next() == Some(case)).then(|| columns.nth(1).unwrap().to_string())
+        })
+        .unwrap_or_else(|| panic!("no Excel answer for {case}"))
+}
+
+/// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own.
+fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
+    let root = std::env::temp_dir().join(format!(
+        "calcvba-declare-excel-{case}-{backend}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("tmp")).unwrap();
+    let source = fs::read_to_string(format!("{FOLDER}/{case}.bas"))
+        .unwrap()
+        .replace(
+            "Public Function Main() As String",
+            "Public Function Probe() As String",
+        )
+        .replace("\n    Main = ", "\n    Probe = ")
+        .replace("= Main()", "= Probe()");
+    fs::write(
+        root.join("Probe.bas"),
+        format!("{source}\nPublic Sub Main()\n    Debug.Print Probe()\nEnd Sub\n"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .args([
+            "run",
+            "--backend",
+            backend,
+            "--profile",
+            "linux-stdio",
+            "--portability-mode",
+            "windows-faithful",
+            "Probe.bas",
+        ])
+        .current_dir(&root)
+        .env("XDG_CONFIG_HOME", root.join("cfg"))
+        .env("TMPDIR", root.join("tmp"))
+        .env_remove("TMP")
+        .env_remove("TEMP")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{case} {backend}: {stderr}");
+    fs::remove_dir_all(&root).unwrap();
+    stderr.trim().to_string()
+}
+
+/// The fields of a probe line, in order: a `name=value` after a comma, or a row between bars
+/// (whose name ends at its first space or equals sign).
+fn fields(line: &str) -> Vec<(String, String)> {
+    let mut pieces = Vec::new();
+    for row in line.split('|') {
+        let mut start = 0;
+        let bytes = row.as_bytes();
+        for (at, _) in row.match_indices(',') {
+            let name = bytes[at + 1..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_alphanumeric())
+                .count();
+            if name > 0
+                && bytes[at + 1].is_ascii_alphabetic()
+                && bytes.get(at + 1 + name) == Some(&b'=')
+            {
+                pieces.push(&row[start..at]);
+                start = at + 1;
+            }
+        }
+        pieces.push(&row[start..]);
+    }
+    pieces
+        .into_iter()
+        .map(|piece| {
+            let name = piece.split(['=', ' ']).next().unwrap_or_default();
+            (name.to_string(), piece.to_string())
+        })
+        .collect()
+}
+
+/// Every field of Excel's line for `case` equals CalcVBA's on both backends, apart from the
+/// fields named in `open` (each still to be built; the probe's bead owns them).
+fn assert_matches_excel(case: &str, env: &[(&str, &str)], open: &[&str]) {
+    let excel = excel(case);
+    let expected = fields(&excel);
+    for backend in ["vm3", "jit"] {
+        let ours = calcvba(case, backend, env);
+        let actual = fields(&ours);
+        let mut differences = Vec::new();
+        for (index, (name, field)) in expected.iter().enumerate() {
+            if open.contains(&name.as_str()) {
+                continue;
+            }
+            let answer = actual
+                .get(index)
+                .filter(|(actual_name, _)| actual_name == name)
+                .map(|(_, field)| field.as_str());
+            if answer != Some(field.as_str()) {
+                differences.push(format!(
+                    "  Excel:   {field}\n  CalcVBA: {}",
+                    answer.unwrap_or("<no such field>")
+                ));
+            }
+        }
+        assert!(
+            differences.is_empty() && (actual.len() == expected.len() || !open.is_empty()),
+            "{case} on {backend}: {} of {} fields differ from Excel\n{}\nwhole line: {ours}",
+            differences.len(),
+            expected.len(),
+            differences.join("\n")
+        );
+    }
+}
+
+/// RtlZeroMemory and CoCreateGuid leave the thread's last error alone (5 from SetLastError);
+/// after the lstrlenA calls, which follow a string concatenation and pass strings, Excel reads
+/// LastDllError 0.
+#[test]
+fn decl2_zero_memory_guid_and_ansi_length_answer_as_excel() {
+    assert_matches_excel("decl2", &[], &[]);
+}
+
+/// The time-zone family under South Africa Standard Time. `setLast`: after `SetLastError 5` and
+/// a concatenation, `GetLastError()` is 0; `dllAfterTz`, `dllAfterSystemTime`: a call straight
+/// after `SetLastError 5` leaves 5. Open in the `host` row: the two Windows display names
+/// (CalcVBA writes none) and its LastDllError, which is whatever Excel's thread held before
+/// the probe's first call (5).
+#[test]
+fn tz1_time_zone_family_answers_as_excel() {
+    assert_matches_excel("tz1", &[("TZ", "SAST-2")], &["host", "badDow"]);
+}
+
+/// DeleteFileW straight after `SetLastError 5` succeeds with LastDllError 5, DeleteFileA (a
+/// String argument) with 0.
+#[test]
+fn decl3_delete_file_and_guid_strings_answer_as_excel() {
+    assert_matches_excel(
+        "decl3",
+        &[],
+        &[
+            "missingFolder",
+            "folder",
+            "wildcard",
+            "empty",
+            "emptyAnsi",
+            "trailingSlash",
+            "openInput",
+            "iidUnbraced",
+            "clsidUnbraced",
+            "iidShort",
+            "iidBadHex",
+            "iidSpaces",
+            "iidEmpty",
+            "clsidEmpty",
+            "iidProgId",
+            "clsidProgId",
+            "clsidProgIdVersioned",
+            "clsidProgIdMissing",
+        ],
+    );
+}
+
+/// MoveFileExW after a concatenation succeeds with LastDllError 0; CreateDirectoryW and
+/// GetFileAttributesW straight after `SetLastError 5` with 5.
+#[test]
+fn decl4_move_create_and_attributes_answer_as_excel() {
+    assert_matches_excel(
+        "decl4",
+        &[],
+        &[
+            "ontoExisting",
+            "ontoExistingCopy",
+            "replaceReadOnly",
+            "missingSource",
+            "missingFolder",
+            "fileOntoFolder",
+            "folderOntoFolder",
+            "folderIntoItself",
+            "caseOnly",
+            "same",
+            "trailingSlash",
+            "fileThere",
+            "trailing",
+            "relative",
+            "empty",
+            "folderSlash",
+            "wildcard",
+            "root",
+        ],
+    );
+}
+
+/// `before`: GetEnvironmentVariableW of a missing name leaves 203, and after `Err.Clear`
+/// LastDllError reads 0.
+#[test]
+fn env1_environment_variables_answer_as_excel() {
+    assert_matches_excel(
+        "env1",
+        &[],
+        &[
+            "create",
+            "lowerRead",
+            "replace",
+            "lowerSet",
+            "emptyValue",
+            "remove",
+            "removeMissing",
+            "unicode",
+            "equalsInName",
+            "emptyName",
+            "cleanup",
+        ],
+    );
+}

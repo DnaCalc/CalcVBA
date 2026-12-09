@@ -45,6 +45,7 @@ pub enum Win32Declare {
     SysReAllocString,
     GuidFromString,
     SetLastError,
+    GetLastError,
     CryptBinaryToStringWide,
     CryptStringToBinaryWide,
     GetPrivateProfileStringAnsi,
@@ -409,6 +410,7 @@ impl Win32Declare {
             }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
             ("SetLastError", [("Long", false)], None) => Some(Self::SetLastError),
+            ("GetLastError", [], Some("Long")) => Some(Self::GetLastError),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),
             ("GetCurrentThreadId", [], Some("Long")) => Some(Self::GetCurrentThreadId),
             ("GetTickCount", [], Some("Long")) => Some(Self::GetTickCount),

@@ -305,6 +305,98 @@ pub fn effective_lcid(id: i32) -> Option<u32> {
     }
 }
 
+/// The ANSI code page of a locale (Windows' `LOCALE_IDEFAULTANSICODEPAGE`), which VBA converts
+/// with when a library function is given that LocaleID. `None` for a locale without one:
+/// Windows answers 0 there, which is the system's own code page.
+pub fn ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
+    #[cfg(windows)]
+    {
+        windows::ansi_codepage_for_lcid(lcid)
+    }
+    #[cfg(not(windows))]
+    {
+        portable_ansi_codepage_for_lcid(lcid)
+    }
+}
+
+/// Windows' table of each locale's ANSI code page, by primary language and, where a language
+/// is written in two scripts, sublanguage (National Language Support reference). The
+/// Windows-only test `portable_locale_code_pages_equal_get_locale_info` compares it with
+/// the host.
+#[cfg(any(not(windows), test))]
+fn portable_ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
+    let page = match lcid & 0x03FF {
+        // Arabic, Urdu, Persian, Uyghur, Dari, Central Kurdish.
+        0x01 | 0x20 | 0x29 | 0x80 | 0x8C | 0x92 => 1256,
+        // Bulgarian, Russian, Ukrainian, Belarusian, Tajik, Macedonian, Kazakh, Kyrgyz, Tatar,
+        // Bashkir, Sakha.
+        0x02 | 0x19 | 0x22 | 0x23 | 0x28 | 0x2F | 0x3F | 0x40 | 0x44 | 0x6D | 0x85 => 1251,
+        // Chinese: Taiwan, Hong Kong, Macao and the traditional neutral are 950.
+        0x04 => match lcid {
+            0x0404 | 0x0C04 | 0x1404 | 0x7C04 => 950,
+            _ => 936,
+        },
+        // Czech, Hungarian, Polish, Romanian, Slovak, Albanian, Slovenian, Turkmen.
+        0x05 | 0x0E | 0x15 | 0x18 | 0x1B | 0x1C | 0x24 | 0x42 => 1250,
+        0x08 => 1253,
+        0x0D => 1255,
+        0x11 => 932,
+        0x12 => 949,
+        // Croatian, Bosnian and Serbian: the Cyrillic sublanguages are 1251.
+        0x1A => match lcid {
+            0x0C1A | 0x1C1A | 0x201A | 0x281A | 0x301A | 0x641A | 0x6C1A => 1251,
+            _ => 1250,
+        },
+        0x1E => 874,
+        // Turkish; Azerbaijani and Uzbek in Latin script (their Cyrillic sublanguages are 1251).
+        0x1F => 1254,
+        0x2C => match lcid {
+            0x082C | 0x742C => 1251,
+            _ => 1254,
+        },
+        0x43 => match lcid {
+            0x0843 | 0x7843 => 1251,
+            _ => 1254,
+        },
+        // Estonian, Latvian, Lithuanian.
+        0x25..=0x27 => 1257,
+        0x2A => 1258,
+        // Mongolian in Cyrillic script; the traditional script has no ANSI code page.
+        0x50 => match lcid {
+            0x0850 | 0x0C50 | 0x7C50 => return None,
+            _ => 1251,
+        },
+        // Inuktitut in Latin script; the syllabics have no ANSI code page.
+        0x5D => match lcid {
+            0x085D | 0x7C5D => 1252,
+            _ => return None,
+        },
+        // Unicode-only locales: Armenian, Georgian, Hindi, Maltese, Bengali, Punjabi, Gujarati,
+        // Odia, Tamil, Telugu, Kannada, Malayalam, Assamese, Marathi, Sanskrit, Tibetan, Khmer,
+        // Lao, Konkani, Syriac, Sinhala, Amharic, Nepali, Pashto, Divehi, Yi, Maori.
+        0x2B
+        | 0x37
+        | 0x39
+        | 0x3A
+        | 0x45..=0x4F
+        | 0x51
+        | 0x53
+        | 0x54
+        | 0x57
+        | 0x5A
+        | 0x5B
+        | 0x5E
+        | 0x61
+        | 0x63
+        | 0x65
+        | 0x78
+        | 0x81 => return None,
+        // The Western European page for the rest.
+        _ => 1252,
+    };
+    Some(page)
+}
+
 /// True when the LCID's primary language is Chinese, Japanese, or Korean.
 pub fn is_east_asian_lcid(lcid: u32) -> bool {
     matches!(lcid & 0x03FF, 0x04 | 0x11 | 0x12)
@@ -524,6 +616,23 @@ mod windows {
         length > 0
     }
 
+    pub(super) fn ansi_codepage_for_lcid(lcid: u32) -> Option<u16> {
+        let mut page = 0u32;
+        // SAFETY: with LOCALE_RETURN_NUMBER the buffer receives one DWORD, whose size in
+        // WCHARs is two; `page` is live for the call.
+        let written = unsafe {
+            GetLocaleInfoW(
+                lcid,
+                LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                (&raw mut page).cast(),
+                2,
+            )
+        };
+        u16::try_from(page)
+            .ok()
+            .filter(|&page| written > 0 && page != 0)
+    }
+
     pub(super) fn effective_lcid(id: u32) -> u32 {
         match id {
             0 | 0x0400 => {
@@ -672,5 +781,63 @@ mod windows {
             settings.two_digit_year_max = i64::from(max);
         }
         settings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The locales whose ANSI code page VBA programs name most (National Language Support
+    /// reference): StrConv with their LocaleID converts with these pages.
+    #[test]
+    fn portable_locale_code_pages_follow_the_windows_reference() {
+        for (lcid, page) in [
+            (1033, Some(1252)),   // English (United States)
+            (1031, Some(1252)),   // German
+            (1049, Some(1251)),   // Russian
+            (1058, Some(1251)),   // Ukrainian
+            (1045, Some(1250)),   // Polish
+            (1029, Some(1250)),   // Czech
+            (1032, Some(1253)),   // Greek
+            (1055, Some(1254)),   // Turkish
+            (1037, Some(1255)),   // Hebrew
+            (1025, Some(1256)),   // Arabic (Saudi Arabia)
+            (1062, Some(1257)),   // Latvian
+            (1066, Some(1258)),   // Vietnamese
+            (1054, Some(874)),    // Thai
+            (1041, Some(932)),    // Japanese
+            (2052, Some(936)),    // Chinese (PRC)
+            (1042, Some(949)),    // Korean
+            (1028, Some(950)),    // Chinese (Taiwan)
+            (3076, Some(950)),    // Chinese (Hong Kong)
+            (0x081A, Some(1250)), // Serbian (Latin)
+            (0x0C1A, Some(1251)), // Serbian (Cyrillic)
+            (1081, None),         // Hindi: no ANSI code page
+        ] {
+            assert_eq!(portable_ansi_codepage_for_lcid(lcid), page, "{lcid}");
+        }
+    }
+
+    /// The portable table against the host for every locale identifier the PC knows
+    /// (dc-8svfs.5). Prints each locale whose ANSI code page differs.
+    #[cfg(windows)]
+    #[test]
+    fn portable_locale_code_pages_equal_get_locale_info() {
+        let differences: Vec<String> = (1..=0xFFFFu32)
+            .filter(|&lcid| windows::locale_id_supported(lcid))
+            .filter_map(|lcid| {
+                let host = windows::ansi_codepage_for_lcid(lcid);
+                let portable = portable_ansi_codepage_for_lcid(lcid);
+                (host != portable)
+                    .then(|| format!("0x{lcid:04X}: host {host:?} portable {portable:?}"))
+            })
+            .collect();
+        assert!(
+            differences.is_empty(),
+            "{} locales differ:\n{}",
+            differences.len(),
+            differences.join("\n")
+        );
     }
 }

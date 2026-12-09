@@ -25,7 +25,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetEnvironmentVariableWide
             | Win32Declare::SetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
-            | Win32Declare::GuidFromString
+            | Win32Declare::IidFromString
+            | Win32Declare::ClsidFromString
             | Win32Declare::DeleteFileAnsi
             | Win32Declare::DeleteFileWide
             | Win32Declare::SetLastError
@@ -99,7 +100,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SysFreeString => sys_free_string as *const (),
         Win32Declare::SysStringLen => sys_string_len as *const (),
         Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
-        Win32Declare::GuidFromString => guid_from_string as *const (),
+        Win32Declare::IidFromString => iid_from_string as *const (),
+        Win32Declare::ClsidFromString => clsid_from_string as *const (),
         Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
         Win32Declare::DeleteFileWide => delete_file_wide as *const (),
         Win32Declare::SetLastError => set_last_error as *const (),
@@ -359,54 +361,150 @@ unsafe extern "C" fn string_copy_wide(dest: *mut u16, src: *const u16) -> usize 
     dest.expose_provenance()
 }
 
-/// IIDFromString and CLSIDFromString on "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (hex digits
-/// in either case): the GUID and S_OK. Other text (a ProgID, which CLSIDFromString looks up in
-/// the registry, or a malformed GUID) is refused: its result is not known here.
-unsafe extern "C" fn guid_from_string(
+/// What the text of a GUID parses to.
+enum GuidText {
+    /// "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}", hex digits in either case.
+    Guid([u8; 16]),
+    /// 38 characters that stop being that: zeros but for the digits read before the fault.
+    Partial([u8; 16]),
+    /// Text of another length.
+    Other,
+}
+
+/// Reads a GUID's 38 characters in order, field by field: Data1, Data2 and Data3 little-endian,
+/// then Data4's eight bytes.
+fn parse_guid_text(units: &[u16]) -> GuidText {
+    if units.len() != 38 {
+        return GuidText::Other;
+    }
+    let mut guid = [0u8; 16];
+    let mut at = 0;
+    let literal = |at: &mut usize, wanted: u8| {
+        let found = units[*at] == u16::from(wanted);
+        *at += usize::from(found);
+        found
+    };
+    let digit = |unit: u16| char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16));
+    // (first byte, byte count, little-endian) of each run of digits, and what follows it.
+    let fields = [
+        (0, 4, true, b'-'),
+        (4, 2, true, b'-'),
+        (6, 2, true, b'-'),
+        (8, 2, false, b'-'),
+        (10, 6, false, b'}'),
+    ];
+    if !literal(&mut at, b'{') {
+        return GuidText::Partial(guid);
+    }
+    for (first, count, little_endian, after) in fields {
+        let mut value = 0u64;
+        let mut complete = true;
+        for _ in 0..count * 2 {
+            match digit(units[at]) {
+                Some(digit) => value = value << 4 | u64::from(digit),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+            at += 1;
+        }
+        let bytes = value.to_le_bytes();
+        for index in 0..count {
+            guid[first + index] = if little_endian {
+                bytes[index]
+            } else {
+                bytes[count - 1 - index]
+            };
+        }
+        if !complete || !literal(&mut at, after) {
+            return GuidText::Partial(guid);
+        }
+    }
+    GuidText::Guid(guid)
+}
+
+/// IIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
+/// characters in braces; E_INVALIDARG with the GUID untouched for text of another length (no
+/// braces, a short group, a leading space, an empty string, a ProgID); CO_E_IIDSTRING for a bad
+/// digit, the GUID zeroed but for the digits read before it. A null pointer is refused: Excel
+/// was not asked.
+unsafe extern "C" fn iid_from_string(
     host: *const StandardHostServices,
     text: *const u16,
     output: *mut u8,
 ) -> i32 {
+    const E_INVALIDARG: i32 = 0x8007_0057_u32 as i32;
+    const CO_E_IIDSTRING: i32 = 0x8004_01F4_u32 as i32;
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-    let units = (!text.is_null()).then(|| unsafe { wide_units(text) });
-    let Some(guid) = units.and_then(|units| parse_braced_guid(&units)) else {
+    if text.is_null() {
         host.refuse_declare(host.unsupported(
             crate::model::CapabilityId::DynamicLinking,
             "guid_from_string",
         ));
         return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let (guid, result) = match parse_guid_text(&unsafe { wide_units(text) }) {
+        GuidText::Guid(guid) => (guid, 0),
+        GuidText::Partial(guid) => (guid, CO_E_IIDSTRING),
+        GuidText::Other => return E_INVALIDARG,
     };
     // SAFETY: the Declare plan checked the argument is a GUID-sized record.
     unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
-    0
+    result
 }
 
-/// The 16 bytes of a braced GUID string: Data1, Data2 and Data3 little-endian, then Data4.
-fn parse_braced_guid(units: &[u16]) -> Option<[u8; 16]> {
-    let text = String::from_utf16(units).ok()?;
-    let inner = text.strip_prefix('{')?.strip_suffix('}')?;
-    let groups: Vec<&str> = inner.split('-').collect();
-    let [a, b, c, d, e] = groups.as_slice() else {
-        return None;
+/// Scripting.Dictionary's class, as its type library and Excel's answer (decl3 clsidProgId) have
+/// it: {EE09B103-97E0-11CF-978F-00A02463E06F}.
+const SCRIPTING_DICTIONARY_CLSID: [u8; 16] = [
+    0x03, 0xB1, 0x09, 0xEE, 0xE0, 0x97, 0xCF, 0x11, 0x97, 0x8F, 0x00, 0xA0, 0x24, 0x63, 0xE0, 0x6F,
+];
+
+/// CLSIDFromString as Excel 16.0.20625 answers decl3.bas (vbe2): S_OK and the GUID for 38
+/// characters in braces; CO_E_CLASSSTRING with the GUID untouched for an empty string; any other
+/// text is a ProgID, which gives its class (Scripting.Dictionary's is the one known here) or
+/// CO_E_CLASSSTRING and a zeroed GUID (a GUID without braces, a ProgID nobody registered). A
+/// null pointer is refused: Excel was not asked.
+unsafe extern "C" fn clsid_from_string(
+    host: *const StandardHostServices,
+    text: *const u16,
+    output: *mut u8,
+) -> i32 {
+    const CO_E_CLASSSTRING: i32 = 0x8004_01F3_u32 as i32;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if text.is_null() {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::DynamicLinking,
+            "guid_from_string",
+        ));
+        return 0;
+    }
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    let units = unsafe { wide_units(text) };
+    if units.is_empty() {
+        return CO_E_CLASSSTRING;
+    }
+    let (guid, result) = if units[0] == u16::from(b'{') {
+        match parse_guid_text(&units) {
+            GuidText::Guid(guid) => (guid, 0),
+            GuidText::Partial(guid) => (guid, CO_E_CLASSSTRING),
+            GuidText::Other => ([0; 16], CO_E_CLASSSTRING),
+        }
+    } else {
+        // The runtime itself serves Scripting.Dictionary on every host.
+        let prog_id = String::from_utf16_lossy(&units);
+        if prog_id.eq_ignore_ascii_case("Scripting.Dictionary") {
+            (SCRIPTING_DICTIONARY_CLSID, 0)
+        } else {
+            ([0; 16], CO_E_CLASSSTRING)
+        }
     };
-    let lengths = [a.len(), b.len(), c.len(), d.len(), e.len()];
-    if lengths != [8, 4, 4, 4, 12] || !inner.chars().all(|c| c == '-' || c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut guid = [0u8; 16];
-    guid[..4].copy_from_slice(&u32::from_str_radix(a, 16).ok()?.to_le_bytes());
-    guid[4..6].copy_from_slice(&u16::from_str_radix(b, 16).ok()?.to_le_bytes());
-    guid[6..8].copy_from_slice(&u16::from_str_radix(c, 16).ok()?.to_le_bytes());
-    for (index, pair) in [d, e]
-        .iter()
-        .flat_map(|group| group.as_bytes().chunks(2))
-        .enumerate()
-    {
-        guid[8 + index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(guid)
+    // SAFETY: the Declare plan checked the argument is a GUID-sized record.
+    unsafe { std::ptr::copy_nonoverlapping(guid.as_ptr(), output, guid.len()) };
+    result
 }
 
 /// SysAllocString: a new BSTR holding the string at `text`; NULL for a NULL pointer.

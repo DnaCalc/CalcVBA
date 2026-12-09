@@ -181,33 +181,15 @@ fn tz1_host_zone_information_has_excels_biases_and_dates() {
 }
 
 /// DeleteFileW straight after `SetLastError 5` succeeds with LastDllError 5, DeleteFileA (a
-/// String argument) with 0.
+/// String argument) with 0. Failures: 2 a missing file, 3 a missing folder or an empty name,
+/// 5 a read-only file or a folder, 123 a wildcard, 32 a file VBA has open; a file named with a
+/// trailing backslash is deleted. IIDFromString: E_INVALIDARG and the GUID untouched for text
+/// that is not 38 characters in braces, CO_E_IIDSTRING and the digits read so far for a bad
+/// digit. CLSIDFromString: CO_E_CLASSSTRING, the GUID untouched for an empty string and zeroed
+/// for a ProgID nobody registered; Scripting.Dictionary's CLSID.
 #[test]
 fn decl3_delete_file_and_guid_strings_answer_as_excel() {
-    assert_matches_excel(
-        "decl3",
-        &[],
-        &[
-            "missingFolder",
-            "folder",
-            "wildcard",
-            "empty",
-            "emptyAnsi",
-            "trailingSlash",
-            "openInput",
-            "iidUnbraced",
-            "clsidUnbraced",
-            "iidShort",
-            "iidBadHex",
-            "iidSpaces",
-            "iidEmpty",
-            "clsidEmpty",
-            "iidProgId",
-            "clsidProgId",
-            "clsidProgIdVersioned",
-            "clsidProgIdMissing",
-        ],
-    );
+    assert_matches_excel("decl3", &[], &[]);
 }
 
 /// MoveFileExW after a concatenation succeeds with LastDllError 0; CreateDirectoryW and

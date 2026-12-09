@@ -874,8 +874,11 @@ impl StandardHostServices {
     }
 
     /// DeleteFile (a Declare) through the Windows path map: `Ok(Ok(()))` once removed,
-    /// `Ok(Err(code))` for the failures the Win32 reference names (2 for a missing file in an
-    /// existing folder, 5 for a read-only file), `Err` for every other case.
+    /// `Ok(Err(code))` for a failure Excel 16.0.20625 answered (vbe2, decl3.bas): 2 a missing
+    /// file in an existing folder, 3 a missing folder or an empty name, 5 a read-only file or a
+    /// folder, 123 a name with a wildcard, 32 a file VBA has open. A file named with one trailing
+    /// backslash is deleted as without it. `Err` for what Excel was not asked (a null name, a
+    /// forward slash at the end, a name outside the path map).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn declare_delete_file(&self, text: Option<&str>) -> HalResult<Result<(), i32>> {
         const OPERATION: &str = "declare_delete_file";
@@ -887,11 +890,17 @@ impl StandardHostServices {
             return Err(self.denied(capability, OPERATION));
         }
         let refused = || self.unsupported(capability, OPERATION);
-        let text = text
-            .filter(|text| {
-                !text.is_empty() && !text.contains(['*', '?']) && !text.ends_with(['\\', '/'])
-            })
-            .ok_or_else(refused)?;
+        let text = text.ok_or_else(refused)?;
+        if text.is_empty() {
+            return Ok(Err(3));
+        }
+        if text.contains(['*', '?']) {
+            return Ok(Err(123));
+        }
+        let text = text.strip_suffix('\\').unwrap_or(text);
+        if text.is_empty() || text.ends_with(['\\', '/']) {
+            return Err(refused());
+        }
         let path = self
             .map_path(text, capability, OPERATION, true)
             .map_err(|_| refused())?;
@@ -899,7 +908,10 @@ impl StandardHostServices {
             let folder = path
                 .parent()
                 .is_some_and(|parent| self.files.is_dir(parent));
-            return if folder { Ok(Err(2)) } else { Err(refused()) };
+            return Ok(Err(if folder { 2 } else { 3 }));
+        }
+        if self.files.is_dir(&path) {
+            return Ok(Err(5));
         }
         if !self.files.is_file(&path) {
             return Err(refused());
@@ -921,7 +933,7 @@ impl StandardHostServices {
                     .is_some_and(|open| same_host_path(&self.files, open, &path))
             });
         if open {
-            return Err(refused());
+            return Ok(Err(32));
         }
         self.files.remove_file(&path).map_err(|_| refused())?;
         Ok(Ok(()))

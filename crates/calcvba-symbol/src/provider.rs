@@ -19,6 +19,7 @@ use crate::model::{
 use crate::providers::com::ComTypeLibProvider;
 use crate::providers::host::HostProvider;
 use crate::providers::project::ProjectProvider;
+use crate::providers::scripting_library::{ScriptingLibraryProvider, is_scripting_reference};
 use crate::providers::surface_provider::SurfaceProvider;
 use crate::providers::vba_library::{
     RegExpLibraryProvider, VBSCRIPT_REGEXP_LIBRARY, VbaLibraryProvider,
@@ -2241,37 +2242,40 @@ fn build_environment(
         &library_requests,
         &used_type_names,
     );
-    // VBScript_RegExp_55 with no registered type library, where the engine serves the
-    // portable classes, is the engine's RegExp.
-    let regexp_libraries: Vec<String> = if typelibs.dictionary_source() == DictionarySource::Engine
-    {
-        manifest
-            .references
-            .iter()
-            .filter_map(|reference| match reference {
-                ProjectReference::TypeLibrary { name, guid, .. }
-                    if guid.as_deref().map_or_else(
-                        || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
-                        |guid| {
-                            guid.trim()
-                                .trim_matches(['{', '}'])
-                                .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
-                        },
-                    ) && unavailable_type_libraries
-                        .iter()
-                        .any(|missing| missing.eq_ignore_ascii_case(name)) =>
-                {
-                    Some(name.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // VBScript_RegExp_55 and Scripting with no registered type library, where the engine serves
+    // the portable classes, are the engine's RegExp and FileSystemObject classes.
+    let mut regexp_libraries = Vec::new();
+    let mut scripting_libraries = Vec::new();
+    if typelibs.dictionary_source() == DictionarySource::Engine {
+        for reference in &manifest.references {
+            let ProjectReference::TypeLibrary { name, guid, .. } = reference else {
+                continue;
+            };
+            if !unavailable_type_libraries
+                .iter()
+                .any(|missing| missing.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            let guid = guid.as_deref();
+            if guid.map_or_else(
+                || name.eq_ignore_ascii_case("VBScript_RegExp_55"),
+                |guid| {
+                    guid.trim()
+                        .trim_matches(['{', '}'])
+                        .eq_ignore_ascii_case(VBSCRIPT_REGEXP_LIBRARY)
+                },
+            ) {
+                regexp_libraries.push(name.clone());
+            } else if is_scripting_reference(name, guid) {
+                scripting_libraries.push(name.clone());
+            }
+        }
+    }
     unavailable_type_libraries.retain(|missing| {
         !regexp_libraries
             .iter()
+            .chain(&scripting_libraries)
             .any(|library| library.eq_ignore_ascii_case(missing))
     });
     let (host_blobs, _) = resolve_typelib_provider_closures(
@@ -2295,6 +2299,9 @@ fn build_environment(
     providers.push(Box::new(VbaLibraryProvider));
     for library in regexp_libraries {
         providers.push(Box::new(RegExpLibraryProvider::new(library)));
+    }
+    for library in scripting_libraries {
+        providers.push(Box::new(ScriptingLibraryProvider::new(library)));
     }
     providers.push(Box::new(HostProvider::from_providers(host_blobs)));
     let com_enum_aliases: Vec<String> = com_providers

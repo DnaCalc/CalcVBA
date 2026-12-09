@@ -583,16 +583,16 @@ fn check_project_inner(
                     } else if normalized_guid
                         .eq_ignore_ascii_case("420b2830-e718-11cf-893d-00a0c9054228")
                     {
-                        let dictionary_only =
-                            scripting_reference_uses_only_dictionary(&prepared, &project_names);
+                        let served =
+                            scripting_reference_uses_portable_classes(&prepared, &project_names);
                         let support = if scanner.report.host == Host::Windows {
                             Support::Native
-                        } else if dictionary_only {
+                        } else if served {
                             Support::Replace
                         } else {
                             Support::Reject
                         };
-                        let state = if dictionary_only || scanner.report.host == Host::Windows {
+                        let state = if served || scanner.report.host == Host::Windows {
                             TypeLibraryState::Implemented
                         } else {
                             TypeLibraryState::Unknown
@@ -1395,20 +1395,26 @@ fn collect_locals(
     }
 }
 
-fn scripting_reference_uses_only_dictionary(
+/// Whether every Scripting class a project names is one the engine serves off Windows: the
+/// Dictionary, or a file-system class of the portable FileSystemObject
+/// (`providers::scripting_library`).
+fn scripting_reference_uses_portable_classes(
     prepared: &[(&ModuleUnit, calcvba_syntax::Parse)],
     project_names: &HashSet<String>,
 ) -> bool {
-    const NON_DICT_SCRIPTING_TYPES: &[&str] = &[
+    /// Scripting classes the engine does not serve.
+    const UNSERVED_SCRIPTING_TYPES: &[&str] = &["encoder"];
+    const SERVED_SCRIPTING_TYPES: &[&str] = &[
+        "dictionary",
+        "idictionary",
         "filesystemobject",
-        "drive",
-        "drives",
-        "folder",
-        "folders",
-        "file",
-        "files",
         "textstream",
-        "encoder",
+        "file",
+        "folder",
+        "drive",
+        "files",
+        "folders",
+        "drives",
     ];
 
     fn check_type_name(raw: &str, project_names: &HashSet<String>) -> bool {
@@ -1421,15 +1427,11 @@ fn scripting_reference_uses_only_dictionary(
             .trim();
         let lower = trimmed.to_ascii_lowercase();
         if let Some(member) = lower.strip_prefix("scripting.") {
-            return member == "dictionary" || member == "idictionary";
+            return SERVED_SCRIPTING_TYPES.contains(&member);
         }
-        if !lower.contains('.')
-            && NON_DICT_SCRIPTING_TYPES.contains(&lower.as_str())
-            && !project_names.contains(&lower)
-        {
-            return false;
-        }
-        true
+        !(!lower.contains('.')
+            && UNSERVED_SCRIPTING_TYPES.contains(&lower.as_str())
+            && !project_names.contains(&lower))
     }
 
     fn walk_types(node: SyntaxNode<'_>, project_names: &HashSet<String>) -> bool {

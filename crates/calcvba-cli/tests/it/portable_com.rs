@@ -34,6 +34,61 @@ fn assert_probe(case: &str, source: &str, expected: &str) {
     }
 }
 
+/// `assert_probe` for a project that references the Scripting runtime (early-bound code).
+fn assert_scripting_project_probe(case: &str, source: &str, expected: &str) {
+    let root = std::env::temp_dir().join(format!("calcvba-{case}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("Data");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("Note.txt"), "portable").unwrap();
+    fs::write(root.join("Probe.bas"), source).unwrap();
+    let project = root.join("Probe.basproj");
+    fs::write(
+        &project,
+        "<Project><PropertyGroup><ProjectName>Probe</ProjectName><OutputType>Exe</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"Probe.bas\"/>\
+         <COMReference Include=\"Scripting\"><Guid>{420B2830-E718-11CF-893D-00A0C9054228}</Guid>\
+         <VersionMajor>1</VersionMajor><VersionMinor>0</VersionMinor><Lcid>0</Lcid></COMReference>\
+         </ItemGroup></Project>",
+    )
+    .unwrap();
+
+    let outputs = ["vm3", "jit"].map(|backend| {
+        Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run-project"])
+            .arg(&project)
+            .args([
+                "--entry",
+                "Probe.Main",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+            ])
+            .output()
+            .unwrap()
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in ["vm3", "jit"].into_iter().zip(outputs) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(stderr.trim(), expected, "{backend}");
+    }
+}
+
+#[test]
+fn faithful_mode_runs_early_bound_file_system_object_code() {
+    // With no Scripting type library, the reference's classes and constants are the portable
+    // FileSystemObject's (PORTABLE_EXECUTION.md 5.2, implemented).
+    assert_scripting_project_probe(
+        "fso-early",
+        include_str!("../fixtures/portable-fso-early-bound.bas"),
+        "early|True|Early.txt|Note.txt|2|8|-1|False",
+    );
+}
+
 #[test]
 fn faithful_mode_uses_the_portable_regexp() {
     assert_probe(

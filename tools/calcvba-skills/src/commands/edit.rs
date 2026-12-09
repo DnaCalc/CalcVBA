@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use super::Args;
 use super::diag;
 use crate::envelope::{CommandError, code};
-use crate::session::{Session, display_path};
+use crate::session::{Session, display_path, line_break_of, line_number, text_lines};
 use crate::sha256::sha256_hex;
 use crate::symbols::{self, Decl};
 
@@ -268,7 +268,7 @@ fn office_with(
         let name = session.module_name(*module).to_string();
         let original = session.file(*module).map_or("", |f| f.text.as_str());
         let attributes = |t: &str| {
-            t.lines()
+            text_lines(t)
                 .filter(|l| is_attribute(l))
                 .map(|l| l.trim().to_string())
                 .collect::<Vec<_>>()
@@ -288,12 +288,11 @@ fn office_with(
             Some(ModuleKind::Form) => calcvba_office::ModuleKind::Form,
             _ => return Err(not_editable(session, *module)),
         };
-        let mut code = text
-            .lines()
+        let mut code = text_lines(text)
             .filter(|l| !is_attribute(l))
             .collect::<Vec<_>>()
             .join("\r\n");
-        if text.ends_with('\n') {
+        if text.ends_with(['\r', '\n']) {
             code.push_str("\r\n");
         }
         office
@@ -994,32 +993,27 @@ impl WriteLock {
     }
 }
 
-/// `text` with LF line breaks turned into the file's CRLF ones.
-fn adapt(text: &str, crlf: bool) -> String {
-    if crlf {
-        text.replace("\r\n", "\n").replace('\n', "\r\n")
-    } else {
+/// `text` with LF (and CRLF) line breaks turned into the file's `eol`, CRLF
+/// or CR; text for an LF file is written as given.
+fn adapt(text: &str, eol: &str) -> String {
+    if eol == "\n" {
         text.to_string()
+    } else {
+        text.replace("\r\n", "\n").replace('\n', eol)
     }
 }
 
-/// The byte ranges of a text's lines, without their line breaks.
+/// The byte ranges of a text's lines, without their line breaks (CRLF, CR
+/// or LF).
 fn line_bounds(text: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
     let mut start = 0;
-    for (at, _) in text.match_indices('\n') {
-        let end = if at > start && text.as_bytes()[at - 1] == b'\r' {
-            at - 1
-        } else {
-            at
-        };
-        out.push((start, end));
-        start = at + 1;
-    }
-    if start < text.len() {
-        out.push((start, text.len()));
-    }
-    out
+    calcvba_syntax::lines::split_inclusive(text)
+        .map(|line| {
+            let bounds = (start, start + line.trim_end_matches(['\r', '\n']).len());
+            start += line.len();
+            bounds
+        })
+        .collect()
 }
 
 /// One transaction operation's fields.
@@ -1164,8 +1158,13 @@ fn file_text_with(file_text: &str, header_lines: u32, module_text: &str) -> Opti
     if header_lines == 0 {
         return Some(module_text.to_string());
     }
-    let file_lines: Vec<&str> = file_text.split_inclusive('\n').collect();
-    let module_lines: Vec<&str> = module_text.split('\n').collect();
+    let file_lines: Vec<&str> = calcvba_syntax::lines::split_inclusive(file_text).collect();
+    // The module text's lines as `split` gives them: an empty one after a
+    // final line break.
+    let mut module_lines: Vec<&str> = text_lines(module_text).collect();
+    if module_text.is_empty() || module_text.ends_with(['\r', '\n']) {
+        module_lines.push("");
+    }
     let header = header_lines as usize;
     let body = file_lines.len().checked_sub(header)?;
     let trailing = module_lines.len() - body;
@@ -1175,7 +1174,7 @@ fn file_text_with(file_text: &str, header_lines: u32, module_text: &str) -> Opti
     let mut out: String = file_lines[..header].concat();
     for (line, new_content) in file_lines[header..].iter().zip(&module_lines) {
         let content = line.trim_end_matches(['\r', '\n']);
-        out.push_str(new_content.trim_end_matches('\r'));
+        out.push_str(new_content);
         out.push_str(&line[content.len()..]);
     }
     Some(out)
@@ -1259,14 +1258,16 @@ fn find_unique(text: &str, needle: &str, what: &str) -> Result<usize, CommandErr
         1 => Ok(found[0]),
         0 => Err(CommandError::new(
             code::TEXT_NOT_FOUND,
-            format!("{what} is not in the file; read it again (ctx.member_source, ctx.read_window) and copy it exactly"),
+            format!(
+                "{what} is not in the file; read it again (ctx.member_source, ctx.read_window) and copy it exactly"
+            ),
         )),
         n => Err(CommandError::new(
             code::TEXT_AMBIGUOUS,
             format!("{what} occurs {n} times; include more context or set replace_all"),
         )
         .with_details(json!({
-            "lines": found.iter().map(|at| text[..*at].matches('\n').count() + 1).collect::<Vec<_>>()
+            "lines": found.iter().map(|at| line_number(text, *at)).collect::<Vec<_>>()
         }))),
     }
 }
@@ -1311,18 +1312,17 @@ fn apply_op(
     if let Some(expected) = op.str("expected_sha256") {
         check_hash(session, module, expected)?;
     }
-    let crlf = file.text.contains("\r\n");
+    let eol = line_break_of(&file.text);
     let mut text = texts
         .get(&module)
         .cloned()
         .unwrap_or_else(|| file.text.clone());
-    let eol = if crlf { "\r\n" } else { "\n" };
     let mut changed_at = 0usize;
     let mut count = 1usize;
     match kind {
         "replace_text" => {
-            let old = adapt(op.need("old_text")?, crlf);
-            let new = adapt(op.need("new_text")?, crlf);
+            let old = adapt(op.need("old_text")?, eol);
+            let new = adapt(op.need("new_text")?, eol);
             if op.flag("replace_all") {
                 count = text.matches(&old).count();
                 if count == 0 || old.is_empty() {
@@ -1340,8 +1340,8 @@ fn apply_op(
             }
         }
         "insert_text" => {
-            let anchor = adapt(op.need("anchor_text")?, crlf);
-            let insert = adapt(op.need("insert_text")?, crlf);
+            let anchor = adapt(op.need("anchor_text")?, eol);
+            let insert = adapt(op.need("insert_text")?, eol);
             let at = find_unique(&text, &anchor, "anchor_text")?;
             let at = if op.str("position") == Some("before") {
                 at
@@ -1368,18 +1368,18 @@ fn apply_op(
                 return Err(CommandError::invalid("the span ends before it starts"));
             }
             if let Some(expected) = op.str("expected_text")
-                && text[start..end] != adapt(expected, crlf)
+                && text[start..end] != adapt(expected, eol)
             {
                 return Err(CommandError::new(
                     code::TEXT_NOT_FOUND,
                     format!("the span holds `{}`, not expected_text", &text[start..end]),
                 ));
             }
-            text.replace_range(start..end, &adapt(op.need("new_text")?, crlf));
+            text.replace_range(start..end, &adapt(op.need("new_text")?, eol));
             changed_at = start;
         }
         "set_content" => {
-            text = adapt(op.need("new_content")?, crlf);
+            text = adapt(op.need("new_content")?, eol);
         }
         "replace_member" | "delete_member" => {
             let decl = decl
@@ -1388,7 +1388,7 @@ fn apply_op(
             let old = member_text(session, decl)?;
             let at = find_unique(&text, &old, "the member's text")?;
             if kind == "replace_member" {
-                let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), crlf);
+                let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), eol);
                 text.replace_range(at..at + old.len(), &new);
             } else {
                 // The member's lines, their line break and one blank line after.
@@ -1404,7 +1404,7 @@ fn apply_op(
             changed_at = at;
         }
         "insert_member" => {
-            let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), crlf);
+            let new = adapt(op.need("new_text")?.trim_end_matches(['\r', '\n']), eol);
             let place = op
                 .str("after")
                 .map(|s| (s, true))
@@ -1440,7 +1440,7 @@ fn apply_op(
         }
         _ => unreachable!("kinds are checked above"),
     }
-    let line = text[..changed_at.min(text.len())].matches('\n').count() + 1;
+    let line = line_number(&text, changed_at);
     texts.insert(module, text);
     let mut report = json!({
         "index": op.index,

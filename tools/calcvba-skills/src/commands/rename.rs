@@ -15,7 +15,7 @@ use super::edit::{commit, not_editable};
 use super::{Args, diag, nav};
 use crate::envelope::{CommandError, code};
 use crate::semantic::{self, kind_name};
-use crate::session::Session;
+use crate::session::{Session, text_lines};
 
 fn refused(reason: &str, message: impl Into<String>, key: &str) -> CommandError {
     CommandError::new(code::RENAME_REFUSED, message)
@@ -129,7 +129,7 @@ pub fn rename_symbol(session: &mut Session, args: &Args) -> Result<Value, Comman
     // becomes, with the columns edited on it.
     let mut changes = Vec::new();
     for (module, text) in &new_texts {
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text_lines(text).collect();
         let mut edited_lines: Vec<Value> = Vec::new();
         for edit in plan.edits.iter().filter(|e| e.module == *module) {
             let site = session.location(*module, edit.range);

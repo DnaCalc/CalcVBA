@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::Args;
 use super::diag;
 use crate::envelope::CommandError;
-use crate::session::{Session, Target, display_path};
+use crate::session::{Session, Target, display_path, text_lines};
 
 pub fn workspace_info(session: &mut Session, _args: &Args) -> Result<Value, CommandError> {
     let found = diag::collect(session);
@@ -27,7 +27,7 @@ pub fn workspace_info(session: &mut Session, _args: &Args) -> Result<Value, Comm
                     "name": session.module_name(module),
                     "kind": session.module_kind_name(module),
                     "file": session.file_display(module),
-                    "lines": session.file(module).map(|f| f.text.lines().count()),
+                    "lines": session.file(module).map(|f| text_lines(&f.text).count()),
                     "sha256": session.file(module).map(|f| f.sha256()),
                 });
                 if session.file(module).is_none() {

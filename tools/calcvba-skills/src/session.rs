@@ -181,11 +181,38 @@ pub(crate) fn module_text_from_file(file_text: &str, header_lines: u32) -> Strin
     if header_lines == 0 {
         file_text.to_string()
     } else {
-        file_text
-            .lines()
-            .skip(header_lines as usize)
-            .collect::<Vec<_>>()
-            .join("\n")
+        let header: usize = calcvba_syntax::lines::split_inclusive(file_text)
+            .take(header_lines as usize)
+            .map(str::len)
+            .sum();
+        file_text[header..].lines().collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// `text`'s lines without their line breaks: `str::lines`, with a line
+/// ending at CR alone too, as the lexer reads lines.
+pub(crate) fn text_lines(text: &str) -> impl Iterator<Item = &str> {
+    calcvba_syntax::lines::split_inclusive(text).map(|line| line.trim_end_matches(['\r', '\n']))
+}
+
+/// The 1-based line of `text` holding byte offset `at`.
+pub(crate) fn line_number(text: &str, at: usize) -> usize {
+    let before = &text[..at.min(text.len())];
+    calcvba_syntax::lines::split_inclusive(before)
+        .filter(|line| line.ends_with(['\r', '\n']))
+        .count()
+        + 1
+}
+
+/// The line break a file's text uses: CRLF when it has one, else CR when
+/// its lines end at CR alone, else LF.
+pub(crate) fn line_break_of(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "\r\n"
+    } else if text.contains('\r') {
+        "\r"
+    } else {
+        "\n"
     }
 }
 
@@ -1008,12 +1035,12 @@ fn match_file(
                 .enumerate()
                 .filter(|(i, (path, _))| !used.contains(i) && !stem_matches(path)),
         );
-    let first_line = text.lines().next().unwrap_or("");
+    let first_line = text_lines(text).next().unwrap_or("");
     for (index, (_, file_text)) in order {
         if file_text == text {
             return Some((index, 0));
         }
-        for (header, line) in file_text.lines().enumerate().take(64).skip(1) {
+        for (header, line) in text_lines(file_text).enumerate().take(64).skip(1) {
             if line == first_line && module_text_from_file(file_text, header as u32) == text {
                 return Some((index, header as u32));
             }
@@ -1046,7 +1073,7 @@ fn folder_manifest(dir: &Path) -> Result<SymbolProjectManifest, CommandError> {
             .unwrap_or("Module")
             .to_string();
         let mut attributes = ModuleAttributes::named(stem);
-        for line in source.lines() {
+        for line in text_lines(&source) {
             let line = line.trim();
             let Some((key, value)) = line
                 .get(..10)
@@ -1091,9 +1118,8 @@ fn folder_manifest(dir: &Path) -> Result<SymbolProjectManifest, CommandError> {
     })
 }
 
-/// The header lines the loader drops from a class or form file: the
-/// `VERSION … CLASS` line and its `BEGIN … END` block, or everything before
-/// `Attribute VB_Name`.
+/// The header lines the loader drops from a class or form file: the lines
+/// of its export header ([`calcvba_project::export_header_len`]).
 fn class_header_lines(kind: ModuleKind, text: &str) -> u32 {
     if !matches!(
         kind,
@@ -1101,34 +1127,8 @@ fn class_header_lines(kind: ModuleKind, text: &str) -> u32 {
     ) {
         return 0;
     }
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(first) = lines.first().map(|l| l.trim().to_ascii_lowercase()) else {
-        return 0;
-    };
-    if !first.starts_with("version ") {
-        return 0;
-    }
-    if let Some(at) = lines.iter().position(|l| {
-        l.trim_start()
-            .to_ascii_lowercase()
-            .starts_with("attribute vb_name")
-    }) {
-        return at as u32;
-    }
-    if !first.ends_with(" class") {
-        return 0;
-    }
-    let mut index = 1;
-    if index < lines.len() && lines[index].trim().eq_ignore_ascii_case("BEGIN") {
-        index += 1;
-        while index < lines.len() && !lines[index].trim().eq_ignore_ascii_case("END") {
-            index += 1;
-        }
-        if index < lines.len() {
-            index += 1;
-        }
-    }
-    index as u32
+    let header = calcvba_project::export_header_len(text);
+    calcvba_syntax::lines::split_inclusive(&text[..header]).count() as u32
 }
 
 thread_local! {

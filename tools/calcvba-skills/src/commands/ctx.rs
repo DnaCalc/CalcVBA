@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::Args;
 use crate::envelope::{CommandError, code};
-use crate::session::Session;
+use crate::session::{Session, text_lines};
 use crate::symbols::{self, Decl};
 
 pub fn outline(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
@@ -141,12 +141,8 @@ pub(crate) fn file_lines(
     numbers: bool,
 ) -> String {
     let lines: Vec<String> = match session.file(module) {
-        Some(file) => file.text.lines().map(str::to_string).collect(),
-        None => session
-            .ws
-            .module_text(module)
-            .unwrap_or("")
-            .lines()
+        Some(file) => text_lines(&file.text).map(str::to_string).collect(),
+        None => text_lines(session.ws.module_text(module).unwrap_or(""))
             .map(str::to_string)
             .collect(),
     };
@@ -232,10 +228,10 @@ fn body_range(session: &Session, decl: &Decl) -> Option<TextRange> {
     // the next line when nothing but a line break follows it there.
     let text = session.ws.module_text(decl.module)?;
     if let Some(rest) = text.get(start as usize..end as usize)
-        && let Some(newline) = rest.find('\n')
+        && let Some(newline) = rest.find(['\r', '\n'])
         && rest[..newline].trim().is_empty()
     {
-        start += newline as u32 + 1;
+        start += calcvba_syntax::lines::next_line_start(rest.as_bytes(), newline) as u32;
     }
     Some(TextRange::new(start, end))
 }
@@ -243,8 +239,8 @@ fn body_range(session: &Session, decl: &Decl) -> Option<TextRange> {
 pub fn read_window(session: &mut Session, args: &Args) -> Result<Value, CommandError> {
     let module = session.find_module(args.str("file_path").unwrap_or_default())?;
     let total = match session.file(module) {
-        Some(file) => file.text.lines().count(),
-        None => session.ws.module_text(module).unwrap_or("").lines().count(),
+        Some(file) => text_lines(&file.text).count(),
+        None => text_lines(session.ws.module_text(module).unwrap_or("")).count(),
     } as i64;
     let start = args.int("start_line").unwrap_or(1).max(1);
     let end = args

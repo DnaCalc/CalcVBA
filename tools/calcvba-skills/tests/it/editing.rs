@@ -618,6 +618,84 @@ fn a_transaction_pretty_lists_the_text_it_gives() {
     assert!(read(&dir, "Class1.cls").contains("COUNTER = COUNTER + 1"));
 }
 
+/// Files whose lines end at CR alone, as the lexer reads them (cvr1 12:19
+/// finding 10's family): a class file is its module's file, its header
+/// found; lines are counted and read at CR; a declaration's re-casing is
+/// written into both files with their CRs kept, and text given with LF is
+/// written with CR.
+#[test]
+fn cr_only_module_files_are_read_and_edited_in_place() {
+    let dir = scratch("pretty-list-cr");
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\rDim counter As Long\rSub Main()\r    counter = 1\rEnd Sub\r",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Class1.cls"),
+        "VERSION 1.0 CLASS\rBEGIN\r  MultiUse = -1  'True\rEND\rAttribute VB_Name = \"Class1\"\rPublic Sub Bump()\r    counter = counter + 1\rEnd Sub\r",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let outline = ok(run(
+        &mut sessions,
+        &dir,
+        "ctx.outline",
+        json!({"module": "Class1"}),
+    ));
+    assert_eq!(
+        outline["modules"][0]["members"][0]["line"], 6,
+        "{outline:#}"
+    );
+    let window = ok(run(
+        &mut sessions,
+        &dir,
+        "ctx.read_window",
+        json!({"file_path": "Class1", "start_line": 6, "end_line": 7}),
+    ));
+    assert_eq!(
+        window["text"],
+        "6: Public Sub Bump()\n7:     counter = counter + 1"
+    );
+    assert_eq!(window["total_lines"], 8);
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "Dim counter As Long", "new_text": "dim COUNTER as long"},
+        ]}),
+    ));
+    assert_eq!(
+        data["pretty_listed"],
+        json!(["Class1", "Module1"]),
+        "{data:#}"
+    );
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\rDim COUNTER As Long\rSub Main()\r    COUNTER = 1\rEnd Sub\r"
+    );
+    assert_eq!(
+        read(&dir, "Class1.cls"),
+        "VERSION 1.0 CLASS\rBEGIN\r  MultiUse = -1  'True\rEND\rAttribute VB_Name = \"Class1\"\rPublic Sub Bump()\r    COUNTER = COUNTER + 1\rEnd Sub\r"
+    );
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "insert_text", "file_path": "Class1", "anchor_text": "End Sub", "position": "before", "insert_text": "    debug.print COUNTER*2\n"},
+        ]}),
+    ));
+    assert_eq!(data["operations"][0]["line"], 8, "{data:#}");
+    assert_eq!(
+        read(&dir, "Class1.cls"),
+        "VERSION 1.0 CLASS\rBEGIN\r  MultiUse = -1  'True\rEND\rAttribute VB_Name = \"Class1\"\rPublic Sub Bump()\r    COUNTER = COUNTER + 1\r    Debug.Print COUNTER * 2\rEnd Sub\r"
+    );
+}
+
 /// Two operations with a line between them list their own lines; the line
 /// between, written by hand, stays as written.
 #[test]

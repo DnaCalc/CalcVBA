@@ -10,6 +10,7 @@ repository.workspace = true
 calcvba-diagnostics.workspace = true
 calcvba-runtime.workspace = true
 calcvba-symbol.workspace = true
+calcvba-syntax.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 [lints]

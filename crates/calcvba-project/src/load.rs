@@ -1044,7 +1044,8 @@ pub fn loaded_module_source(kind: calcvba_symbol::manifest::ModuleKind, text: &s
 /// one, the `VERSION` line and a `BEGIN ... END` block after it). 0 when the
 /// text has no such header.
 pub fn export_header_len(text: &str) -> usize {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // Lines end at CRLF, CR or LF, as the lexer reads them.
+    let lines: Vec<&str> = calcvba_syntax::lines::split_inclusive(text).collect();
     let Some(first) = lines.first() else {
         return 0;
     };
@@ -1450,6 +1451,14 @@ mod tests {
         // A class header without a VB_Name line: VERSION and BEGIN ... END.
         let bare = "VERSION 1.0 CLASS\nBEGIN\nEND\nOption Explicit\n";
         assert_eq!(&bare[export_header_len(bare)..], "Option Explicit\n");
+        // Lines end at CR alone too, as the lexer reads them (cvr1 12:19 finding 10's family).
+        let cr = class.replace("\r\n", "\r");
+        assert_eq!(
+            &cr[export_header_len(&cr)..],
+            "Attribute VB_Name = \"C\"\rOption Explicit\r"
+        );
+        let bare_cr = bare.replace('\n', "\r");
+        assert_eq!(&bare_cr[export_header_len(&bare_cr)..], "Option Explicit\r");
         assert_eq!(export_header_len("Attribute VB_Name = \"M\"\r\n"), 0);
         assert_eq!(export_header_len("VERSION 5.00\nOption Explicit\n"), 0);
         assert_eq!(export_header_len(""), 0);

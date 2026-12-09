@@ -304,7 +304,8 @@ pub fn com_activation_support(
             | BuiltinProgId::WshShell
             | BuiltinProgId::WshNetwork
             | BuiltinProgId::ScriptletTypeLib
-            | BuiltinProgId::XmlDocument,
+            | BuiltinProgId::XmlDocument
+            | BuiltinProgId::XmlDocument60,
         ) => host != Host::Browser,
         None => false,
     };
@@ -1071,7 +1072,8 @@ impl<'a> Scanner<'a> {
                     | BuiltinProgId::WshShell
                     | BuiltinProgId::WshNetwork
                     | BuiltinProgId::ScriptletTypeLib
-                    | BuiltinProgId::XmlDocument,
+                    | BuiltinProgId::XmlDocument
+                    | BuiltinProgId::XmlDocument60,
                 ) => self.report.host != Host::Browser,
                 None => false,
             };

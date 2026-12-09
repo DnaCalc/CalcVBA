@@ -19,7 +19,9 @@ pub enum BuiltinProgId {
     WshShell,
     WshNetwork,
     ScriptletTypeLib,
+    /// MSXML 3.0's DOMDocument.
     XmlDocument,
+    XmlDocument60,
 }
 
 impl BuiltinProgId {
@@ -32,9 +34,11 @@ impl BuiltinProgId {
             "wscript.shell" | "wscript.shell.1" => Self::WshShell,
             "wscript.network" | "wscript.network.1" => Self::WshNetwork,
             "scriptlet.typelib" => Self::ScriptletTypeLib,
-            "msxml2.domdocument" | "msxml2.domdocument.3.0" | "msxml2.domdocument.6.0" => {
-                Self::XmlDocument
-            }
+            "msxml2.domdocument"
+            | "msxml2.domdocument.3.0"
+            | "msxml.domdocument"
+            | "microsoft.xmldom" => Self::XmlDocument,
+            "msxml2.domdocument.6.0" => Self::XmlDocument60,
             _ => return None,
         })
     }

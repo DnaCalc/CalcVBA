@@ -408,6 +408,26 @@ fn portable_dom_selects_node_lists_and_reads_attributes() {
 }
 
 #[test]
+fn portable_dom_queries_namespaces_moves_nodes_and_saves() {
+    // XPath 1.0 and XML namespaces as their recommendations have them, the members and default
+    // members of MSXML's type library, and from Excel (portable-host-shm1 xml1 and xml3) that
+    // XSLPattern counts from 0, that a node moves between documents and keeps its document
+    // alive, and that an error's text ends in CR LF. A parse error Excel has not been asked
+    // about has no number here (dc-8svfs.8).
+    assert_probe(
+        "dom",
+        include_str!("../fixtures/portable-dom.bas"),
+        "0|a=1;p:a=2;|u\np|a|<p:a xmlns:p=\"v\">2</p:a>\n\
+         <r xmlns=\"u\" xmlns:p=\"v\"><a>1</a><p:a>2</p:a><b xmlns=\"\"/><c/></r>\n\
+         i=y;i=z;|i=y;|i=x;i=z;|i=x;i=z;|i=y;|k=2;|#text=y;#text=z;|r=xyz;j=z;\n1|y|1\n\
+         i=x;i=z;i=y;i=x;i=y;|i=x;\ny|z|True\nb1|DOMDocument\ntop|top\n\
+         <old><kid/></old>|True|<new/>\n<new><old><kid/></old></new>|True\n\
+         <old><kid/></old>\n<new/>\nTrue|True|True\n2|two\n25|old|2\n\
+         -2147467259|True\nFalse|True|5",
+    );
+}
+
+#[test]
 fn portable_dom_loads_a_file() {
     // DOMDocument.load: "Returns True if the load succeeded; False if the load failed", and a
     // failed load "sets the documentElement property of the DOMDocument to Null" (MSXML

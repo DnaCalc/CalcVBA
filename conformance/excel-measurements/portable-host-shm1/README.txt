@@ -38,3 +38,8 @@ lower-case drive), OpenAsTextStream for writing and on a deleted file, Folder.Cr
 a bare name, DateCreated's type and precision, and whether TemporaryFolder is TMP or TEMP. It
 creates and deletes %TEMP%\shm1fso4. CalcVBA's portable_com tests for CopyFolder, wildcards,
 Force, GetAbsolutePathName, Size/IsRootFolder/dates and OpenAsTextStream assert the plain cases.
+fso5 -> dc-8svfs.8: GetTempName's text, type and length (five calls); DriveExists for a letter,
+"c:", a root, a folder, a missing drive and ""; GetDrive's object and every Drive property's
+value or type; GetDrive of a root, a folder, a missing drive, "" and a UNC share; Drives (type,
+Count, Item by letter, first in For Each); File.Drive and Folder.Drive. Reads only. The portable
+FileSystemObject has neither GetTempName nor Drive objects yet (438); these answers decide them.

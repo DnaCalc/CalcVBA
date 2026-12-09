@@ -10,12 +10,13 @@
 //! worksheet functions ([`crate::udf`]), not thread-safe, so Excel's recalculation calls them
 //! on its calculation (main) thread. Each is registered with as many arguments as
 //! `xlfRegister` takes, up to 255, Excel's limit for a function call: the registrar
-//! ([`crate::udf::Registrar`]) asks Excel first through a probe, `CALCVBA.PROBE`, registered and
-//! taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The XLL exports 1024
-//! of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
-//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose`
-//! unregisters every function it registered and deletes the hidden name `xlfRegister` defined
-//! for it ([`crate::udf::Registrations`]), so an unloaded project leaves no names behind.
+//! ([`crate::udf::Registrar`]) asks Excel first through a probe with no function name,
+//! registered and taken back at once, and `CALCVBA.STATUS()` says when Excel took fewer. The
+//! XLL exports 1024 of them, each reading only the arguments Excel passed it
+//! ([`crate::slots`]), and `CALCVBA.STATUS()` names any function past those as not registered.
+//! `xlAutoClose` unregisters every function it registered, takes it out of the Function Wizard
+//! and deletes the hidden name `xlfRegister` defined for it ([`crate::udf::Registrations`]);
+//! Excel keeps that name all the same (Microsoft, xlAutoClose).
 //! `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
 //! `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
@@ -83,13 +84,12 @@ const XL_SHEET_NM: i32 = 5 | XL_SPECIAL;
 const XLF_REGISTER: i32 = 149;
 const XLF_UNREGISTER: i32 = 201;
 const XLF_SET_NAME: i32 = 88;
+/// The export of `CALCVBA.STATUS()`.
+const STATUS_EXPORT: &str = "calcvba_xll_status";
 const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
 const IID_IDISPATCH: GUID = GUID::from_u128(0x0002_0400_0000_0000_c000_0000_0000_0046);
-
-/// The worksheet function name the width probe is registered under, and taken back.
-const PROBE_NAME: &str = "CALCVBA.PROBE";
 
 /// The environment variables that choose the project and how it runs.
 const PROJECT_VARIABLE: &str = "CALCVBA_XLL_PROJECT";
@@ -179,6 +179,15 @@ fn register_succeeded(result: &Xloper12) -> bool {
     result.xltype & 0x0FFF != XLTYPE_ERR
 }
 
+/// How `xlfRegister` registers a function name (its macro type).
+#[derive(Clone, Copy)]
+enum Listed {
+    /// 0: a worksheet function the Function Wizard does not list.
+    No,
+    /// 1: a worksheet function.
+    Yes,
+}
+
 /// `xlfRegister` of export `procedure` as worksheet function `function`: its register id.
 fn register_function(
     dll: &mut Xloper12,
@@ -186,33 +195,39 @@ fn register_function(
     types: &str,
     function: &str,
     arguments: &str,
+    listed: Listed,
 ) -> Option<f64> {
     let mut procedure = XlString::new(procedure);
     let mut types = XlString::new(types);
     let mut function = XlString::new(function);
     let mut arguments = XlString::new(arguments);
     let mut category = XlString::new("CalcVBA");
-    // 1: a worksheet function.
-    let mut kind = Xloper12::number(1.0);
-    let (mut procedure, mut types, mut function, mut arguments, mut category) = (
-        procedure.oper(),
-        types.oper(),
-        function.oper(),
-        arguments.oper(),
-        category.oper(),
-    );
-    let mut registered = excel(
-        XLF_REGISTER,
-        &mut [
-            dll,
-            &mut procedure,
-            &mut types,
-            &mut function,
-            &mut arguments,
-            &mut kind,
-            &mut category,
-        ],
-    )?;
+    let mut kind = Xloper12::number(match listed {
+        Listed::No => 0.0,
+        Listed::Yes => 1.0,
+    });
+    call_register(&mut [
+        dll,
+        &mut procedure.oper(),
+        &mut types.oper(),
+        &mut function.oper(),
+        &mut arguments.oper(),
+        &mut kind,
+        &mut category.oper(),
+    ])
+}
+
+/// `xlfRegister` of export `procedure` with no function text, so that it defines no name: its
+/// register id.
+fn register_unnamed(dll: &mut Xloper12, procedure: &str, types: &str) -> Option<f64> {
+    let mut procedure = XlString::new(procedure);
+    let mut types = XlString::new(types);
+    call_register(&mut [dll, &mut procedure.oper(), &mut types.oper()])
+}
+
+/// `xlfRegister`: the register id.
+fn call_register(args: &mut [&mut Xloper12]) -> Option<f64> {
+    let mut registered = excel(XLF_REGISTER, args)?;
     let id = (register_succeeded(&registered) && registered.kind() == XLTYPE_NUM)
         .then(|| f64::from_bits(registered.val[0]));
     // xlfRegister's result (a register id or an error) is Excel's to free.
@@ -258,8 +273,16 @@ pub extern "system" fn xlAutoOpen() -> i32 {
         "QQQQQ#",
         "CALCVBA.RUN",
         "source,module,entry,backend",
+        Listed::Yes,
     );
-    let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
+    let status = register_function(
+        &mut name,
+        STATUS_EXPORT,
+        "Q",
+        "CALCVBA.STATUS",
+        "",
+        Listed::Yes,
+    );
     set_handler(call_slot);
     let mut registered = Registrations::default();
     for (id, text) in [(run, "CALCVBA.RUN"), (status, "CALCVBA.STATUS")] {
@@ -279,13 +302,18 @@ pub extern "system" fn xlAutoOpen() -> i32 {
     i32::from(run.is_some())
 }
 
-/// Turns the debugger off, unregisters the worksheet functions, deletes their names and drops
-/// the project.
+/// Turns the debugger off, unregisters the worksheet functions, takes their names out of the
+/// Function Wizard and deletes them, and drops the project.
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    // Nothing is left to report a refusal to while Excel unloads the XLL.
-    let _ = unregister(&loaded.registered);
+    if let Some(mut dll) = excel(XL_GET_NAME, &mut []) {
+        // Nothing is left to report a refusal to while Excel unloads the XLL.
+        let _ = loaded
+            .registered
+            .unregister(|call| unregister_call(&mut dll, call));
+        let _ = excel(XL_FREE, &mut [&mut dll]);
+    }
     if let Some(host) = &loaded.host {
         let _ = host.stop_debugging();
     }
@@ -293,16 +321,15 @@ pub extern "system" fn xlAutoClose() -> i32 {
     1
 }
 
-/// Takes `registrations` back: `xlfUnregister` of each register id and `xlfSetName` deleting
-/// its name; the registrations Excel did not take back.
-fn unregister(registrations: &Registrations) -> Registrations {
-    registrations.unregister(unregister_call)
-}
-
-/// One `xlfUnregister` or `xlfSetName` deletion: whether Excel answered TRUE (each answers
-/// FALSE, or `#VALUE!` for an argument it rejects, when it does not take the registration back).
-fn unregister_call(call: Unregister<'_>) -> bool {
+/// One call that takes a registration of this XLL (`dll`) back: whether Excel took it back.
+/// `xlfUnregister` and `xlfSetName` answer TRUE when they did, and FALSE, or `#VALUE!` for an
+/// argument they reject, when not.
+fn unregister_call(dll: &mut Xloper12, call: Unregister<'_>) -> bool {
     let result = match call {
+        Unregister::Hide(text) => {
+            return register_function(dll, STATUS_EXPORT, "Q", text, "", Listed::No)
+                .is_some_and(|id| unregister_call(dll, Unregister::Id(id)));
+        }
         Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
         Unregister::Name(text) => {
             let mut text = XlString::new(text);
@@ -371,15 +398,15 @@ fn open_project(
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
-    // The width probe ([`PROBE`] registered as [`PROBE_NAME`]) is taken back at once; one Excel
-    // did not take back is reported and tried again at unload.
+    // The width probe ([`PROBE`], registered with no function name) is taken back at once; one
+    // Excel did not take back is reported and tried again at unload.
     let (mut registrar, probes_left) = if host.functions().is_empty() {
         (Registrar::default(), Registrations::default())
     } else {
+        let dll = RefCell::new(&mut *dll);
         Registrar::negotiate_with_probe(
-            PROBE_NAME,
-            |types| register_function(dll, PROBE, types, PROBE_NAME, ""),
-            unregister_call,
+            |types| register_unnamed(&mut dll.borrow_mut(), PROBE, types),
+            |call| unregister_call(&mut dll.borrow_mut(), call),
         )
     };
     for (index, function) in host.functions().iter().enumerate() {
@@ -389,7 +416,14 @@ fn open_project(
         }
         let names = function.argument_text();
         match registrar.register(function, |types| {
-            register_function(dll, SLOTS[index], types, &function.name, &names)
+            register_function(
+                dll,
+                SLOTS[index],
+                types,
+                &function.name,
+                &names,
+                Listed::Yes,
+            )
         }) {
             Some((id, width)) => {
                 registered.push(id, &function.name);
@@ -419,7 +453,7 @@ fn open_project(
     }
     if !probes_left.is_empty() {
         status.push_str(&format!(
-            "; Excel did not take back {} of the {PROBE_NAME} width probes (xlfUnregister or xlfSetName did not answer TRUE)",
+            "; Excel did not take back {} of the width probes (xlfUnregister did not answer TRUE)",
             probes_left.len()
         ));
         registered.extend(probes_left);

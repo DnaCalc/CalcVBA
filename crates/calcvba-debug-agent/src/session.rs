@@ -57,7 +57,7 @@ pub fn module_infos(programs: &[&CalcProgram], sources: &[ModuleSource]) -> Vec<
                 .map(|program| program.unit_name.clone())
                 .unwrap_or_default(),
             name: source.name.clone(),
-            path: source.path.clone(),
+            path: source.path.as_deref().map(plain_path),
             revision: revision_text(&source.text),
             lines: calcvba_ir::source_map::SourceModule::new(
                 source.name.clone(),
@@ -67,6 +67,26 @@ pub fn module_infos(programs: &[&CalcProgram], sources: &[ModuleSource]) -> Vec<
             .line_count(),
         })
         .collect()
+}
+
+/// A file's path as an IDE names the file: a canonical path on Windows has the `\\?\` prefix,
+/// which stays only on a path that needs it (one past `MAX_PATH`, or of a volume or device).
+fn plain_path(path: &str) -> String {
+    const MAX_PATH: usize = 260;
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_string();
+    };
+    let plain = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => rest.to_string(),
+    };
+    let drive =
+        matches!(plain.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic());
+    if (drive || plain.starts_with(r"\\")) && plain.encode_utf16().count() < MAX_PATH {
+        plain
+    } else {
+        path.to_string()
+    }
 }
 
 struct Placed {
@@ -3071,7 +3091,40 @@ fn follow_line(old: &str, new: &str, line: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{follow_line, names_any};
+    use super::{ModuleSource, follow_line, module_infos, names_any};
+
+    /// The handshake names a module's file as the IDE does: hosts read files by canonical paths,
+    /// which have the `\\?\` prefix on Windows (vbe2 rvf6 W3: `\\?\C:\...\XllDebug.bas`).
+    #[test]
+    fn a_modules_file_is_named_without_the_verbatim_prefix() {
+        let named = |path: &str| {
+            let source = ModuleSource {
+                unit: 0,
+                name: "Module1".into(),
+                path: Some(path.into()),
+                text: String::new(),
+            };
+            module_infos(&[], &[source])[0].path.clone().unwrap()
+        };
+        for (path, plain) in [
+            (r"\\?\C:\Work\Module1.bas", r"C:\Work\Module1.bas"),
+            (
+                r"\\?\UNC\server\share\Module1.bas",
+                r"\\server\share\Module1.bas",
+            ),
+            (r"C:\Work\Module1.bas", r"C:\Work\Module1.bas"),
+            ("/tmp/Module1.bas", "/tmp/Module1.bas"),
+            // Only the prefix names these.
+            (
+                r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Module1.bas",
+                r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\Module1.bas",
+            ),
+        ] {
+            assert_eq!(named(path), plain);
+        }
+        let long = format!(r"\\?\C:\{}\Module1.bas", "a".repeat(250));
+        assert_eq!(named(&long), long);
+    }
 
     #[test]
     fn a_variable_is_found_by_name_outside_strings_comments_and_members() {

@@ -546,3 +546,61 @@ fn faithful_delete_folder_keeps_a_read_only_folder_without_force() {
         "True|True|True|True|True|True|True\n0|False|0|False|0|False",
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn faithful_folder_copies_and_wildcards_stay_inside_the_mapped_drive() {
+    // A link below C: to a folder or file outside it is not followed by CopyFolder (source or
+    // destination tree) or reached through a wildcard match; a link cycle is not copied
+    // without end. Nothing outside the mapped drive is read or written (cvr1 review finding
+    // 1, dc-bkkka).
+    use std::os::unix::fs::symlink;
+    let base = std::env::temp_dir().join(format!("calcvba-fso-links-{}", std::process::id()));
+    let root = base.join("root");
+    let outside = base.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "secret").unwrap();
+    for folder in ["Src", "Src2/Out", "Dst2", "Files", "Loop"] {
+        fs::create_dir_all(root.join("Data").join(folder)).unwrap();
+    }
+    fs::write(root.join("Data/Src/a.txt"), "a").unwrap();
+    symlink(&outside, root.join("Data/Src/Out")).unwrap();
+    fs::write(root.join("Data/Src2/Out/b.txt"), "b").unwrap();
+    symlink(&outside, root.join("Data/Dst2/Out")).unwrap();
+    fs::write(root.join("Data/Files/a.txt"), "a").unwrap();
+    symlink(outside.join("secret.txt"), root.join("Data/Files/leak.txt")).unwrap();
+    symlink(root.join("Data/Loop"), root.join("Data/Loop/Self")).unwrap();
+    let source = "Public Sub Main()\r\n\
+        Dim fso As Object, out As String\r\n\
+        Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n\
+        On Error Resume Next\r\n\
+        fso.CopyFolder \"C:\\Data\\Src\", \"C:\\Data\\Dst\"\r\n\
+        out = (Err.Number <> 0) & \"|\" & fso.FileExists(\"C:\\Data\\Dst\\Out\\secret.txt\")\r\n\
+        Err.Clear\r\n\
+        fso.CopyFolder \"C:\\Data\\Src2\", \"C:\\Data\\Dst2\"\r\n\
+        out = out & \"|\" & (Err.Number <> 0)\r\n\
+        Err.Clear\r\n\
+        fso.CreateFolder \"C:\\Data\\Got\"\r\n\
+        fso.CopyFile \"C:\\Data\\Files\\*.txt\", \"C:\\Data\\Got\\\"\r\n\
+        out = out & \"|\" & (Err.Number <> 0) & \"|\" & fso.FileExists(\"C:\\Data\\Got\\leak.txt\")\r\n\
+        Err.Clear\r\n\
+        fso.CopyFolder \"C:\\Data\\Loop\", \"C:\\Data\\LoopCopy\"\r\n\
+        Debug.Print out & \"|\" & (Err.Number <> 0)\r\n\
+        End Sub\r\n";
+    let path = root.join("Probe.bas");
+    fs::write(&path, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .args(["run", "--profile", "linux-stdio"])
+        .args(["--portability-mode", "windows-faithful"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let written = fs::read_dir(&outside).unwrap().count();
+    let deep = root.join("Data/LoopCopy/Self/Self/Self").exists();
+    fs::remove_dir_all(&base).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stderr.trim_end(), "True|False|True|True|False|True");
+    assert_eq!(written, 1, "nothing written outside the mapped drive");
+    assert!(!deep, "the link cycle was copied");
+}

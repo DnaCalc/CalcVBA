@@ -273,12 +273,27 @@ fn matching(
         return Err(fault(host, 76));
     }
     let pattern = com_file_path(host, spec, "fso_wildcard_source", write)?;
-    let found: Vec<PathBuf> =
-        expand_host_wildcard_paths(&host.files, &pattern, host.uses_windows_paths())
-            .map_err(|error| com_file_error(host, op, &pattern, error))?
-            .into_iter()
-            .filter(|path| path.is_dir() == folders)
-            .collect();
+    // Each match is authorized again under its own name, as a path named without wildcards
+    // is: a linked match that leaves the mapped drive is refused.
+    let mut found = Vec::new();
+    for matched in expand_host_wildcard_paths(&host.files, &pattern, host.uses_windows_paths())
+        .map_err(|error| com_file_error(host, op, &pattern, error))?
+    {
+        if matched.is_dir() != folders {
+            continue;
+        }
+        let Some(name) = matched.file_name() else {
+            continue;
+        };
+        let mut named = shown[..last].to_vec();
+        named.extend(name.to_string_lossy().encode_utf16());
+        found.push(com_file_path(
+            host,
+            Some(&Variant::from_utf16_units(&named)),
+            op,
+            write,
+        )?);
+    }
     if found.is_empty() {
         // "An error occurs if no matching files are found" (DeleteFile), "... folders"
         // (DeleteFolder, CopyFolder, MoveFolder).
@@ -576,7 +591,9 @@ fn tree_size(folder: &Path) -> io::Result<u64> {
 }
 
 /// CopyFolder's copy of `from` as `to`: creates `to` when missing and copies every file and
-/// subfolder into it, stopping at the first error with what was copied left in place.
+/// subfolder into it, stopping at the first error with what was copied left in place. A link
+/// in either tree is refused rather than followed: it can lead outside the mapped drive or
+/// back into the tree, and how Windows' CopyFolder treats links is not observed.
 fn copy_tree(
     host: &StandardHostServices,
     op: &'static str,
@@ -594,6 +611,11 @@ fn copy_tree(
     for item in listing {
         let source = item.path();
         let target = to.join(item.file_name());
+        let linked = item.file_type().is_ok_and(|kind| kind.is_symlink())
+            || fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
+        if linked {
+            return Err(host.unsupported(CapabilityId::FileSystemIo, "fso_copy_folder_link"));
+        }
         if source.is_dir() {
             if target.is_file() {
                 return Err(com_file_error(

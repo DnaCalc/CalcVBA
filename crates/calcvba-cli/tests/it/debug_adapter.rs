@@ -20,8 +20,9 @@ fn demo_file(tag: &str) -> PathBuf {
     module_file(tag, DEMO)
 }
 
-/// A new temporary folder of this test's own, its name one Windows takes too (no `:`, as an
-/// `Instant`'s `{:?}` has there).
+/// A new temporary folder of this test's own, named as the adapter names the files in it: its
+/// canonical path, on Windows without the `\\?\` prefix. Its name is one Windows takes too (no
+/// `:`, as an `Instant`'s `{:?}` has there).
 fn temp_folder(tag: &str) -> PathBuf {
     static FOLDERS: AtomicU32 = AtomicU32::new(0);
     let folder = std::env::temp_dir().join(format!(
@@ -31,7 +32,11 @@ fn temp_folder(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    folder
+    let folder = folder.canonicalize().unwrap();
+    match folder.to_str().unwrap().strip_prefix(r"\\?\") {
+        Some(plain) => PathBuf::from(plain),
+        None => folder,
+    }
 }
 
 fn module_file(tag: &str, text: &str) -> PathBuf {
@@ -216,7 +221,7 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
     assert_eq!(frames[0]["line"], 3);
     assert_eq!(
         PathBuf::from(frames[0]["source"]["path"].as_str().unwrap()),
-        path.canonicalize().unwrap()
+        path
     );
     assert_eq!(frames[1]["name"], "[<Non-Basic Code>]");
     assert_eq!(frames[1]["presentationHint"], "label");
@@ -529,7 +534,7 @@ fn app_and_lib_projects(tag: &str) -> PathBuf {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    folder.canonicalize().unwrap()
+    folder
 }
 
 /// A `.basproj` launched through the adapter (cvr1 2339 finding 7, dk3): the host compiles the
@@ -539,9 +544,9 @@ fn app_and_lib_projects(tag: &str) -> PathBuf {
 #[test]
 fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
     let folder = app_and_lib_projects("basproj");
-    let project = folder.join("App/App.basproj");
-    let counter = folder.join("App/Counter.cls");
-    let lib = folder.join("Lib/LibCode.bas");
+    let project = folder.join("App").join("App.basproj");
+    let counter = folder.join("App").join("Counter.cls");
+    let lib = folder.join("Lib").join("LibCode.bas");
     let mut client = Client::start();
     client.request("initialize", json!({"adapterID": "calcvba"}));
     client.send(
@@ -575,7 +580,7 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
     client.finish();
 
     // The editor's unsaved text runs (`sourceTexts`), and a breakpoint binds in it.
-    let main = folder.join("App/Main.bas");
+    let main = folder.join("App").join("Main.bas");
     let edited = APP_MAIN.replace("    c.Add 5\r\n", "    c.Add 5\r\n    c.Add 1\r\n");
     let mut client = Client::start();
     client.request("initialize", json!({"adapterID": "calcvba"}));
@@ -614,7 +619,7 @@ fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
 /// shown as the project's own procedure, though another module has a `Main` of its own.
 #[test]
 fn an_executable_project_starts_in_its_own_startup_procedure() {
-    let folder = temp_folder("exe").canonicalize().unwrap();
+    let folder = temp_folder("exe");
     let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
     write(
         "App.bas",
@@ -755,10 +760,10 @@ fn a_launch_writes_no_file_of_the_editors_text() {
 #[test]
 fn run_sub_launches_the_project_file_with_the_editors_texts() {
     let folder = app_and_lib_projects("run-sub");
-    let project = folder.join("App/App.basproj");
-    let main = folder.join("App/Main.bas");
-    let counter = folder.join("App/Counter.cls");
-    let lib = folder.join("Lib/LibCode.bas");
+    let project = folder.join("App").join("App.basproj");
+    let main = folder.join("App").join("Main.bas");
+    let counter = folder.join("App").join("Counter.cls");
+    let lib = folder.join("Lib").join("LibCode.bas");
     let main_text = format!(
         "{APP_MAIN}\r\nPrivate Sub Hidden()\r\n    Run\r\n    Debug.Print Twice(1) & \" hidden\"\r\nEnd Sub\r\n"
     );
@@ -831,8 +836,8 @@ fn run_sub_launches_the_project_file_with_the_editors_texts() {
 #[test]
 fn a_basproj_in_design_mode_runs_immediate_lines_in_its_references() {
     let folder = app_and_lib_projects("basproj-design");
-    let project = folder.join("App/App.basproj");
-    let lib = folder.join("Lib/LibCode.bas");
+    let project = folder.join("App").join("App.basproj");
+    let lib = folder.join("Lib").join("LibCode.bas");
     let mut client = Client::start();
     client.request("initialize", json!({"adapterID": "calcvba"}));
     client.send(
@@ -895,10 +900,9 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
     assert_eq!(client.event("stopped")["reason"], "entry");
     let edit = json!({"edits": [{"source": {"path": path.to_str().unwrap()}}]});
     let loaded = client.request("loadedSources", json!({}));
-    let canonical = path.canonicalize().unwrap();
     assert_eq!(
         loaded["sources"],
-        json!([{"name": "Demo.bas", "path": canonical.to_str().unwrap(), "origin": "VBAProject",
+        json!([{"name": "Demo.bas", "path": path.to_str().unwrap(), "origin": "VBAProject",
             "adapterData": {"project": "VBAProject", "module": "Demo"}}])
     );
 
@@ -1085,9 +1089,9 @@ fn a_goto_target_from_before_an_edit_is_refused() {
 #[test]
 fn breakpoints_after_an_edit_of_a_saved_module_bind_in_the_edited_text() {
     let folder = app_and_lib_projects("edit-saved");
-    let project = folder.join("App/App.basproj");
-    let main = folder.join("App/Main.bas");
-    let counter = folder.join("App/Counter.cls");
+    let project = folder.join("App").join("App.basproj");
+    let main = folder.join("App").join("Main.bas");
+    let counter = folder.join("App").join("Counter.cls");
     let file = |path: &PathBuf| json!({"path": path.to_str().unwrap()});
     let mut client = Client::start();
     client.request("initialize", json!({"adapterID": "calcvba"}));

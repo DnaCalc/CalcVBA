@@ -252,7 +252,8 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
         json!({"expression": "? v * 3", "frameId": frames[0]["id"], "context": "repl"}),
     );
     assert_eq!(printed["result"], "");
-    assert_eq!(client.event("output")["output"], "60\n");
+    // `?` is `Debug.Print`: a number prints with its sign space and a trailing space.
+    assert_eq!(client.event("output")["output"], " 60 \n");
 
     // Round trips through IDE -> adapter -> agent -> adapter -> IDE while stopped.
     let mut threads_rt = Vec::new();
@@ -1161,6 +1162,11 @@ fn a_print_list_reaches_the_ide_as_the_host_prints_it() {
     let printed = String::from_utf8(host.stderr).unwrap();
     let lines: Vec<&str> = printed.lines().collect();
     assert_eq!(lines.len(), 3, "{printed:?}");
+    // The Print method page: a semicolon puts the next item right after the last
+    // character; a number prints with its sign space and a trailing space, and `,`
+    // moves to the next 14-column print zone (dc-kp82z).
+    assert_eq!(lines[0], "r is 42");
+    assert_eq!(lines[1], "a             b 42 -3 ");
     // Each item appears once, in order, on its statement's line.
     for (line, items) in lines.iter().zip([
         &["r", " is ", "42"][..],

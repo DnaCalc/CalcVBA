@@ -214,15 +214,16 @@ fn faithful_declare_decodes_multibyte_buffers_and_reports_dll_errors() {
         // Excel 20625, portable-host-ww33, and the Win32 length-query contract.
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
+            // `Debug.Print a, b, …`: each `,` moves to the next 14-column print zone.
             [
-                "2\t0\t0\t228",           // UTF-8
-                "3\t0\t0",                // NUL-terminated length query
-                "0\t0\t122",              // short UTF-16 buffer
-                "2\t0\t0\t228",           // Windows-1252
-                "2\t0\t0\t-3",            // replacement U+FFFD
-                "0\t0\t1113",             // strict UTF-8
-                "0\t0\t87",               // invalid code page
-                "2\t0\t0\t-10179\t-8704", // supplementary character
+                " 2             0             0             228 ", // UTF-8
+                " 3             0             0 ",                 // NUL-terminated length query
+                " 0             0             122 ",               // short UTF-16 buffer
+                " 2             0             0             228 ", // Windows-1252
+                " 2             0             0            -3 ",   // replacement U+FFFD
+                " 0             0             1113 ",              // strict UTF-8
+                " 0             0             87 ",                // invalid code page
+                " 2             0             0            -10179        -8704 ", // supplementary character
             ],
             "{backend}"
         );
@@ -255,14 +256,15 @@ fn faithful_declare_encodes_wide_buffers_and_reports_dll_errors() {
         // Excel 20625 records the two byte sequences in portable-host-ww33.
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
+            // `Debug.Print a; b; …`: each number with its sign space and a trailing space.
             [
-                "6\t0\t0\t72\t195\t164\t226\t130\t172",
-                "3\t0\t0\t72\t228\t128",
-                "7\t0\t0",                // NUL-terminated length query
-                "0\t0\t1113",             // strict UTF-8 rejects an unpaired surrogate
-                "3\t0\t0\t239\t191\t189", // replacement U+FFFD
-                "2\t0\t0\t65\t42\t1",     // caller-supplied default without best fit
-                "0\t0\t122",              // insufficient byte capacity
+                " 6  0  0  72  195  164  226  130  172 ",
+                " 3  0  0  72  228  128 ",
+                " 7  0  0 ",                // NUL-terminated length query
+                " 0  0  1113 ",             // strict UTF-8 rejects an unpaired surrogate
+                " 3  0  0  239  191  189 ", // replacement U+FFFD
+                " 2  0  0  65  42  1 ",     // caller-supplied default without best fit
+                " 0  0  122 ",              // insufficient byte capacity
             ],
             "{backend}"
         );
@@ -806,11 +808,11 @@ End Sub
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
-            ["Mac|/|1413830740", "/Sub|6", "53", "429", "429"]
+            ["Mac|/|1413830740", "/Sub|6", " 53 ", " 429 ", " 429 "]
         );
         let native = run("Entry.ActivationProbe", "native");
         assert!(native.status.success(), "{native:?}");
-        assert_eq!(String::from_utf8_lossy(&native.stderr), "429\n429\n");
+        assert_eq!(String::from_utf8_lossy(&native.stderr), " 429 \n 429 \n");
         let stored = run("Entry.ReadSetting", "windows-faithful");
         assert!(stored.status.success(), "{stored:?}");
         assert_eq!(String::from_utf8_lossy(&stored.stderr).trim(), "saved");
@@ -1059,7 +1061,7 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.trim(),
-            "True|True|4|0|3\n1|11\nlonger text|11\n0|0\n0\n0",
+            "True|True|4|0|3\n1|11\nlonger text|11\n0|0\n 0 \n 0",
             "{backend}"
         );
     }

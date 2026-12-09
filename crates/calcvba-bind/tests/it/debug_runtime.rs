@@ -993,6 +993,14 @@ fn the_immediate_window_prints_assigns_and_calls_in_the_paused_frame() {
     compiled.immediate(&mut vm, &frame, "r = r * 10").unwrap();
     assert!(printed.take().is_empty());
     assert_eq!(long(read(&vm, &compiled, &frame, "r")), 30);
+    // `?` takes Debug.Print's output list: numbers keep their sign space and trailing
+    // space, `,` moves to the next 14-column zone, and a trailing `;` keeps the line open.
+    compiled
+        .immediate(&mut vm, &frame, "? r; -r, a(2);")
+        .unwrap();
+    assert!(printed.take().is_empty());
+    compiled.immediate(&mut vm, &frame, "? \"|\"").unwrap();
+    assert_eq!(printed.take(), [" 30 -30        7 |"]);
     assert_eq!(
         compiled.watch(&mut vm, &frame, "a(2) + r").as_i32(),
         Some(37)
@@ -1682,7 +1690,7 @@ fn debugger_input_reaches_a_referenced_project() {
     compiled[1]
         .immediate(&mut vm, &frame, "? Triple(1) + r: r = r + 1")
         .unwrap();
-    assert_eq!(printed.take(), ["9"]);
+    assert_eq!(printed.take(), [" 9 "]);
     vm.clear_breakpoints();
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
     assert_eq!(vm.slot(0).and_then(|v| v.as_i32()), Some(7));

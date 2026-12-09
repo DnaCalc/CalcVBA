@@ -328,7 +328,8 @@ fn faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines() {
     assert_probe(
         "ado-stream-copy",
         include_str!("../fixtures/portable-adodb-stream-copy.bas"),
-        "0\n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|True",
+        // `Debug.Print text.Mode` prints the number as " 0 "; the probe trims the output.
+        "0 \n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|True",
     );
 }
 

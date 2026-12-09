@@ -37,9 +37,11 @@ pub(super) enum BuiltinObject {
     AdoStream(RefCell<AdoStream>),
     WshShell,
     Document(RefCell<Document>),
-    /// A DOMDocument's `parseError`: whether the load it describes failed.
+    /// A DOMDocument's `parseError`: whether the load it describes failed, and whether that
+    /// load read a file.
     ParseError {
         failed: bool,
+        from_file: bool,
     },
     Element(XmlElement),
     /// A node list, or with `named` an element's attributes: the nodes, and `nextNode`'s
@@ -59,6 +61,8 @@ pub(super) struct Document {
     tree: XmlElement,
     /// The last load failed.
     failed: bool,
+    /// The last load read a file (`load`, not `loadXML`).
+    from_file: bool,
 }
 
 impl BuiltinObject {
@@ -99,6 +103,7 @@ impl BuiltinObject {
                 asynchronous: true,
                 preserve_white_space: false,
                 failed: false,
+                from_file: false,
                 tree: XmlElement::empty(),
             })),
             _ => return Ok(None),
@@ -299,22 +304,34 @@ impl BuiltinObject {
                 let loaded = tree.is_some();
                 doc.tree = tree.unwrap_or_else(XmlElement::empty);
                 doc.failed = !loaded;
+                doc.from_file = member == "load";
                 Ok(Variant::from_bool(loaded))
             }
             Self::Document(doc) if member == "parseerror" && !put && args.is_empty() => {
+                let doc = doc.borrow();
                 Self::ParseError {
-                    failed: doc.borrow().failed,
+                    failed: doc.failed,
+                    from_file: doc.from_file,
                 }
                 .retain(host)
             }
             // After a good load (or none) there is no error. MSXML's codes, reasons and
             // positions for a failed one are not known here yet.
-            Self::ParseError { failed: false } if !put && args.is_empty() => match member {
+            // `url` names the document that held the error; whether a good file load leaves its
+            // own URL there is not known here yet.
+            Self::ParseError {
+                failed: false,
+                from_file,
+            } if !put && args.is_empty() => match member {
                 "errorcode" | "line" | "linepos" | "filepos" => Ok(Variant::from_i32(0)),
                 "reason" | "srctext" => Ok(Variant::from_string("")),
+                "url" if !from_file => Ok(Variant::from_string("")),
+                "url" => {
+                    Err(host.unsupported(CapabilityId::ComActivationDispatch, "xml_parse_error"))
+                }
                 _ => Err(fault(host, 438)),
             },
-            Self::ParseError { failed: true } if !put && args.is_empty() => {
+            Self::ParseError { failed: true, .. } if !put && args.is_empty() => {
                 Err(host.unsupported(CapabilityId::ComActivationDispatch, "xml_parse_error"))
             }
             Self::Document(doc) if member == "documentelement" && !put && args.is_empty() => {

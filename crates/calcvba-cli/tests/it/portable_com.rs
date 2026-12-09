@@ -382,11 +382,12 @@ fn portable_dom_walks_the_node_tree() {
 fn portable_dom_parse_error_is_clear_after_a_good_load() {
     // MSXML reference: parseError always gives an IXMLDOMParseError object, and the
     // reference's examples treat `errorCode <> 0` as a failed load. After a good load (or
-    // none) it reads 0 with an empty reason and no position (dc-8svfs.8).
+    // none) it reads 0 with an empty reason, no position and, with no file, no url
+    // (dc-8svfs.8).
     assert_probe(
         "xml-parse-error",
         include_str!("../fixtures/portable-xml-parse-error.bas"),
-        "0:[]|True:0:[]:0:0:0:[]|False",
+        "0:[]|True:0:[]:0:0:0:[]:[]|False",
     );
 }
 

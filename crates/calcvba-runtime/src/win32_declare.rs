@@ -48,6 +48,12 @@ pub enum Win32Declare {
     MoveFileExWide,
     CreateDirectoryWide,
     GetFileAttributesWide,
+    FindFirstFileAnsi,
+    FindFirstFileWide,
+    FindFirstFileExWide,
+    FindNextFileAnsi,
+    FindNextFileWide,
+    FindClose,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -64,6 +70,11 @@ pub struct RecordParam {
 pub const GUID_BYTES: usize = 16;
 /// `SYSTEMTIME`: eight `WORD`s.
 pub const SYSTEMTIME_BYTES: usize = 16;
+/// `WIN32_FIND_DATAA` through `cAlternateFileName[14]`: attributes, three FILETIMEs, size,
+/// two reserved DWORDs, `cFileName[260]`.
+pub const FIND_DATA_ANSI_BYTES: usize = 44 + 260 + 14;
+/// `WIN32_FIND_DATAW`: as the ANSI form with UTF-16 names.
+pub const FIND_DATA_WIDE_BYTES: usize = 44 + 520 + 28;
 /// `TIME_ZONE_INFORMATION`: Bias, StandardName[32], StandardDate, StandardBias, DaylightName[32],
 /// DaylightDate, DaylightBias.
 pub const TIME_ZONE_INFORMATION_BYTES: usize = 172;
@@ -110,6 +121,21 @@ impl Win32Declare {
             Self::GuidFromString => &[RecordParam {
                 index: 1,
                 bytes: GUID_BYTES,
+                nullable: false,
+            }],
+            Self::FindFirstFileAnsi | Self::FindNextFileAnsi => &[RecordParam {
+                index: 1,
+                bytes: FIND_DATA_ANSI_BYTES,
+                nullable: false,
+            }],
+            Self::FindFirstFileWide | Self::FindNextFileWide => &[RecordParam {
+                index: 1,
+                bytes: FIND_DATA_WIDE_BYTES,
+                nullable: false,
+            }],
+            Self::FindFirstFileExWide => &[RecordParam {
+                index: 2,
+                bytes: FIND_DATA_WIDE_BYTES,
                 nullable: false,
             }],
             _ => &[],
@@ -371,6 +397,40 @@ impl Win32Declare {
             ("GetFileAttributesW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::GetFileAttributesWide)
             }
+            ("FindFirstFileA", [("String", false), data], Some("Long" | "LongPtr"))
+                if record(data) =>
+            {
+                Some(Self::FindFirstFileAnsi)
+            }
+            ("FindFirstFileW", [("LongPtr", false), data], Some("Long" | "LongPtr"))
+                if record(data) =>
+            {
+                Some(Self::FindFirstFileWide)
+            }
+            (
+                "FindFirstFileExW",
+                [
+                    ("LongPtr", false),
+                    ("Long", false),
+                    data,
+                    ("Long", false),
+                    ("LongPtr" | "Any", false),
+                    ("Long", false),
+                ],
+                Some("Long" | "LongPtr"),
+            ) if record(data) => Some(Self::FindFirstFileExWide),
+            (
+                "FindNextFileA" | "FindNextFileW",
+                [("Long" | "LongPtr", false), data],
+                Some("Long"),
+            ) if record(data) => {
+                if entry == "FindNextFileA" {
+                    Some(Self::FindNextFileAnsi)
+                } else {
+                    Some(Self::FindNextFileWide)
+                }
+            }
+            ("FindClose", [("Long" | "LongPtr", false)], Some("Long")) => Some(Self::FindClose),
             ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryWide)
             }

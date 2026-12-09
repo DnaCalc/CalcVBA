@@ -672,3 +672,110 @@ End Sub
         );
     }
 }
+
+#[test]
+fn faithful_declare_find_files_lists_a_mapped_folder() {
+    // Win32 reference: FindFirstFile returns a search handle and the first matching entry
+    // (WIN32_FIND_DATA: attributes, three FILETIMEs, size, name), or INVALID_HANDLE_VALUE with
+    // ERROR_FILE_NOT_FOUND when nothing matches; FindNextFile returns the next or 0 with
+    // ERROR_NO_MORE_FILES; FindClose closes the handle. The listing is Dir's (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-findfile-{}", std::process::id()));
+    let source = r#"
+Private Type FILETIME
+    dwLowDateTime As Long
+    dwHighDateTime As Long
+End Type
+Private Type WIN32_FIND_DATA
+    dwFileAttributes As Long
+    ftCreationTime As FILETIME
+    ftLastAccessTime As FILETIME
+    ftLastWriteTime As FILETIME
+    nFileSizeHigh As Long
+    nFileSizeLow As Long
+    dwReserved0 As Long
+    dwReserved1 As Long
+    cFileName As String * 260
+    cAlternate As String * 14
+End Type
+Private Type WIN32_FIND_DATAW
+    dwFileAttributes As Long
+    ftCreationTime As FILETIME
+    ftLastAccessTime As FILETIME
+    ftLastWriteTime As FILETIME
+    nFileSizeHigh As Long
+    nFileSizeLow As Long
+    dwReserved0 As Long
+    dwReserved1 As Long
+    cFileName(0 To 259) As Integer
+    cAlternate(0 To 13) As Integer
+End Type
+Private Declare PtrSafe Function FindFirstFile Lib "kernel32" Alias "FindFirstFileA" (ByVal lpFileName As String, lpFindFileData As WIN32_FIND_DATA) As LongPtr
+Private Declare PtrSafe Function FindNextFile Lib "kernel32" Alias "FindNextFileA" (ByVal hFindFile As LongPtr, lpFindFileData As WIN32_FIND_DATA) As Long
+Private Declare PtrSafe Function FindFirstFileW Lib "kernel32" (ByVal lpFileName As LongPtr, lpFindFileData As WIN32_FIND_DATAW) As LongPtr
+Private Declare PtrSafe Function FindNextFileW Lib "kernel32" (ByVal hFindFile As LongPtr, lpFindFileData As WIN32_FIND_DATAW) As Long
+Private Declare PtrSafe Function FindClose Lib "kernel32" (ByVal hFindFile As LongPtr) As Long
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal dwErrCode As Long)
+
+Function NameA(d As WIN32_FIND_DATA) As String
+    NameA = Left$(d.cFileName, InStr(d.cFileName, vbNullChar) - 1)
+End Function
+
+Function NameW(d As WIN32_FIND_DATAW) As String
+    Dim i As Long
+    Do While d.cFileName(i) <> 0
+        NameW = NameW & ChrW(d.cFileName(i))
+        i = i + 1
+    Loop
+End Function
+
+Sub Main()
+    Dim h As LongPtr, d As WIN32_FIND_DATA, w As WIN32_FIND_DATAW, out As String, r As Long
+    Open "C:\Data\b.txt" For Output As #1
+    Print #1, "12345678"
+    Close #1
+    Open "C:\Data\a.log" For Output As #1
+    Close #1
+    MkDir "C:\Data\Sub"
+    h = FindFirstFile("C:\Data\*", d)
+    out = NameA(d) & ":" & Hex$(d.dwFileAttributes)
+    Do While FindNextFile(h, d) <> 0
+        out = out & "|" & NameA(d) & ":" & Hex$(d.dwFileAttributes) & ":" & d.nFileSizeLow
+    Loop
+    Debug.Print out, Err.LastDllError, FindClose(h) <> 0
+    h = FindFirstFileW(StrPtr("C:\Data\*.txt"), w)
+    Debug.Print NameW(w), w.nFileSizeLow, (w.ftLastWriteTime.dwHighDateTime <> 0), FindNextFileW(h, w), Err.LastDllError
+    r = FindClose(h)
+    SetLastError 5
+    h = FindFirstFile("C:\Data\*.none", d)
+    Debug.Print h, Err.LastDllError
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                ".:10|..:10:0|a.log:20:0|b.txt:20:10|Sub:10:0",
+                "18",
+                "True",
+                "b.txt",
+                "10",
+                "True",
+                "0",
+                "18",
+                "-1",
+                "2"
+            ],
+            "{backend}"
+        );
+    }
+}

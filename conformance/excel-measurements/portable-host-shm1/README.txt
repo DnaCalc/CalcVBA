@@ -150,3 +150,13 @@ trailing backslash, a missing folder, a wildcard, an empty name and a drive root
 LastDllError after success. Creates and removes %TEMP%\shm1decl4 (and a relative folder in the
 current directory if Excel creates it). CalcVBA's windows_paths
 faithful_declare_move_create_and_attribute_entries_use_the_path_map asserts the documented cases.
+
+find1 -> dc-8svfs.7: FindFirstFileA/W, FindFirstFileExW, FindNextFileA/W and FindClose where the
+Win32 reference leaves the answer open: the order of names and of . and .. (with _, ! and digit
+names), what *.*, *. and .* match (noext, a folder), a trailing backslash, a missing folder, an
+empty name, the drive root, cAlternateFileName for a long name, the record of a read-only file
+and a folder, FindExInfoBasic, FindExSearchLimitToDirectories, FindNextFile after the end and
+after FindClose, a second FindClose, files created during a search, and LastDllError after
+success. Each row carries Dir's listing of the same pattern with vbDirectory Or vbReadOnly.
+Creates and removes %TEMP%\shm1find1. CalcVBA's windows_paths
+faithful_declare_find_files_lists_a_mapped_folder asserts the documented cases.

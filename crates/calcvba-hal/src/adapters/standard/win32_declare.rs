@@ -37,6 +37,12 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::MoveFileExWide
             | Win32Declare::CreateDirectoryWide
             | Win32Declare::GetFileAttributesWide
+            | Win32Declare::FindFirstFileAnsi
+            | Win32Declare::FindFirstFileWide
+            | Win32Declare::FindFirstFileExWide
+            | Win32Declare::FindNextFileAnsi
+            | Win32Declare::FindNextFileWide
+            | Win32Declare::FindClose
     )
 }
 
@@ -96,6 +102,12 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::MoveFileExWide => move_file_ex_wide as *const (),
         Win32Declare::CreateDirectoryWide => create_directory_wide as *const (),
         Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
+        Win32Declare::FindFirstFileAnsi => find_first_file_ansi as *const (),
+        Win32Declare::FindFirstFileWide => find_first_file_wide as *const (),
+        Win32Declare::FindFirstFileExWide => find_first_file_ex_wide as *const (),
+        Win32Declare::FindNextFileAnsi => find_next_file_ansi as *const (),
+        Win32Declare::FindNextFileWide => find_next_file_wide as *const (),
+        Win32Declare::FindClose => find_close as *const (),
     };
     address.expose_provenance()
 }
@@ -878,6 +890,85 @@ unsafe extern "C" fn get_file_attributes_wide(
             u32::MAX
         }
     }
+}
+
+/// A search handle as the Declare passed it: a Long's upper half is not defined, and the
+/// handles handed out fit in 32 bits.
+fn search_handle(handle: usize) -> usize {
+    handle as u32 as usize
+}
+
+unsafe extern "C" fn find_first_file_ansi(
+    host: *const StandardHostServices,
+    name: *const std::ffi::c_char,
+    data: *mut u8,
+) -> isize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    host.declare_find_first(unsafe { ansi_argument(name) }, data, false)
+}
+
+unsafe extern "C" fn find_first_file_wide(
+    host: *const StandardHostServices,
+    name: *const u16,
+    data: *mut u8,
+) -> isize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+}
+
+/// FindFirstFileExW with FindExInfoStandard or FindExInfoBasic (no short names either way),
+/// FindExSearchNameMatch, no filter and no flags but FIND_FIRST_EX_LARGE_FETCH; other
+/// arguments are refused.
+unsafe extern "C" fn find_first_file_ex_wide(
+    host: *const StandardHostServices,
+    name: *const u16,
+    level: i32,
+    data: *mut u8,
+    search: i32,
+    filter: *const std::ffi::c_void,
+    flags: u32,
+) -> isize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    if !matches!(level, 0 | 1) || search != 0 || !filter.is_null() || flags & !2 != 0 {
+        host.refuse_declare(host.unsupported(
+            crate::model::CapabilityId::FileSystemIo,
+            "declare_find_file",
+        ));
+        return -1;
+    }
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    host.declare_find_first(unsafe { wide_argument(name) }, data, true)
+}
+
+unsafe extern "C" fn find_next_file_ansi(
+    host: *const StandardHostServices,
+    handle: usize,
+    data: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.declare_find_next(search_handle(handle), data, false)
+}
+
+unsafe extern "C" fn find_next_file_wide(
+    host: *const StandardHostServices,
+    handle: usize,
+    data: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.declare_find_next(search_handle(handle), data, true)
+}
+
+unsafe extern "C" fn find_close(host: *const StandardHostServices, handle: usize) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    host.declare_find_close(search_handle(handle))
 }
 
 /// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is

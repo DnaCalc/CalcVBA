@@ -242,6 +242,19 @@ mod tests {
     }
 
     #[test]
+    fn file_times_read_as_whole_seconds() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let whole = UNIX_EPOCH + Duration::from_secs(1_765_303_200);
+        for millis in [0, 1, 499, 999] {
+            assert_eq!(
+                super::file_time_to_local_vba_serial(whole + Duration::from_millis(millis)),
+                super::system_time_to_local_vba_serial(whole),
+                "{millis} ms"
+            );
+        }
+    }
+
+    #[test]
     fn deterministic_time_values_stay_stable() {
         let host = StandardHostServices::new(HalProfileId::Windows, HostPolicy::default());
         assert_eq!(

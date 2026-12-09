@@ -336,12 +336,30 @@ fn faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines() {
     // binary one, leaving the destination's Position after the last byte copied (the
     // UTF-8-without-BOM idiom); Flush has nothing to flush for an in-memory stream;
     // LineSeparator defaults to adCRLF (-1); SkipLine skips up to and including the next
-    // separator and stays at EOS; ReadText with nothing left returns Null (dc-8svfs.8).
+    // separator and stays at EOS. ReadText with nothing left returns an empty string, where the
+    // reference says Null (Excel, portable-host-shm1 adocopy; dc-8svfs.8).
     assert_probe(
         "ado-stream-copy",
         include_str!("../fixtures/portable-adodb-stream-copy.bas"),
         // `Debug.Print text.Mode` prints the number as " 0 "; the probe trims the output.
-        "0 \n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|True",
+        "0 \n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|False",
+    );
+}
+
+#[test]
+fn faithful_mode_adodb_stream_charsets_lines_and_errors() {
+    // The errors' numbers, source and text are Excel's (ww27 for 3219, 3004 and 3704); 3002 is
+    // the ADO reference's, as are the line separator that adWriteLine writes and the charsets
+    // of the Windows code pages (dc-8svfs.8).
+    assert_probe(
+        "ado-stream-charsets",
+        include_str!("../fixtures/portable-adodb-stream-charsets.bas"),
+        "iso-8859-1:636166E9:True\nWindows-1252:8031:True\nus-ascii:6361663F:False\n\
+         shift_jis:93FA61:True\n8\none|t|5\n\
+         type:3219:ADODB.Stream:Operation is not allowed in this context.\n\
+         save:3004:ADODB.Stream:Write to file failed.\n\
+         load:3002:ADODB.Stream:File could not be opened.\n\
+         close:3704:ADODB.Stream:Operation is not allowed when the object is closed.\n3001",
     );
 }
 

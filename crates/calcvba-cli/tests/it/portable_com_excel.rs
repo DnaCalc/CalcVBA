@@ -123,7 +123,9 @@ fn file_and_folder_objects_match_excel() {
 
 #[test]
 fn folder_copies_wildcards_and_paths_match_excel() {
-    assert_matches_excel("fso4", &[]);
+    // `dateCreated` asks whether a date of whole seconds survives a multiplication and a division
+    // by 86400, which depends on the time of day.
+    assert_matches_excel("fso4", &["dateCreated"]);
 }
 
 #[test]
@@ -135,4 +137,9 @@ fn drives_match_excel() {
 #[test]
 fn file_system_argument_names_match_excel() {
     assert_matches_excel("fsoargs", &[]);
+}
+
+#[test]
+fn ado_stream_matches_excel() {
+    assert_matches_excel("adocopy", &[]);
 }

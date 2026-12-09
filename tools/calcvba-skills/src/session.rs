@@ -303,7 +303,8 @@ impl Session {
     /// A session on `solution`, a snapshot of calcvba-service's workspace in
     /// which `root` (the target's project) is open: the projects are `root`
     /// and the open projects it references, each module's text is the
-    /// snapshot's and its file is the one the service read it from.
+    /// snapshot's and its file (of every open project) is the one the service
+    /// read it from.
     fn attach(
         target: Target,
         solution: Solution,
@@ -327,7 +328,9 @@ impl Session {
         if matches!(session.target, Target::OfficeFile(_)) {
             session.map_office_modules();
         } else {
-            for project in session.projects.clone() {
+            // Every open project's files: a rename also edits the projects
+            // that reference the target.
+            for project in session.ws.projects() {
                 for module in session.ws.modules(project) {
                     let (Some(path), Some(text)) = (
                         session.ws.module_file(module),
@@ -829,10 +832,10 @@ impl Sessions {
         let base = self.shared.take()?;
         let target = self.acquired_shared.take()?;
         let session = self.map.get_mut(&target)?;
-        let changed = session.projects.iter().any(|project| {
+        let changed = session.ws.projects().into_iter().any(|project| {
             session
                 .ws
-                .modules(*project)
+                .modules(project)
                 .into_iter()
                 .any(|module| session.ws.module_text(module) != base.module_text(module))
         });

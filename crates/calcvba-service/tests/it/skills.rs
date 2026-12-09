@@ -521,6 +521,61 @@ fn vbacli_works_on_the_snapshot_of_a_project_the_service_has_open() {
     assert_eq!(again["transport"]["workspace"], json!("shared"), "{again}");
 }
 
+// cvr1 finding 24: a rename through vbacli renames the uses in an open
+// project that references the target, as the service's rename does.
+#[test]
+fn a_shared_rename_also_renames_the_uses_in_projects_that_reference_the_target() {
+    let dir = scratch("shared-referrer");
+    std::fs::create_dir_all(dir.join("Lib")).unwrap();
+    std::fs::create_dir_all(dir.join("App")).unwrap();
+    let lib_code = "Attribute VB_Name = \"LibCode\"\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = 2 * x\r\nEnd Function\r\n";
+    let app_code =
+        "Attribute VB_Name = \"AppCode\"\r\nSub Main()\r\n    Debug.Print Twice(3)\r\nEnd Sub\r\n";
+    std::fs::write(dir.join("Lib/LibCode.bas"), lib_code).unwrap();
+    std::fs::write(dir.join("App/AppCode.bas"), app_code).unwrap();
+    let lib = dir.join("Lib/Lib.basproj");
+    std::fs::write(
+        &lib,
+        "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><Module Include=\"LibCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let app = dir.join("App/App.basproj");
+    std::fs::write(
+        &app,
+        "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType>\
+         </PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/>\
+         <Module Include=\"AppCode.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let mut server = initialized();
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+
+    let renamed = skills_call(
+        &mut server,
+        2,
+        json!({"command_id": "edit.rename_symbol", "input": {"workspace_path": lib,
+            "symbol": "LibCode.Twice", "new_name": "Double2", "apply": true}}),
+    );
+    assert_eq!(renamed["ok"], json!(true), "{renamed}");
+    assert_eq!(
+        renamed["transport"]["workspace"],
+        json!("shared"),
+        "{renamed}"
+    );
+    let app_written = app_code.replace("Twice(3)", "Double2(3)");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Lib/LibCode.bas")).unwrap(),
+        lib_code.replace("Twice", "Double2")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("App/AppCode.bas")).unwrap(),
+        app_written
+    );
+    let text = request(&mut server, 3, "module.text", json!({"module": "AppCode"}));
+    assert_eq!(text["data"]["text"], json!(app_written));
+}
+
 // cvr1 finding 24: the same for an Office file the service has open.
 #[test]
 fn vbacli_works_on_the_snapshot_of_an_office_file_the_service_has_open() {

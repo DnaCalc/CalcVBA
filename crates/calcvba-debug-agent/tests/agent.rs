@@ -2205,10 +2205,11 @@ fn an_all_modules_break_watch_breaks_on_the_projects_public_names() {
     );
 }
 
-/// A property's procedures share their name, so a watch with that name as its context shows
-/// the newest of them on the call stack, and is out of context when none is there.
+/// The Watch dialog spells a property's procedures `Size(Get)` and `Size(Let)`, each a context
+/// of its own: the Let's shows the Let's variable while the Get it called is stopped (the VBE:
+/// rvf7 Q3). `Size`, their name in the Call Stack, is whichever runs.
 #[test]
-fn a_watch_context_names_all_of_a_propertys_procedures() {
+fn a_watch_context_names_one_of_a_propertys_procedures() {
     let source = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Stop\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    Stop\r\n    held = Size\r\nEnd Property\r\nSub Main()\r\n    Stop\r\n    Size = 3\r\nEnd Sub\r\n";
     let modules: Modules = Box::leak(Box::new([("Mod1", ModuleKind::Procedural, source)]));
     let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
@@ -2219,7 +2220,7 @@ fn a_watch_context_names_all_of_a_propertys_procedures() {
             let Event::Stopped(_) = adapter.event() else {
                 panic!("stopped")
             };
-            for context in ["Mod1.Size", "VBAProject.Mod1.Size"] {
+            for context in ["Mod1.Size", "VBAProject.Mod1.Size(Get)", "mod1.size(let)"] {
                 let reply = adapter.call(Command::EvaluateWatch {
                     context: context.into(),
                     expression: "n".into(),
@@ -2235,64 +2236,89 @@ fn a_watch_context_names_all_of_a_propertys_procedures() {
         log
     });
     assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(log, ["OutOfContext", "OutOfContext", "3", "3", "10", "10"]);
+    let out = "OutOfContext";
+    assert_eq!(log, [out, out, out, "3", out, "3", "10", "10", "3"]);
 }
 
 const PROPERTY_WATCH: &str = "Private held As Long\r\nProperty Get Size() As Long\r\n    Dim n As Long\r\n    n = 10 + held\r\n    Size = n\r\nEnd Property\r\nProperty Let Size(ByVal value As Long)\r\n    Dim n As Long\r\n    n = value\r\n    held = n\r\n    value = 0\r\n    held = held + 1\r\nEnd Property\r\nSub Main()\r\n    Size = 3\r\n    Debug.Print Size\r\nEnd Sub\r\n";
 
-/// A break watch whose context is a property breaks in each of its procedures that has the
-/// names the watch uses.
+/// A break watch in one of a property's procedures breaks there alone; one whose context is
+/// the property's name breaks in each of its procedures that has the names the watch uses. A
+/// watch made from a frame names its frame's procedure.
 #[test]
-fn a_break_watch_in_a_property_breaks_in_each_of_its_procedures() {
-    let (log, outcome) = debug(PROPERTY_WATCH, |adapter| {
-        let watch = |expression: &str| calcvba_debug_wire::BreakWatch {
-            procedure: "Mod1.Size".into(),
-            expression: expression.into(),
-            kind: calcvba_debug_wire::WatchKind::WhenChanged,
-        };
-        let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
-            watches: vec![watch("n"), watch("value"), watch("missing")],
-        }) else {
-            panic!("watches")
-        };
-        let mut log: Vec<String> = breakpoints
-            .iter()
-            .map(|placed| format!("{} {:?}", placed.verified, placed.message))
-            .collect();
-        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
-        loop {
-            match adapter.event() {
-                Event::Stopped(stopped) => {
-                    let watch = breakpoints
-                        .iter()
-                        .position(|placed| Some(placed.id) == stopped.watch);
-                    log.push(format!(
-                        "line {}: watch {watch:?}",
-                        stopped.location.unwrap().line
-                    ));
-                    assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+fn a_break_watch_in_a_property_breaks_in_its_context() {
+    for (context, expected) in [
+        (
+            "Mod1.Size",
+            [
+                "true true false",
+                "line 10: n",
+                "line 12: value",
+                "line 5: n",
+            ]
+            .as_slice(),
+        ),
+        (
+            "Mod1.Size(Let)",
+            &["true true false", "line 10: n", "line 12: value"],
+        ),
+        ("Proj.Mod1.Size(Get)", &["true false false", "line 5: n"]),
+    ] {
+        let (log, outcome) = debug(PROPERTY_WATCH, move |adapter| {
+            let names = ["n", "value", "missing"];
+            let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+                watches: names
+                    .map(|expression| calcvba_debug_wire::BreakWatch {
+                        procedure: context.into(),
+                        expression: expression.into(),
+                        kind: calcvba_debug_wire::WatchKind::WhenChanged,
+                    })
+                    .into(),
+            }) else {
+                panic!("watches")
+            };
+            let verified: Vec<String> = breakpoints
+                .iter()
+                .map(|placed| placed.verified.to_string())
+                .collect();
+            let mut log = vec![verified.join(" ")];
+            assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+            loop {
+                match adapter.event() {
+                    Event::Stopped(stopped) => {
+                        let line = stopped.location.unwrap().line;
+                        let watch = breakpoints
+                            .iter()
+                            .position(|placed| Some(placed.id) == stopped.watch)
+                            .unwrap();
+                        log.push(format!("line {line}: {}", names[watch]));
+                        let target = adapter.call(Command::WatchTarget {
+                            reference: None,
+                            variable: "n".into(),
+                            frame: None,
+                        });
+                        let kind = if line == 5 { "Get" } else { "Let" };
+                        assert_eq!(
+                            target,
+                            Ok(Reply::WatchTarget {
+                                procedure: format!("Proj.Mod1.Size({kind})"),
+                                expression: "n".into(),
+                            })
+                        );
+                        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                    }
+                    Event::Exited { outcome } => {
+                        adapter.events.insert(0, Event::Exited { outcome });
+                        break;
+                    }
+                    _ => {}
                 }
-                Event::Exited { outcome } => {
-                    adapter.events.insert(0, Event::Exited { outcome });
-                    break;
-                }
-                _ => {}
             }
-        }
-        log
-    });
-    assert_eq!(outcome, RunOutcome::Completed);
-    assert_eq!(
-        log,
-        [
-            "true None",
-            "true None",
-            "false Some(\"<Expression not defined in context>\")",
-            "line 10: watch Some(0)",
-            "line 12: watch Some(1)",
-            "line 5: watch Some(0)",
-        ]
-    );
+            log
+        });
+        assert_eq!(outcome, RunOutcome::Completed);
+        assert_eq!(log, expected, "{context}");
+    }
 }
 
 const SIDE_EFFECT: &str = "Private hits As Long\r\nFunction Bump() As Boolean\r\n    hits = hits + 1\r\nEnd Function\r\nFunction Seen() As Long\r\n    Seen = hits\r\nEnd Function\r\nSub Main()\r\n    Dim i As Long\r\n    i = 1\r\n    i = 2\r\nEnd Sub\r\n";

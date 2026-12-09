@@ -95,3 +95,12 @@ End Sub
 Public Sub Unknown(ByVal source As Object)
     source.Missing
 End Sub
+Public Function Total(ByVal source As Object) As Long
+    Dim item As Variant
+    For Each item In source
+        Total = Total + item
+    Next
+End Function
+Public Function Fourth(ByVal source As Object) As Long
+    Fourth = source(4)
+End Function

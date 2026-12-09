@@ -273,9 +273,10 @@ identities (its own and those of the public classes it implements) and puts
 the compiled entries in the member slots of the dual vtable and of each
 implemented interface's vtable, and it is the image's `MemberInvoker`, which
 runs a member for the runtime's `IDispatch::Invoke` through libffi. It also serves the class factories.
-A member's late-bound call on a client's object goes to that object's own
-`IDispatch` (`calcvba-com` `late_dispatch.rs`), built from the runtime cell as
-the Windows call path builds it. So the
+A member's late-bound call on a client's object, and a `For Each` over one,
+go to that object's own `IDispatch` and `IEnumVARIANT` (`calcvba-com`
+`late_dispatch.rs`), built from the runtime cell as the Windows call path
+builds it. So the
 server uses no type library, registry or oleaut32 and runs on GNU/Linux, where
 there is no system COM. The Windows templates do not carry it yet. Broader
 language coverage remains unfinished. No XLL target,

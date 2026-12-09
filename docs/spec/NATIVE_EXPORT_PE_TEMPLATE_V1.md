@@ -470,6 +470,12 @@ records or an engine object without COM interfaces as an argument is error 13.
 Strings are BSTRs of the process allocator with the 4-byte length prefix, as
 `CalcVbaFreeBstr` frees them. A call through a type library's interface (early
 bound on a foreign object) is not compiled on GNU/Linux: error 430.
+`source(i)` is the same call with `DISPID_VALUE`. `For Each` over such an
+object invokes `DISPID_NEWENUM` as a value, asks the answer for `IEnumVARIANT`
+and reads it with `Next(1, ...)` to its end before the first pass of the loop
+(as the Windows template's loop does); an object without an enumerator is
+error 438. Only an object that is not the image's own and not the host's goes
+this way: the image's own classes and Collections never leave compiled code.
 
 Other failures are `DISP_E_MEMBERNOTFOUND`, `DISP_E_BADPARAMCOUNT`,
 `DISP_E_PARAMNOTOPTIONAL`, `DISP_E_PARAMNOTFOUND` and `DISP_E_UNKNOWNNAME`.

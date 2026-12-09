@@ -1,4 +1,5 @@
 mod ado_stream;
+mod dotnet;
 mod drive;
 mod fso;
 mod text_stream;
@@ -21,6 +22,7 @@ use std::rc::Rc;
 use super::StandardHostServices;
 use crate::{HalError, HalResult, model::CapabilityId};
 use ado_stream::AdoStream;
+use dotnet::DotNet;
 use text_stream::TextStream;
 use xml::XmlObject;
 
@@ -48,6 +50,7 @@ pub(super) enum BuiltinObject {
     ScriptletTypeLib(Vec<u16>),
     /// A DOMDocument, or a node, list or parse error of one.
     Xml(XmlObject),
+    DotNet(DotNet),
 }
 
 impl BuiltinObject {
@@ -66,6 +69,7 @@ impl BuiltinObject {
             Self::WshNetwork => "IWshNetwork2",
             Self::ScriptletTypeLib(_) => "IGenScriptletTLib",
             Self::Xml(object) => object.name(),
+            Self::DotNet(object) => object.name(),
         }
     }
 
@@ -85,6 +89,7 @@ impl BuiltinObject {
             Self::Entry { .. } | Self::Drive(_) => "path",
             Self::Entries { .. } | Self::Drives => "item",
             Self::Xml(object) => return object.default_member(),
+            Self::DotNet(object) => object.default_member(),
             _ => return None,
         })
     }
@@ -103,6 +108,7 @@ impl BuiltinObject {
             }
             Some(BuiltinProgId::XmlDocument) => Self::Xml(XmlObject::document(false)),
             Some(BuiltinProgId::XmlDocument60) => Self::Xml(XmlObject::document(true)),
+            Some(BuiltinProgId::DotNet(class)) => Self::DotNet(DotNet::new(class)),
             _ => return Ok(None),
         };
         object.retain(host).map(Some)
@@ -155,6 +161,12 @@ impl BuiltinObject {
                     call_kind_hint: request.call_kind_hint,
                 },
             );
+        }
+        if let Self::DotNet(dotnet) = &*object {
+            let put = is_put(request.call_kind_hint);
+            return dotnet
+                .call(host, &request.object, &member, put, &request.args)
+                .map(|value| Some(RuntimeCallResult::value(value)));
         }
         let value = match object.with_default_members(host, &request.args)? {
             Some(args) => object.call(host, &member, request.call_kind_hint, &args)?,
@@ -214,6 +226,7 @@ impl BuiltinObject {
             Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
             Some(Self::Drives) => drive::items(host).map(Some),
             Some(Self::Xml(object)) => object.items(host),
+            Some(Self::DotNet(object)) => Ok(object.items()),
             _ => Ok(None),
         }
     }
@@ -229,8 +242,7 @@ impl BuiltinObject {
         kind: Option<DynamicCallKind>,
         args: &[DynamicCallArg],
     ) -> HalResult<Variant> {
-        use DynamicCallKind::{PropertyLet, PropertySet};
-        let put = matches!(kind, Some(PropertyLet | PropertySet));
+        let put = is_put(kind);
         if matches!(self, Self::FileSystem) && !put {
             if let Some(value) = fso::path_text(host, member, args)? {
                 return Ok(value);
@@ -340,6 +352,11 @@ impl BuiltinObject {
             _ => Err(fault(host, 438)),
         }
     }
+}
+
+fn is_put(kind: Option<DynamicCallKind>) -> bool {
+    use DynamicCallKind::{PropertyLet, PropertySet};
+    matches!(kind, Some(PropertyLet | PropertySet))
 }
 
 fn windows_file_name(path: &[u16]) -> &[u16] {

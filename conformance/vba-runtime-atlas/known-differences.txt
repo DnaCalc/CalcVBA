@@ -509,7 +509,7 @@ jit conv-text-edges conv-text-edges.6303
 
 # dc-759hh.5: Text: Like, StrConv, case mapping, Split/Join/Filter, the trim family and the length
 # edges of Left Right Mid Space String.
-# like-shape 53/53; text-edges 59/59; typed-shape 11/3; typelib-edges 20/20
+# like-shape 53/53; text-edges 44/44; typed-shape 11/3; typelib-edges 20/20
 vm3 like-shape like-shape.869
 vm3 like-shape like-shape.870
 vm3 like-shape like-shape.931
@@ -622,21 +622,6 @@ vm3 text-edges text-edges.697
 vm3 text-edges text-edges.2033
 vm3 text-edges text-edges.2073
 vm3 text-edges text-edges.2083
-vm3 text-edges text-edges.2103
-vm3 text-edges text-edges.2104
-vm3 text-edges text-edges.2105
-vm3 text-edges text-edges.2109
-vm3 text-edges text-edges.2110
-vm3 text-edges text-edges.2111
-vm3 text-edges text-edges.2112
-vm3 text-edges text-edges.2113
-vm3 text-edges text-edges.2114
-vm3 text-edges text-edges.2115
-vm3 text-edges text-edges.2116
-vm3 text-edges text-edges.2117
-vm3 text-edges text-edges.2118
-vm3 text-edges text-edges.2119
-vm3 text-edges text-edges.2120
 vm3 text-edges text-edges.2210
 vm3 text-edges text-edges.2275
 vm3 text-edges text-edges.2298
@@ -681,21 +666,6 @@ jit text-edges text-edges.697
 jit text-edges text-edges.2033
 jit text-edges text-edges.2073
 jit text-edges text-edges.2083
-jit text-edges text-edges.2103
-jit text-edges text-edges.2104
-jit text-edges text-edges.2105
-jit text-edges text-edges.2109
-jit text-edges text-edges.2110
-jit text-edges text-edges.2111
-jit text-edges text-edges.2112
-jit text-edges text-edges.2113
-jit text-edges text-edges.2114
-jit text-edges text-edges.2115
-jit text-edges text-edges.2116
-jit text-edges text-edges.2117
-jit text-edges text-edges.2118
-jit text-edges text-edges.2119
-jit text-edges text-edges.2120
 jit text-edges text-edges.2210
 jit text-edges text-edges.2275
 jit text-edges text-edges.2298

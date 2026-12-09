@@ -29,3 +29,12 @@ type, path and text (default member) for 0, 1, 2 and 3, and File/Folder text. It
 deletes %TEMP%\shm1fso3. CalcVBA's portable_com
 faithful_mode_file_and_folder_objects_copy_move_rename_and_delete and
 faithful_mode_get_special_folder_answers_the_temporary_folder assert the plain cases.
+fso4 -> dc-8svfs.8: CopyFile/MoveFile onto a folder name, CopyFolder onto a file / into itself /
+missing / without overwrite / merging, MoveFolder onto a folder or file / missing / into a missing
+folder, wildcards that match nothing, in a parent component or in the destination, hidden files
+under a wildcard, DeleteFile and DeleteFolder of read-only content without and with Force,
+GetAbsolutePathName edges (empty, ".", trailing dot and space, past the root, UNC, "/", a
+lower-case drive), OpenAsTextStream for writing and on a deleted file, Folder.CreateTextFile with
+a bare name, DateCreated's type and precision, and whether TemporaryFolder is TMP or TEMP. It
+creates and deletes %TEMP%\shm1fso4. CalcVBA's portable_com tests for CopyFolder, wildcards,
+Force, GetAbsolutePathName, Size/IsRootFolder/dates and OpenAsTextStream assert the plain cases.

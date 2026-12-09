@@ -43,7 +43,7 @@ use calcvba_runtime::{VarType, Variant};
 use calcvba_symbol::TypeLibResolver;
 use calcvba_symbol::manifest as sym;
 
-use crate::xloper::{XLERR_NUM, XLERR_VALUE, XlValue};
+use crate::xloper::{XLERR_NUM, XLERR_VALUE, XlReference, XlValue};
 
 /// What the handshake names as the host kind.
 pub const HOST: &str = "excel-xll";
@@ -102,6 +102,28 @@ impl WorksheetFunction {
     /// `xlfRegister`'s type text: a value result and `arguments` value arguments.
     pub fn type_text(arguments: usize) -> String {
         "Q".repeat(arguments + 1)
+    }
+
+    /// `xlfRegister`'s type text for this function with `arguments` arguments: a value result,
+    /// and for each argument `U` (values, arrays and references) when its parameter is a
+    /// Variant or an object, a `ParamArray` or past the last parameter, so Excel passes a
+    /// reference as it passes one to a VBA worksheet function (a Range, bd-ucdvc), else `Q`
+    /// (values and arrays: Excel passes a reference's value, which the parameter's type
+    /// converts).
+    pub fn registered_type_text(&self, arguments: usize) -> String {
+        std::iter::once('Q')
+            .chain(
+                (0..arguments).map(|index| match self.parameters.get(index) {
+                    Some(parameter)
+                        if !parameter.param_array
+                            && !matches!(parameter.ty, CalcTy::Variant | CalcTy::Object(_)) =>
+                    {
+                        'Q'
+                    }
+                    _ => 'U',
+                }),
+            )
+            .collect()
     }
 
     /// The fewest arguments it is registered with: its parameters before a `ParamArray`.
@@ -228,7 +250,7 @@ impl Registrar {
         register: impl FnOnce(&str) -> Option<f64>,
     ) -> Option<(f64, usize)> {
         let arguments = self.arguments.max(function.least_arguments());
-        register(&WorksheetFunction::type_text(arguments)).map(|id| (id, arguments))
+        register(&function.registered_type_text(arguments)).map(|id| (id, arguments))
     }
 }
 
@@ -374,7 +396,12 @@ pub struct UdfHost {
     services: Arc<dyn HostServices>,
     functions: Vec<WorksheetFunction>,
     debugger: RefCell<Option<SessionDebugger>>,
+    /// Makes Excel's Range of a reference argument ([`UdfHost::set_references`]).
+    references: RefCell<Option<References>>,
 }
+
+/// The host's Range for a reference Excel passed: `None` when it cannot make one.
+pub type References = Box<dyn Fn(&XlReference) -> Option<Variant>>;
 
 impl std::fmt::Debug for UdfHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -472,6 +499,7 @@ impl UdfHost {
             services,
             functions,
             debugger: RefCell::new(None),
+            references: RefCell::new(None),
         })
     }
 
@@ -525,12 +553,34 @@ impl UdfHost {
     /// Call worksheet function `index` with the arguments Excel passed: the value for the
     /// cell, `#VALUE!` when the call fails.
     pub fn call(&self, index: usize, args: &[XlValue]) -> XlValue {
-        let args: Vec<Variant> = args.iter().map(XlValue::to_variant).collect();
+        let args = {
+            let references = self.references.borrow();
+            let converted: Option<Vec<Variant>> = args
+                .iter()
+                .map(|arg| match arg {
+                    XlValue::Reference(reference) => {
+                        references.as_ref().and_then(|range| range(reference))
+                    }
+                    value => Some(value.to_variant()),
+                })
+                .collect();
+            match converted {
+                Some(args) => args,
+                // No Range for a reference: VBA cannot be called as Excel calls it.
+                None => return XlValue::Err(XLERR_VALUE),
+            }
+        };
         match self.invoke(index, &args) {
             Ok(value) => XlValue::from_result(&value),
             Err(CallError::Arguments(code)) => XlValue::Err(code),
             Err(CallError::Session(_)) => XlValue::Err(XLERR_VALUE),
         }
+    }
+
+    /// Sets how a reference argument becomes Excel's Range, which VBA gets for it: the XLL asks
+    /// Excel's object model. Without it a call given a reference is `#VALUE!`.
+    pub fn set_references(&self, references: References) {
+        *self.references.borrow_mut() = Some(references);
     }
 
     /// Call worksheet function `index` with the Variants VBA's worksheet call passes.

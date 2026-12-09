@@ -268,7 +268,20 @@ fn every_function_is_registered_with_excels_255_arguments() {
         assert_eq!(registered, Some((index as f64, 255)), "{}", function.name);
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].len(), 256);
-        assert!(texts[0].chars().all(|c| c == 'Q'), "{}", texts[0]);
+        // A value result; Twice's Double and Greet's String parameters take values (`Q`); a
+        // Variant or ParamArray parameter and the arguments past the last parameter take
+        // references too (`U`: references/bd-ucdvc).
+        let values = match function.name.as_str() {
+            "Twice" | "Greet" => 2,
+            _ => 1,
+        };
+        assert_eq!(texts[0][..values], "Q".repeat(values), "{}", function.name);
+        assert!(
+            texts[0][values..].chars().all(|c| c == 'U'),
+            "{}: {}",
+            function.name,
+            texts[0]
+        );
     }
     assert_eq!(registrar.arguments(), 255);
     let twice = &host.functions()[0];

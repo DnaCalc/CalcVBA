@@ -89,6 +89,16 @@ impl Xloper12 {
     }
 }
 
+/// An XLREF12's rows and columns: rwFirst, rwLast, colFirst, colLast.
+fn area_of(words: &[u32]) -> XlArea {
+    XlArea {
+        first_row: words[0],
+        last_row: words[1],
+        first_column: words[2],
+        last_column: words[3],
+    }
+}
+
 /// A worksheet value as an XLL exchanges it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum XlValue {
@@ -108,9 +118,67 @@ pub enum XlValue {
         columns: u32,
         values: Vec<XlValue>,
     },
-    /// A reference (`xltypeRef`/`xltypeSRef`) a function registered with value arguments does
-    /// not get; the XLL turns one into a value before the call.
-    Reference,
+    /// A reference (`xltypeRef`/`xltypeSRef`), which Excel passes an argument registered `U`:
+    /// the XLL's host turns it into Excel's Range before the call.
+    Reference(XlReference),
+}
+
+/// A cell or range reference Excel passed: its sheet and its areas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XlReference {
+    /// The sheet id of an `xltypeRef`; `None` for an `xltypeSRef`, on the calling sheet.
+    pub sheet_id: Option<u64>,
+    /// The sheet's name as `xlSheetNm` gives it, `[Book1]Sheet1`, once the host asked.
+    pub sheet: Option<String>,
+    pub areas: Vec<XlArea>,
+}
+
+/// One rectangular area of a reference: rows and columns from 0, inclusive (xlcall.h's
+/// `XLREF12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XlArea {
+    pub first_row: u32,
+    pub last_row: u32,
+    pub first_column: u32,
+    pub last_column: u32,
+}
+
+impl XlReference {
+    /// The areas as an absolute A1 address, `$A$1:$B$2,$D$4`, as `Range` takes it.
+    pub fn address(&self) -> String {
+        fn column(mut index: u32) -> String {
+            let mut letters = Vec::new();
+            loop {
+                letters.push(b'A' + (index % 26) as u8);
+                if index < 26 {
+                    break;
+                }
+                index = index / 26 - 1;
+            }
+            letters.iter().rev().map(|&b| char::from(b)).collect()
+        }
+        let cell = |row: u32, col: u32| format!("${}${}", column(col), row + 1);
+        self.areas
+            .iter()
+            .map(|area| {
+                let first = cell(area.first_row, area.first_column);
+                if area.first_row == area.last_row && area.first_column == area.last_column {
+                    first
+                } else {
+                    format!("{first}:{}", cell(area.last_row, area.last_column))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The workbook and sheet of [`Self::sheet`], `[Book1.xlsx]Sheet1`: a sheet name holds no
+    /// `]`, so the workbook's ends at the last one.
+    pub fn workbook_and_sheet(&self) -> Option<(&str, &str)> {
+        let name = self.sheet.as_deref()?.strip_prefix('[')?;
+        let end = name.rfind(']')?;
+        Some((&name[..end], &name[end + 1..]))
+    }
 }
 
 impl XlValue {
@@ -165,7 +233,42 @@ impl XlValue {
                     values,
                 }
             }
-            XLTYPE_REF | XLTYPE_SREF => Self::Reference,
+            XLTYPE_SREF => {
+                // `sref`: a WORD count, then one XLREF12 (rwFirst, rwLast, colFirst, colLast as
+                // 32-bit integers) at offset 4.
+                let words: [u32; 6] =
+                    core::array::from_fn(|i| (oper.val[i / 2] >> (32 * (i % 2))) as u32);
+                Self::Reference(XlReference {
+                    sheet_id: None,
+                    sheet: None,
+                    areas: vec![area_of(&words[1..5])],
+                })
+            }
+            XLTYPE_REF => {
+                // `mref`: an XLMREF12 pointer (a WORD count, then the XLREF12s at offset 4) and
+                // the sheet id.
+                let table = oper.val[0] as *const u32;
+                let areas = if table.is_null() {
+                    Vec::new()
+                } else {
+                    // SAFETY: a live XLMREF12, per the caller: its count, then that many
+                    // XLREF12s of four 32-bit numbers.
+                    unsafe {
+                        let count = usize::from(*table.cast::<u16>());
+                        (0..count)
+                            .map(|i| {
+                                let at = table.add(1 + 4 * i);
+                                area_of(&[*at, *at.add(1), *at.add(2), *at.add(3)])
+                            })
+                            .collect()
+                    }
+                };
+                Self::Reference(XlReference {
+                    sheet_id: Some(oper.val[1]),
+                    sheet: None,
+                    areas,
+                })
+            }
             _ => Self::Err(XLERR_VALUE),
         }
     }
@@ -217,7 +320,7 @@ impl XlValue {
                     stored,
                 ))
             }
-            Self::Reference => Variant::from_error_code(CVERR_BASE + XLERR_VALUE),
+            Self::Reference(_) => Variant::from_error_code(CVERR_BASE + XLERR_VALUE),
         }
     }
 
@@ -332,7 +435,7 @@ impl XlValue {
             },
             Self::Err(code) => Xloper12::error(code),
             Self::Missing | Self::Nil => Xloper12::nil(),
-            Self::Reference => Xloper12::error(XLERR_VALUE),
+            Self::Reference(_) => Xloper12::error(XLERR_VALUE),
             Self::Str(units) => {
                 let len = units.len().min(MAX_STRING);
                 let mut buffer = Vec::with_capacity(len + 1);

@@ -48,7 +48,7 @@ use crate::slots::{PROBE, SLOTS, set_handler};
 use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
-    XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
+    XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlReference, XlValue, Xloper12, free_result,
 };
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_hal::HostServices;
@@ -59,7 +59,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HWND, LPARAM, LRESULT, SysAllocString, SysFreeString, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
@@ -77,6 +79,7 @@ const XL_SPECIAL: i32 = 0x4000;
 const XL_FREE: i32 = XL_SPECIAL;
 const XL_GET_NAME: i32 = 9 | XL_SPECIAL;
 const XL_GET_HWND: i32 = 8 | XL_SPECIAL;
+const XL_SHEET_NM: i32 = 5 | XL_SPECIAL;
 const XLF_REGISTER: i32 = 149;
 const XLF_UNREGISTER: i32 = 201;
 const XLF_SET_NAME: i32 = 88;
@@ -365,6 +368,7 @@ fn open_project(
         Ok(loaded) => loaded,
         Err(error) => return format!("{path}: {error}"),
     };
+    host.set_references(Box::new(range));
     let host = Rc::new(host);
     let slots = SLOTS.len();
     let mut count = 0;
@@ -483,9 +487,18 @@ unsafe fn call_slot(index: usize, args: *const *const Xloper12) -> *mut Xloper12
     {
         LOADED.with(|loaded| loaded.borrow_mut().pending_application = None);
     }
-    // SAFETY: Excel's live arguments, as many as the function was registered with.
     let values: Vec<XlValue> = (0..width.min(MAX_ARGUMENTS))
-        .map(|i| unsafe { XlValue::read(*args.add(i)) })
+        .map(|i| {
+            // SAFETY: Excel's live arguments, as many as the function was registered with.
+            let arg = unsafe { *args.add(i) };
+            // SAFETY: a live XLOPER12 or null.
+            let mut value = unsafe { XlValue::read(arg) };
+            if let XlValue::Reference(reference) = &mut value {
+                // SAFETY: a reference Excel passed is a live XLOPER12.
+                reference.sheet = sheet_name(unsafe { &*arg });
+            }
+            value
+        })
         .collect();
     let call = Call::enter();
     let value = host.call(index, &values);
@@ -950,8 +963,43 @@ fn w(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+/// The sheet of the reference `oper`, `[Book1]Sheet1`, from `xlSheetNm` (the calling sheet for
+/// an `xltypeSRef`).
+fn sheet_name(oper: &Xloper12) -> Option<String> {
+    let mut oper = *oper;
+    let mut name = excel(XL_SHEET_NM, &mut [&mut oper])?;
+    // SAFETY: Excel's result, a string when it succeeded.
+    let text = (name.kind() == XLTYPE_STR).then(|| unsafe { oper_text(&name) });
+    let _ = excel(XL_FREE, &mut [&mut name]);
+    text
+}
+
+/// Excel's Range for a reference argument, which VBA gets for it (bd-ucdvc):
+/// `Application.Workbooks(book).Sheets(sheet).Range(address)` through the object model, in
+/// process on the calculation thread.
+fn range(reference: &XlReference) -> Option<calcvba_runtime::Variant> {
+    let (book, sheet) = reference.workbook_and_sheet()?;
+    let application = host_application().ok()?;
+    let workbooks = property(&application, "Workbooks").ok()?;
+    let workbook = get(&workbooks, "Item", Some(book)).ok()?;
+    let sheets = property(&workbook, "Sheets").ok()?;
+    let sheet = get(&sheets, "Item", Some(sheet)).ok()?;
+    let range = get(&sheet, "Range", Some(&reference.address())).ok()?;
+    // SAFETY: one retained IDispatch reference, which the ObjectRef takes over.
+    let object = unsafe {
+        calcvba_runtime::object_ref::ObjectRef::from_raw_iunknown_owned(range.retained().cast())
+    }?;
+    Some(calcvba_runtime::Variant::from_object_ref(object))
+}
+
 /// `object.name` (a property get returning an object), with one owned reference.
 fn property(object: &Dispatch, name: &str) -> Result<Dispatch, (i32, String)> {
+    get(object, name, None)
+}
+
+/// `object.name(argument)` (a property get or method returning an object; `argument` a
+/// string), with one owned reference.
+fn get(object: &Dispatch, name: &str, argument: Option<&str>) -> Result<Dispatch, (i32, String)> {
     type GetIdsOfNames = unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *const GUID,
@@ -984,19 +1032,36 @@ fn property(object: &Dispatch, name: &str) -> Result<Dispatch, (i32, String)> {
         if get_ids(object.0, &null_iid, names.as_ptr(), 1, 0, &mut id) < 0 {
             return Err(failure(format!("no `{name}` member")));
         }
+        // One VT_BSTR argument, or none.
+        let text = argument.map(w);
+        let bstr = text
+            .as_ref()
+            .map_or(core::ptr::null(), |text| SysAllocString(text.as_ptr()));
+        let mut variant = [0u8; 24];
+        variant[0..2].copy_from_slice(&8u16.to_le_bytes());
+        variant[8..16].copy_from_slice(&(bstr as usize).to_le_bytes());
+        // DISPPARAMS: rgvarg, rgdispidNamedArgs, cArgs and cNamedArgs.
         let mut params = [0usize; 4];
+        if argument.is_some() {
+            params[0] = variant.as_mut_ptr() as usize;
+            params[2] = 1;
+        }
         let mut result = [0u8; 24];
         let hr = invoke(
             object.0,
             id,
             &null_iid,
             0,
-            2, // DISPATCH_PROPERTYGET
+            // DISPATCH_PROPERTYGET, and DISPATCH_METHOD for a member that takes an argument.
+            if argument.is_some() { 3 } else { 2 },
             &mut params,
             &mut result,
             core::ptr::null_mut(),
             core::ptr::null_mut(),
         );
+        if !bstr.is_null() {
+            SysFreeString(bstr);
+        }
         let vt = u16::from_le_bytes([result[0], result[1]]);
         let pointer = usize::from_le_bytes(result[8..16].try_into().expect("8 bytes"));
         if hr < 0 || vt != 9 || pointer == 0 {

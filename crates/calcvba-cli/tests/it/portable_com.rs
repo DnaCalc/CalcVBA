@@ -284,6 +284,17 @@ fn faithful_mode_folder_size_root_and_file_times() {
 }
 
 #[test]
+fn faithful_mode_file_opens_as_a_text_stream() {
+    // File.OpenAsTextStream is OpenTextFile on the file's path (VBA reference example; reading
+    // by default, ASCII when the format is omitted; dc-8svfs.8).
+    assert_probe(
+        "fso-open-as-text-stream",
+        include_str!("../fixtures/portable-fso-open-as-text-stream.bas"),
+        "Hello World|Hello World!|TextStream",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

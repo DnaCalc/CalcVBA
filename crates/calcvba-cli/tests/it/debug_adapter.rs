@@ -1294,6 +1294,54 @@ fn a_module_wide_break_watch_stops_the_run() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// cvr1 06:00 finding 12: a watch on a name its context does not define is the VBE's
+/// `<Expression not defined in context>`, which the Watch window shows as the value. The
+/// adapter answers it as an evaluation failure whose error says so in its own code
+/// (`variables.code: notDefinedInContext`), so an IDE maps it without reading the message;
+/// a watch that does not compile keeps `evaluation`.
+#[test]
+fn an_undefined_watch_has_its_own_error_code() {
+    let path = demo_file("undefined-watch");
+    std::fs::write(&path, COUNTING).unwrap();
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "stopOnEntry": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    client.event("stopped");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0]["id"].clone();
+    let failed = |client: &mut Client, expression: &str| {
+        let response = client.response(
+            "evaluate",
+            json!({"expression": expression, "frameId": frame, "context": "watch"}),
+        );
+        assert_eq!(response["success"], false, "{response}");
+        (
+            response["message"].as_str().unwrap_or_default().to_string(),
+            response["body"]["error"]["variables"]["code"].clone(),
+        )
+    };
+    assert_eq!(
+        failed(&mut client, "nowhere + 1"),
+        (
+            "<Expression not defined in context>".to_string(),
+            json!("notDefinedInContext")
+        )
+    );
+    let (message, code) = failed(&mut client, "counter +");
+    assert!(message.starts_with("Compile error"), "{message}");
+    assert_eq!(code, json!("evaluation"));
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// A print list reaches the IDE as the host prints it (cvr1 0249 finding 13): every item in
 /// order, with the separators of the host's own Immediate output (`calcvba-cli run` writes
 /// Debug.Print to stderr), whether the items are joined by `;` or `,`, strings or numbers.

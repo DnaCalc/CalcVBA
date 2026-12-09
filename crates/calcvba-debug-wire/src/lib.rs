@@ -375,6 +375,10 @@ pub enum ErrorCode {
     Unsupported,
     /// The expression or statement does not compile in the frame, or raised a run-time error.
     Evaluation,
+    /// A watch names what its context does not define: the Watch window's value
+    /// `<Expression not defined in context>` (the message), not an error the IDE reports
+    /// (cvr1 06:00 finding 12).
+    NotDefinedInContext,
     /// The edited text does not compile.
     Compile,
     /// The run cannot go on with this edit; it needs a reset first. The run is unchanged.

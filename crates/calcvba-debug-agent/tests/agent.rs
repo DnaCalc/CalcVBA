@@ -1020,7 +1020,7 @@ fn the_immediate_window_and_watches_run_while_no_vba_runs() {
             "Twice(2): 4 Long",
             "? hits:  ",
             "modObj Is Nothing: True Boolean",
-            "hits: Evaluation <Expression not defined in context>",
+            "hits: NotDefinedInContext <Expression not defined in context>",
             "Set modObj = New Collection: modObj.Add 5:  ",
             "modObj.Count: 1 Long",
             "modObj: NotPaused data tips show values in break mode only",

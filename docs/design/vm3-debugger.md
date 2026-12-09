@@ -189,7 +189,11 @@ sees; `End` ends the run (`Vm3Error::Halted`; the agent answers the stop with
 Terminate and asks the host for the Reset). Watches keep `Option Explicit`: a
 watch that names what its procedure or module does not define (or that compiles
 a name as an implicit variable) reads `<Expression not defined in context>`
-(Q6d, Q7f).
+(Q6d, Q7f). The agent answers such a watch with the error code
+`notDefinedInContext` and that text as its message (DAP: `success: false`,
+`body.error.variables.code`), so an IDE shows the text as the watch's value
+without reading messages; a watch that does not compile is `evaluation`
+(cvr1 06:00 finding 12).
 
 An Immediate line that calls a procedure with a breakpoint breaks there (Q7c),
 nested in the stop it was typed at: `Vm3::debug_execute_nested` installs the

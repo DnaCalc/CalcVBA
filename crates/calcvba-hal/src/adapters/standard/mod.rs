@@ -161,8 +161,24 @@ pub(crate) struct StandardHostServices {
     /// OS last-error captured after the most recent native `Declare` call (shared
     /// across clones on the owning VBA thread), read back by `Err.LastDllError`.
     last_dll_error: Rc<Cell<i32>>,
+    /// The Immediate window's open line: text a `Debug.Print` ending in `;` or `,`
+    /// printed, which the next `Debug.Print` continues (shared across clones).
+    immediate_line: Rc<RefCell<String>>,
     portable_objects: Option<Arc<PortableComProjection>>,
     callbacks: Option<Arc<dyn crate::callbacks::HostCallbacks>>,
+}
+
+impl Drop for StandardHostServices {
+    /// The last clone shows a line a trailing `;`/`,` left open, as the Immediate
+    /// window shows it.
+    fn drop(&mut self) {
+        if Rc::strong_count(&self.immediate_line) == 1 {
+            let line = std::mem::take(&mut *self.immediate_line.borrow_mut());
+            if !line.is_empty() {
+                self.show_immediate_line(&line);
+            }
+        }
+    }
 }
 
 /// Services and settings state for one invocation on a browser worker.
@@ -410,6 +426,7 @@ impl StandardHostServices {
             })),
             dynlink_state: Rc::new(RefCell::new(DynLinkBindingState::default())),
             last_dll_error: Rc::new(Cell::new(0)),
+            immediate_line: Rc::new(RefCell::new(String::new())),
             portable_objects: None,
             callbacks: None,
         }

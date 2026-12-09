@@ -136,7 +136,15 @@ End Sub
             stderr.lines().collect::<Vec<_>>(),
             // Excel 16.0.20625 (portable-host-ww33): ReadOnly sets bit 1 and
             // Opening for Output raises 75 without truncating the file.
-            ["1", "75", "Path/File access error", "keep", "3", "0", "32"]
+            [
+                " 1 ",
+                " 75 ",
+                "Path/File access error",
+                "keep",
+                " 3 ",
+                " 0 ",
+                " 32 "
+            ]
         );
     }
 }
@@ -275,15 +283,15 @@ End Sub
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
             [
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "53",
+                " 53 ",
                 "File not found",
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "52",
+                " 52 ",
             ]
         );
     }

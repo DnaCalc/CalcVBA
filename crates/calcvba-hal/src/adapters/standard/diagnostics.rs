@@ -31,12 +31,43 @@ impl DiagnosticsHal for StandardHostServices {
             return Err(self.unsupported(capability, "debug_print"));
         }
         let text = self.variant_to_display_text(&text);
-        emit_thread_output_tap(HostOutputChannel::Host, &text);
+        self.show_immediate_line(&text);
+        Ok(Variant::from_i32(0))
+    }
+
+    fn debug_print_column(&self) -> usize {
+        self.immediate_line.borrow().chars().count()
+    }
+
+    fn debug_write_variant(&self, text: Variant) -> HalResult<Variant> {
+        let capability = CapabilityId::DiagnosticsTelemetry;
+        if !self.supports(capability) {
+            return Err(self.unsupported(capability, "debug_print"));
+        }
+        let text = self.variant_to_display_text(&text);
+        // The text after the last line end continues the open line; every earlier piece
+        // ends a line.
+        let (ended, open) = text.rsplit_once("\r\n").unwrap_or(("", &text));
+        let ended = text.contains("\r\n").then(|| ended.split("\r\n"));
+        for piece in ended.into_iter().flatten() {
+            let mut line = std::mem::take(&mut *self.immediate_line.borrow_mut());
+            line.push_str(piece);
+            self.show_immediate_line(&line);
+        }
+        self.immediate_line.borrow_mut().push_str(open);
+        Ok(Variant::from_i32(0))
+    }
+}
+
+impl StandardHostServices {
+    /// Show one Immediate line: the thread's output tap, then the host callbacks or
+    /// standard error.
+    pub(super) fn show_immediate_line(&self, text: &str) {
+        emit_thread_output_tap(HostOutputChannel::Host, text);
         if let Some(callbacks) = self.callbacks.as_ref() {
-            callbacks.on_debug_print(&text);
-            return Ok(Variant::from_i32(0));
+            callbacks.on_debug_print(text);
+            return;
         }
         eprintln!("{text}");
-        Ok(Variant::from_i32(0))
     }
 }

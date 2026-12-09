@@ -672,7 +672,7 @@ fn stop_and_a_failed_assert_stop_as_in_the_vbe() {
         run(&mut vm, DebugStep::Continue),
         ["StopStatement 56 Stop", "Assert 58 Debug.Assert a = 3"]
     );
-    assert_eq!(printed.take().concat(), "StopProbe done\t4");
+    assert_eq!(printed.take().concat(), "StopProbe done 4 ");
     // F8 after the Assert stop goes to the next line.
     let first = vm
         .debug_call(0, probe, Vec::new(), DebugStep::Continue)
@@ -841,17 +841,17 @@ fn the_immediate_window_follows_the_vbe_rules() {
         compiled.immediate(vm, &frame, line).unwrap();
         printed.take()
     };
-    assert_eq!(run(&mut vm, "? n + 1"), ["6"]);
+    assert_eq!(run(&mut vm, "? n + 1"), [" 6 "]);
     assert_eq!(run(&mut vm, "? t"), ["abc!"]);
-    assert_eq!(run(&mut vm, "? hits"), ["1"]);
+    assert_eq!(run(&mut vm, "? hits"), [" 1 "]);
     // Option Explicit is not applied to Immediate input: a name not in scope (a local of
     // another procedure, another module's Private) is an implicit Empty.
     assert_eq!(run(&mut vm, "? s"), [""]);
     assert_eq!(run(&mut vm, "? counter"), [""]);
     assert_eq!(run(&mut vm, "? modArr(1)"), ["m"]);
-    assert_eq!(run(&mut vm, "? n: ? n + 1"), ["5", "6"]);
+    assert_eq!(run(&mut vm, "? n: ? n + 1"), [" 5 ", " 6 "]);
     assert_eq!(run(&mut vm, "n = 10"), Vec::<String>::new());
-    assert_eq!(run(&mut vm, "? n"), ["10"]);
+    assert_eq!(run(&mut vm, "? n"), [" 10 "]);
     // Declarations and Debug.Assert are refused.
     for line in [
         "Dim q As Long",
@@ -869,9 +869,9 @@ fn the_immediate_window_follows_the_vbe_rules() {
     let failed = compiled.immediate(&mut vm, &frame, "? 1 / 0").unwrap_err();
     assert!(failed.to_string().contains("11"), "{failed}");
     assert_eq!(printed.take(), Vec::<String>::new());
-    assert_eq!(run(&mut vm, "? Err.Number"), ["11"]);
+    assert_eq!(run(&mut vm, "? Err.Number"), [" 11 "]);
     finished(vm.debug_resume(DebugStep::Continue).unwrap());
-    assert_eq!(printed.take(), ["err:\t11\t n:\t10", "11\tabc!"]);
+    assert_eq!(printed.take(), ["err: 11  n: 10 ", " 11 abc!"]);
 }
 
 /// Q7b: `End` in the Immediate window ends the run at once. (The VBE resets the project too:
@@ -927,10 +927,10 @@ fn the_immediate_window_and_watches_run_in_design_mode() {
         assert!(vm.debug_execute_idle(0, code, None).unwrap().is_none());
         printed.take()
     };
-    assert_eq!(run(&mut vm, "? Twice(2)"), ["4"]);
+    assert_eq!(run(&mut vm, "? Twice(2)"), [" 4 "]);
     assert_eq!(run(&mut vm, "? counter"), [""]);
     assert_eq!(run(&mut vm, "? hits"), [""]);
-    assert_eq!(run(&mut vm, "? Len(counter)"), ["0"]);
+    assert_eq!(run(&mut vm, "? Len(counter)"), [" 0 "]);
     assert_eq!(run(&mut vm, "? modObj Is Nothing"), ["True"]);
     match compiled.in_project(FrameInput::Immediate("Dim q As Long")) {
         Err(FrameCompileError::Compile(error)) => {
@@ -969,7 +969,7 @@ fn the_immediate_window_and_watches_run_in_design_mode() {
             "Breakpoint Debug.Print \"Recurse\"; n [2]",
         ]
     );
-    assert_eq!(printed.take(), ["Recurse\t0", "Recurse\t1", "Recurse\t2"]);
+    assert_eq!(printed.take(), ["Recurse 0 ", "Recurse 1 ", "Recurse 2 "]);
     // Without a front end nothing stops.
-    assert_eq!(run(&mut vm, "Recurse 0"), ["Recurse\t0"]);
+    assert_eq!(run(&mut vm, "Recurse 0"), ["Recurse 0 "]);
 }

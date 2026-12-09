@@ -850,7 +850,9 @@ fn run_returns_debug_print_output_and_the_result() {
     let output = ran["output"].as_array().unwrap();
     assert_eq!(output.len(), 1, "{ran}");
     let line = output[0].as_str().unwrap();
-    assert!(line.starts_with("héllo 𝄞") && line.ends_with('4'), "{line}");
+    // `Debug.Print s, total`: the `,` moves to the next 14-column print zone, and the
+    // number prints with its sign space and a trailing space.
+    assert_eq!(line, "héllo 𝄞        4 ", "{ran}");
     assert_eq!(ran["result"], Value::Null);
     assert_eq!(ran["error"], Value::Null);
     let ran = session.ok(

@@ -1,7 +1,9 @@
 //! `Debug.Print` and bare `Print` route through the HAL host callbacks on the
-//! clean stack (binder → vm2 → calcvba-lib → HAL diagnostics/console callback).
-//! Multiple `Print`/`Debug.Print` arguments are tab-joined (the comma print-zone
-//! rendering; `;`/`Tab()`/`Spc()` fidelity is deferred — see POST_CLEANUP.md).
+//! clean stack (binder → VM3/JIT → calcvba-lib → HAL diagnostics/console callback).
+//! `Debug.Print`'s output list follows the Print method page: `;` or a space keeps
+//! the insertion point after the last character, `,` moves to the next 14-column
+//! print zone, numbers carry a sign space and a trailing space, and a trailing
+//! `;`/`,` keeps the line open for the next `Debug.Print`.
 
 use std::sync::{Arc, Mutex};
 
@@ -74,24 +76,61 @@ fn debug_print_routes_to_host_debug_callback() {
     assert!(callbacks.console_output().is_empty());
 }
 
+/// One `Sub Main` body per row and the Immediate lines it prints, on VM3 and the JIT.
+const PRINT_LIST_ROWS: &[(&str, &[&str])] = &[
+    ("Debug.Print \"a\"; \"b\"", &["ab"]),
+    ("Debug.Print \"a\" \"b\"", &["ab"]),
+    ("Debug.Print 1; 2", &[" 1  2 "]),
+    ("Debug.Print -3; \"z\"", &["-3 z"]),
+    ("Debug.Print 42", &[" 42 "]),
+    ("Debug.Print \"x\";\nDebug.Print \"y\"", &["xy"]),
+    ("Debug.Print \"x\";", &["x"]),
+    ("Debug.Print \"a\", \"b\"", &["a             b"]),
+    ("Debug.Print 1, 2", &[" 1             2 "]),
+    (
+        "Debug.Print \"a\", 1, True",
+        &["a              1            True"],
+    ),
+    (
+        "Debug.Print \"[\" & Format$(1) & \"]\"; Tab(20); \"t\"; Spc(3); \"s\"",
+        &["[1]                t   s"],
+    ),
+    ("Debug.Print", &[""]),
+    ("Debug.Print , \"a\"", &["              a"]),
+    (
+        "Debug.Print \"a\",\nDebug.Print \"b\"",
+        &["a             b"],
+    ),
+    ("Debug.Print \"x\";\nDebug.Print Tab(5); \"y\"", &["x   y"]),
+    ("Debug.Print \"abc\"; Tab(2); \"x\"", &["abc", " x"]),
+    ("Debug.Print \"a\"; Tab; \"b\"", &["a             b"]),
+    ("Dim x As Long\nx = 5\nDebug.Print \"x=\"; x", &["x= 5 "]),
+];
+
 #[test]
-fn debug_print_joins_multiple_args_with_tab() {
-    let callbacks = Arc::new(ConsoleCallbacks::default());
-    run(
-        "Sub Main()\nDebug.Print \"a\", 1, True\nEnd Sub",
-        false,
-        callbacks.clone(),
-    )
-    .expect("multi-arg Debug.Print should execute");
-    assert_eq!(callbacks.debug_output(), vec!["a\t1\tTrue".to_string()]);
+fn debug_print_follows_print_list_rules_on_vm3_and_jit() {
+    for (body, expected) in PRINT_LIST_ROWS {
+        let source = format!("Sub Main()\n{body}\nEnd Sub");
+        for jit in [false, true] {
+            let callbacks = Arc::new(ConsoleCallbacks::default());
+            run(&source, jit, callbacks.clone())
+                .unwrap_or_else(|e| panic!("jit={jit} {body:?}: {e}"));
+            assert_eq!(
+                callbacks.debug_output(),
+                expected
+                    .iter()
+                    .map(|line| line.to_string())
+                    .collect::<Vec<_>>(),
+                "jit={jit} {body:?}"
+            );
+        }
+    }
 }
 
 #[test]
 fn debug_print_semicolon_items_are_not_dropped() {
     // Regression: `;` used to end the bare arg list, so `Debug.Print "x="; x`
     // silently dropped `x` and printed only "x=". Both items must now render.
-    // (The `;` no-space vs `,` tab-zone distinction is still deferred — see
-    // POST_CLEANUP.md — so we assert item presence, not exact spacing.)
     let callbacks = Arc::new(ConsoleCallbacks::default());
     run(
         "Sub Main()\nDim x As Long\nx = 5\nDebug.Print \"x=\"; x\nEnd Sub",

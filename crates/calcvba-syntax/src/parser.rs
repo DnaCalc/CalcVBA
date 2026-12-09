@@ -2525,9 +2525,39 @@ impl<'a> Parser<'a> {
         self.finish_node();
     }
 
+    /// Whether the statement starts `Debug.Print` (white space and line continuations
+    /// allowed around the `.`).
+    fn at_debug_print(&self) -> bool {
+        let mut significant = self.tokens[self.pos..]
+            .iter()
+            .map(|(kind, _)| *kind)
+            .filter(|kind| !matches!(kind, SyntaxKind::Whitespace | SyntaxKind::LineContinuation));
+        significant.next() == Some(SyntaxKind::KwDebug)
+            && significant.next() == Some(SyntaxKind::Dot)
+            && significant.next() == Some(SyntaxKind::KwPrint)
+    }
+
     fn parse_call_stmt_generic(&mut self) {
         self.start_node(SyntaxKind::CallStmt);
         self.eat_trivia();
+        // `Debug.Print` takes an output list as `Print #` does (the Print method page:
+        // items separated by `;`, `,` or a space, with `Spc(n)`/`Tab(n)`), so its items
+        // are a `PrintItemList`, not call arguments: `Debug.Print "a" "b"` has two items
+        // and `Debug.Print (1); 2` starts its list at `(1)`.
+        if self.at_debug_print() {
+            let cp = self.checkpoint();
+            self.parse_primary_expr(); // Debug
+            self.eat_whitespace();
+            self.start_node_at(cp, SyntaxKind::MemberExpr);
+            self.bump(); // .
+            self.eat_whitespace();
+            self.bump(); // Print
+            self.finish_node();
+            self.parse_print_item_list();
+            self.eat_to_statement_end();
+            self.finish_node();
+            return;
+        }
         // Debug.Print, Stop, etc. The callee ends where the bare argument list
         // starts, as in any call statement: `Debug.Print .Name` inside `With`
         // prints the With member.
@@ -4261,13 +4291,21 @@ End Property
         let mut lists = Vec::new();
         arg_lists(&p.syntax(), &mut lists);
         assert_eq!(lists, [".pass"]);
-        // `Debug.Print` too.
+        // `Debug.Print` too: its output list items are the With members (dc-kp82z).
         let src = "Sub T()\n    With x\n        Debug.Print .Name; .Age\n    End With\nEnd Sub\n";
         let p = parse(src);
         assert!(p.errors().is_empty(), "{:?}", p.errors());
-        let mut lists = Vec::new();
-        arg_lists(&p.syntax(), &mut lists);
-        assert_eq!(lists, [".Name; .Age"]);
+        fn print_items(node: &crate::red::SyntaxNode<'_>, out: &mut Vec<String>) {
+            if node.kind() == SyntaxKind::PrintItem {
+                out.push(node.text().trim().to_string());
+            }
+            for child in node.child_nodes().iter() {
+                print_items(child, out);
+            }
+        }
+        let mut items = Vec::new();
+        print_items(&p.syntax(), &mut items);
+        assert_eq!(items, [".Name", ".Age"]);
     }
 
     /// dc-f9ua5: declarations joined by `:` in the declarations section (corpus 3fbf7778).

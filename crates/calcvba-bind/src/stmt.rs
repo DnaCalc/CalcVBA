@@ -766,7 +766,7 @@ impl<'a> ProcLower<'a> {
                 .ok_or_else(|| BindError::Malformed("Debug member".into()))?
                 .text;
             self.note_library_member(member, "Debug");
-            return self.bind_debug_statement(member, arglist);
+            return self.bind_debug_statement(member, node, arglist);
         }
         let bound = self.bind_call_from_callee(callee, arglist)?;
         if node
@@ -779,19 +779,19 @@ impl<'a> ProcLower<'a> {
         Ok(vec![CoreStmt::Eval(bound.value)])
     }
 
-    /// `Debug.Print <items>` / `Debug.Assert <cond>`. `Print` joins its arguments
-    /// through the `DebugPrint` host intrinsic (the HAL diagnostics callback);
-    /// `Assert` evaluates its condition for side effects but does not break into a
-    /// debugger in a headless runtime (a real IDE break is deferred — see
-    /// POST_CLEANUP.md).
+    /// `Debug.Print <output list>` / `Debug.Assert <cond>`. `Print` passes its output
+    /// list (separators, Spc/Tab and items, as `Print #`'s) to the `DebugPrint` host
+    /// intrinsic, which lays the line out from the Immediate window's insertion point;
+    /// `Assert` suspends at its line in a debug compilation.
     fn bind_debug_statement(
         &mut self,
         member: &str,
+        node: SyntaxNode<'_>,
         arglist: Option<SyntaxNode<'_>>,
     ) -> Result<Vec<CoreStmt>, BindError> {
         match fold_identifier(member).as_str() {
             "print" => {
-                let args = self.bind_args(arglist, None)?;
+                let args = self.bind_output_list(node.child_node(SyntaxKind::PrintItemList))?;
                 Ok(vec![CoreStmt::Eval(CoreValue::Call {
                     callee: CoreCallee::Native(NativeImplId::DebugPrint),
                     args,
@@ -2237,6 +2237,19 @@ impl<'a> ProcLower<'a> {
                 ));
             }
         };
+        let mut args = vec![CoreArg::ByVal(handle)];
+        args.extend(self.bind_output_list(node.child_node(SyntaxKind::PrintItemList))?);
+        Ok(vec![CoreStmt::Eval(self.vba_library_call(id, args))])
+    }
+
+    /// An output list (`Print #`'s items, `Debug.Print`'s items) as the library's print
+    /// arguments: a separator spec with one char per item (the separator that *follows*
+    /// it: `,`, `;`, or `n` for none or a space), a kind spec (`v` value, `s` Spc, `t`
+    /// Tab, `z` bare Tab, `e` empty item), then the item values.
+    fn bind_output_list(
+        &mut self,
+        list: Option<SyntaxNode<'_>>,
+    ) -> Result<Vec<CoreArg>, BindError> {
         // Default each field's following separator to 'n' (none → terminate the line);
         // a `,`/`;` token in the list overwrites the preceding field's slot. A `,` with no
         // item before it is an empty item (kind 'e') that still advances a print zone.
@@ -2244,7 +2257,7 @@ impl<'a> ProcLower<'a> {
         let mut seps: Vec<char> = Vec::new();
         let mut kinds: Vec<char> = Vec::new();
         let mut after_separator = true;
-        if let Some(list) = node.child_node(SyntaxKind::PrintItemList) {
+        if let Some(list) = list {
             for element in list.children() {
                 match element {
                     SyntaxElement::Node(item) if item.kind() == SyntaxKind::PrintItem => {
@@ -2281,8 +2294,7 @@ impl<'a> ProcLower<'a> {
                 }
             }
         }
-        let args: Vec<CoreArg> = [
-            CoreArg::ByVal(handle),
+        Ok([
             CoreArg::ByVal(CoreValue::Const(CoreConst::Str(seps.into_iter().collect()))),
             CoreArg::ByVal(CoreValue::Const(CoreConst::Str(
                 kinds.into_iter().collect(),
@@ -2290,8 +2302,7 @@ impl<'a> ProcLower<'a> {
         ]
         .into_iter()
         .chain(fields.into_iter().map(CoreArg::ByVal))
-        .collect();
-        Ok(vec![CoreStmt::Eval(self.vba_library_call(id, args))])
+        .collect())
     }
 
     /// `Input #n, var0, var1, …` reads one delimited field per target, so each target

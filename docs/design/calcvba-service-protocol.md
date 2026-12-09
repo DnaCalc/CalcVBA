@@ -503,8 +503,10 @@ Long, another number a Double, a string a String, `true`/`false` a Boolean,
 `jit`; a construct the JIT does not run is `run_failed`, never a silent run
 on VM3. `max_steps` bounds the run (no bound by default).
 
-- `output` is the text of each `Debug.Print`, in order; the service writes
-  nothing of a run to stdout or stderr. `MsgBox` returns its default
+- `output` is each Immediate line the run's `Debug.Print`s print, in order,
+  laid out as the Print method lays out an output list (`;` adjacent, `,` to
+  the next 14-column zone, numbers with a sign space and a trailing space); the
+  service writes nothing of a run to stdout or stderr. `MsgBox` returns its default
   button (`vbDefaultButton1` to `3`) and `InputBox` its default text.
 - `result` is a Function's value as `{vartype, text}` (`text` as
   `Debug.Print` shows it), `null` for a Sub.

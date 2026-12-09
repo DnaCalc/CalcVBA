@@ -14,6 +14,8 @@ pub enum DateOrder {
 
 #[derive(Clone)]
 pub struct RegionalSettings {
+    /// The locale's Windows ID.
+    pub lcid: u32,
     pub date_order: DateOrder,
     pub short_date: String,
     pub long_date: String,
@@ -59,6 +61,7 @@ impl RegionalSettings {
             "Saturday",
         ];
         Self {
+            lcid: 0x0409,
             date_order: DateOrder::MonthDayYear,
             short_date: "M/d/yyyy".into(),
             long_date: "dddd, MMMM d, yyyy".into(),
@@ -79,6 +82,7 @@ impl RegionalSettings {
 
     pub fn en_za() -> Self {
         let mut settings = Self {
+            lcid: 0x1c09,
             date_order: DateOrder::YearMonthDay,
             short_date: "yyyy/MM/dd".into(),
             long_date: "d MMMM yyyy".into(),
@@ -290,6 +294,55 @@ pub fn is_east_asian_lcid(lcid: u32) -> bool {
 /// True when the LCID's primary language is Japanese.
 pub fn is_japanese_lcid(lcid: u32) -> bool {
     (lcid & 0x03FF) == 0x11
+}
+
+/// The characters a search that names a locale ID finds as two letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TwoLetters {
+    /// The ligatures ae and oe, besides sharp s.
+    pub ligatures: bool,
+}
+
+/// The two-letter characters of a search (`InStr`, `Replace`, `Split`, `Filter`) whose compare
+/// argument is `lcid`; none where it searches as `vbTextCompare` does.
+///
+/// Excel 16.0.20625 on an en-ZA host (P_InStr57, P_CompareLcid) finds sharp s as `ss` with
+/// 1029, 1030, 1031, 1033, 1036, 1053, 1055, 2055 and 3082, and not with the host's own locale,
+/// the default locales, a language without a country, or 1025, 1028, 1041, 1042, 1049, 1054 and
+/// 2052, whose languages have other scripts. The ligatures are two letters with 1033 and 1036
+/// and one with 1030, where ae is a letter of its own. The languages not named follow these
+/// (P_SearchLcid asks).
+pub fn two_letter_characters(lcid: u32) -> Option<TwoLetters> {
+    let language = lcid & 0x03ff;
+    if lcid <= 0x03ff || language == 0 || lcid == current().lcid {
+        return None;
+    }
+    match language {
+        // Arabic, Bulgarian, Chinese, Greek, Hebrew, Japanese, Korean, Russian, Thai, Urdu,
+        // Ukrainian, Belarusian, Persian, Armenian, Macedonian, Georgian, Hindi and the other
+        // languages of India.
+        0x01
+        | 0x02
+        | 0x04
+        | 0x08
+        | 0x0d
+        | 0x11
+        | 0x12
+        | 0x19
+        | 0x1e
+        | 0x20
+        | 0x22
+        | 0x23
+        | 0x29
+        | 0x2b
+        | 0x2f
+        | 0x37
+        | 0x39
+        | 0x45..=0x4f => None,
+        // Danish, Icelandic, Norwegian, Swedish and Faroese have their own ae or write it.
+        0x06 | 0x0f | 0x14 | 0x1d | 0x38 => Some(TwoLetters { ligatures: false }),
+        _ => Some(TwoLetters { ligatures: true }),
+    }
 }
 
 /// Apply `StrConv` East Asian width (`vbWide`/`vbNarrow`) and kana (`vbKatakana`/`vbHiragana`)
@@ -540,6 +593,8 @@ mod windows {
         let mut settings = read(LOCALE_SNAME)
             .and_then(|name| RegionalSettings::by_name(&name))
             .unwrap_or_else(RegionalSettings::en_us);
+        // SAFETY: the call takes no arguments.
+        settings.lcid = unsafe { GetUserDefaultLCID() };
         for (kind, field) in [
             (LOCALE_SSHORTDATE, &mut settings.short_date),
             (LOCALE_SLONGDATE, &mut settings.long_date),

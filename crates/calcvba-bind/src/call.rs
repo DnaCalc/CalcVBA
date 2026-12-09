@@ -1935,7 +1935,7 @@ impl<'a> ProcLower<'a> {
         if let DispatchRoute::Value = binding.route
             && let Some(sym) = binding.symbol
             && let ty @ VarTypeRef::Object(_) = self.symbol_type(sym)
-            && self.is_late_bound_receiver(&ty)
+            && self.binds_unknown_member_late(&ty)
         {
             let mut args = self.bind_args(target.index_arg_list(), None)?;
             args.push(CoreArg::ByVal(rhs.clone()));

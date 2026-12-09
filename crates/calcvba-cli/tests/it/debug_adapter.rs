@@ -361,6 +361,49 @@ fn the_immediate_window_and_watches_run_before_the_run_starts() {
     );
     client.request("evaluate", json!({"expression": "Main", "context": "repl"}));
     assert_eq!(client.event("output")["output"], "r is 42\n");
+    // A procedure the line calls stops at its breakpoint, over the Immediate window's row.
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true);
+    let line = client.send("evaluate", json!({"expression": "Main", "context": "repl"}));
+    assert_eq!(client.event("stopped")["reason"], "breakpoint");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let names: Vec<&str> = stack["stackFrames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "VBAProject.Demo.Twice",
+            "[<Non-Basic Code>]",
+            "VBAProject.Demo.Main",
+            "[<Debug Window>]"
+        ]
+    );
+    let v = client.request(
+        "evaluate",
+        json!({"expression": "v", "context": "watch", "frameId": stack["stackFrames"][0]["id"]}),
+    );
+    assert_eq!(v["result"], "20");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    loop {
+        let message = client.next();
+        if message["type"] == "response" && message["request_seq"] == line {
+            assert_eq!(message["success"], true, "{message}");
+            break;
+        }
+        client.events.push(message);
+    }
+    client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": []}),
+    );
     client.request("configurationDone", json!({}));
     assert_eq!(client.event("output")["output"], "r is 42\n");
     assert_eq!(client.event("exited")["exitCode"], 0);

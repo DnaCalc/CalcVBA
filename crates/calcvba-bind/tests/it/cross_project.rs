@@ -789,6 +789,44 @@ fn active_module_variable_shadows_referenced_one() {
 }
 
 #[test]
+fn referenced_object_variable_keeps_its_own_projects_class() {
+    // Lib's `gW As Widget` is Lib's Widget even where the referencing project has a class of
+    // the same name: members called through it are Lib's.
+    let lib_modules = || {
+        vec![
+            class_module(
+                "Widget",
+                "Public Function Name() As String\nName = \"lib\"\nEnd Function\n",
+                false,
+            ),
+            proc_module(
+                "LibMod",
+                "Public gW As Widget\nPublic Sub InitW()\nSet gW = New Widget\nEnd Sub\n",
+            ),
+        ]
+    };
+    let lib = project("Lib", lib_modules(), vec![]);
+    let app = project(
+        "App",
+        vec![
+            class_module(
+                "Widget",
+                "Public Function Pad() As Long\nEnd Function\n\
+                 Public Function Name() As String\nName = \"app\"\nEnd Function\n",
+                true,
+            ),
+            proc_module(
+                "Main",
+                "Option Explicit\nPublic r As Long\nSub Main()\nInitW\n\
+                 If gW.Name = \"lib\" Then r = 1 Else r = 2\nEnd Sub\n",
+            ),
+        ],
+        vec![referenced("Lib", lib_modules())],
+    );
+    assert_eq!(link_run_global0_i32(&[lib, app]), Some(1));
+}
+
+#[test]
 fn module_qualified_call_resolves_when_qualifier_also_names_a_sub() {
     // The entry-shim shape that made the SQLiteForExcel demo recurse infinitely: the
     // closure loader injects a `Sub Main` shim that does `Call Main.Main`, and the

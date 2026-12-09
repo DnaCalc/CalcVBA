@@ -113,6 +113,12 @@ pub trait Provider: Send + Sync {
         let _ = recv;
         None
     }
+    /// Every name the library this provider stands for declares, as the library
+    /// spells it: its own name, its types, members and constants. For an editor
+    /// that spells a name as its library does (the VBE's case normalisation).
+    fn library_spellings(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Resolve the default member of `recv`'s type, if this provider owns it.
     fn resolve_default_member(&self, recv: &VarTypeRef) -> Option<Binding> {
         let _ = recv;
@@ -469,6 +475,14 @@ impl ResolutionEnvironment {
         self.providers
             .iter()
             .any(|provider| provider.declares_evaluate_member(type_name))
+    }
+    /// Every name the referenced libraries declare, as each spells it, in
+    /// provider order (see [`Provider::library_spellings`]).
+    pub fn library_spellings(&self) -> Vec<String> {
+        self.providers
+            .iter()
+            .flat_map(|provider| provider.library_spellings())
+            .collect()
     }
     /// The member names the first provider owning `recv`'s type declares.
     pub fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {

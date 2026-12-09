@@ -400,6 +400,17 @@ impl Provider for ComTypeLibProvider {
             members: self.blob.members.clone(),
         })
     }
+    fn library_spellings(&self) -> Vec<String> {
+        let blob = &self.blob;
+        std::iter::once(&blob.identity.reference_name)
+            .chain(&blob.coclass_names)
+            .chain(&blob.enum_type_names)
+            .chain(blob.members.iter().map(|m| &m.name))
+            .chain(blob.constants.iter().flat_map(|c| [&c.owner, &c.name]))
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .collect()
+    }
     fn member_names(&self, recv: &VarTypeRef) -> Option<Vec<String>> {
         let VarTypeRef::Object(type_name) = recv else {
             return None;

@@ -141,7 +141,8 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 `atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges`, `logic-edges` and `probe-cells` are the maths
 canaries; `conv-edges`, `typelib-edges`, `text-edges`, `date-edges` and `fin-edges` the conversion, text, date and financial ones: the test runs them on every host and after every change to CalcVBA's runtime functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
-many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
+many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Excel's `^` is
+ucrtbase's `pow`, and `crates/calcvba-runtime/src/pow.rs` gives the same answers on every host. Recipe-driven rows
 (DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.
 
 ## Families, in order

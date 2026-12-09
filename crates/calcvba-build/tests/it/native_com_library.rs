@@ -16,16 +16,14 @@ const E_WRONG_THREAD: i32 = 0x8001_010Eu32 as i32;
 const CLASS_E_NOAGGREGATION: i32 = 0x8004_0110u32 as i32;
 const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x8004_0111u32 as i32;
 const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003u32 as i32;
-const DISP_E_TYPEMISMATCH: i32 = 0x8002_0005u32 as i32;
 const DISP_E_UNKNOWNNAME: i32 = 0x8002_0006u32 as i32;
 const DISP_E_EXCEPTION: i32 = 0x8002_0009u32 as i32;
-const DISP_E_OVERFLOW: i32 = 0x8002_000Au32 as i32;
 const DISP_E_BADPARAMCOUNT: i32 = 0x8002_000Eu32 as i32;
-const DISP_E_PARAMNOTOPTIONAL: i32 = 0x8002_000Fu32 as i32;
 const METHOD: u16 = 1;
 const GET: u16 = 2;
 const PUT: u16 = 4;
 const VT_I4: u16 = 3;
+const VT_DISPATCH: u16 = 9;
 const VT_VARIANT: u16 = 12;
 const VT_BYREF: u16 = 0x4000;
 
@@ -70,6 +68,19 @@ impl Arg {
         let mut bytes = [0u8; 24];
         bytes[..2].copy_from_slice(&(VT_BYREF | vt).to_le_bytes());
         bytes[8..16].copy_from_slice(&(ptr::from_mut(target) as usize).to_le_bytes());
+        Self(bytes)
+    }
+    /// An object argument: the VARIANTARG holds its own reference, which [`Arg::take`] frees.
+    fn object(object: *mut c_void) -> Self {
+        // SAFETY: slot 1 of every COM interface is AddRef.
+        unsafe {
+            std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> u32>(slot(object, 1))(
+                object,
+            );
+        }
+        let mut bytes = [0u8; 24];
+        bytes[..2].copy_from_slice(&VT_DISPATCH.to_le_bytes());
+        bytes[8..16].copy_from_slice(&(object as usize).to_le_bytes());
         Self(bytes)
     }
     fn take(self) -> Option<Variant> {
@@ -325,6 +336,12 @@ impl Server {
             })
         }
     }
+}
+
+/// The interface pointer an object result holds; the Variant keeps its reference.
+fn pointer(value: &Variant) -> *mut c_void {
+    assert_eq!(value.core().raw_vt(), VT_DISPATCH);
+    value.core().pointer().cast()
 }
 
 fn text(value: &Variant) -> String {
@@ -631,14 +648,17 @@ fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
         (DISP_E_EXCEPTION, 0x800A_000Bu32 as i32, "Division by zero")
     );
     assert_eq!(failure.source, "CalcVbaLedger");
+    // An argument the parameter's type cannot take is the VBA error a VBA caller gets.
     let failure = call("Add", vec![string("x"), long(1)]).unwrap_err();
     assert_eq!(
-        (failure.status, failure.argument),
-        (DISP_E_TYPEMISMATCH, 1),
-        "the first argument is the last VARIANTARG"
+        (failure.status, failure.scode, failure.description.as_str()),
+        (DISP_E_EXCEPTION, 0x800A_000Du32 as i32, "Type mismatch")
     );
     let failure = call("Add", vec![long(1), Arg::value(Variant::from_f64(1e10))]).unwrap_err();
-    assert_eq!((failure.status, failure.argument), (DISP_E_OVERFLOW, 0));
+    assert_eq!(
+        (failure.status, failure.scode, failure.description.as_str()),
+        (DISP_E_EXCEPTION, 0x800A_0006u32 as i32, "Overflow")
+    );
     assert_eq!(
         call("Add", vec![long(1)]).unwrap_err().status,
         DISP_E_BADPARAMCOUNT
@@ -649,17 +669,22 @@ fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
             .status,
         DISP_E_BADPARAMCOUNT
     );
+    let failure = call(
+        "Add",
+        vec![
+            long(1),
+            Arg::value(Variant::from_scode(0x8002_0004u32 as i32)),
+        ],
+    )
+    .unwrap_err();
     assert_eq!(
-        call(
-            "Add",
-            vec![
-                long(1),
-                Arg::value(Variant::from_scode(0x8002_0004u32 as i32))
-            ]
-        )
-        .unwrap_err()
-        .status,
-        DISP_E_PARAMNOTOPTIONAL
+        (failure.status, failure.scode, failure.description.as_str()),
+        (
+            DISP_E_EXCEPTION,
+            0x800A_01C1u32 as i32,
+            "Argument not optional"
+        ),
+        "the Missing marker for a required parameter"
     );
     assert_eq!(
         server
@@ -756,6 +781,162 @@ fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
     }
 }
 
+/// A server's own objects cross the boundary as themselves. A member returns `Me` and the
+/// client gets the pointer it already holds; the client hands an object back and the member
+/// has its own instance; a class that is public but not creatable is reached through a member
+/// and is as much a COM object as a creatable one.
+#[test]
+fn com_library_objects_cross_the_boundary_as_themselves() {
+    let directory = Directory::new("objects");
+    let server = build(&directory);
+    let iid = |class: &str| {
+        guid(
+            &server
+                .descriptor
+                .classes
+                .iter()
+                .find(|c| c.class_name == class)
+                .unwrap()
+                .default_interface_iid,
+        )
+    };
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let other = server.create("Account", &iid("Account")).unwrap();
+    let get = METHOD | GET;
+    let call = |object: *mut c_void, name: &str, arguments: Vec<Arg>| {
+        server.invoke(object, name, get, arguments, &[])
+    };
+    let query = |object: *mut c_void, iid: &Guid| {
+        let mut out = ptr::null_mut();
+        // SAFETY: slot 0 of every COM interface is QueryInterface.
+        let status = unsafe {
+            std::mem::transmute::<
+                usize,
+                extern "C" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32,
+            >(slot(object, 0))(object, iid, &mut out)
+        };
+        (status, out)
+    };
+
+    // Me is the object the client holds: one identity, late bound and early bound.
+    let me = call(account, "Self", vec![]).unwrap();
+    assert_eq!(pointer(&me), account);
+    drop(me);
+    // SAFETY: Self's dual-interface signature on a live object.
+    unsafe {
+        let own = std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut *mut c_void) -> i32>(
+            slot(
+                account,
+                server.member("Account", "Self", ComInvokeKind::Method),
+            ),
+        );
+        let mut out = ptr::null_mut();
+        assert_eq!(own(account, &mut out), 0);
+        assert_eq!(out, account);
+        assert_eq!(release(out), 1);
+    }
+    let picked = call(account, "Pick", vec![Arg::value(Variant::from_bool(true))]).unwrap();
+    assert_eq!(pointer(&picked), account, "an object in a Variant result");
+    drop(picked);
+
+    // An object the client passes is the instance itself: Is, and its members.
+    assert_eq!(
+        call(account, "Same", vec![Arg::object(account)])
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        call(account, "Same", vec![Arg::object(other)])
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    server
+        .invoke(other, "Value", PUT, vec![long(5)], &[-3])
+        .unwrap();
+    assert_eq!(
+        call(account, "Sum", vec![Arg::object(other)])
+            .unwrap()
+            .as_i32(),
+        Some(15),
+        "a parameter typed as the class"
+    );
+
+    // Entry is PublicNotCreatable: no class object, and an instance comes from a member.
+    assert_eq!(
+        server.class_object(&server.clsid("Entry"), &guid(IID_ICLASSFACTORY)),
+        Err(CLASS_E_CLASSNOTAVAILABLE)
+    );
+    let posted = call(account, "Post", vec![long(7)]).unwrap();
+    let entry = pointer(&posted);
+    for interface in [guid(IID_IUNKNOWN), guid(IID_IDISPATCH), iid("Entry")] {
+        assert_eq!(query(entry, &interface), (0, entry));
+        // SAFETY: the reference QueryInterface added.
+        unsafe {
+            assert_eq!(release(entry), 1);
+        }
+    }
+    assert_eq!(query(entry, &iid("Account")).0, E_NOINTERFACE);
+    assert_eq!(call(entry, "Amount", vec![]).unwrap().as_i32(), Some(7));
+    // SAFETY: Amount's dual-interface signature on a live object.
+    unsafe {
+        let amount =
+            std::mem::transmute::<usize, extern "C" fn(*mut c_void, *mut i32) -> i32>(slot(
+                entry,
+                server.member("Entry", "Amount", ComInvokeKind::PropertyGet),
+            ));
+        let mut value = 0;
+        assert_eq!(amount(entry, &mut value), 0);
+        assert_eq!(value, 7);
+    }
+    let owner = call(entry, "Owner", vec![]).unwrap();
+    assert_eq!(
+        pointer(&owner),
+        account,
+        "the Account the Entry was posted to"
+    );
+    drop(owner);
+    // An Entry is not an Account: the member fails with a VBA error (which one is the
+    // engines' common answer, in the agreement test).
+    let failure = call(account, "Sum", vec![Arg::object(entry)]).unwrap_err();
+    assert_eq!(failure.status, DISP_E_EXCEPTION);
+
+    // Lifetime is one count per object: the Entry keeps its Account alive.
+    let open = |object: *mut c_void| call(object, "OpenCount", vec![]).unwrap().as_i32();
+    assert_eq!(open(account), Some(2));
+    // SAFETY: the client's references, each released once.
+    unsafe {
+        assert_eq!(release(other), 0);
+        assert_eq!(
+            open(account),
+            Some(1),
+            "the last Release ran Class_Terminate"
+        );
+        assert_eq!(release(account), 1, "the Entry holds the Account");
+    }
+    let owner = call(entry, "Owner", vec![]).unwrap();
+    assert_eq!(open(pointer(&owner)), Some(1));
+    drop(owner);
+    assert_eq!(server.can_unload(), 1);
+    drop(posted);
+    // The Entry went and with it the Account, whose Class_Terminate ran inside that last
+    // Release: a thread that runs no VBA already sees nothing left.
+    let unload = server.export("DllCanUnloadNow");
+    let elsewhere = std::thread::spawn(move || {
+        // SAFETY: DllCanUnloadNow takes nothing and may be called on any thread.
+        unsafe { std::mem::transmute::<usize, extern "C" fn() -> i32>(unload)() }
+    });
+    assert_eq!(elsewhere.join().unwrap(), 0);
+    assert_eq!(server.can_unload(), 0);
+    // SAFETY: the owning thread shuts the image down before it unloads.
+    unsafe {
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
+}
+
 fn slot_address(object: *mut c_void, index: usize) -> usize {
     // SAFETY: a live COM interface pointer.
     unsafe { slot(object, index) }
@@ -766,7 +947,7 @@ fn slot_address(object: *mut c_void, index: usize) -> usize {
 #[test]
 fn com_library_members_agree_with_vm3_and_jit() {
     let directory = Directory::new("agree");
-    for file in ["Account.cls", "Totals.bas"] {
+    for file in ["Account.cls", "Entry.cls", "Totals.bas"] {
         std::fs::copy(fixture().join(file), directory.0.join(file)).unwrap();
     }
     std::fs::write(
@@ -800,6 +981,16 @@ Public Sub Main()
     Dim late As Object
     Set late = first
     result = result & ":" & late.Echo("late") & ":" & CStr(late.Add("4", 2.5))
+    Dim entry As Entry
+    Set entry = first.Post(7)
+    result = result & ":" & CStr(entry.Amount) & ":" & CStr(entry.Owner Is first) & ":" & CStr(first.Same(first.Self()))
+    result = result & ":" & CStr(first.Sum(entry.Owner)) & ":" & TypeName(first.Pick(True)) & ":" & CStr(first.Pick(False))
+    Dim other As Object
+    Set other = entry
+    On Error Resume Next
+    value = first.Sum(other)
+    result = result & ":" & CStr(Err.Number)
+    On Error GoTo 0
     observed = result
 End Sub
 "#,
@@ -808,7 +999,7 @@ End Sub
     let project = directory.0.join("Probe.basproj");
     std::fs::write(
         &project,
-        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>LedgerProbe</ProjectName></PropertyGroup><ItemGroup><Module Include="Probe.bas"/><Module Include="Totals.bas"/><ClassModule Include="Account.cls"/></ItemGroup></Project>"#,
+        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>LedgerProbe</ProjectName></PropertyGroup><ItemGroup><Module Include="Probe.bas"/><Module Include="Totals.bas"/><ClassModule Include="Account.cls"/><ClassModule Include="Entry.cls"/></ItemGroup></Project>"#,
     )
     .unwrap();
     let closure = calcvba_project::load_project_closure(&project).unwrap();
@@ -922,6 +1113,58 @@ End Sub
         .as_i32()
         .unwrap()
     );
+    let truth = |value: bool| if value { "True" } else { "False" };
+    let posted = call(first, "Post", get, vec![long(7)]).unwrap();
+    let entry = pointer(&posted);
+    let owner = call(entry, "Owner", get, vec![]).unwrap();
+    let me = call(first, "Self", get, vec![]).unwrap();
+    result += &format!(
+        ":{}:{}:{}",
+        call(entry, "Amount", get, vec![])
+            .unwrap()
+            .as_i32()
+            .unwrap(),
+        truth(pointer(&owner) == first),
+        truth(
+            call(first, "Same", get, vec![Arg::object(pointer(&me))])
+                .unwrap()
+                .as_bool()
+                .unwrap()
+        )
+    );
+    let picked = call(
+        first,
+        "Pick",
+        get,
+        vec![Arg::value(Variant::from_bool(true))],
+    )
+    .unwrap();
+    result += &format!(
+        ":{}:{}:{}",
+        call(first, "Sum", get, vec![Arg::object(pointer(&owner))])
+            .unwrap()
+            .as_i32()
+            .unwrap(),
+        // The object in the Variant is the Account.
+        if pointer(&picked) == first {
+            "Account"
+        } else {
+            "?"
+        },
+        call(
+            first,
+            "Pick",
+            get,
+            vec![Arg::value(Variant::from_bool(false))]
+        )
+        .unwrap()
+        .as_i32()
+        .unwrap()
+    );
+    // An Entry where the parameter is typed as Account.
+    let failure = call(first, "Sum", get, vec![Arg::object(entry)]).unwrap_err();
+    result += &format!(":{}", failure.scode & 0xFFFF);
+    drop((posted, owner, me, picked));
     // SAFETY: the last reference, then the image's shutdown on its owning thread.
     unsafe {
         assert_eq!(release(first), 0);
@@ -933,7 +1176,7 @@ End Sub
     }
     assert_eq!(
         result,
-        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48"
+        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438"
     );
     assert_eq!(engines, [result.clone(), result]);
 }

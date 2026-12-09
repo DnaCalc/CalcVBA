@@ -79,6 +79,47 @@ fn vtable_cache() -> &'static Mutex<HashMap<usize, SyncVtableSlice>> {
     CLASS_DUAL_VTBLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Compiled member entries of AOT classes, by descriptor pointer and vtable slot. An entry is
+/// a function address in the image that registered it, which outlives every object of it.
+static COMPILED_SLOTS: OnceLock<Mutex<HashMap<usize, HashMap<usize, usize>>>> = OnceLock::new();
+
+fn compiled_slots() -> &'static Mutex<HashMap<usize, HashMap<usize, usize>>> {
+    COMPILED_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Give `descriptor`'s dual vtable the compiled entries of an AOT image for its member slots
+/// (`7 + n`): each is the member itself with its dual-interface signature
+/// `HRESULT member(this, args..., [out, retval] result*)`, where `this` is the object. A slot
+/// without one keeps the generic entry. The vtable is built once, with the class's first
+/// instance: `false` when it already exists and the entries were not taken.
+///
+/// # Safety
+/// Each entry is a function with its member's dual-interface signature that stays loaded for
+/// as long as an object of the class can be called.
+pub unsafe fn set_class_compiled_slots(
+    descriptor: &'static RuntimeClassDescriptor,
+    entries: &[(u16, *const c_void)],
+) -> bool {
+    let key = descriptor as *const RuntimeClassDescriptor as usize;
+    let cache = vtable_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.contains_key(&key) {
+        return false;
+    }
+    compiled_slots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key)
+        .or_default()
+        .extend(
+            entries
+                .iter()
+                .map(|(slot, entry)| (usize::from(*slot), *entry as usize)),
+        );
+    true
+}
+
 /// Build (or return cached) `ClassDualVtbl` for `descriptor`, as an `IUnknownVtbl` pointer
 /// suitable for `CompatObjectBase.unknown.vtbl`.
 pub(crate) fn class_dual_vtbl_for_descriptor(
@@ -165,8 +206,18 @@ fn class_dual_vtable_slice(
     );
     let placeholder = compat_slot_not_implemented
         as unsafe extern "system" fn(*mut c_void) -> HResult as *const c_void;
+    let compiled = compiled_slots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
     while slots.len() < member_end_slot {
-        slots.push(slot_thunks::slot_entry(slots.len()).unwrap_or(placeholder));
+        let slot = slots.len();
+        slots.push(match compiled.get(&slot) {
+            Some(entry) => *entry as *const c_void,
+            None => slot_thunks::slot_entry(slot).unwrap_or(placeholder),
+        });
     }
 
     let leaked: &'static [*const c_void] = Box::leak(slots.into_boxed_slice());

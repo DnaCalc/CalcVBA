@@ -89,16 +89,22 @@ object `<Project>.so`, with `<Project>.comserver.json` (class and interface
 identities, ProgIDs and members) and `<Project>.idl` beside it. It exports
 `DllGetClassObject` and `DllCanUnloadNow`, and needs no registry, type library
 or system COM: a host loads it, asks for a class object by CLSID and calls
-`IClassFactory::CreateInstance`. Each instance has the class's dual interface,
-whose vtable entries are the compiled members, and `IDispatch`, which the
-server answers from its own class table: `GetIDsOfNames` resolves member and
-parameter names, `Invoke` converts each argument to the parameter's type by
-VBA's conversions, writes ByRef parameters back, takes named and omitted
-Optional arguments, and reports a VBA error in `EXCEPINFO`. The boundary is
-ComExe's. The first thread to call the library owns it; other threads' calls
-return `RPC_E_WRONG_THREAD`, and an instance they release runs its
-`Class_Terminate` at the owner's next call. The Windows DLL of the same target
-waits on rebuilt Windows templates.
+`IClassFactory::CreateInstance`. An instance is the project object itself, one
+COM object: it answers `IUnknown`, `IDispatch` and its class's dual interface
+with one pointer and one reference count, the vtable entries past `IDispatch`
+are the compiled members, and its last `Release` runs `Class_Terminate`.
+`IDispatch` is answered from the class's own metadata: `GetIDsOfNames` resolves
+member and parameter names, `Invoke` converts each argument to the parameter's
+type by VBA's conversions, writes ByRef parameters back, takes named and
+omitted Optional arguments, and reports a VBA error in `EXCEPINFO`. A member
+that returns `Me` or another of the server's objects gives the client that
+object, a client's object passed back in is the instance itself, and a class
+that is PublicNotCreatable is reached through such members. The parameter and
+result types are ComExe's. The first thread to call the library owns it; other
+threads' calls return `RPC_E_WRONG_THREAD`, and an object they release runs
+its `Class_Terminate` when the owner next calls a class object, `Invoke` or
+`DllCanUnloadNow`. The Windows DLL of the same target waits on rebuilt Windows
+templates.
 
 ```powershell
 cargo run -p calcvba-cli -- build examples/native/scalars/NativeScalars.basproj --target NativeLibrary --out-dir out

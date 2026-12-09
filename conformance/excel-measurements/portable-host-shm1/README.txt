@@ -188,3 +188,9 @@ after success, a buffer with no room for the terminator, a short buffer (written
 NULL buffer with size 0 and with a nonzero size. Prints comparisons with Environ$("TMP") only.
 Touches no files. CalcVBA's portability_modes
 faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash asserts the documented cases.
+
+wnet1 -> dc-8svfs.7: WNetGetConnectionW where the Win32 reference leaves the answer open: the
+%TEMP% drive as "X:", "x:", "X:\" and "X", an unused drive letter, a UNC name and an empty name,
+with the length variable, the buffer and LastDllError after each. Touches no files. CalcVBA's
+windows_paths faithful_declare_wnet_get_connection_reports_a_mapped_drive_as_local asserts the
+documented case.

@@ -38,6 +38,7 @@ pub enum Win32Declare {
     StringCopyWide,
     GetEnvironmentVariableWide,
     GetTempPathAnsi,
+    WNetGetConnectionWide,
     SysAllocString,
     SysFreeString,
     SysStringLen,
@@ -235,6 +236,21 @@ impl Win32Declare {
                 ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
                     Some(Self::CryptStringToBinaryWide)
                 }
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("mpr") || library.eq_ignore_ascii_case("mpr.dll") {
+            // WNetGetConnectionW: the length is a Long variable or its address.
+            return match (entry, params, result) {
+                (
+                    "WNetGetConnectionW",
+                    [
+                        ("LongPtr", false),
+                        ("LongPtr", false),
+                        ("Long", true) | ("LongPtr", false),
+                    ],
+                    Some("Long"),
+                ) => Some(Self::WNetGetConnectionWide),
                 _ => None,
             };
         }

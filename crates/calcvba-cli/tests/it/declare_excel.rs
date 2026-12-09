@@ -239,3 +239,12 @@ fn temp1v_temp_path_ansi_answers_as_excel() {
 fn wnet1_network_connection_answers_as_excel() {
     assert_matches_excel("wnet1", &[], &["unusedFound"]);
 }
+
+/// FileTimeToSystemTime: the last positive FILETIME is in year 30828; one with the top bit set
+/// fails with 87 and leaves the SYSTEMTIME alone. SystemTimeToFileTime: a year outside
+/// 1601-30827 or a field out of range fails with 87 and leaves the FILETIME alone. A success
+/// straight after `SetLastError 5` leaves 5.
+#[test]
+fn time1_file_time_conversions_answer_as_excel() {
+    assert_matches_excel("time1", &[], &[]);
+}

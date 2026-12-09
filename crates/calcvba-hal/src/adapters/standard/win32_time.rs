@@ -80,12 +80,19 @@ impl SystemTime {
         unsafe { pointer.cast::<[u8; 16]>().write_unaligned(self.to_bytes()) };
     }
 
-    /// The time at `ms` milliseconds after 1970-01-01T00:00, with its weekday.
+    /// The time at `ms` milliseconds after 1970-01-01T00:00, with its weekday, in the years a
+    /// SYSTEMTIME converts from (1601 to 30827).
     pub fn from_unix_ms(ms: i64) -> Option<Self> {
+        Self::at_unix_ms(ms).filter(|time| time.year <= 30827)
+    }
+
+    /// The time at `ms` milliseconds after 1970-01-01T00:00, with its weekday, from 1601 to the
+    /// last FILETIME (in year 30828).
+    pub fn at_unix_ms(ms: i64) -> Option<Self> {
         let days = ms.div_euclid(MS_PER_DAY);
         let rest = ms.rem_euclid(MS_PER_DAY);
         let (year, month, day) = civil_from_days(days);
-        if !(1601..=30827).contains(&year) {
+        if !(1601..=30828).contains(&year) {
             return None;
         }
         Some(Self {

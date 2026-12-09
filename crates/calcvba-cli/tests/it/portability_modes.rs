@@ -1075,8 +1075,8 @@ fn faithful_declare_temp_path_reads_tmp_with_a_trailing_backslash() {
 
 /// FileTimeToSystemTime and SystemTimeToFileTime (Win32 reference): 100-nanosecond intervals
 /// since 1601-01-01 UTC, the weekday filled on the way out and ignored on the way in; a file
-/// time from 0x8000000000000000 up, or a date that does not exist, fails, with an error code
-/// the reference does not give, so the call is refused until Excel answers (dc-8svfs.7).
+/// time from 0x8000000000000000 up, or a date that does not exist, returns 0 with LastDllError
+/// 87 (Excel 16.0.20625, vbe2, time1.bas; dc-8svfs.7).
 #[test]
 #[cfg(target_os = "linux")]
 fn faithful_declare_file_time_converts_to_and_from_system_time() {
@@ -1110,8 +1110,8 @@ fn faithful_declare_file_time_converts_to_and_from_system_time() {
                 "epoch 1 1601-1-1/1 0:0:0.0",
                 "toFile 1 1657404496 29328049",
                 "back 1 2000-2-29/2 12:34:56.789",
-                "top 5",
-                "invalid 5",
+                "top 0 87 0",
+                "invalid 0 87 0",
             ],
             "{backend}"
         );

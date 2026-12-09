@@ -334,13 +334,26 @@ impl<'a> ProcLower<'a> {
                 Ok(value_bound(
                     CoreValue::Unary {
                         op: CoreUnOp::Not,
-                        expr: Box::new(operand.value),
+                        expr: Box::new(self.typed_string_as_long(operand.value, &operand.ty)),
                         num: NumericMode::Widening,
                     },
                     ty,
                 ))
             }
             other => Err(BindError::Unsupported(format!("unary {other:?}"))),
+        }
+    }
+
+    /// A logical operator's operand statically typed String, Let into a Long; any other operand
+    /// as it is.
+    fn typed_string_as_long(&self, value: CoreValue, ty: &VarTypeRef) -> CoreValue {
+        if matches!(
+            ty,
+            VarTypeRef::Builtin(BuiltinType::String) | VarTypeRef::FixedString(_)
+        ) {
+            self.g.coerce_store(value, &builtin(BuiltinType::Long))
+        } else {
+            value
         }
     }
 
@@ -454,6 +467,16 @@ impl<'a> ProcLower<'a> {
         }
         if types::is_rejected_array_operand(op, &lhs.ty, &rhs.ty) {
             return Err(BindError::TypeMismatch);
+        }
+        // A typed String operand of a logical operator reads as a Long (Excel: with s1 As String
+        // holding "True", `s1 And d1` and `Not s1` are 13), while a Variant's "True" reads as
+        // True at run time (`arith::bitlogic`).
+        if matches!(
+            op,
+            CoreBinOp::And | CoreBinOp::Or | CoreBinOp::Xor | CoreBinOp::Eqv | CoreBinOp::Imp
+        ) {
+            lhs.value = self.typed_string_as_long(lhs.value, &lhs.ty);
+            rhs.value = self.typed_string_as_long(rhs.value, &rhs.ty);
         }
         // Excel VBA reads a String after a Boolean in `\` and `Mod` as CBool does and answers a
         // Boolean: True \ "2.5" is -1 \ -1, so True; False \ vbNullString is 5. That is

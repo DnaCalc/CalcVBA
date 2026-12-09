@@ -74,6 +74,7 @@ mod library_constants_vm3;
 mod library_named_arguments;
 mod library_names;
 mod library_tranche_excel;
+mod logical_bool_text_excel;
 mod logical_null_vm3;
 mod lset_rset_vm3;
 mod math_domain_errors_vm3;

@@ -1079,9 +1079,22 @@ pub fn compare_declared(
 
 // ── Boolean / bitwise ─────────────────────────────────────────────────────────
 
+/// A logical operator reads the text "True" or "False" as that Boolean, which then types the
+/// result as a Boolean operand would (Excel: `"True" And "True"` is True, `Empty Xor "True"`
+/// the Integer -1, `2.5 And "True"` the Long 2, `Not "False"` True; vra1's logic-edges).
+fn logic_text_bool(v: &Variant) -> Option<Variant> {
+    if v.vtype() != VarType::String {
+        return None;
+    }
+    calcvba_runtime::coerce::parse_bool_text(&as_string(v)).map(Variant::from_bool)
+}
+
 pub fn not(v: &Variant) -> R {
     if is_null(v) {
         return Ok(Variant::null());
+    }
+    if let Some(b) = logic_text_bool(v) {
+        return not(&b);
     }
     if v.vtype() == VarType::Boolean {
         return Ok(Variant::from_bool(!v.as_bool().unwrap_or(false)));
@@ -1146,6 +1159,11 @@ fn logic_typed(known: &Variant, width: LogicWidth, value: i64) -> Variant {
 }
 
 fn bitlogic(l: &Variant, r: &Variant, op: LogicOp) -> R {
+    if logic_text_bool(l).is_some() || logic_text_bool(r).is_some() {
+        let l = logic_text_bool(l).unwrap_or_else(|| l.clone());
+        let r = logic_text_bool(r).unwrap_or_else(|| r.clone());
+        return bitlogic(&l, &r, op);
+    }
     let l_null = is_null(l);
     let r_null = is_null(r);
     if l_null && r_null {

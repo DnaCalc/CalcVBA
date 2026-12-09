@@ -18,7 +18,8 @@
 //!
 //! The Excel answers come from the PC whose regional settings are South African (period
 //! decimal, yyyy/MM/dd), as for the library probes; every run here uses that profile, or the
-//! host's own with `VBA_ATLAS_USE_HOST_LOCALE=1`.
+//! host's own with `VBA_ATLAS_USE_HOST_LOCALE=1`. `VBA_ATLAS_DIR=<clone>/conformance/vba-runtime-atlas`
+//! points a test executable built elsewhere at a clone's atlas files.
 
 use calcvba_differential::{Canon, Executor};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,13 @@ use std::path::PathBuf;
 /// Rows per batch file, as on the Excel side (`atlas.py spec`).
 const BATCH_ROWS: usize = 2000;
 
+/// The atlas folder of this clone, or `VBA_ATLAS_DIR` (a test executable built on another host
+/// and run from a clone on this one, as the cross-built Windows runs are).
 fn atlas_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vba-runtime-atlas")
+    std::env::var_os("VBA_ATLAS_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vba-runtime-atlas"),
+        PathBuf::from,
+    )
 }
 
 /// One input row: `id<TAB>function<TAB>args`.

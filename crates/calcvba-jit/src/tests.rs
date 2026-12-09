@@ -15528,3 +15528,51 @@ fn jit_frames_larger_than_a_page_probe_each_page() {
         );
     }
 }
+
+/// The same frame, run: JIT code whose frame is larger than a page, on a fresh thread whose stack
+/// is committed only as far as it has been used. Without stack probes this faulted (0xC0000005)
+/// on Windows, as every typed-shape atlas row did (dc-759hh.4).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn jit_code_with_a_frame_larger_than_a_page_runs_on_a_fresh_thread() {
+    let isa = native_isa("speed").expect("isa");
+    let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let mut context = module.make_context();
+    context
+        .func
+        .signature
+        .returns
+        .push(AbiParam::new(types::I64));
+    let id = module
+        .declare_function("big_frame", Linkage::Local, &context.func.signature)
+        .expect("declare");
+    let mut builder_context = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let slot =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 139_600, 3));
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        let seven = b.ins().iconst(types::I64, 7);
+        b.ins().stack_store(seven, slot, 0);
+        let loaded = b.ins().stack_load(types::I64, slot, 0);
+        b.ins().return_(&[loaded]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    module.define_function(id, &mut context).expect("define");
+    module.finalize_definitions().expect("finalize");
+    let code = module.get_finalized_function(id) as usize;
+    let answer = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || {
+            // SAFETY: `code` is the finalized function above, which takes nothing and returns an
+            // i64 in the platform's C calling convention; the module outlives the call.
+            let big_frame = unsafe { std::mem::transmute::<usize, extern "C" fn() -> i64>(code) };
+            big_frame()
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    assert_eq!(answer, 7);
+}

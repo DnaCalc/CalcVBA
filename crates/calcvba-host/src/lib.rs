@@ -437,6 +437,9 @@ pub struct TypedProcedure<A, R> {
     signature: PhantomData<fn() -> (A, R)>,
 }
 
+// One per loaded session, called through on every entry: boxing the interpreter would add an
+// indirection to each call for no saving.
+#[allow(clippy::large_enum_variant)]
 enum Executable<'a> {
     Interpreter(RefCell<calcvba_vm3::Vm3<'a>>),
     #[cfg(feature = "jit")]

@@ -1197,6 +1197,78 @@ fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
     );
 }
 
+/// Q8m: Set Next Statement moves the stop to a line of the stopped procedure and the next F8
+/// runs that line, again if it had run; a line of another procedure gets the VBE's message and
+/// the stop stays.
+#[test]
+fn set_next_statement_moves_the_stop_within_its_procedure() {
+    let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        for line in [16, 18, 22] {
+            match adapter.call(Command::SetNextStatement {
+                module: 1,
+                line,
+                column: None,
+            }) {
+                Ok(Reply::Done) => {
+                    let Event::Stopped(stopped) = adapter.event() else {
+                        panic!("stopped")
+                    };
+                    log.push(format!(
+                        "{line}: {:?} at line {}",
+                        stopped.reason,
+                        stopped.location.unwrap().line
+                    ));
+                }
+                Err(error) => log.push(format!("{line}: {}", error.message)),
+                Ok(other) => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "t".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!(
+            "{:?} at line {}: t = {}",
+            stopped.reason,
+            stopped.location.unwrap().line,
+            value.value
+        ));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let refused = "Set Next Statement can only apply to executable lines within current procedure.";
+    assert_eq!(
+        log,
+        [
+            format!("16: {refused}"),
+            format!("18: {refused}"),
+            "22: Goto at line 22".to_string(),
+            // The step lands on the breakpoint.
+            "Breakpoint at line 23: t = \"abc!!\"".to_string(),
+        ]
+    );
+}
+
 const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
 
 /// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only

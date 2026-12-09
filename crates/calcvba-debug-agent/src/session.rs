@@ -635,19 +635,7 @@ impl<'p> Session<'p> {
         } else {
             Vec::new()
         };
-        let location = self.map(stop.at.unit).and_then(|map| {
-            // A pause in a loop with no statement in its body stops in the loop's statement
-            // at a block that does not start it.
-            let statement = map
-                .statement_entered_at(stop.at.func, stop.at.block)
-                .or_else(|| map.statement_of_block(stop.at.func, stop.at.block))?;
-            location_of(
-                &self.sources,
-                stop.at.unit,
-                &map,
-                map.statement(statement)?.span,
-            )
-        });
+        let location = self.stop_location(stop.at);
         self.event(Event::Stopped(Stopped {
             reason,
             pause: stop.pause,
@@ -670,6 +658,75 @@ impl<'p> Session<'p> {
         self.stopped = None;
         self.handles.clear();
         resume
+    }
+
+    /// The source range of the statement a stop at `at` is in.
+    fn stop_location(&self, at: CodeLocation) -> Option<Range> {
+        let map = self.map(at.unit)?;
+        // A pause in a loop with no statement in its body stops in the loop's statement at a
+        // block that does not start it.
+        let statement = map
+            .statement_entered_at(at.func, at.block)
+            .or_else(|| map.statement_of_block(at.func, at.block))?;
+        location_of(&self.sources, at.unit, &map, map.statement(statement)?.span)
+    }
+
+    /// Set Next Statement (RUN-ON-WINDOWS Q8m): the statement on `line` (at `column`) of
+    /// module `module`, in the procedure the stop is in.
+    fn set_next_statement(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        module: u64,
+        line: u32,
+        column: Option<u32>,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let refused = || {
+            (
+                ErrorCode::BadRequest,
+                "Set Next Statement can only apply to executable lines within current procedure."
+                    .to_string(),
+            )
+        };
+        let source = self
+            .source(module)
+            .ok_or((ErrorCode::UnknownModule, format!("no module {module}")))?;
+        let unit = source.unit;
+        let map = self.map(unit).ok_or_else(refused)?;
+        let index = map.module_index(&source.name).ok_or_else(refused)?;
+        let compiled = &map.modules[index as usize];
+        let resolution = match column {
+            Some(column) if column > 1 => {
+                let start = compiled
+                    .line_starts
+                    .get(line.saturating_sub(1) as usize)
+                    .copied()
+                    .ok_or_else(refused)?;
+                map.resolve_offset(
+                    &compiled.name,
+                    compiled.revision,
+                    start.saturating_add(column - 1),
+                )
+            }
+            _ => map.resolve_line(&compiled.name, compiled.revision, line),
+        };
+        let SourceResolution::Bound(bound) = resolution else {
+            return Err(refused());
+        };
+        // `resolve_line` also gives the statement a continued line belongs to: only a
+        // statement that starts on the line is one to go to.
+        if compiled.line_of(bound.span.start) != line {
+            return Err(refused());
+        }
+        let at = CodeLocation {
+            unit,
+            func: bound.at.func,
+            block: bound.entry,
+        };
+        if vm.debug_set_next(at) {
+            Ok(Reply::Done)
+        } else {
+            Err(refused())
+        }
     }
 
     /// The VBA run ended.
@@ -745,6 +802,33 @@ impl<'p> Session<'p> {
                 (self.apply_edits(vm, &edits), Flow::Stay)
             }
             Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),
+            Command::SetNextStatement {
+                module,
+                line,
+                column,
+            } if paused => {
+                let result = self.set_next_statement(vm, module, line, column);
+                if result.is_ok() {
+                    self.respond(id, Ok(Reply::Done));
+                    self.stopped = vm.debug_stopped();
+                    if let Some(stop) = self.stopped {
+                        self.event(Event::Stopped(Stopped {
+                            reason: WireStopReason::Goto,
+                            pause: stop.pause,
+                            breakpoints: Vec::new(),
+                            location: self.stop_location(stop.at),
+                            error: vm.debug_error().map(|fault| ErrorInfo {
+                                number: fault.code,
+                                description: fault.message.to_string(),
+                            }),
+                            watch: None,
+                        }));
+                    }
+                    return Flow::Stay;
+                }
+                (result, Flow::Stay)
+            }
+            Command::SetNextStatement { .. } => (not_paused(), Flow::Stay),
             Command::SetBreakWatches { watches } => (
                 Ok(Reply::Breakpoints {
                     breakpoints: self.set_break_watches(vm, &watches),

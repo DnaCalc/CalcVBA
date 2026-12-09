@@ -1678,7 +1678,6 @@ impl<'h> Vm3<'h> {
         for (local, loc) in aliases {
             frame.set_alias(moved(local), loc);
         }
-        let activation = frame.activation;
         let as_new: Vec<_> = self
             .as_new_slots
             .iter()
@@ -1692,21 +1691,52 @@ impl<'h> Vm3<'h> {
                     .insert(Loc::Local(top, moved(local)), binding);
             }
         }
-        self.goto(top, remap.entry);
+        self.move_stop(remap.entry);
+    }
+
+    /// Move the stop to the statement entry `entry` of the stopped procedure: a resume runs
+    /// that statement first, without stopping there again. At an error stop the error is no
+    /// longer run again.
+    fn move_stop(&mut self, entry: BlockId) {
+        let top = self.frames.len() - 1;
+        self.goto(top, entry);
+        let frame = &self.frames[top];
         let at = CodeLocation {
-            unit: prog,
-            func,
-            block: remap.entry,
+            unit: frame.prog,
+            func: frame.func,
+            block: entry,
         };
-        let debugger = self.debugger.as_mut().expect("an edit has a debugger");
+        let activation = frame.activation;
+        let debugger = self.debugger.as_mut().expect("a stop has a debugger");
         if let Some(current) = debugger.current.as_mut() {
             current.stop.at = at;
         }
         if let Some(error) = debugger.error.as_mut() {
-            error.statement = remap.entry;
+            error.statement = entry;
         }
-        // A resume runs the statement from its entry without stopping there again.
         debugger.skip = Some((activation, at));
+    }
+
+    /// The VBE's Set Next Statement: the stopped procedure goes on at the statement entry
+    /// `at`, which the next step or continue runs (again, if it had run), as a `GoTo` there
+    /// would. `false`, and the stop unchanged, when `at` is not a statement entry of the
+    /// procedure the stop is in (the VBE: "Set Next Statement can only apply to executable
+    /// lines within current procedure.").
+    pub fn debug_set_next(&mut self, at: CodeLocation) -> bool {
+        let Some(debugger) = self.debugger.as_ref() else {
+            return false;
+        };
+        let (Some(_), Some(frame)) = (debugger.current, self.frames.last()) else {
+            return false;
+        };
+        if frame.prog != at.unit
+            || frame.func != at.func
+            || !matches!(debugger.site(at), Site::Statement | Site::Stop)
+        {
+            return false;
+        }
+        self.move_stop(at.block);
+        true
     }
 
     /// Whether the run can go on with `program` for unit `unit`: the functions it changes,

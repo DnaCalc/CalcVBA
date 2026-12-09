@@ -1476,6 +1476,7 @@ impl<W: Write> Adapter<W> {
                     StopReason::Stop => ("pause", "Stop statement"),
                     StopReason::Assert => ("pause", "Debug.Assert"),
                     StopReason::Error => ("exception", "Run-time error"),
+                    StopReason::Goto => ("goto", "Set Next Statement"),
                 };
                 let mut body = json!({
                     "reason": reason, "description": description, "threadId": 1,

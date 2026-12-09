@@ -1,0 +1,108 @@
+//! The portable COM classes against Excel's answers to the same probes: each probe in
+//! `conformance/excel-measurements/portable-host-shm1` runs off Windows on both engines and
+//! every field of its line must read as Excel's does (`excel-answers.json`, dc-8svfs.8).
+#![cfg(target_os = "linux")]
+
+use std::{fs, process::Command};
+
+/// One field of a probe's answer: its label and the whole `label=value` text.
+fn fields(answer: &str) -> Vec<(String, String)> {
+    let label = |text: &str| {
+        let end = text.find(['=', ':', ',']).unwrap_or(text.len());
+        let name = &text[..end];
+        (text[end..].starts_with('=') && name.chars().all(|c| c.is_ascii_alphanumeric()))
+            .then(|| name.to_owned())
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    for part in answer.split(['|', '\n']) {
+        for (index, piece) in part.split(',').enumerate() {
+            match label(piece) {
+                Some(name) => found.push((name, piece.to_owned())),
+                // A comma inside the last field's value.
+                None if index > 0 => {
+                    let (_, value) = found.last_mut().unwrap();
+                    value.push(',');
+                    value.push_str(piece);
+                }
+                None => found.push((piece.to_owned(), piece.to_owned())),
+            }
+        }
+    }
+    found
+}
+
+/// Runs the probe `case` with C: and its Temp folder in a scratch folder, and compares it with
+/// Excel field by field. `own` names the fields that read the PC rather than the class.
+fn assert_matches_excel(case: &str, own: &[&str]) {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/excel-measurements/portable-host-shm1"
+    );
+    let answers = fs::read_to_string(format!("{folder}/excel-answers.json")).unwrap();
+    let answers: serde_json::Value = serde_json::from_str(&answers).unwrap();
+    let expected = answers["answers"][case]
+        .as_str()
+        .unwrap_or_else(|| panic!("no Excel answer for {case}"))
+        .replace("%TEMP%", "C:\\Temp");
+    // The probes are Windows-1252 text.
+    let source: String = fs::read(format!("{folder}/{case}.bas"))
+        .map(|bytes| match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
+        })
+        .unwrap();
+    let source = if source.contains("Public Sub Main()") {
+        source
+    } else {
+        source
+            .replace("Public Function Main()", "Public Function Probe()")
+            .replace("    Main = ", "    Probe = ")
+            + "\r\nPublic Sub Main()\r\n    Debug.Print Probe()\r\nEnd Sub\r\n"
+    };
+    for backend in ["vm3", "jit"] {
+        let root = std::env::temp_dir().join(format!(
+            "calcvba-excel-{case}-{backend}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("Temp")).unwrap();
+        let path = root.join("Probe.bas");
+        fs::write(&path, &source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .args(["--portability-mode", "windows-faithful"])
+            .arg(&path)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+        assert!(output.status.success(), "{case} {backend}: {stderr}");
+        let (ours, excel) = (fields(stderr.trim_end()), fields(&expected));
+        let names = |list: &[(String, String)]| -> Vec<String> {
+            list.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(
+            names(&ours),
+            names(&excel),
+            "{case} {backend}: {stderr}\nExcel: {expected}"
+        );
+        let different: Vec<String> = ours
+            .iter()
+            .zip(&excel)
+            .filter(|((name, ours), (_, excel))| ours != excel && !own.contains(&name.as_str()))
+            .map(|((_, ours), (_, excel))| format!("Excel {excel}\n ours {ours}"))
+            .collect();
+        assert!(
+            different.is_empty(),
+            "{case} {backend}: {} of {} fields differ\n{}",
+            different.len(),
+            excel.len(),
+            different.join("\n")
+        );
+    }
+}
+
+#[test]
+fn text_stream_matches_excel() {
+    assert_matches_excel("tstream", &[]);
+}

@@ -17,43 +17,63 @@ pub(in crate::adapters::standard) enum TextStream {
     Output {
         file: File,
         unicode: bool,
-        /// Line and Column after what has been written, and whether it ended in a CR.
+        /// Line and Column after what has been written.
         position: Position,
     },
     Closed,
 }
 
-/// A stream position as Line and Column count it: each CR, LF or CR LF ends a line.
+/// A stream position as Line and Column count it: an LF ends a line, with or without a CR
+/// before it, and every other character, a CR included, is one column (Excel 16.0.20625,
+/// portable-host-shm1/tstream).
 #[derive(Clone, Copy)]
 pub(in crate::adapters::standard) struct Position {
     line: i32,
     column: i32,
-    after_cr: bool,
 }
 
 impl Position {
     /// Before anything is read or written: line 1, column 1.
-    const START: Self = Self {
-        line: 1,
-        column: 1,
-        after_cr: false,
-    };
+    const START: Self = Self { line: 1, column: 1 };
 
     fn advance(mut self, units: &[u16]) -> Self {
         for &unit in units {
-            let after_cr = std::mem::replace(&mut self.after_cr, unit == 13);
-            match unit {
-                10 if after_cr => {}
-                10 | 13 => {
-                    self.line = self.line.saturating_add(1);
-                    self.column = 1;
-                }
-                _ => self.column = self.column.saturating_add(1),
+            if unit == 10 {
+                self.line = self.line.saturating_add(1);
+                self.column = 1;
+            } else {
+                self.column = self.column.saturating_add(1);
             }
         }
         self
     }
 }
+
+/// The line at the start of `units`, and its length with the CR LF or LF that ends it. A CR
+/// alone ends no line, as it does not in Line, Column and AtEndOfLine.
+fn first_line(units: &[u16]) -> (&[u16], usize) {
+    let end = units
+        .iter()
+        .position(|&unit| unit == 10)
+        .unwrap_or(units.len());
+    let taken = (end + 1).min(units.len());
+    let text = match units[..end].split_last() {
+        Some((13, text)) if end < units.len() => text,
+        _ => &units[..end],
+    };
+    (text, taken)
+}
+
+const READING: &[&str] = &[
+    "read",
+    "readall",
+    "readline",
+    "skip",
+    "skipline",
+    "atendofline",
+    "atendofstream",
+];
+const WRITING: &[&str] = &["write", "writeline", "writeblanklines"];
 
 impl TextStream {
     pub(super) fn create(
@@ -164,25 +184,34 @@ impl TextStream {
             return Ok(Variant::empty());
         }
         match self {
+            // Excel 16.0.20625 (portable-host-shm1/tstream): error 91 after Close, 54 for a
+            // member the stream was not opened for, 62 for reading at the end of the file.
+            Self::Closed
+                if READING.contains(&member)
+                    || WRITING.contains(&member)
+                    || matches!(member, "line" | "column") =>
+            {
+                Err(fault(host, 91))
+            }
+            Self::Input { .. } if WRITING.contains(&member) => Err(fault(host, 54)),
+            Self::Output { .. } if READING.contains(&member) => Err(fault(host, 54)),
             Self::Input { units, offset } => match member {
                 "readall" if args.is_empty() => {
+                    if *offset == units.len() {
+                        return Err(fault(host, 62));
+                    }
                     let text = Variant::from_utf16_units(&units[*offset..]);
                     *offset = units.len();
                     Ok(text)
                 }
                 "readline" | "skipline" if args.is_empty() => {
                     let remainder = &units[*offset..];
-                    let end = remainder
-                        .iter()
-                        .position(|unit| [10, 13].contains(unit))
-                        .unwrap_or(remainder.len());
-                    let text = Variant::from_utf16_units(&remainder[..end]);
-                    let newline = match remainder.get(end..) {
-                        Some([13, 10, ..]) => 2,
-                        Some([10 | 13, ..]) => 1,
-                        _ => 0,
-                    };
-                    *offset += end + newline;
+                    if remainder.is_empty() {
+                        return Err(fault(host, 62));
+                    }
+                    let (line, taken) = first_line(remainder);
+                    let text = Variant::from_utf16_units(line);
+                    *offset += taken;
                     Ok(if member == "readline" {
                         text
                     } else {
@@ -196,6 +225,9 @@ impl TextStream {
                     };
                     let count = usize::try_from(long_arg(host, Some(characters), 0)?)
                         .map_err(|_| fault(host, 5))?;
+                    if count > 0 && *offset == units.len() {
+                        return Err(fault(host, 62));
+                    }
                     let end = offset.saturating_add(count).min(units.len());
                     let text = Variant::from_utf16_units(&units[*offset..end]);
                     *offset = end;
@@ -209,8 +241,8 @@ impl TextStream {
                     Ok(Variant::from_bool(*offset == units.len()))
                 }
                 "atendofline" if args.is_empty() => Ok(Variant::from_bool(matches!(
-                    units.get(*offset),
-                    None | Some(10 | 13)
+                    units[*offset..],
+                    [] | [10, ..] | [13, 10, ..]
                 ))),
                 "line" | "column" if args.is_empty() => {
                     let position = Position::START.advance(&units[..*offset]);

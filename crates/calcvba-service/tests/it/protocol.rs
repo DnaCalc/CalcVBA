@@ -219,6 +219,24 @@ fn positions_count_utf16_units_by_default_and_bytes_on_request() {
     );
     assert_eq!(data["symbol"]["name"], json!("total"));
     assert_eq!(data["range"]["start"]["offset"], json!(byte_offset));
+
+    // A column past a later line's end is out of range in either encoding,
+    // up to the largest 32-bit column (cvr1 finding 15: the byte column was
+    // added to the line start before the check, overflowing or wrapping
+    // into another line).
+    for column in [80, u64::from(u32::MAX) - 2, u64::from(u32::MAX)] {
+        let position = json!({"line": 2, "column": column});
+        for session in [&mut bytes, &mut session] {
+            assert_eq!(
+                session.error(
+                    "symbol.at",
+                    json!({"module": "Module1", "position": position})
+                )["code"],
+                json!("position_out_of_range"),
+                "{position}"
+            );
+        }
+    }
 }
 
 #[test]

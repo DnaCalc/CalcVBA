@@ -131,3 +131,11 @@ flush call, the encoding WritePrivateProfileStringW gives a new file, and a char
 file cannot hold. Creates and removes %TEMP%\shm1ini1; one read names a relative file (the Windows
 directory; read only, the file does not exist). CalcVBA's windows_paths
 faithful_declare_private_profile_strings_read_and_write_ini_files asserts the documented cases.
+
+open1 -> bd-vms39 (CalcVBA tracker): Open with an Access clause and files with the read-only
+attribute, where the VBA reference leaves the answer open: Put on an Access Read file and the
+file after Close, plain Binary and Random of a read-only file, Access Write and Read Write and
+Append of a read-only file, Access Read of a missing file (created or not), Get on an Access Write
+file, Output/Append with Access Read (does Output still truncate), Input with Access Write, and a
+second Access Read open of the same file. Creates and removes %TEMP%\shm1open1. CalcVBA's
+windows_paths open_access_read_reads_a_read_only_file asserts the reads the access clause allows.

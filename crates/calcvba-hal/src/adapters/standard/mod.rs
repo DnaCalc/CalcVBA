@@ -598,7 +598,7 @@ impl StandardHostServices {
                 );
                 if !self.policy.allow_filesystem_mutation {
                     hal_contract_assert!(
-                        entry.mode == 0,
+                        entry.mode == 0 || entry.read_only,
                         "op={} observed mutable handle {} while mutation policy is disabled",
                         op,
                         handle

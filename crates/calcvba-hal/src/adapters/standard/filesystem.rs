@@ -587,6 +587,8 @@ pub(super) struct FileHandleState {
     pub(super) host_path: Option<PathBuf>,
     pub(super) data: Vec<u8>,
     modified: bool,
+    /// Opened `Access Read` (Binary or Random): never written, not rewritten at Close.
+    pub(super) read_only: bool,
     /// Output line width set by `Width #n` (`0` disables wrapping).
     pub(super) width: i32,
     /// Zero-based print column for sequential formatted output.
@@ -833,7 +835,11 @@ impl StandardHostServices {
     }
 
     fn flush_host_file(&self, entry: &FileHandleState) -> HalResult<()> {
-        let Some(path) = entry.host_path.as_ref().filter(|_| entry.mode != 0) else {
+        let Some(path) = entry
+            .host_path
+            .as_ref()
+            .filter(|_| entry.mode != 0 && !entry.read_only)
+        else {
             return Ok(());
         };
         let flush = || -> std::io::Result<()> {
@@ -1136,8 +1142,10 @@ impl FileSystemHal for StandardHostServices {
         }
         let mode_raw = self.variant_to_i32(&mode, capability, "open", "mode")?;
         let requested_handle = mode_raw >> 16;
-        let mode = mode_raw & 0xFFFF;
-        if mode != 0 && !self.policy.allow_filesystem_mutation {
+        let mode = mode_raw & 0xF;
+        // Access Read (bits 4-5 = 1) on a Binary or Random file: read without a write handle.
+        let read_only = matches!(mode, MODE_BINARY | MODE_RANDOM) && (mode_raw >> 4) & 3 == 1;
+        if mode != 0 && !read_only && !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "open"));
         }
         if let Some(path_text) = path.as_bstr() {
@@ -1165,8 +1173,12 @@ impl FileSystemHal for StandardHostServices {
                 })?
             };
             let host_path = if self.file_storage_enabled() {
-                let host_path =
-                    self.map_path(&path_text.as_str(), capability, "open", mode != 0)?;
+                let host_path = self.map_path(
+                    &path_text.as_str(),
+                    capability,
+                    "open",
+                    mode != 0 && !read_only,
+                )?;
                 self.require_file_parent(&host_path, "open")?;
                 Some(host_path)
             } else {
@@ -1176,6 +1188,23 @@ impl FileSystemHal for StandardHostServices {
                 host_path.as_ref()
             {
                 match mode {
+                    // Whether Access Read creates a missing file is not in the reference.
+                    _ if read_only && !self.files.is_file(host_path) => {
+                        return Err(self.unsupported(capability, "open_access_read"));
+                    }
+                    _ if read_only => {
+                        let data = self.files.read(host_path).map_err(|err| {
+                            HalError::adapter_fault(
+                                self.profile,
+                                capability,
+                                "open",
+                                format!("failed to read host path {}: {err}", host_path.display()),
+                            )
+                            .with_host_error_code(io_error_code(&err, 53, 53))
+                        })?;
+                        let len = clamp_u64_to_i32(data.len() as u64);
+                        (data, len, 0)
+                    }
                     0 => {
                         let data = self.files.read(host_path).map_err(|err| {
                             HalError::adapter_fault(
@@ -1286,6 +1315,7 @@ impl FileSystemHal for StandardHostServices {
                     host_path,
                     data: initial_data,
                     modified: mode == 1,
+                    read_only,
                     width: 0,
                     print_column,
                     locks: Vec::new(),
@@ -1418,6 +1448,7 @@ impl FileSystemHal for StandardHostServices {
                 host_path,
                 data: initial_data,
                 modified: mode == 1,
+                read_only: false,
                 width: 0,
                 print_column,
                 locks: Vec::new(),
@@ -1467,7 +1498,7 @@ impl FileSystemHal for StandardHostServices {
         }
         let handle = self.open_variant(path, mode)?;
         // Random files use `Len = N` as the record length, 128 when it is omitted.
-        let len = match (mode_raw & 0xFFFF, len) {
+        let len = match (mode_raw & 0xF, len) {
             (MODE_RANDOM, len) if len <= 0 => 128,
             (_, len) => len,
         };
@@ -1920,6 +1951,10 @@ impl FileSystemHal for StandardHostServices {
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "write_bytes")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "write_bytes")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "write_bytes_access_read"));
+        }
         let pos = seq_write_offset(entry);
         let end = pos + bytes.len();
         if end > entry.data.len() {
@@ -1957,6 +1992,10 @@ impl FileSystemHal for StandardHostServices {
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "print_line")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "print_line")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "print_line_access_read"));
+        }
         let pos = seq_write_offset(entry);
         let end = pos + bytes.len();
         if end > entry.data.len() {
@@ -2096,6 +2135,10 @@ impl FileSystemHal for StandardHostServices {
             != 0;
         let mut state = self.borrow_fs(capability, "put")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "put")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "put_access_read"));
+        }
         let mode = entry.mode;
         let bytes = if let Some(layout) = value.vba_record_layout() {
             serialize_udt_field(&VbaRecordFieldKind::Record(layout.clone()), &value).map_err(

@@ -2358,8 +2358,8 @@ impl<'a> ProcLower<'a> {
         }])
     }
 
-    /// `Open path For <mode> As #n [Len = reclen]` lowers to
-    /// `FileOpen(path, (filenum << 16) | mode_code, reclen)`: the file number is
+    /// `Open path For <mode> [Access <access>] As #n [Len = reclen]` lowers to
+    /// `FileOpen(path, (filenum << 16) | (access << 4) | mode_code, reclen)`: the file number is
     /// packed into the mode word (the open contract), and the record length rides
     /// the third arg for Random-mode positioning. Omitting `For <mode>` defaults to
     /// Random, matching VBA.
@@ -2382,6 +2382,27 @@ impl<'a> ProcLower<'a> {
                 _ => None,
             })
             .unwrap_or(4);
+        // `Access Read | Write | Read Write`: 1, 2 or 3 in bits 4-5 of the mode word (0 when
+        // omitted). The Read and Write after `Lock` are the lock, not the access.
+        let tokens: Vec<_> = node
+            .child_tokens()
+            .into_iter()
+            .filter(|t| !t.kind.is_trivia())
+            .collect();
+        let access = tokens
+            .iter()
+            .position(|t| t.kind == SyntaxKind::KwAccess)
+            .map_or(0, |start| {
+                tokens[start + 1..]
+                    .iter()
+                    .map_while(|t| match t.kind {
+                        SyntaxKind::KwRead => Some(1),
+                        SyntaxKind::KwWrite => Some(2),
+                        _ => None,
+                    })
+                    .fold(0, |access, bit| access | bit)
+            });
+        let mode_code = mode_code | (access << 4);
         let fnum_node = node
             .file_number()
             .and_then(|f| f.first_expr_child())

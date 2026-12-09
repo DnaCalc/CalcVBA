@@ -542,3 +542,56 @@ End Sub
         );
     }
 }
+
+#[test]
+fn open_access_read_reads_a_read_only_file() {
+    // VBA reference, Open: access names "the operations permitted on the open file: Read,
+    // Write, or Read Write". A Binary or Random file opened Access Read is only read, so the
+    // read-only attribute does not stop it (it raised 70); Access Read Write still writes
+    // (bd-vms39).
+    let root = std::env::temp_dir().join(format!("calcvba-open-access-{}", std::process::id()));
+    let source = r#"
+Sub Main()
+    Dim s As String, b As Byte
+    Open "C:\Data\ro.txt" For Output As #1
+    Print #1, "abc"
+    Close #1
+    SetAttr "C:\Data\ro.txt", vbReadOnly
+    Open "C:\Data\ro.txt" For Binary Access Read As #1
+    s = Space$(3)
+    Get #1, , s
+    Debug.Print s, LOF(1), FileAttr(1, 1)
+    Close #1
+    Open "C:\Data\ro.txt" For Random Access Read As #2 Len = 1
+    Get #2, 2, b
+    Debug.Print b, FileAttr(2, 1)
+    Close #2
+    Debug.Print GetAttr("C:\Data\ro.txt") And vbReadOnly, FileLen("C:\Data\ro.txt")
+    SetAttr "C:\Data\ro.txt", vbNormal
+    Open "C:\Data\rw.txt" For Binary Access Read Write As #3
+    Put #3, , "xyz"
+    Close #3
+    Open "C:\Data\rw.txt" For Input Access Read As #3
+    Line Input #3, s
+    Close #3
+    Debug.Print s
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["abc", "5", "32", "98", "4", "1", "5", "xyz"],
+            "{backend}"
+        );
+    }
+}

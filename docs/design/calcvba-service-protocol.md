@@ -337,7 +337,9 @@ the workspace; the file is not written.
   the files), and only replaced if it still holds the bytes this service
   last read or wrote there, or those with `expected_sha256`; else
   `hash_mismatch` (`details.actual` is the SHA-256 the file holds) and
-  nothing is written. A module with no file of its own (made in memory,
+  nothing is written. When another program saves twice as the file is
+  replaced (cvr1 06:00 finding 3), neither save is deleted: the file holds
+  one and `details.recovery` names the file beside it with the other. A module with no file of its own (made in memory,
   or inside an Office file) is `not_editable`. An IDE that saves this way
   never interleaves with a vbacli edit; a program that writes the file
   directly can still race the replace where the filesystem has no

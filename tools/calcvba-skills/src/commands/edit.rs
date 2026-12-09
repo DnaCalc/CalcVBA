@@ -383,6 +383,12 @@ struct Staged {
 enum NotReplaced {
     /// The file no longer holds the bytes expected (SHA-256 of what it holds).
     Changed(String),
+    /// Two saves by another writer met the replace: the file holds one
+    /// (SHA-256 `actual`) and `kept`, beside it, the other.
+    Kept {
+        actual: String,
+        kept: PathBuf,
+    },
     Io(std::io::Error),
 }
 
@@ -482,6 +488,14 @@ fn write_files(
                     "file": display_path(&done.path),
                     "error": format!("changed since this edit wrote it (sha256 {actual}); left as it is"),
                 })),
+                Err(NotReplaced::Kept { actual, kept: other }) => kept.push(json!({
+                    "file": display_path(&done.path),
+                    "error": format!(
+                        "saved twice while it was put back: it holds one save (sha256 {actual}) and the other is in {}",
+                        display_path(&other)
+                    ),
+                    "recovery": [display_path(&other)],
+                })),
                 Err(NotReplaced::Io(e)) => {
                     kept.push(json!({"file": display_path(&done.path), "error": e.to_string()}))
                 }
@@ -489,6 +503,10 @@ fn write_files(
         }
         return Err(match failed {
             NotReplaced::Changed(actual) => changed_on_disk(&file.path, read, &actual, &kept),
+            NotReplaced::Kept {
+                actual,
+                kept: other,
+            } => saved_twice(&file.path, read, &actual, &other, &kept),
             NotReplaced::Io(error) => {
                 let message = format!("cannot write {}: {error}", display_path(&file.path));
                 with_kept(CommandError::new(code::IO_ERROR, message), &kept)
@@ -517,6 +535,43 @@ fn changed_on_disk(path: &Path, read: &str, actual: &str, kept: &[Value]) -> Com
     error.with_details(details)
 }
 
+/// `hash_mismatch` for a file another writer saved twice while it was
+/// replaced (cvr1 06:00 finding 3): the edit's bytes are not in it, it holds
+/// one of the saves, and the other is kept at `other`, named in
+/// `details.recovery`, for the user to compare.
+fn saved_twice(
+    path: &Path,
+    read: &str,
+    actual: &str,
+    other: &Path,
+    kept: &[Value],
+) -> CommandError {
+    let mut message = format!(
+        "{} was saved twice by another program while this edit replaced it: it holds one save \
+         (sha256 {actual}, read {read}) and the other is in {}; this edit is not in it",
+        display_path(path),
+        display_path(other)
+    );
+    let names: Vec<&str> = kept.iter().filter_map(|k| k["file"].as_str()).collect();
+    if !names.is_empty() {
+        message.push_str(&format!(
+            "; {} already had the edit and could not be put back",
+            names.join(", ")
+        ));
+    }
+    message.push_str("; compare the two saves and read it again");
+    let mut details = json!({
+        "file": display_path(path),
+        "expected": read,
+        "actual": actual,
+        "recovery": [display_path(other)],
+    });
+    if !kept.is_empty() {
+        details["not_restored"] = json!(kept);
+    }
+    CommandError::new(code::HASH_MISMATCH, message).with_details(details)
+}
+
 /// Says whether every file is as it was before the edit, or names those
 /// that already had it and could not be put back.
 fn with_kept(mut error: CommandError, kept: &[Value]) -> CommandError {
@@ -534,8 +589,8 @@ fn with_kept(mut error: CommandError, kept: &[Value]) -> CommandError {
 
 /// Put the staged `temp` in place of `path` if `path` still holds the bytes
 /// with SHA-256 `expected`. The temporary file is gone afterwards, except
-/// when an exchange could not be undone: then it holds the other writer's
-/// save and the error names it.
+/// when it holds another writer's save (an exchange that could not be
+/// undone, or two saves that met the replace): then the error names it.
 fn replace_if(temp: &Path, path: &Path, expected: &str) -> Result<(), NotReplaced> {
     let discard = |error: NotReplaced| {
         let _ = std::fs::remove_file(temp);
@@ -547,18 +602,52 @@ fn replace_if(temp: &Path, path: &Path, expected: &str) -> Result<(), NotReplace
         return Err(discard(NotReplaced::Changed(actual)));
     }
     #[cfg(target_os = "linux")]
-    if let Some(done) = swap_in(temp, path, expected) {
+    if let Some(done) = swap_in(temp, path, expected, &mut |_| {}) {
         return done;
     }
     std::fs::rename(temp, path).map_err(|e| discard(NotReplaced::Io(e)))
 }
 
+/// The moments inside `swap_in` where another writer's save can land
+/// (tests make one there).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwapMoment {
+    /// Just after the staged file was exchanged in.
+    Exchanged,
+    /// Just before a save found in the exchange is given back.
+    GivingBack,
+}
+
 /// Linux's conditional replace: exchange `temp` with `path`, then check the
 /// file exchanged out; if it is not the one with SHA-256 `expected` (a save
-/// landed after the last check), exchange it back. `None` where the
-/// filesystem cannot exchange (the caller renames).
+/// landed after the last check), exchange it back. The exchange back is
+/// made only while `path` still holds this edit's bytes, and the file it
+/// brings out is deleted only if it is this edit's (cvr1 06:00 finding 3):
+/// when a second save met the replace, both saves stay, one in `path` and
+/// the other in `temp` (`NotReplaced::Kept`). `None` where the filesystem
+/// cannot exchange (the caller renames).
 #[cfg(target_os = "linux")]
-fn swap_in(temp: &Path, path: &Path, expected: &str) -> Option<Result<(), NotReplaced>> {
+fn swap_in(
+    temp: &Path,
+    path: &Path,
+    expected: &str,
+    moment: &mut dyn FnMut(SwapMoment),
+) -> Option<Result<(), NotReplaced>> {
+    let digest = |p: &Path| std::fs::read(p).map(|bytes| sha256_hex(&bytes));
+    let staged = match digest(temp) {
+        Ok(staged) => staged,
+        Err(e) => {
+            let _ = std::fs::remove_file(temp);
+            return Some(Err(NotReplaced::Io(e)));
+        }
+    };
+    let holds_staged = |p: &Path| digest(p).is_ok_and(|sha| sha.eq_ignore_ascii_case(&staged));
+    // Both saves stay: `path` holds one and `temp` the other.
+    let kept = || NotReplaced::Kept {
+        actual: digest(path).unwrap_or_default(),
+        kept: temp.to_path_buf(),
+    };
     match exchange(temp, path) {
         Ok(()) => {}
         Err(e)
@@ -574,21 +663,32 @@ fn swap_in(temp: &Path, path: &Path, expected: &str) -> Option<Result<(), NotRep
             return Some(Err(NotReplaced::Io(e)));
         }
     }
+    moment(SwapMoment::Exchanged);
     // `temp` now holds what `path` held at the moment of the exchange.
-    let displaced = std::fs::read(temp).map(|bytes| sha256_hex(&bytes));
+    let displaced = digest(temp);
     if let Ok(actual) = &displaced
         && actual.eq_ignore_ascii_case(expected)
     {
         let _ = std::fs::remove_file(temp);
         return Some(Ok(()));
     }
-    // Another writer saved after the check: give its file back.
+    // Another writer saved after the check: give its file back, if `path`
+    // still holds this edit's bytes (a second save may have replaced them).
+    if !holds_staged(path) {
+        return Some(Err(kept()));
+    }
+    moment(SwapMoment::GivingBack);
     if let Err(e) = exchange(temp, path) {
         return Some(Err(NotReplaced::Io(std::io::Error::other(format!(
             "{} changed while it was replaced and cannot be put back ({e}); its saved bytes are in {}",
             display_path(path),
             display_path(temp)
         )))));
+    }
+    // `temp` holds this edit's bytes again, unless a save landed between
+    // the check and the exchange back: then it holds that save.
+    if !holds_staged(temp) {
+        return Some(Err(kept()));
     }
     let _ = std::fs::remove_file(temp);
     Some(Err(match displaced {
@@ -1264,23 +1364,82 @@ mod tests {
         let expected = sha256_hex(b"old");
         let staged = stage(&paths[0], b"new A").unwrap();
         assert!(matches!(
-            swap_in(&staged, &paths[0], &expected),
+            swap_in(&staged, &paths[0], &expected, &mut |_| {}),
             Some(Ok(()))
         ));
         assert_eq!(read(&paths[0]), "new A");
         std::fs::write(&paths[1], "editor B").unwrap();
         let staged = stage(&paths[1], b"new B").unwrap();
-        match swap_in(&staged, &paths[1], &expected) {
+        match swap_in(&staged, &paths[1], &expected, &mut |_| {}) {
             Some(Err(NotReplaced::Changed(actual))) => {
                 assert_eq!(actual, sha256_hex(b"editor B"))
             }
             Some(Ok(())) => panic!("replaced a save"),
             Some(Err(NotReplaced::Io(e))) => panic!("{e}"),
+            Some(Err(NotReplaced::Kept { kept, .. })) => panic!("kept {}", kept.display()),
             None => panic!("this filesystem cannot exchange: {}", dir.display()),
         }
         assert_eq!(read(&paths[1]), "editor B");
         assert_eq!(left_in(&dir), ["A.bas", "B.bas"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cvr1 06:00 finding 3: a first save lands after the last check (the exchange finds
+    /// it) and a second save lands while the first is given back, at either moment. Neither
+    /// save is deleted: the file keeps one, the other is kept beside it and named, and the
+    /// result does not say the file is as it was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_second_save_during_the_give_back_is_kept_and_named() {
+        for at in [SwapMoment::Exchanged, SwapMoment::GivingBack] {
+            let (dir, paths) = files_in(&format!("double-save-{at:?}"), &["A.bas"]);
+            let path = &paths[0];
+            let expected = sha256_hex(b"old");
+            let staged = stage(path, b"new A").unwrap();
+            std::fs::write(path, "editor 1").unwrap();
+            let result = swap_in(&staged, path, &expected, &mut |now| {
+                if now == at {
+                    // An editor's save by rename, as most editors save.
+                    let next = dir.join("editor.tmp");
+                    std::fs::write(&next, "editor 2").unwrap();
+                    std::fs::rename(&next, path).unwrap();
+                }
+            });
+            let mut saves: Vec<String> = left_in(&dir)
+                .iter()
+                .map(|name| read(&dir.join(name)))
+                .collect();
+            saves.sort();
+            assert_eq!(saves, ["editor 1", "editor 2"], "{at:?}");
+            match result {
+                Some(Err(NotReplaced::Kept { actual, kept })) => {
+                    assert_eq!(actual, sha256_hex(read(path).as_bytes()), "{at:?}");
+                    assert_ne!(read(path), read(&kept), "{at:?}");
+                    assert_eq!(kept.parent(), Some(dir.as_path()), "{at:?}");
+                    // What vbacli and `module.save` report: the kept save, and no claim
+                    // that the file is as it was.
+                    let error = saved_twice(path, &expected, &actual, &kept, &[]);
+                    assert_eq!(error.code, code::HASH_MISMATCH);
+                    assert!(
+                        !error.message.contains("no file was changed"),
+                        "{}",
+                        error.message
+                    );
+                    assert!(
+                        error.message.contains(&display_path(&kept)),
+                        "{}",
+                        error.message
+                    );
+                    let details = error.details.unwrap();
+                    assert_eq!(details["recovery"], json!([display_path(&kept)]));
+                }
+                Some(Err(NotReplaced::Changed(_))) => panic!("{at:?}: says nothing changed"),
+                Some(Err(NotReplaced::Io(e))) => panic!("{at:?}: {e}"),
+                Some(Ok(())) => panic!("{at:?}: replaced a save"),
+                None => panic!("this filesystem cannot exchange: {}", dir.display()),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

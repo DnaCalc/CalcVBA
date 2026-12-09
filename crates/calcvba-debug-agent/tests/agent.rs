@@ -2010,7 +2010,8 @@ const CONTEXTS: Modules = &[
 /// A watch in the Watch dialog's context (cvr1 15:29 finding 10; the VBE: jzs1 Q6d, Q7e-f,
 /// jzs2 J9, J12d). A module's, (All Procedures), shows what the module sees wherever VBA is
 /// stopped and in design mode, its Private variables too; a procedure's shows while that
-/// procedure is anywhere on the call stack and is out of context otherwise.
+/// procedure is anywhere on the call stack and is out of context otherwise. (All Modules)
+/// shows what the project makes public.
 #[test]
 fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
     let projects: Projects = Box::leak(Box::new([("VBAProject", CONTEXTS)]));
@@ -2057,7 +2058,8 @@ fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
             ("vbaproject.dbgwatch.main", "i + total"),
             ("DbgWatch.Never", "total"),
             ("Bag", "n"),
-            ("", "n + total"),
+            ("", "total + 1"),
+            ("", "n"),
         ] {
             log.push(watch(adapter, context, expression));
         }
@@ -2084,7 +2086,121 @@ fn a_watch_shows_its_contexts_value_wherever_vba_is_stopped() {
             "vbaproject.dbgwatch.main i + total: 121 Long",
             "DbgWatch.Never total: OutOfContext",
             "Bag n: 7 Long",
-            " n + total: 122 Long",
+            " total + 1: 116 Long",
+            " n: NotDefinedInContext",
+        ]
+    );
+}
+
+const ALL_MODULES: Modules = &[
+    (
+        "Module1",
+        ModuleKind::Procedural,
+        "Public n As Long\r\nPrivate held As Long\r\nSub Main()\r\n    Dim n As Long, b As New Bag\r\n    n = 5\r\n    Module1.n = 9\r\n    Stop\r\n    b.Take\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+    (
+        "Bag",
+        ModuleKind::Class,
+        "Private n As Long\r\nPublic Sub Take()\r\n    n = 7\r\n    Stop\r\nEnd Sub\r\n",
+    ),
+];
+
+/// A watch with the (All Modules) context sees the project's public names wherever VBA is
+/// stopped, never the stopped procedure's variables nor a module's Private ones (the VBE:
+/// rvf7 Q1 w4 and its extra rows).
+#[test]
+fn an_all_modules_watch_sees_the_projects_public_names() {
+    let projects: Projects = Box::leak(Box::new([("VBAProject", ALL_MODULES)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let rows = |adapter: &mut Adapter| {
+            ["n", "n + 0", "Module1.n", "b", "held", "Me"]
+                .map(|expression| {
+                    let reply = adapter.call(Command::EvaluateWatch {
+                        context: String::new(),
+                        expression: expression.into(),
+                    });
+                    match reply {
+                        Ok(Reply::Evaluate { value }) => value.value,
+                        Err(error) => error.message,
+                        other => format!("{other:?}"),
+                    }
+                })
+                .join(", ")
+        };
+        log.push(rows(adapter));
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        for _ in 0..3 {
+            let Event::Stopped(_) = adapter.event() else {
+                panic!("stopped")
+            };
+            log.push(rows(adapter));
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let undefined = "<Expression not defined in context>, <Expression not defined in context>, <Variable not yet created in this context>";
+    assert_eq!(
+        log,
+        [0, 9, 9, 9].map(|n| format!("{n}, {n}, {n}, {undefined}"))
+    );
+}
+
+/// A break watch with the (All Modules) context breaks where the project's public variable
+/// changes, not where a local or a Private variable of the same name does.
+#[test]
+fn an_all_modules_break_watch_breaks_on_the_projects_public_names() {
+    let modules: Modules = &[(
+        "Module1",
+        ModuleKind::Procedural,
+        "Public n As Long\r\nPrivate held As Long\r\nSub Main()\r\n    Dim n As Long, b As Long\r\n    n = 5\r\n    Module1.n = 9\r\n    n = 7\r\n    held = 1\r\nEnd Sub\r\n",
+    )];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let watch = |expression: &str| calcvba_debug_wire::BreakWatch {
+            procedure: String::new(),
+            expression: expression.into(),
+            kind: calcvba_debug_wire::WatchKind::WhenChanged,
+        };
+        let Ok(Reply::Breakpoints { breakpoints }) = adapter.call(Command::SetBreakWatches {
+            watches: vec![watch("n"), watch("held"), watch("b")],
+        }) else {
+            panic!("watches")
+        };
+        let mut log: Vec<String> = breakpoints
+            .iter()
+            .map(|placed| format!("{} {:?}", placed.verified, placed.message))
+            .collect();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        loop {
+            match adapter.event() {
+                Event::Stopped(stopped) => {
+                    log.push(format!(
+                        "{:?} {} {:?}",
+                        stopped.reason,
+                        stopped.location.unwrap().line,
+                        stopped.watch == Some(breakpoints[0].id)
+                    ));
+                    assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+                }
+                Event::Exited { outcome } => {
+                    adapter.events.insert(0, Event::Exited { outcome });
+                    break;
+                }
+                _ => {}
+            }
+        }
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "true None",
+            "false Some(\"<Expression not defined in context>\")",
+            "false Some(\"<Expression not defined in context>\")",
+            "Breakpoint 7 true",
         ]
     );
 }

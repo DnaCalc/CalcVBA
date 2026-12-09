@@ -220,3 +220,33 @@ fn results_and_errors_become_worksheet_values() {
         );
     }
 }
+
+#[test]
+fn a_project_file_loads_and_names_the_files_its_modules_compiled_from() {
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Udfs.bas"), UDFS).unwrap();
+    std::fs::write(
+        dir.join("Udfs.basproj"),
+        "<Project><PropertyGroup><ProjectName>VBAProject</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup><Module Include=\"Udfs.bas\"/></ItemGroup></Project>",
+    )
+    .unwrap();
+    let loaded = UdfHost::load_file(
+        &dir.join("Udfs.basproj"),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        None,
+        Run::Debugging,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let (host, paths) = loaded.unwrap();
+    assert_eq!(host.functions().len(), 7);
+    assert_eq!(
+        call(&host, "Twice", &[XlValue::Num(2.0)]),
+        XlValue::Num(4.0)
+    );
+    // A standard module compiles from its file's text as read: the IDE opens that file.
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0].0, "Udfs");
+    assert!(paths[0].1.ends_with("Udfs.bas"), "{paths:?}");
+}

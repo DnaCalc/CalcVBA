@@ -342,8 +342,13 @@ A host with a UI thread must keep that thread alive while stopped. It gives
 the session a pump (`Session::set_pump`), which the agent runs between waits.
 The host also refuses to start new VBA on the stopped session: no
 recalculation into it, no new macro and no VBA event handler. DNA Calc queues that work on the session lease.
-Excel's own behaviour while the VBE is in break mode during a recalculation
-(repainting, Esc, other workbooks) is still to be observed in the visible VBE.
+Excel with the VBE stopped in a recalculation (dba1 D1, D3, D4) paints, answers
+UI Automation, ignores typing and refuses every external COM call
+(`RPC_E_CALL_REJECTED`); the cell keeps its old value until F5, and Reset gives
+`#VALUE!`. A host that stays loaded and calls into a `calcvba-host` session
+gets all of this from `calcvba_debug_agent::hosted::SessionDebugger`: the
+agent in the session, its attach point and rendezvous file, the waker, the
+pump, and refusal of calls into the stopped session (`Error::Reentry`).
 
 ### Transport and handshake
 
@@ -445,9 +450,17 @@ control.
   on the owner thread. The formula result is published only after the
   invocation returns. Competing VBA work queues on the session lease, and the
   UI keeps painting through the host's pump.
-- **Excel through the XLL (later).** The owner thread is Excel's calculation
-  thread. A UDF stop is a nested loop inside the XLL call. It pumps Windows
-  messages and refuses re-entrant calls into the stopped session.
+- **Excel through the XLL (built, Windows run pending).** `tools/calcvba-excel`
+  loads the project `CALCVBA_XLL_PROJECT` names and registers its public
+  functions as worksheet functions that are not thread-safe, so the owner
+  thread is Excel's calculation (main) thread (`udf::UdfHost`, `xll`).
+  `CALCVBA_XLL_DEBUG=1` installs `SessionDebugger`, host `excel-xll`, and the
+  IDE attaches to Excel's process id. A UDF stop is the agent's loop inside the
+  XLL call. It pumps Excel's messages every 10 ms. A message filter of the
+  XLL's own answers incoming COM calls `SERVERCALL_RETRYLATER` until the call
+  returns. A call Excel makes into the stopped project gives `#VALUE!` and runs
+  no VBA. Between recalculations a message-only window takes the agent's
+  wake-up. Continue gives the cell its value, and Reset gives `#VALUE!`.
 
 ### DAP mapping
 

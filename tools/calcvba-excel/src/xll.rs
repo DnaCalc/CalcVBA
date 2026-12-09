@@ -21,12 +21,15 @@
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
 //! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
-//! thread `SERVERCALL_RETRYLATER` through its own message filter, as the VBE stopped in a
-//! recalculation does (xll1 X4: reject type 2; a caller without a filter of its own gets
-//! `RPC_E_CALL_REJECTED`). A call into the stopped project from the pump runs no VBA and gives
-//! `#VALUE!` (Excel does not evaluate a conditional format when it repaints, xll1 X3, so no
-//! such call is known). A `WM_QUIT` the pump takes is posted again once the stopped call
-//! returns. Between recalculations a message-only window on the
+//! thread through its own message filter: calls on accessibility interfaces run, so UI
+//! Automation reads Excel as with the VBE stopped, and every other call, the object model's
+//! among them, is answered `SERVERCALL_RETRYLATER`, as the VBE stopped in a recalculation does
+//! (xll1 X4: reject type 2; a caller without a filter of its own gets `RPC_E_CALL_REJECTED`).
+//! `CALCVBA_XLL_FILTER_LOG` naming a file appends one line per incoming call while stopped:
+//! the call type, interface, method and the answer. A call into the stopped project from the
+//! pump runs no VBA and gives `#VALUE!` (Excel does not evaluate a conditional format when it
+//! repaints, xll1 X3, so no such call is known). A `WM_QUIT` the pump takes is posted again
+//! once the stopped call returns. Between recalculations a message-only window on the
 //! calculation thread receives the agent's wake-up and lets it answer the IDE.
 //!
 //! The hosting Excel is found from `xlGetHwnd`: its `XLMAIN` window, the `EXCEL7` child, and
@@ -34,7 +37,7 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
-use crate::stopped::{Pumped, while_stopped};
+use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Run, UdfHost};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
@@ -555,7 +558,10 @@ unsafe fn com_release(pointer: *mut core::ffi::c_void) {
     }
 }
 
+const SERVERCALL_ISHANDLED: u32 = 0;
 const SERVERCALL_RETRYLATER: u32 = 2;
+/// The file `CALCVBA_XLL_FILTER_LOG` names, where the stopped filter logs each incoming call.
+const FILTER_LOG_VARIABLE: &str = "CALCVBA_XLL_FILTER_LOG";
 const PENDINGMSG_WAITDEFPROCESS: u32 = 2;
 const S_OK: i32 = 0;
 const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
@@ -637,16 +643,53 @@ unsafe extern "system" fn filter_add_ref(_this: *mut core::ffi::c_void) -> u32 {
     1
 }
 
-/// Every incoming call waits until the stop ends: the caller gets `RPC_E_CALL_REJECTED`
-/// unless its own filter retries.
+/// `INTERFACEINFO`: the object, interface and method an incoming call is for.
+#[repr(C)]
+struct InterfaceInfo {
+    object: *mut core::ffi::c_void,
+    iid: GUID,
+    method: u16,
+}
+
+/// An incoming call runs when it is on an accessibility interface, and otherwise waits until
+/// the stop ends: the caller gets `RPC_E_CALL_REJECTED` unless its own filter retries
+/// ([`incoming_call`]). COM delivers asynchronous calls whatever the answer.
 unsafe extern "system" fn filter_handle_in_coming_call(
     _this: *mut core::ffi::c_void,
-    _call_type: u32,
+    call_type: u32,
     _caller: isize,
-    _tick_count: u32,
-    _interface: *const core::ffi::c_void,
+    tick_count: u32,
+    interface: *const core::ffi::c_void,
 ) -> u32 {
-    SERVERCALL_RETRYLATER
+    // SAFETY: COM passes null (a DDE call) or a live INTERFACEINFO for the call.
+    let info = unsafe { interface.cast::<InterfaceInfo>().as_ref() };
+    let iid = info.map(|info| {
+        (u128::from(info.iid.data1) << 96)
+            | (u128::from(info.iid.data2) << 80)
+            | (u128::from(info.iid.data3) << 64)
+            | u128::from(u64::from_be_bytes(info.iid.data4))
+    });
+    let answer = incoming_call(iid);
+    if let Some(path) = std::env::var_os(FILTER_LOG_VARIABLE) {
+        let line = format!(
+            "{tick_count}\tcall type {call_type}\t{}\t{}\tmethod {}\t{answer:?}\n",
+            iid.map(iid_text).unwrap_or_else(|| "(no interface)".into()),
+            iid.and_then(interface_name).unwrap_or("-"),
+            info.map(|info| info.method).unwrap_or(0),
+        );
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    match answer {
+        Incoming::Handled => SERVERCALL_ISHANDLED,
+        Incoming::RetryLater => SERVERCALL_RETRYLATER,
+    }
 }
 
 /// An outgoing call from VBA run at the stop (an Immediate line) that its callee rejected:

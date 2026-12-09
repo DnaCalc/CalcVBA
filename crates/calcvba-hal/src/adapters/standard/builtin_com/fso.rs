@@ -307,14 +307,23 @@ pub(super) fn file_operation(
                 "copyfolder" => "fso_copy_folder",
                 _ => "fso_move_folder",
             };
-            let [source, destination, overwrite] =
-                ordered_arguments(host, args, ["source", "destination", "overwrite_or_unused"])?;
+            // VBA reference syntax: CopyFile and CopyFolder (source, destination,
+            // [overwrite]); MoveFile and MoveFolder (source, destination).
+            let (source, destination, overwrite) = if copy {
+                let [source, destination, overwrite] =
+                    ordered_arguments(host, args, ["source", "destination", "overwrite"])?;
+                (source, destination, overwrite)
+            } else {
+                let [source, destination] =
+                    ordered_arguments(host, args, ["source", "destination"])?;
+                (source, destination, None)
+            };
             let overwrite = match overwrite {
-                Some(value) if copy => coerce_to(value, VarType::Boolean)
+                Some(value) => coerce_to(value, VarType::Boolean)
                     .map_err(|_| fault(host, 13))?
                     .as_bool()
                     .unwrap_or(true),
-                _ => true,
+                None => true,
             };
             let target = com_file_path(host, destination, op, true)?;
             let (sources, wildcards) = matching(host, op, source, folder, !copy)?;
@@ -346,7 +355,10 @@ pub(super) fn file_operation(
             } else {
                 "fso_delete_folder"
             };
-            let [spec, force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            // VBA reference syntax: DeleteFile (filespec, [force]), DeleteFolder (folderspec,
+            // [force]).
+            let spec_name = if file { "filespec" } else { "folderspec" };
+            let [spec, force] = ordered_arguments(host, args, [spec_name, "force"])?;
             let force = match force {
                 Some(value) => coerce_to(value, VarType::Boolean)
                     .map_err(|_| fault(host, 13))?

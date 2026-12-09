@@ -84,6 +84,71 @@ End Sub
     );
 }
 
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn stdole_font_and_picture_members_bind_without_a_registered_typelib() {
+    use calcvba_bundle::ProjectMemberKind::{PropertyGet, PropertyLet};
+    use calcvba_symbol::CatalogTypeLibResolver;
+
+    let source = r#"Option Explicit
+Public Function Probe(ByVal fnt As StdFont, ByVal pic As stdole.StdPicture, _
+                      ByVal font_dispatch As stdole.IFontDisp) As Currency
+    Dim state As stdole.OLE_TRISTATE
+    state = stdole.OLE_TRISTATE.Gray
+    fnt.Name = "Arial"
+    pic.hPal = 0
+    If font_dispatch.Bold Then
+        Probe = fnt.Size + pic.Height + state
+    End If
+End Function
+"#;
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Mod1", ModuleKind::Procedural, source)],
+        references: vec![ProjectReference::TypeLibrary {
+            name: "stdole".into(),
+            guid: Some("00020430-0000-0000-C000-000000000046".into()),
+            version_major: Some(2),
+            version_minor: Some(0),
+            lcid: Some(0),
+            import_lib: None,
+        }],
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &CatalogTypeLibResolver, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let calls: Vec<_> = model
+        .com_calls
+        .iter()
+        .map(|call| (call.member_name.as_str(), call.dispid, call.kind))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("Name", 0, PropertyLet),
+            ("hPal", 2, PropertyLet),
+            ("Bold", 3, PropertyGet),
+            ("Size", 2, PropertyGet),
+            ("Height", 5, PropertyGet),
+        ]
+    );
+    let size = "fnt.Size";
+    let start = source.find(size).unwrap();
+    assert_eq!(
+        model.expression_type(
+            "VBAProject",
+            "Mod1",
+            start as u32,
+            (start + size.len()) as u32
+        ),
+        Some(&VarTypeRef::Builtin(BuiltinType::Currency)),
+    );
+}
+
 const MODULE1: &str = "Option Explicit\r\n\
 Public Total As Long\r\n\
 Private Const Rate As Double = 0.5\r\n\

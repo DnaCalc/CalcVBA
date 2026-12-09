@@ -1,3 +1,5 @@
+mod stdole;
+
 use crate::ComMemberToken;
 use crate::runtime_state::{ComEventPath, ComEventSpec, ComMemberSpec};
 use crate::typelib::{
@@ -11,6 +13,8 @@ pub enum TypeLibMemberLookupResult {
     Missing,
     Ambiguous,
 }
+
+const STDOLE_LIBID: &str = "00020430-0000-0000-C000-000000000046";
 
 fn normalize_ci_token(input: &str) -> String {
     input.trim().to_ascii_lowercase()
@@ -60,13 +64,16 @@ pub fn resolve_known_typelib_identity(
         .is_some_and(|value| value == "stdole2.tlb")
         || normalized_libid
             .as_deref()
-            .is_some_and(|value| value == "00020430-0000-0000-c000-000000000046")
+            .is_some_and(|value| value.eq_ignore_ascii_case(STDOLE_LIBID))
+        || (normalized_libid.is_none()
+            && normalized_importlib.is_none()
+            && request.reference_name.eq_ignore_ascii_case("stdole"))
     {
         return Some(TypeLibResolvedIdentity {
             reference_name: request.reference_name.clone(),
             requested_coclass: request.requested_coclass.clone(),
             importlib: "stdole2.tlb".to_string(),
-            libid: Some("00020430-0000-0000-C000-000000000046".to_string()),
+            libid: Some(STDOLE_LIBID.to_string()),
             major_version: 2,
             minor_version: 0,
             lcid: Some(0),
@@ -130,25 +137,30 @@ pub fn build_typelib_metadata(identity: &TypeLibResolvedIdentity) -> TypeLibMeta
         return crate::fixture_typelib_catalog::build_typelib_metadata(identity);
     }
 
-    match crate::authorize_native_com("typelib.load", &identity.importlib)
+    if let Some(blob) = crate::authorize_native_com("typelib.load", &identity.importlib)
         .ok()
         .and_then(|()| try_live_typelib_metadata(identity))
     {
-        Some(blob) => blob,
-        None => TypeLibMetadataBlob {
-            constants: Vec::new(),
-            identity: identity.clone(),
-            activation_prog_id: None,
-            member_name_to_token: Vec::new(),
-            members: Vec::new(),
-            events: Vec::new(),
-            coclass_names: Vec::new(),
-            enum_type_names: Vec::new(),
-            coclass_prog_ids: Vec::new(),
-            app_objects: Vec::new(),
-            extensible: false,
-        },
+        return blob;
     }
+
+    let mut blob = TypeLibMetadataBlob {
+        constants: Vec::new(),
+        identity: identity.clone(),
+        activation_prog_id: None,
+        member_name_to_token: Vec::new(),
+        members: Vec::new(),
+        events: Vec::new(),
+        coclass_names: Vec::new(),
+        enum_type_names: Vec::new(),
+        coclass_prog_ids: Vec::new(),
+        app_objects: Vec::new(),
+        extensible: false,
+    };
+    if identity.libid.as_deref() == Some(STDOLE_LIBID) {
+        stdole::populate_dispatch_metadata(&mut blob);
+    }
+    blob
 }
 
 pub fn resolve_typelib_interface_metadata(

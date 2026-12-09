@@ -711,6 +711,21 @@ fn held_temps(
     Some(temps)
 }
 
+/// The bound operations belonging to one active block's header, on either side of an edit.
+fn held_header<'a, T: PartialEq>(
+    func: &'a calcvba_ir::CalcFunc,
+    owners: &[Option<T>],
+    statement: T,
+) -> Vec<&'a calcvba_ir::CalcInst> {
+    func.blocks
+        .iter()
+        .zip(owners)
+        .filter(|(_, owner)| owner.as_ref() == Some(&statement))
+        .flat_map(|(block, _)| &block.instrs)
+        .filter(|inst| !matches!(inst, calcvba_ir::CalcInst::StmtBoundary { .. }))
+        .collect()
+}
+
 /// Where each of `new`'s module variables and Statics was in `old` (`None` for one the edit
 /// declares), when the edit keeps every old one by name and type and declares only ones that
 /// start Empty or Nothing (RUN-ON-WINDOWS Q8g). A new variable shifts the later ones: Statics
@@ -2622,26 +2637,29 @@ impl<'h> Vm3<'h> {
             .error
             .as_ref()
             .map_or(frame.block, |error| error.statement);
-        let held_before = debugger
-            .func_sites(frame.prog, frame.func)
-            .and_then(|sites| {
-                sites.held_around(sites.statements.get(stopped_at.0).copied().flatten()?)
-            });
-        let held_after = map.func(frame.func).and_then(|source| {
-            let statement = source
-                .statements
-                .iter()
-                .position(|statement| statement.entry == entry)?;
-            Some(source.held_around(statement as u32))
-        });
-        let temps = match (held_before, held_after) {
-            (Some(before_blocks), Some(after_blocks)) => {
-                held_temps(before, after, &before_blocks, &after_blocks)
-            }
-            _ => None,
+        let changed_block =
+            || refuse("the For, For Each or With block it is stopped in changes".into());
+        let (Some(sites), Some(source)) = (
+            debugger.func_sites(frame.prog, frame.func),
+            map.func(frame.func),
+        ) else {
+            return changed_block();
         };
-        let Some(temps) = temps else {
-            return refuse("the For, For Each or With block it is stopped in changes".into());
+        let Some(held_before) = sites
+            .statements
+            .get(stopped_at.0)
+            .copied()
+            .flatten()
+            .and_then(|at| sites.held_around(at))
+        else {
+            return changed_block();
+        };
+        let Some(statement) = source.statement_entered_at(entry) else {
+            return changed_block();
+        };
+        let held_after = source.held_around(statement);
+        let Some(temps) = held_temps(before, after, &held_before, &held_after) else {
+            return changed_block();
         };
         if !frame.gosub_stack.is_empty() {
             return refuse("a GoSub is in progress".into());
@@ -2666,6 +2684,31 @@ impl<'h> Vm3<'h> {
             Ok(locals) => locals,
             Err(why) => return refuse(why),
         };
+        if !held_before.is_empty() {
+            let globals = (old.globals != program.globals)
+                .then(|| global_mapping(old, program))
+                .flatten();
+            let headers = held_before.iter().zip(&held_after).map(|(old, new)| {
+                (
+                    held_header(
+                        before,
+                        &sites.statements,
+                        sites.entries[old.statement as usize],
+                    ),
+                    held_header(after, &source.block_statement, new.statement),
+                )
+            });
+            if !calcvba_ir::align::held_code_matches(
+                before,
+                after,
+                headers,
+                &locals,
+                globals.as_deref(),
+                &temps,
+            ) {
+                return changed_block();
+            }
+        }
         Ok(FrameRemap {
             entry,
             locals,

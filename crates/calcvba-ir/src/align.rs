@@ -62,6 +62,7 @@ pub fn added_variables(
     }
     let mut walk = Walk {
         locals: local_map,
+        global_sources: None,
         temps: vec![None; old.temps.len()],
         temps_back: vec![None; new.temps.len()],
         clears: Vec::new(),
@@ -103,6 +104,51 @@ pub fn added_variables(
     })
 }
 
+/// Whether active block headers still compute the state kept by the stopped frame.
+/// The instructions exclude statement boundaries. `global_sources` maps each new
+/// global to its old index when the edit added globals. The active blocks' known
+/// temporary pairs also cover an inner header's use of its outer receiver.
+pub fn held_code_matches<'a>(
+    old: &CalcFunc,
+    new: &CalcFunc,
+    headers: impl IntoIterator<Item = (Vec<&'a CalcInst>, Vec<&'a CalcInst>)>,
+    locals: &[(usize, usize)],
+    global_sources: Option<&[Option<usize>]>,
+    temps: &[Option<TempId>],
+) -> bool {
+    let mut local_map = vec![None; old.locals.len()];
+    for &(from, to) in locals {
+        local_map[from] = Some(to);
+    }
+    let mut temps_back = vec![None; new.temps.len()];
+    for (from, to) in temps.iter().enumerate() {
+        if let Some(to) = to {
+            temps_back[to.0] = Some(from);
+        }
+    }
+    let mut walk = Walk {
+        locals: local_map,
+        global_sources,
+        temps: temps.to_vec(),
+        temps_back,
+        clears: Vec::new(),
+        extra: &[],
+        new,
+        kept: &[],
+    };
+    headers.into_iter().all(|(before, after)| {
+        before.len() == after.len()
+            && before
+                .into_iter()
+                .zip(after)
+                .all(|(before, after)| walk.same_json(before, after))
+    }) && walk
+        .temps
+        .iter()
+        .enumerate()
+        .all(|(from, to)| to.is_none_or(|to| old.temps[from] == new.temps[to.0]))
+}
+
 /// Whether `block` is a statement that only sets an added variable to a constant: a
 /// statement boundary, then constant coercions into temporaries and assignments to added
 /// variables.
@@ -137,6 +183,7 @@ fn initializes_added(block: &CalcBlock, added: &[bool]) -> bool {
 
 struct Walk<'a> {
     locals: Vec<Option<usize>>,
+    global_sources: Option<&'a [Option<usize>]>,
     temps: Vec<Option<TempId>>,
     temps_back: Vec<Option<usize>>,
     /// Each pair of statement boundaries' `clear_temps_from`.
@@ -276,6 +323,14 @@ impl Walk<'_> {
                     if let (Some(from), Some(to)) = (a.get("Temp"), b.get("Temp")) {
                         return match (index(from), index(to)) {
                             (Some(from), Some(to)) => self.temp(from, to),
+                            _ => false,
+                        };
+                    }
+                    if let Some(sources) = self.global_sources
+                        && let (Some(from), Some(to)) = (a.get("Global"), b.get("Global"))
+                    {
+                        return match (index(from), index(to)) {
+                            (Some(from), Some(to)) => sources.get(to) == Some(&Some(from)),
                             _ => false,
                         };
                     }

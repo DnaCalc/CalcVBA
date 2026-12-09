@@ -2637,6 +2637,46 @@ fn an_edit_inside_a_for_or_with_goes_on() {
 
 const HELD_EACH: &str = "Option Explicit\r\nSub Main()\r\n    Dim v As Variant, s As String\r\n    s = \"a\"\r\n    For Each v In Array(1, 2, 3)\r\n        s = s & v\r\n    Next\r\nEnd Sub\r\n";
 
+#[test]
+fn changing_an_active_block_header_needs_reset() {
+    const WITH: &str = "Option Explicit\r\nSub Main()\r\n    Dim a As New Collection, b As New Collection, s As String\r\n    With a\r\n        s = CStr(.Count)\r\n    End With\r\nEnd Sub\r\n";
+    const FOR: &str = "Option Explicit\r\nSub Main()\r\n    Dim i As Long, j As Long, s As String\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\nEnd Sub\r\n";
+    const GLOBAL_WITH: &str = "Option Explicit\r\nPrivate a As New Collection\r\nSub Main()\r\n    Dim s As String\r\n    With a\r\n        s = CStr(.Count)\r\n    End With\r\nEnd Sub\r\n";
+    for (original, line, before, after) in [
+        (WITH, 5, "With a", "With b"),
+        (FOR, 5, "For i", "For j"),
+        (FOR, 5, "To 3", "To 4"),
+        (HELD_EACH, 6, "Array(1, 2, 3)", "Array(4, 5, 6)"),
+        (
+            GLOBAL_WITH,
+            6,
+            "    Dim s As String",
+            "    Dim a As Collection, s As String",
+        ),
+    ] {
+        let result = edit_then_step(original, line, 1, original.replace(before, after));
+        assert_eq!(result.len(), 1, "{before} changed to {after}: {result:?}");
+        assert!(
+            result[0].contains("NeedsReset"),
+            "{before} changed to {after}: {result:?}"
+        );
+    }
+
+    assert_eq!(
+        edit_then_step(WITH, 5, 1, WITH.replace("CStr(.Count)", "CStr(.Count + 7)")),
+        ["edited [\"Mod1.Main\"]", "6 \"7\"", "7 \"7\""]
+    );
+    assert_eq!(
+        edit_then_step(
+            WITH,
+            5,
+            1,
+            WITH.replace("    Dim a", "    Dim extra As Long\r\n    Dim a")
+        ),
+        ["edited [\"Mod1.Main\"]", "7 \"0\"", "8 \"0\""]
+    );
+}
+
 /// A `For Each` goes on after an edit as J10's `For` does, its enumerator and lock moved to
 /// the new code (RUN-ON-WINDOWS J10e asks the VBE). An edit that takes the stop out of the
 /// `For` it is in needs a reset (J10f asks the VBE).

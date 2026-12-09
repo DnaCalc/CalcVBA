@@ -243,6 +243,12 @@ fn reference_slot(
         return None;
     };
     let target = reference.byref_target().map(|(_, address)| address);
+    // The portable classes take a Byte array variable and not a Variant that holds one.
+    let variant = cfg!(not(windows))
+        && reference
+            .byref_target()
+            .is_some_and(|(vt, _)| vt == calcvba_runtime::safe_array::VT_VARIANT_VALUE);
+    let expected = variant.then_some(calcvba_runtime::RuntimeValueType::Variant);
     let first = args[..index]
         .iter()
         .position(|arg| {
@@ -250,7 +256,10 @@ fn reference_slot(
                 if other.byref_target().map(|(_, address)| address) == target)
         })
         .unwrap_or(index);
-    Some(calcvba_runtime::RuntimeByRefSlot::new(first as u32, None))
+    Some(calcvba_runtime::RuntimeByRefSlot::new(
+        first as u32,
+        expected,
+    ))
 }
 
 /// Stores a value a callee returned for a ByRef argument through its `VT_BYREF` reference,

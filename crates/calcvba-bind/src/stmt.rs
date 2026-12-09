@@ -860,11 +860,13 @@ impl<'a> ProcLower<'a> {
         for token in node.child_tokens() {
             match token.kind {
                 SyntaxKind::KwNext => after_next = true,
-                SyntaxKind::Ident | SyntaxKind::BracketedIdent if after_next => {
-                    if self.resolve(token.text).is_none() && self.is_implicit_local(token.text) {
-                        // An implicit loop variable: the same implicit local.
-                        let _ = self.implicit_local(token.text);
-                    }
+                SyntaxKind::Ident | SyntaxKind::BracketedIdent
+                    if after_next
+                        && self.resolve(token.text).is_none()
+                        && self.is_implicit_local(token.text) =>
+                {
+                    // An implicit loop variable: the same implicit local.
+                    let _ = self.implicit_local(token.text);
                 }
                 _ => {}
             }
@@ -1092,11 +1094,15 @@ impl<'a> ProcLower<'a> {
             }
             let mut body = self.bind_loop_body(node.body_block(), LoopContext::For)?;
             body.extend(self.line_stop(crate::source::tail_span(node)));
-            let (Some((item, _)), Some(source)) = (item, source) else {
+            let (Some((item, item_ty)), Some(source)) = (item, source) else {
                 return Ok(body);
             };
+            let item_class = matches!(item_ty, VarTypeRef::Object(_))
+                .then(|| types::type_name(&item_ty))
+                .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("Object"));
             Ok(vec![CoreStmt::ForEach {
                 item,
+                item_class,
                 source: source.value,
                 body,
             }])

@@ -25,6 +25,11 @@ pub struct Formats(Vec<(Format, Vec<u16>)>);
 
 impl Formats {
     fn get(&self, format: &Format) -> Option<&[u16]> {
+        // Format 13, Unicode text, is the text too (Excel, portable-host-cpa1 d9).
+        let format = match format {
+            Format::Number(13) => &TEXT,
+            format => format,
+        };
         self.0
             .iter()
             .find(|(held, _)| held == format)
@@ -64,7 +69,9 @@ pub(super) fn call(
                 host.com_call_fault(
                     "dispatch_invoke",
                     ComFault {
-                        description: Some("DataObject:GetText Invalid FORMATETC structure".into()),
+                        description: Some(
+                            "DataObject:GetText Invalid FORMATETC structure\r\n\0".into(),
+                        ),
                         // DV_E_FORMATETC.
                         ..ComFault::number(0x8004_0064_u32 as i32)
                     },

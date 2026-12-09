@@ -433,6 +433,111 @@ fn com_library_exports_only_the_in_process_server_entries() {
 }
 
 #[test]
+fn concurrent_class_factory_activation_uses_no_shared_entry_table() {
+    use object::{Object, ObjectSection};
+
+    let directory = Directory::new("concurrent_factory");
+    let project_path = directory.0.join("Probe.basproj");
+    std::fs::write(
+        &project_path,
+        r#"<Project Sdk="CalcVBA.Sdk/0.1.0">
+  <PropertyGroup><OutputType>ComLibrary</OutputType></PropertyGroup>
+  <ItemGroup><ClassModule Include="ProbeClass.cls"><Instancing>MultiUse</Instancing></ClassModule></ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.0.join("ProbeClass.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1\r\nEND\r\n\
+         Attribute VB_Name = \"ProbeClass\"\r\nAttribute VB_Creatable = True\r\n\
+         Attribute VB_Exposed = True\r\nPublic Function Answer() As Long\r\nAnswer = 42\r\nEnd Function\r\n",
+    )
+    .unwrap();
+    let output = build_native_com_library(&NativeLibraryBuildOptions {
+        project_path,
+        out_dir: directory.0.join("out"),
+        template_path: None,
+    })
+    .unwrap();
+    let bytes = std::fs::read(&output.dll_path).unwrap();
+    let image = object::File::parse(bytes.as_slice()).unwrap();
+    let writable = image.section_by_name(".cvbdata").unwrap();
+    assert_eq!(
+        writable.size(),
+        size_of::<calcvba_rt_abi::native_export::Context>() as u64,
+        "a project without globals needs only its context in writable image data"
+    );
+
+    let server = Server {
+        library: OwnedLibrary::load(output.dll_path.to_str().unwrap()).unwrap(),
+        descriptor: serde_json::from_slice(
+            &std::fs::read(output.dll_path.with_extension("comserver.json")).unwrap(),
+        )
+        .unwrap(),
+    };
+    let activate = server.export("DllGetClassObject");
+    let clsid = server.clsid("ProbeClass");
+    let ready = std::sync::Barrier::new(2);
+    let statuses = std::thread::scope(|scope| {
+        let activate = || {
+            ready.wait();
+            let mut out = ptr::null_mut();
+            // SAFETY: the live image's export has the class-object ABI. The successful
+            // caller owns its returned reference.
+            unsafe {
+                let get = std::mem::transmute::<
+                    usize,
+                    extern "C" fn(*const Guid, *const Guid, *mut *mut c_void) -> i32,
+                >(activate);
+                let status = get(&clsid, &guid(IID_ICLASSFACTORY), &mut out);
+                if status == 0 {
+                    assert_eq!(release(out), 0);
+                } else {
+                    assert!(out.is_null());
+                }
+                status
+            }
+        };
+        let first = scope.spawn(activate);
+        let second = scope.spawn(activate);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert!(matches!(
+        statuses,
+        [0, E_WRONG_THREAD] | [E_WRONG_THREAD, 0]
+    ));
+    assert_eq!(server.can_unload(), 0);
+}
+
+#[test]
+fn live_class_factories_keep_the_image_loaded() {
+    let directory = Directory::new("factory_lifetime");
+    let server = build(&directory);
+    let clsid = server.clsid("Account");
+    assert_eq!(server.can_unload(), 0);
+    assert_eq!(
+        server.class_object(&clsid, &guid(IID_IDISPATCH)),
+        Err(E_NOINTERFACE)
+    );
+    assert_eq!(server.can_unload(), 0, "a rejected query leaves no factory");
+
+    let first = server
+        .class_object(&clsid, &guid(IID_ICLASSFACTORY))
+        .unwrap();
+    let second = server.class_object(&clsid, &guid(IID_IUNKNOWN)).unwrap();
+    let while_both_live = server.can_unload();
+    // SAFETY: both class object pointers own one factory reference.
+    unsafe {
+        assert_eq!(release(first), 0);
+        let while_one_lives = server.can_unload();
+        assert_eq!(release(second), 0);
+        assert_eq!(while_both_live, 1, "both factories are live");
+        assert_eq!(while_one_lives, 1, "one factory is still live");
+    }
+    assert_eq!(server.can_unload(), 0, "the last factory was released");
+}
+
+#[test]
 fn com_library_serves_class_objects_dual_vtables_and_idispatch_in_process() {
     let directory = Directory::new("server");
     let server = build(&directory);
@@ -1077,6 +1182,11 @@ const LISTENER_CHILD: i32 = 11;
 const LISTENER_OWNER: i32 = 12;
 const LISTENER_KEEP: i32 = 13;
 const LISTENER_CELL: i32 = 14;
+const LISTENER_GIVE: i32 = 15;
+const LISTENER_SWAP: i32 = 16;
+const LISTENER_COUNT2: i32 = 17;
+const VT_ERROR: u16 = 10;
+const DISP_E_PARAMNOTFOUND: u32 = 0x8002_0004;
 const PUTREF: u16 = 8;
 const DISPID_PROPERTYPUT: i32 = -3;
 
@@ -1157,6 +1267,9 @@ unsafe extern "C" fn listener_ids(
             (0, "owner") => LISTENER_OWNER,
             (0, "keep") => LISTENER_KEEP,
             (0, "cell") => LISTENER_CELL,
+            (0, "give") => LISTENER_GIVE,
+            (0, "swap") => LISTENER_SWAP,
+            (0, "count2") => LISTENER_COUNT2,
             // Answer's one parameter.
             (1, "question") => 0,
             _ => {
@@ -1288,6 +1401,51 @@ unsafe extern "C" fn listener_invoke(
                     .find(|cell| (cell.0, cell.1) == (row, column))
                     .map_or(-1, |cell| cell.2);
                 result.write(Variant::from_i32(value));
+                0
+            }
+            // `Give(kind)`: a value of each kind an Automation member answers.
+            LISTENER_GIVE if flags & (METHOD | GET) != 0 && params.count == 1 => {
+                let (kind, _) = listener_long(params.arguments);
+                result.write(match kind {
+                    1 => Variant::empty(),
+                    2 => Variant::null(),
+                    3 => Variant::from_date_f64(2.0),
+                    4 => Variant::from_currency_scaled_i64(12345),
+                    5 => Variant::from_bool(true),
+                    6 => Variant::from_f64(2.5),
+                    7 => Variant::nothing(),
+                    _ => Variant::from_error_code(0x800A_07DAu32 as i32),
+                });
+                0
+            }
+            // `Swap text, value, object`: three variables, each written through its reference.
+            LISTENER_SWAP if flags & METHOD != 0 && params.count == 3 => {
+                let target = |index: usize| {
+                    let bytes = params.arguments.add(index).read().0;
+                    assert_eq!(
+                        u16::from_le_bytes([bytes[0], bytes[1]]),
+                        VT_BYREF | VT_VARIANT
+                    );
+                    usize::from_le_bytes(bytes[8..16].try_into().unwrap()) as *mut Variant
+                };
+                // The arguments arrive last first.
+                *target(2) = Variant::from_string("out");
+                *target(1) = Variant::from_i32(9);
+                *target(0) = Variant::from_object_ref(
+                    calcvba_runtime::ObjectRef::from_raw_iunknown_addref(
+                        ptr::from_ref(this).cast_mut().cast(),
+                    )
+                    .unwrap(),
+                );
+                0
+            }
+            // `Count2(, value)`: the omitted argument arrives as the missing-argument error.
+            LISTENER_COUNT2 if flags & (METHOD | GET) != 0 && params.count == 2 => {
+                let (value, _) = listener_long(params.arguments);
+                let first = params.arguments.add(1).read().0;
+                let missing = u16::from_le_bytes([first[0], first[1]]) == VT_ERROR
+                    && u32::from_le_bytes(first[8..12].try_into().unwrap()) == DISP_E_PARAMNOTFOUND;
+                result.write(Variant::from_i32(value + if missing { 1000 } else { 0 }));
                 0
             }
             // The default member's put: `source(index) = value`.
@@ -2256,9 +2414,44 @@ End Sub
     }
     assert_eq!(
         result,
-        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438:13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91:relay:10:16:5:True:1,two,3.5,3:2"
+        "15:10:7:41:hello:42:MAIN!:False:0.25:none:Double:2.5:2:1:513:compiled failure:11:late:42:48:7:True:True:110:Account:55:438:13:13:13:13:13:13:13|91:91|91:91|91:91:91:91|91:91:91:91:91|91:13:13:91:relay:10:16:5:True:1,two,3.5,3:2:none"
     );
     assert_eq!(engines, [result.clone(), result]);
+}
+
+/// What a client's member answers and takes: a value of each kind, a failure the member
+/// handles itself, the object kept in a Collection and an array, variables written through
+/// their references, and an omitted argument.
+#[test]
+fn com_library_takes_what_its_clients_object_answers() {
+    let directory = Directory::new("answers");
+    let server = build(&directory);
+    let account = server.create("Account", &guid(IID_IDISPATCH)).unwrap();
+    let listener = Listener::new(&server, account);
+    let object = ptr::from_ref(&listener).cast_mut().cast::<c_void>();
+    let call = |name: &str| {
+        let answer = server
+            .invoke(account, name, METHOD | GET, vec![Arg::object(object)], &[])
+            .unwrap();
+        text(&answer)
+    };
+    // Empty, Null, a Date, a Currency, a Boolean, a Double, Nothing and an error value.
+    assert_eq!(
+        call("Given"),
+        "Empty:Null:Date:Currency1.2345:BooleanTrue:Double2.5:True:ErrorTrue"
+    );
+    // The object's failure is the member's Err; after it the object answers again.
+    assert_eq!(call("Caught"), "514:Listener:listener failed|210:0");
+    // In a Collection and an array; ByRef String, Variant and Object variables; `(, 5)`.
+    assert_eq!(call("Stored"), "110,110,310,True,True|out:Long9:True|1005");
+    assert_eq!(listener.references.get(), 1);
+    // SAFETY: the test's reference, then shutdown on the owning thread.
+    unsafe {
+        assert_eq!(release(account), 0);
+        let shutdown =
+            std::mem::transmute::<usize, extern "C" fn() -> i32>(server.export("CalcVbaShutdown"));
+        assert_eq!(shutdown(), 0);
+    }
 }
 
 /// Two compiled libraries in one process: a member of one works with an object of the other
@@ -2287,7 +2480,7 @@ fn com_library_works_with_another_compiled_librarys_objects() {
         )
         .unwrap();
     // What VM3, the JIT and one image alone answer (the agreement test).
-    assert_eq!(text(&relayed), "relay:10:16:5:True:1,two,3.5,3:2");
+    assert_eq!(text(&relayed), "relay:10:16:5:True:1,two,3.5,3:2:none");
     // The peer's state changed in its own image, and the first image's did not.
     let value = |server: &Server, object| {
         server

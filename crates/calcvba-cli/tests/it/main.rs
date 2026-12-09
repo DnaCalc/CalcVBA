@@ -5,6 +5,7 @@
 mod debug_adapter;
 mod declare_excel;
 mod environ;
+mod error_text;
 mod library_file_probes;
 mod missing_parents;
 mod office_files;

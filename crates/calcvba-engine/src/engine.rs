@@ -352,7 +352,8 @@ fn jit_busy_diagnostic() -> PhaseDiagnostic {
 fn jit_value(outcome: Result<JitOutcome, JitError>) -> Result<Variant, PhaseDiagnostic> {
     let outcome = outcome.map_err(jit_runtime_diagnostic)?;
     if outcome.raised {
-        let mut fault = calcvba_rt_abi::Fault::new(outcome.err.number, outcome.err.description);
+        let mut fault =
+            calcvba_rt_abi::Fault::described(outcome.err.number, outcome.err.description);
         if !outcome.err.source.is_empty() {
             fault.source = Some(outcome.err.source.into());
         }

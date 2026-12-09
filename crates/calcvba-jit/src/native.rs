@@ -95,6 +95,51 @@ impl NativeScalar {
         }
     }
 }
+/// How a late-bound call with `count` arguments meets a project class member that has the
+/// call's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassCallArity {
+    /// The call is compiled: every parameter has its argument, or the ones left out at the
+    /// end are Optional Variants, which get Missing.
+    Fits,
+    /// The call has too many arguments or leaves a required one out: it is an error at run
+    /// time, and only when the receiver is of this class.
+    Raises,
+    /// A ParamArray, or a typed Optional parameter left out: not compiled.
+    Open,
+}
+
+fn class_call_arity(callee: &CalcFunc, count: usize) -> ClassCallArity {
+    let parameters = &callee.locals[1..callee.param_count];
+    let facts = |local: &calcvba_ir::CalcLocal| {
+        local
+            .param
+            .as_ref()
+            .map_or((false, false), |param| (param.optional, param.variadic))
+    };
+    if parameters.iter().any(|local| facts(local).1) {
+        return if count == parameters.len() {
+            ClassCallArity::Fits
+        } else {
+            ClassCallArity::Open
+        };
+    }
+    if count > parameters.len() {
+        return ClassCallArity::Raises;
+    }
+    let left_out = &parameters[count..];
+    if left_out.iter().any(|local| !facts(local).0) {
+        return ClassCallArity::Raises;
+    }
+    if left_out.iter().all(|local| {
+        calcvba_rt_abi::host_entry::native_scalar_type(&local.ty) == Some(ScalarType::Variant)
+    }) {
+        ClassCallArity::Fits
+    } else {
+        ClassCallArity::Open
+    }
+}
+
 fn problem(func: &CalcFunc, detail: impl std::fmt::Display) -> JitError {
     JitError::unsupported(format!("native export procedure {}: {detail}", func.name))
 }
@@ -283,14 +328,21 @@ pub fn compile_native_scalars(
                                 continue;
                             }
                             let callee = &program.funcs[procedure.0];
-                            if args.len() + 1 != callee.param_count {
-                                return Err(problem(
-                                    func,
-                                    format!(
-                                        "native class call arity at block {:?} instruction {index}",
-                                        block.id
-                                    ),
-                                ));
+                            match class_call_arity(callee, args.len()) {
+                                ClassCallArity::Fits => {}
+                                // The call fails when the receiver is of this class; the
+                                // receiver may as well be a Collection or a client's object
+                                // with a member of the same name.
+                                ClassCallArity::Raises => continue,
+                                ClassCallArity::Open => {
+                                    return Err(problem(
+                                        func,
+                                        format!(
+                                            "native class call arity at block {:?} instruction {index}",
+                                            block.id
+                                        ),
+                                    ));
+                                }
                             }
                             for (argument, parameter) in
                                 args.iter().zip(&callee.locals[1..callee.param_count])
@@ -1134,7 +1186,9 @@ pub fn compile_native_scalars(
                             b.ins().brif(matches, selected, &[], next, &[]);
                             b.switch_to_block(selected);
                             let callee = &plans[&procedure.0];
-                            if args.len() + 1 != callee.layout.parameters.len() {
+                            if class_call_arity(&program.funcs[procedure.0], args.len())
+                                != ClassCallArity::Fits
+                            {
                                 let status = b.ins().iconst(types::I32, 450);
                                 lower.check_status(&mut b, status);
                                 b.ins().jump(end, &[]);
@@ -1159,6 +1213,9 @@ pub fn compile_native_scalars(
                                     _ => unreachable!("admitted class argument"),
                                 });
                             }
+                            // Trailing Optional Variants the call leaves out are Missing.
+                            arguments
+                                .resize_with(callee.layout.parameters.len(), || CalcArg::Omitted);
                             emit_native_call(
                                 module,
                                 &mut b,
@@ -2454,9 +2511,9 @@ fn compile_error_accessor(
 }
 
 /// The two exports of a compiled in-process COM server (`OutputType=ComLibrary`).
-/// `DllGetClassObject` writes the address of each compiled entry into the image's entry
-/// table and asks the template for the class object of the CLSID; `DllCanUnloadNow` asks the
-/// template whether an object or a server lock is alive. `class_object` and `can_unload`
+/// `DllGetClassObject` puts compiled entry addresses in a table private to the call
+/// and asks the template for the class object of the CLSID. `DllCanUnloadNow` asks the
+/// template whether an object, factory or server lock is alive. `class_object` and `can_unload`
 /// are the template helpers `cvb_com_class_object` and `cvb_com_can_unload`; `metadata` is
 /// the [`calcvba_rt_abi::native_export::NativeComLibrary`] JSON, whose indices select
 /// `entries`.
@@ -2468,15 +2525,12 @@ pub fn compile_com_library_exports(
     class_object: ClifFuncId,
     can_unload: ClifFuncId,
 ) -> Result<(ClifFuncId, ClifFuncId), JitError> {
-    let table = module
-        .declare_anonymous_data(true, false)
-        .map_err(module_err)?;
-    let mut description = cranelift_module::DataDescription::new();
-    description.define(vec![0; entries.len().max(1) * 8].into_boxed_slice());
-    description.set_align(8);
-    module
-        .define_data(table, &description)
-        .map_err(module_err)?;
+    let table_size = entries
+        .len()
+        .max(1)
+        .checked_mul(8)
+        .and_then(|bytes| i32::try_from(bytes).ok())
+        .ok_or_else(|| JitError::Unsupported("COM entry table is too large".into()))?;
     let text = module
         .declare_anonymous_data(false, false)
         .map_err(module_err)?;
@@ -2501,14 +2555,19 @@ pub fn compile_com_library_exports(
         let params = b.block_params(entry).to_vec();
         let state = module.declare_data_in_func(runtime.context, b.func);
         let state = b.ins().global_value(types::I64, state);
-        let table = module.declare_data_in_func(table, b.func);
-        let table = b.ins().global_value(types::I64, table);
+        // The helper copies these addresses into the class table on the owner thread.
+        // Concurrent activations fill their own stack slots before reaching that check.
+        let table = b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            table_size as u32,
+            3,
+        ));
         for (index, function) in entries.iter().enumerate() {
             let function = module.declare_func_in_func(*function, b.func);
             let address = b.ins().func_addr(types::I64, function);
-            b.ins()
-                .store(ir::MemFlagsData::new(), address, table, (index * 8) as i32);
+            b.ins().stack_store(address, table, (index * 8) as i32);
         }
+        let table = b.ins().stack_addr(types::I64, table, 0);
         let count = b.ins().iconst(types::I64, entries.len() as i64);
         let text = module.declare_data_in_func(text, b.func);
         let text = b.ins().global_value(types::I64, text);

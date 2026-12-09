@@ -292,8 +292,10 @@ pub(super) fn entry_named(
     let [key] = ordered_arguments(host, args, ["key"])?;
     let name = text(host, key)?;
     let missing = if folders { 76 } else { 53 };
-    if name.is_empty() || name.iter().copied().any(is_separator) {
-        return Err(fault(host, missing));
+    // A key is a name: neither a number (there is no item 1) nor a path.
+    let is_name = key.is_some_and(|key| matches!(key.vtype(), VarType::String | VarType::Object));
+    if !is_name || name.is_empty() || name.iter().copied().any(is_separator) {
+        return Err(fault(host, 5));
     }
     let named = Variant::from_utf16_units(&child_path(host, path, &name));
     let member = if folders { "getfolder" } else { "getfile" };

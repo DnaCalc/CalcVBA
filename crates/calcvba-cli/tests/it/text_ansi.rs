@@ -291,3 +291,64 @@ fn strconv_locale_id_selects_that_locales_code_page() {
         }
     }
 }
+
+/// Excel 16.0.20625's line for cp1.bas (lane vbe2, 2026-12-09, ANSI code page 1252): every
+/// Windows ANSI code page through StrConv's LocaleID, as checksums over all its bytes and all
+/// code units, with the lead-byte, surrogate and no-ANSI-page cases beside them (dc-8svfs.5).
+#[test]
+fn cp1_code_pages_convert_as_excel() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/excel-measurements/portable-host-fb1"
+    );
+    let answers = fs::read_to_string(format!("{folder}/excel-answers.tsv")).unwrap();
+    let excel = answers
+        .lines()
+        .find_map(|line| line.strip_prefix("cp1\tcompile=ok\t"))
+        .and_then(|rest| rest.split('\t').next())
+        .unwrap();
+    let probe = fs::read_to_string(format!("{folder}/cp1.bas"))
+        .unwrap()
+        .replace(
+            "Public Function Main() As String",
+            "Public Function Probe() As String",
+        )
+        .replace("\n    Main = ", "\n    Probe = ");
+    let root = std::env::temp_dir().join(format!("calcvba-ansi-cp1-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let source = root.join("Probe.bas");
+    fs::write(
+        &source,
+        format!("{probe}\nPublic Sub Main()\n    Debug.Print Probe()\nEnd Sub\n"),
+    )
+    .unwrap();
+    let fields = |line: &str| -> Vec<String> { line.split(',').map(str::to_owned).collect() };
+    // The probe converts about a million characters for each of fourteen pages: one backend
+    // runs it whole. Both backends convert through the same runtime functions, which
+    // strconv_locale_id_selects_that_locales_code_page shows on each.
+    let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .args(["run", "--backend", "jit", "--profile", "linux-stdio"])
+        .args(["--codepage", "1252"])
+        .arg(&source)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let (ours, theirs) = (fields(stderr.trim()), fields(excel));
+    let differing: Vec<String> = theirs
+        .iter()
+        .zip(&ours)
+        .filter(|(excel, ours)| excel != ours)
+        .map(|(excel, ours)| format!("  Excel:   {excel}\n  CalcVBA: {ours}"))
+        .collect();
+    assert!(
+        differing.is_empty() && ours.len() == theirs.len(),
+        "{} of {} fields differ from Excel\n{}",
+        differing.len(),
+        theirs.len(),
+        differing.join("\n")
+    );
+}

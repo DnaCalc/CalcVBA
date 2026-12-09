@@ -66,8 +66,7 @@ pub(crate) unsafe fn register_callbacks(
             descriptor.param_types.get(index) == Some(&calcvba_bundle::DeclareParamType::LongPtr);
         let by_ref = descriptor.param_by_ref.get(index).copied().unwrap_or(false);
         if !long_ptr || by_ref || !is_synchronous_callback_descriptor(descriptor) {
-            return Err(Fault::new(
-                5,
+            return Err(Fault::internal(
                 "AddressOf proc passed to an unsupported Declare parameter",
             ));
         }
@@ -77,7 +76,7 @@ pub(crate) unsafe fn register_callbacks(
             .map_err(|error| match error {
                 calcvba_runtime::CallbackThunkError::Exhausted => Fault::new(7, error.to_string()),
                 calcvba_runtime::CallbackThunkError::UnsupportedPlatform => {
-                    Fault::new(5, "AddressOf native callback thunks on this platform")
+                    Fault::internal("AddressOf native callback thunks on this platform")
                 }
             })?;
         *value = Variant::from_i64(registration.address() as i64);

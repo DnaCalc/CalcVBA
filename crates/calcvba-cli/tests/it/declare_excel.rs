@@ -24,6 +24,12 @@ fn excel(case: &str) -> String {
 /// CalcVBA's line for the probe `case` on `backend`, with a temporary folder of its own. An
 /// `env` value that begins `./` names a folder below it, which is created.
 fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
+    let source = fs::read_to_string(format!("{FOLDER}/{case}.bas")).unwrap();
+    run(case, &source, backend, env)
+}
+
+/// What `source`'s `Main` function answers on `backend`.
+fn run(case: &str, source: &str, backend: &str, env: &[(&str, &str)]) -> String {
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
         "calcvba-declare-excel-{case}-{backend}-{}-{}",
@@ -32,8 +38,7 @@ fn calcvba(case: &str, backend: &str, env: &[(&str, &str)]) -> String {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("tmp")).unwrap();
-    let source = fs::read_to_string(format!("{FOLDER}/{case}.bas"))
-        .unwrap()
+    let source = source
         .replace(
             "Public Function Main() As String",
             "Public Function Probe() As String",
@@ -308,9 +313,72 @@ fn ini1v_profile_strings_answer_as_excel() {
 /// rest in NTFS order; `*.*` lists every name and `*.` those with no period; `*.htm` finds
 /// page.html through its 8.3 name, which cAlternateFileName gives; a name ending in a
 /// separator is -1 with 2, a missing folder or empty name -1 with 3; a drive's root has no `.`
-/// or `..`. Dir lists the same names. Open: `createdDuring`, where Excel listed one of two files
-/// made after FindFirstFile and reported error 53.
+/// or `..`. Dir lists the same names. Open: `createdDuring`, where Excel's search also returned
+/// a file made after FindFirstFile whose name sorts after the names already returned (and not
+/// one that sorts just after the first name); CalcVBA's search lists what was there when it
+/// began.
 #[test]
 fn find1v_file_searches_answer_as_excel() {
     assert_matches_excel("find1v", &[], &["createdDuring"]);
+}
+
+/// Between `SetLastError 5` and `GetLastError`, a statement that builds no string leaves the 5
+/// and one that builds a string leaves 0 (Excel 16.0.20625, decl2: a concatenation and `CStr`
+/// against arithmetic). Which of the other statements build one Excel has not said
+/// (decl5.bas asks); whatever CalcVBA answers, VM3 and the JIT answer alike, and a function
+/// answers as its sibling does. VM3 read 5 after `Len`, `InStr` and `Asc`, whose arguments it
+/// borrows, and 0 after `LenB`, `InStrRev` and `AscW`; the JIT read 0 after all six, having
+/// copied the arguments. A backend's copy of an argument is not a string VBA built.
+#[test]
+fn the_last_error_survives_the_same_statements_on_vm3_and_jit() {
+    const STATEMENTS: &[(&str, &str)] = &[
+        ("add", "n = n + 1"),
+        ("abs", "n = Abs(n)"),
+        ("concat", "u = t & \"x\""),
+        ("cstr", "u = CStr(n)"),
+        ("left", "u = Left$(t, 1)"),
+        ("len", "n = Len(t)"),
+        ("lenB", "n = LenB(t)"),
+        ("inStr", "n = InStr(t, u)"),
+        ("inStrRev", "n = InStrRev(t, u)"),
+        ("asc", "n = Asc(t)"),
+        ("ascW", "n = AscW(t)"),
+        ("val", "d = Val(t)"),
+        ("strComp", "n = StrComp(t, u)"),
+        ("isNumeric", "b = IsNumeric(t)"),
+        ("like", "b = (t Like \"1*\")"),
+        ("equal", "b = (t = u)"),
+        ("varType", "n = VarType(t)"),
+        ("lenLiteral", "n = Len(\"abc\")"),
+        ("lenConcat", "n = Len(t & u)"),
+    ];
+    let mut source = String::from(
+        "Option Explicit\n\
+         Private Declare PtrSafe Sub SetLastError Lib \"kernel32\" (ByVal code As Long)\n\
+         Private Declare PtrSafe Function GetLastError Lib \"kernel32\" () As Long\n\
+         Public Function Main() As String\n\
+         \x20   Dim t As String, u As String, n As Long, d As Double, b As Boolean\n\
+         \x20   Dim r As Long, out As String\n\
+         \x20   t = \"12\": u = \"2\"\n",
+    );
+    for (name, statement) in STATEMENTS {
+        source.push_str(&format!(
+            "    SetLastError 5: {statement}: r = GetLastError(): out = out & \",{name}=\" & r\n"
+        ));
+    }
+    source.push_str("    Main = \"last\" & out\nEnd Function\n");
+    let vm3 = run("last-error", &source, "vm3", &[]);
+    let jit = run("last-error", &source, "jit", &[]);
+    assert_eq!(vm3, jit);
+    let answers: std::collections::BTreeMap<_, _> = vm3
+        .split(',')
+        .filter_map(|field| field.split_once('='))
+        .collect();
+    for (name, expected) in [("add", "5"), ("abs", "5"), ("concat", "0"), ("cstr", "0")] {
+        assert_eq!(answers[name], expected, "{name}: {vm3}");
+    }
+    for (one, other) in [("len", "lenB"), ("inStr", "inStrRev"), ("asc", "ascW")] {
+        assert_eq!(answers[one], answers[other], "{one} and {other}: {vm3}");
+    }
+    assert_eq!(answers["lenConcat"], "0", "{vm3}");
 }

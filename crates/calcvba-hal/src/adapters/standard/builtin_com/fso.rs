@@ -9,9 +9,9 @@ use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string
 use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
-use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
 use crate::traits::FileSystemHal;
+use crate::{CapabilityId, HalResult};
 
 const BACKSLASH: u16 = b'\\' as u16;
 const SLASH: u16 = b'/' as u16;
@@ -264,6 +264,9 @@ pub(super) fn entry(
     member: &str,
     args: &[DynamicCallArg],
 ) -> HalResult<Option<Variant>> {
+    if member == "getspecialfolder" {
+        return special_folder(host, args).map(Some);
+    }
     let (op, parameter) = match member {
         "createfolder" => ("fso_create_folder", "path"),
         "getfolder" => ("fso_get_folder", "folderpath"),
@@ -307,6 +310,28 @@ pub(super) fn entry(
     }
     .retain(host)
     .map(Some)
+}
+
+/// `GetSpecialFolder(folderspec)`: TemporaryFolder (2) is the session's temporary folder, as
+/// Environ("TEMP") and GetTempPath give it; WindowsFolder (0) and SystemFolder (1) have no
+/// portable counterpart and are refused at the call.
+fn special_folder(host: &StandardHostServices, args: &[DynamicCallArg]) -> HalResult<Variant> {
+    let [spec] = ordered_arguments(host, args, ["folderspec"])?;
+    let spec = spec.ok_or_else(|| fault(host, 449))?;
+    match super::text_stream::long_arg(host, Some(spec), 0)? {
+        0 | 1 => Err(host.unsupported(CapabilityId::FileSystemIo, "fso_get_special_folder")),
+        2 => {
+            let path = host
+                .windows_temp_dir()
+                .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+            BuiltinObject::Entry {
+                folder: true,
+                path: path.encode_utf16().collect(),
+            }
+            .retain(host)
+        }
+        _ => Err(fault(host, 5)),
+    }
 }
 
 pub(super) fn entry_property(

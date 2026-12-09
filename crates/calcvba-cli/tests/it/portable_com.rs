@@ -201,6 +201,17 @@ fn faithful_mode_text_stream_reads_skips_and_counts_lines_and_columns() {
 }
 
 #[test]
+fn faithful_mode_get_special_folder_answers_the_temporary_folder() {
+    // TemporaryFolder is the session's TEMP; the Windows and System folders have no portable
+    // counterpart and are refused at the call (dc-8svfs.8).
+    assert_probe(
+        "fso-special-folder",
+        include_str!("../fixtures/portable-fso-special-folder.bas"),
+        "Folder|True|True|5|5|5",
+    );
+}
+
+#[test]
 fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
     assert_probe(
         "ado-stream",

@@ -379,6 +379,18 @@ fn portable_dom_walks_the_node_tree() {
 }
 
 #[test]
+fn portable_dom_parse_error_is_clear_after_a_good_load() {
+    // MSXML reference: parseError always gives an IXMLDOMParseError object, and the
+    // reference's examples treat `errorCode <> 0` as a failed load. After a good load (or
+    // none) it reads 0 with an empty reason and no position (dc-8svfs.8).
+    assert_probe(
+        "xml-parse-error",
+        include_str!("../fixtures/portable-xml-parse-error.bas"),
+        "0:[]|True:0:[]:0:0:0:[]|False",
+    );
+}
+
+#[test]
 fn faithful_file_system_object_matches_excel_ww33_fso1() {
     // Excel 16.0.20625 (ww33, portable-host-ww33/fso1.bas): BuildPath joins with one separator
     // and keeps a path alone for an empty name; GetBaseName and GetParentFolderName read past a

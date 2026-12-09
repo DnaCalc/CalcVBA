@@ -37,6 +37,10 @@ pub(super) enum BuiltinObject {
     AdoStream(RefCell<AdoStream>),
     WshShell,
     Document(RefCell<Document>),
+    /// A DOMDocument's `parseError`: whether the load it describes failed.
+    ParseError {
+        failed: bool,
+    },
     Element(XmlElement),
     /// A node list, or with `named` an element's attributes: the nodes, and `nextNode`'s
     /// position.
@@ -53,6 +57,8 @@ pub(super) struct Document {
     /// The document node of what was loaded (an empty document before a load or after a
     /// failed one).
     tree: XmlElement,
+    /// The last load failed.
+    failed: bool,
 }
 
 impl BuiltinObject {
@@ -66,6 +72,7 @@ impl BuiltinObject {
             Self::TextStream(_) => "TextStream",
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
+            Self::ParseError { .. } => "IXMLDOMParseError",
             Self::Document(_) => "DOMDocument",
             Self::Element(node) => match node.kind {
                 NodeKind::Attribute => "IXMLDOMAttribute",
@@ -91,6 +98,7 @@ impl BuiltinObject {
             Some(BuiltinProgId::XmlDocument) => Self::Document(RefCell::new(Document {
                 asynchronous: true,
                 preserve_white_space: false,
+                failed: false,
                 tree: XmlElement::empty(),
             })),
             _ => return Ok(None),
@@ -290,7 +298,24 @@ impl BuiltinObject {
                 };
                 let loaded = tree.is_some();
                 doc.tree = tree.unwrap_or_else(XmlElement::empty);
+                doc.failed = !loaded;
                 Ok(Variant::from_bool(loaded))
+            }
+            Self::Document(doc) if member == "parseerror" && !put && args.is_empty() => {
+                Self::ParseError {
+                    failed: doc.borrow().failed,
+                }
+                .retain(host)
+            }
+            // After a good load (or none) there is no error. MSXML's codes, reasons and
+            // positions for a failed one are not known here yet.
+            Self::ParseError { failed: false } if !put && args.is_empty() => match member {
+                "errorcode" | "line" | "linepos" | "filepos" => Ok(Variant::from_i32(0)),
+                "reason" | "srctext" => Ok(Variant::from_string("")),
+                _ => Err(fault(host, 438)),
+            },
+            Self::ParseError { failed: true } if !put && args.is_empty() => {
+                Err(host.unsupported(CapabilityId::ComActivationDispatch, "xml_parse_error"))
             }
             Self::Document(doc) if member == "documentelement" && !put && args.is_empty() => {
                 doc.borrow().tree.document_element(host)

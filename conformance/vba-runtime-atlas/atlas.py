@@ -351,6 +351,9 @@ def typed_values():
 
 
 TYPED_OPS = ["+", "-", "*", "/", "\\", "Mod", "^", "&", "=", "<"]
+TYPED_LOGIC = ["And", "Or", "Xor", "Eqv", "Imp"]
+# Arithmetic Let back into the first typed variable ("+=:LL" is l1 = l1 + l2).
+TYPED_BACK = ["+", "-", "*", "\\", "Mod"]
 
 
 def typed_shape():
@@ -358,13 +361,16 @@ def typed_shape():
     each type with itself; both operands are Let into typed variables first (AtlasProbe.ApplyTyped)."""
     pairs = [("S", t) for t in "DLICYFTB"] + [(t, "S") for t in "DLICYFTB"] + [(t, t) for t in "SDLICYFTB"]
     calls, values = [], typed_values()
+
+    def operands(x, y):
+        # Against a String, three values of the other type; a type with itself, every pair (five
+        # Strings).
+        xs = values[x][:3] if y == "S" and x != "S" else values[x][:5] if x == y == "S" else values[x]
+        ys = values[y][:3] if x == "S" and y != "S" else values[y][:5] if x == y == "S" else values[y]
+        return [a + " " + b for a in xs for b in ys]
+
     for x, y in pairs:
-        for op in TYPED_OPS:
-            # Against a String, three values of the other type; a type with itself, every pair
-            # (five Strings).
-            xs = values[x][:3] if y == "S" and x != "S" else values[x][:5] if x == y == "S" else values[x]
-            ys = values[y][:3] if x == "S" and y != "S" else values[y][:5] if x == y == "S" else values[y]
-            calls += [(f"{op}:{x}{y}", a + " " + b) for a in xs for b in ys]
+        calls += [(f"{op}:{x}{y}", args) for op in TYPED_OPS for args in operands(x, y)]
     # One-argument functions and unary operators of a typed variable (AtlasProbe.ApplyTypedFn).
     unary = {
         "D": [r8w(w) for w in SPECIAL] + [r8(x) for x in (0.5, 1.5, 2.5, -0.5, -2.5, 0.1, 1e15 + 0.3, 123456789012345.6,
@@ -401,6 +407,12 @@ def typed_shape():
     for fn in ("Left:SL", "Right:SL", "Mid:SL", "LeftB:SL"):
         calls += [(fn, a + " " + b) for a in texts for b in counts]
     calls += [("String:LS", i4(n) + " " + b) for n in (0, 1, 3, -1) for b in texts]
+    # Logical operators on typed variables, then arithmetic Let back into the first typed variable
+    # (the compiled code's typed destinations: overflow and rounding of the stored result).
+    for x, y in pairs:
+        calls += [(f"{op}:{x}{y}", args) for op in TYPED_LOGIC for args in operands(x, y)]
+    for x, y in pairs:
+        calls += [(f"{op}=:{x}{y}", args) for op in TYPED_BACK for args in operands(x, y)]
     return [(f"typed-shape.{i + 1}", fn, args) for i, (fn, args) in enumerate(calls)]
 
 
@@ -1088,7 +1100,8 @@ def cmd_rows():
     write_rows("format-shape", format_shape(),
                "Format over custom masks: decimal ties per digit count, exponents, sections, string and date masks")
     write_rows("typed-shape", typed_shape(),
-               "operators on typed variables: String with each numeric type both ways, each type with itself")
+               "operators on typed variables: String with each numeric type both ways, each type with itself;"
+               " functions of typed variables; logical operators; arithmetic Let back into a typed variable")
     write_rows("logic-edges", logic_edges(),
                "Not And Or Xor Eqv Imp over subtype pairs; CLngPtr ties and edges; IsArray IsEmpty IsError IsNull"
                " IsObject IsMissing of every cell")
@@ -1370,7 +1383,8 @@ def cmd_judge(report_dir, *opts):
             for rid, fn, args in rows:
                 if rid not in answers:
                     continue
-                key = (by_token.get(fn) or by_token.get(fn.partition(":")[0], fn), backend)
+                head = fn.partition(":")[0]
+                key = (by_token.get(fn) or by_token.get(head) or by_token.get(head.removesuffix("="), fn), backend)
                 s = stats.setdefault(key, {"rows": 0, "matched": 0, "differing": 0, "refused": 0,
                                            "worst_ulp": 0, "class": "exact", "builds": set()})
                 s["rows"] += 1

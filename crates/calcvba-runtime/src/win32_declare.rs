@@ -66,6 +66,12 @@ pub enum Win32Declare {
     FindNextFileAnsi,
     FindNextFileWide,
     FindClose,
+    GlobalAlloc,
+    GlobalAllocLongCount,
+    GlobalLock,
+    GlobalUnlock,
+    GlobalSize,
+    GlobalFree,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -424,6 +430,24 @@ impl Win32Declare {
                 }
             }
             ("Sleep", [("Long", false)], None) => Some(Self::Sleep),
+            // The global heap: a handle is a LongPtr; the byte count is one too, or the Long of
+            // a declaration written before 64-bit Office.
+            ("GlobalAlloc", [("Long", false), ("LongPtr", false)], Some("LongPtr")) => {
+                Some(Self::GlobalAlloc)
+            }
+            ("GlobalAlloc", [("Long", false), ("Long", false)], Some("LongPtr")) => {
+                Some(Self::GlobalAllocLongCount)
+            }
+            ("GlobalLock", [("LongPtr", false)], Some("LongPtr")) => Some(Self::GlobalLock),
+            ("GlobalUnlock", [("LongPtr", false)], Some("Long" | "LongPtr")) => {
+                Some(Self::GlobalUnlock)
+            }
+            ("GlobalSize", [("LongPtr", false)], Some("Long" | "LongPtr")) => {
+                Some(Self::GlobalSize)
+            }
+            ("GlobalFree", [("LongPtr", false)], Some("Long" | "LongPtr")) => {
+                Some(Self::GlobalFree)
+            }
             ("SetLastError", [("Long", false)], None) => Some(Self::SetLastError),
             ("GetLastError", [], Some("Long")) => Some(Self::GetLastError),
             ("GetCurrentProcessId", [], Some("Long")) => Some(Self::GetCurrentProcessId),

@@ -46,6 +46,8 @@ mod win32_declare;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_find;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod win32_heap;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_profile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_time;

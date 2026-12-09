@@ -93,3 +93,17 @@ removes again. CalcVBA's VM3 and JIT lines are the same. CalcVBA reads "VBA buil
 its own string allocations, leaving out the copies a backend makes of a library call's arguments
 (so Len, InStr, Asc and their siblings leave the last error alone on both); Excel's answers to
 none= to doEvents= are what both will be built to.
+
+heap1 -> dc-8svfs.7: the global heap through GlobalAlloc, GlobalLock, GlobalUnlock, GlobalSize
+and GlobalFree, which CalcVBA emulates from the Win32 reference. alloc= to free= a GHND object
+(handle, size, address, zeroed bytes, a string stored and read back, two locks undone and a
+third unlock), each with Err.LastDllError after SetLastError 5; fixed= a GPTR object (its own
+address, GlobalUnlock twice); fixedSizes= and movableSizes= what GlobalSize reports for 14 sizes
+asked for (the reference says it may be more; "!" marks a failed allocation); discarded= a
+movable object of no bytes (handle, lock, LastDllError, size); fixedEmpty= a fixed one;
+flags0= to flags8000= GMEM_FIXED, an ignored 16-bit flag alone and with GMEM_MOVEABLE, and two
+flags the reference does not define; huge= 2^46 bytes. It frees every object it allocates, uses
+no handle after freeing it, and touches no file, no setting and not the clipboard. CalcVBA's
+choices where the reference is silent: LastDllError is left alone by a call that succeeds (so 5
+in most fields), GlobalSize is the size asked for, the discarded lock's error is 157, and
+undefined flags are refused (E5).

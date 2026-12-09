@@ -50,6 +50,12 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::FindNextFileAnsi
             | Win32Declare::FindNextFileWide
             | Win32Declare::FindClose
+            | Win32Declare::GlobalAlloc
+            | Win32Declare::GlobalAllocLongCount
+            | Win32Declare::GlobalLock
+            | Win32Declare::GlobalUnlock
+            | Win32Declare::GlobalSize
+            | Win32Declare::GlobalFree
             | Win32Declare::FileTimeToSystemTime
             | Win32Declare::SystemTimeToFileTime
     )
@@ -128,6 +134,12 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::FindFirstFileExWide => find_first_file_ex_wide as *const (),
         Win32Declare::FindNextFileAnsi => find_next_file_ansi as *const (),
         Win32Declare::FindNextFileWide => find_next_file_wide as *const (),
+        Win32Declare::GlobalAlloc => global_alloc as *const (),
+        Win32Declare::GlobalAllocLongCount => global_alloc_long_count as *const (),
+        Win32Declare::GlobalLock => global_lock as *const (),
+        Win32Declare::GlobalUnlock => global_unlock as *const (),
+        Win32Declare::GlobalSize => global_size as *const (),
+        Win32Declare::GlobalFree => global_free as *const (),
         Win32Declare::FindClose => find_close as *const (),
     };
     address.expose_provenance()
@@ -1409,6 +1421,115 @@ unsafe extern "C" fn find_next_file_wide(
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
     host.declare_find_next(search_handle(handle), data, true)
+}
+
+/// What a global-heap call answers when the reference does not describe it (a handle that is
+/// no object's, flags it does not define): the call is refused.
+fn refuse_heap(host: &StandardHostServices, operation: &'static str) {
+    host.refuse_declare(host.unsupported(crate::model::CapabilityId::DynamicLinking, operation));
+}
+
+/// GlobalAlloc (the Win32 reference): the handle of a new memory object, which for a fixed
+/// object (GMEM_FIXED, GPTR) is its address; NULL with ERROR_NOT_ENOUGH_MEMORY when there is
+/// no such memory.
+unsafe extern "C" fn global_alloc(
+    host: *const StandardHostServices,
+    flags: u32,
+    bytes: usize,
+) -> usize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    match host
+        .with_global_heap(|heap| heap.alloc(flags, bytes))
+        .flatten()
+    {
+        Some(Ok(handle)) => handle,
+        Some(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
+        None => {
+            refuse_heap(host, "global_alloc");
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn global_alloc_long_count(
+    host: *const StandardHostServices,
+    flags: u32,
+    bytes: u32,
+) -> usize {
+    // SAFETY: as GlobalAlloc.
+    unsafe { global_alloc(host, flags, bytes as usize) }
+}
+
+/// GlobalLock: the address of the object's first byte, counting the lock of a movable object;
+/// NULL for a movable object of no bytes, which is discarded (ERROR_DISCARDED is this
+/// situation's code in the system error list; Excel has not been asked).
+unsafe extern "C" fn global_lock(host: *const StandardHostServices, handle: usize) -> usize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    match host.with_global_heap(|heap| heap.lock(handle)) {
+        Some(Ok(address)) => address,
+        Some(Err(super::win32_heap::ERROR_DISCARDED)) => {
+            host.last_dll_error.set(super::win32_heap::ERROR_DISCARDED);
+            0
+        }
+        _ => {
+            refuse_heap(host, "global_lock");
+            0
+        }
+    }
+}
+
+/// GlobalUnlock: nonzero while the object is still locked, and for a fixed object; zero with
+/// NO_ERROR when its last lock is gone, and zero with ERROR_NOT_LOCKED when it had none.
+unsafe extern "C" fn global_unlock(host: *const StandardHostServices, handle: usize) -> isize {
+    use super::win32_heap::{ERROR_NOT_LOCKED, Unlocked};
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    match host.with_global_heap(|heap| heap.unlock(handle)) {
+        Some(Ok(Unlocked::Fixed | Unlocked::StillLocked)) => 1,
+        Some(Ok(Unlocked::Free)) => {
+            host.last_dll_error.set(0);
+            0
+        }
+        Some(Err(ERROR_NOT_LOCKED)) => {
+            host.last_dll_error.set(ERROR_NOT_LOCKED);
+            0
+        }
+        _ => {
+            refuse_heap(host, "global_unlock");
+            0
+        }
+    }
+}
+
+/// GlobalSize: the object's bytes; zero for a discarded object.
+unsafe extern "C" fn global_size(host: *const StandardHostServices, handle: usize) -> usize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    match host.with_global_heap(|heap| heap.size(handle)) {
+        Some(Ok(size)) => size,
+        _ => {
+            refuse_heap(host, "global_size");
+            0
+        }
+    }
+}
+
+/// GlobalFree: NULL once the object is freed.
+unsafe extern "C" fn global_free(host: *const StandardHostServices, handle: usize) -> usize {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    match host.with_global_heap(|heap| heap.free(handle)) {
+        Some(Ok(())) => 0,
+        _ => {
+            refuse_heap(host, "global_free");
+            handle
+        }
+    }
 }
 
 unsafe extern "C" fn find_close(host: *const StandardHostServices, handle: usize) -> i32 {

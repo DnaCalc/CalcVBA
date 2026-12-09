@@ -1405,6 +1405,44 @@ fn faithful_declare_bstr_functions_share_the_string_allocator() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn faithful_declare_global_heap_allocates_locks_and_frees() {
+    // The Win32 reference: GlobalAlloc gives a handle, which GlobalLock turns into an address
+    // (a fixed object is its own address); a movable object counts its locks, and
+    // GlobalUnlock answers nonzero while one is left, zero with NO_ERROR when the last is
+    // gone and zero with ERROR_NOT_LOCKED (158) when there was none; GlobalSize gives the
+    // bytes, GlobalFree NULL. A movable object of no bytes is discarded: it has no address.
+    // Excel is asked the same in heap1.bas (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-global-heap.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "True|True|True|12|5\nTrue|1|0|0|0|158\nTrue|1|8|True\nHello|0|True\n\
+             True|True|157|0|True",
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn faithful_declare_guid_strings_parse_to_guid_records() {
     // COM reference: IIDFromString and CLSIDFromString turn "{XXXXXXXX-XXXX-XXXX-XXXX-
     // XXXXXXXXXXXX}" into a GUID and return S_OK. Excel 16.0.20625 (vbe2, decl3.bas):

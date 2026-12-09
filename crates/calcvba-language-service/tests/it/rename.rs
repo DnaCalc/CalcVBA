@@ -90,14 +90,14 @@ fn renaming_a_local_touches_only_its_procedure() {
 fn renaming_a_function_reaches_qualified_calls_and_its_result_assignment() {
     let (mut ws, project, m1, m2, _) = fixture();
     let edits = ws
-        .rename(m2, find(MODULE2, "Twice", 0).start, "Double")
+        .rename(m2, find(MODULE2, "Twice", 0).start, "Doubled")
         .unwrap();
     let per_module = |m| edits.iter().filter(|e| e.module == m).count();
     assert_eq!(per_module(m1), 4, "{edits:#?}");
     assert_eq!(per_module(m2), 1);
     apply(&mut ws, &edits);
-    assert!(ws.module_text(m1).unwrap().contains("    Double = x * 2"));
-    assert!(ws.module_text(m2).unwrap().contains("Module1.Double(2)"));
+    assert!(ws.module_text(m1).unwrap().contains("    Doubled = x * 2"));
+    assert!(ws.module_text(m2).unwrap().contains("Module1.Doubled(2)"));
     assert_eq!(ws.diagnostics(project), vec![]);
 }
 

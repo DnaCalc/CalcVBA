@@ -331,6 +331,52 @@ impl Solution {
         Ok(next)
     }
 
+    /// Rename a component and its `VB_Name` in the same snapshot, keeping
+    /// the module's identity and the path backing its document.
+    pub fn with_module_name(
+        &self,
+        module: ModuleId,
+        name: &str,
+        version: i32,
+    ) -> Result<Solution, WorkspaceError> {
+        let old = self.module_state(module)?;
+        if self
+            .module_by_name(old.project, name)
+            .is_some_and(|other| other != module)
+        {
+            return Err(WorkspaceError::DuplicateModule(name.to_string()));
+        }
+        if old.name == name {
+            return Ok(self.clone());
+        }
+        let mut attributes = old.attributes.clone();
+        attributes.vb_name = name.to_string();
+        let mut next = self.clone();
+        next.modules[module.0 as usize] = Some(Arc::new(ModuleState {
+            project: old.project,
+            name: name.to_string(),
+            kind: old.kind,
+            attributes,
+            text: old.text_with_module_name(name),
+            file: old.file.clone(),
+            version,
+            line_index: OnceLock::new(),
+            parse: OnceLock::new(),
+        }));
+        let project = &mut next.projects[old.project.0 as usize];
+        if let Some((entry_module, procedure)) = project
+            .entry_point
+            .as_deref()
+            .and_then(|entry| entry.split_once('.'))
+            && fold_identifier(entry_module) == fold_identifier(&old.name)
+        {
+            let entry = format!("{name}.{procedure}");
+            Arc::make_mut(project).entry_point = Some(entry);
+        }
+        next.changed();
+        Ok(next)
+    }
+
     /// This solution with a module's whole text replaced.
     pub fn with_module_text(
         &self,
@@ -1078,6 +1124,54 @@ impl Workspace {
 }
 
 impl ModuleState {
+    fn text_with_module_name(&self, name: &str) -> String {
+        let mut text = self.text.clone();
+        let header = self.header_len();
+        let mut offset = header;
+        let mut name_range = None;
+        for line in calcvba_syntax::lines::split_inclusive(&self.text[header..]) {
+            if let Some((key, value)) = line.split_once('=') {
+                let mut words = key.split_whitespace();
+                if words
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("Attribute"))
+                    && words
+                        .next()
+                        .is_some_and(|word| word.eq_ignore_ascii_case("VB_Name"))
+                    && words.next().is_none()
+                {
+                    let value = value.trim_start_matches([' ', '\t']);
+                    if let Some((calcvba_syntax::SyntaxKind::StringLiteral, old_name)) =
+                        calcvba_syntax::lexer::tokenize(value).first()
+                    {
+                        let start = offset + line.len() - value.len();
+                        name_range = Some(start..start + old_name.len());
+                    }
+                }
+            }
+            offset += line.len();
+        }
+        if let Some(range) = name_range {
+            text.replace_range(range, &format!("\"{name}\""));
+            return text;
+        }
+        let eol = calcvba_syntax::lines::split_inclusive(&self.text)
+            .next()
+            .map(|line| &line[line.trim_end_matches(['\r', '\n']).len()..])
+            .filter(|eol| !eol.is_empty())
+            .unwrap_or("\r\n");
+        let boundary = if header > 0 && !text[..header].ends_with(['\r', '\n']) {
+            eol
+        } else {
+            ""
+        };
+        text.insert_str(
+            header,
+            &format!("{boundary}Attribute VB_Name = \"{name}\"{eol}"),
+        );
+        text
+    }
+
     /// The compiler's input for the module: its compiler text.
     fn unit(&self) -> ModuleUnit {
         ModuleUnit {

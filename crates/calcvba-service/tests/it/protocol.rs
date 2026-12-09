@@ -424,9 +424,19 @@ fn diagnostics_compile_and_snapshots() {
 #[test]
 fn rename_returns_checked_edits_and_applies_on_request() {
     let mut session = Session::started();
+    let before = session.call("ping", json!({}))["snapshot"].clone();
+    for (name, apply) in [("Double", false), ("dOuBlE", true), ("LongPtr", true)] {
+        let error = session.error(
+            "edit.rename",
+            json!({"symbol_id": "function:VBAProject.Module1.Twice", "new_name": name, "apply": apply}),
+        );
+        assert_eq!(error["code"], "rename_refused");
+        assert_eq!(error["details"]["reason"], "invalid_name");
+    }
+    assert_eq!(session.call("ping", json!({}))["snapshot"], before);
     let data = session.ok(
         "edit.rename",
-        json!({"symbol_id": "function:VBAProject.Module1.Twice", "new_name": "Double"}),
+        json!({"symbol_id": "function:VBAProject.Module1.Twice", "new_name": "Doubled"}),
     );
     let edits = data["changes"][0]["edits"].as_array().unwrap();
     assert_eq!(data["changes"][0]["module"], json!("Module1"));
@@ -454,14 +464,14 @@ fn rename_returns_checked_edits_and_applies_on_request() {
 
     let applied = session.call(
         "edit.rename",
-        json!({"module": "Module1", "position": at(MODULE1, "Twice(2)", 0), "new_name": "Double", "apply": true}),
+        json!({"module": "Module1", "position": at(MODULE1, "Twice(2)", 0), "new_name": "Doubled", "apply": true}),
     );
     assert_eq!(applied["ok"], json!(true));
     let read = applied["snapshot"].as_u64().unwrap();
     let after = applied["data"]["snapshot_after"].as_u64().unwrap();
     assert!(after > read);
     let text = session.ok("module.text", json!({"module": "Module1"}));
-    assert_eq!(text["text"], json!(MODULE1.replace("Twice", "Double")));
+    assert_eq!(text["text"], json!(MODULE1.replace("Twice", "Doubled")));
     assert_eq!(session.ok("compile", json!({}))["ok"], json!(true));
 }
 

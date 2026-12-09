@@ -493,7 +493,7 @@ fn library_spelling(name: &str) -> Option<&'static str> {
 /// Words the parser reads as identifiers that the VBA language reference
 /// spells as keywords and that are never names: the built-in types and the
 /// declaration modifiers.
-fn reserved_identifier(name: &str) -> Option<&'static str> {
+pub(crate) fn reserved_identifier(name: &str) -> Option<&'static str> {
     [
         "Boolean", "Byte", "Currency", "Date", "Decimal", "Double", "Integer", "Long", "LongLong",
         "LongPtr", "Object", "PtrSafe", "Single", "String", "Variant",

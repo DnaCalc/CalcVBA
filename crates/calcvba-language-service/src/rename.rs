@@ -136,7 +136,7 @@ impl Solution {
             return Err(RenameError::NotRenamable);
         }
         // A module (its declaration is the empty range at its start) is
-        // renamed by its file and `Attribute VB_Name`.
+        // renamed through the workspace's module operation.
         let declaration = self
             .bound_declaration(symbol)
             .filter(|d| !d.range.is_empty())
@@ -508,10 +508,9 @@ pub(crate) fn apply_edits(ws: &Solution, edits: &[TextEdit]) -> BTreeMap<ModuleI
     out
 }
 
-/// A VBA identifier: a letter, then letters, digits and underscores, at most
-/// 255 characters. Whether a keyword may be used as the name is left to the
-/// parser: the rename is refused when an edited module no longer parses.
-fn validate_identifier(name: &str) -> Result<(), RenameError> {
+/// A VBA identifier for a rename, with the parser's contextual keywords
+/// still available where the grammar permits them.
+pub fn validate_identifier(name: &str) -> Result<(), RenameError> {
     let mut chars = name.chars();
     let valid_start = chars.next().is_some_and(char::is_alphabetic);
     let valid_rest = chars.all(|c| c.is_alphanumeric() || c == '_');
@@ -524,6 +523,16 @@ fn validate_identifier(name: &str) -> Result<(), RenameError> {
         return Err(RenameError::InvalidName(
             "an identifier has at most 255 characters".to_string(),
         ));
+    }
+    let folded = fold_identifier(name);
+    if crate::pretty::reserved_identifier(name).is_some()
+        || matches!(folded.as_str(), "endif" | "rem")
+        || calcvba_syntax::keyword_kind(&folded)
+            .is_some_and(|kind| !kind.is_contextual_name_keyword())
+    {
+        return Err(RenameError::InvalidName(format!(
+            "`{name}` is a reserved VBA word"
+        )));
     }
     Ok(())
 }

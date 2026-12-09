@@ -43,6 +43,7 @@ pub const COMMANDS: &[&str] = &[
     "workspace.status",
     "module.text",
     "module.add",
+    "module.rename",
     "module.remove",
     "module.set_text",
     "module.change",

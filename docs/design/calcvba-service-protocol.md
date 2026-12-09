@@ -159,6 +159,9 @@ uses it to replace the text of a document another client changed:
 {"event": "module_text", "protocol": "1.7", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
+A rename from another connection includes `previous_module` with the old
+name and `module` with the new name, along with the updated text.
+
 ### Error codes
 
 | code | meaning |
@@ -211,7 +214,7 @@ The response data:
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
   `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
-  `watch.check`, and 1.7 a disk `path` on `module.add`).
+  `watch.check`, and 1.7 a disk `path` on `module.add` and `module.rename`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -343,6 +346,7 @@ each module's text is its stream's source as the compiler compiles it,
 the workspace; the file is not written.
 | `module.text` | `module` | `{module, text, version}` |
 | `module.add` | `project`, `name`, `kind`, `text?`, `pretty_list?`, `path?` | `ModuleInfo` |
+| `module.rename` | `module`, `new_name` | `ModuleInfo` (with `linked` when the file is shared) |
 | `module.remove` | `module` | `{}` |
 | `module.set_text` | `module`, `text`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
 | `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?`, `linked?` | `ModuleInfo` |
@@ -358,6 +362,11 @@ the workspace; the file is not written.
   `text` as the editor buffer. If `text` is omitted, the buffer starts with
   the file text or is empty for a new file. `module.add` updates the open
   workspace. The project system owns the project file and its Includes.
+- `module.rename` changes the component name and its `Attribute VB_Name` in
+  the workspace. Its file path stays the same, and `module.save` writes the
+  renamed document. The command edits the component's name only. If multiple
+  projects include the file, the command renames all copies together and
+  refuses when the copies have different text (`conflicting_edits`).
 - `module.save` (1.3) writes the module's text to its file, as an IDE's
   save, under the write lock vbacli's edits take (cvr1 0249 findings 2 and
   8): the file is checked again as it is replaced (on Linux by exchanging

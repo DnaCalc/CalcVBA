@@ -618,6 +618,92 @@ fn an_added_existing_module_keeps_the_disk_bytes_as_its_save_baseline() {
     assert!(!duplicate.exists());
 }
 
+#[test]
+fn module_rename_preserves_the_document_and_survives_saving_and_reopening() {
+    let project = counter_project("rename-module");
+    let path = project.with_file_name("Counter.cls");
+    let mut session = Session::started();
+    session.open(&project);
+    let ws = session.server.workspace();
+    let project_id = ws.project_by_name("Counting").unwrap();
+    let id = ws.module_by_name(project_id, "Counter").unwrap();
+    let before = ws.current_solution();
+
+    let duplicate = session.error(
+        "module.rename",
+        json!({"module": "Counter", "new_name": "module1"}),
+    );
+    assert_eq!(duplicate["code"], "duplicate_module");
+    let invalid = session.error(
+        "module.rename",
+        json!({"module": "Counter", "new_name": "Double"}),
+    );
+    assert_eq!(invalid["details"]["reason"], "invalid_name");
+    assert_eq!(session.server.workspace().snapshot(), before.snapshot());
+
+    let renamed = session.ok(
+        "module.rename",
+        json!({"module": "Counter", "new_name": "Tally"}),
+    );
+    assert_eq!(renamed["name"], "Tally");
+    assert_eq!(renamed["file"], json!(path));
+    assert_eq!(renamed["version"], 1);
+    let ws = session.server.workspace();
+    assert_eq!(ws.module_by_name(project_id, "Tally"), Some(id));
+    assert_eq!(ws.module_by_name(project_id, "Counter"), None);
+    assert_eq!(before.module_name(id), Some("Counter"));
+    let expected = COUNTER_CLS.replace("VB_Name = \"Counter\"", "VB_Name = \"Tally\"");
+    assert_eq!(ws.module_text(id), Some(expected.as_str()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), COUNTER_CLS);
+    session.ok("module.save", json!({"module": "Tally"}));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+
+    let mut reopened = Session::started();
+    reopened.open(&project);
+    assert_eq!(
+        reopened.ok("module.text", json!({"module": "Tally"}))["text"],
+        expected
+    );
+}
+
+#[test]
+fn a_linked_module_rename_updates_both_names_with_one_snapshot() {
+    let app = root_and_lib_sharing_tools("rename-linked");
+    let mut session = Session::started();
+    session.open(&app);
+    let different = format!("{SHARED_TOOLS}' Unshared changes\r\n");
+    session.ok(
+        "module.set_text",
+        json!({"module": "Lib.Tools", "text": different}),
+    );
+    let before = session.server.workspace().snapshot();
+    let error = session.error(
+        "module.rename",
+        json!({"module": "Root.Tools", "new_name": "ServiceTools"}),
+    );
+    assert_eq!(error["code"], "conflicting_edits");
+    assert_eq!(session.server.workspace().snapshot(), before);
+    session.ok(
+        "module.set_text",
+        json!({"module": "Lib.Tools", "text": SHARED_TOOLS}),
+    );
+
+    let result = session.ok(
+        "module.rename",
+        json!({"module": "Root.Tools", "new_name": "ServiceTools"}),
+    );
+    assert_eq!(result["linked"][0]["project"], "Lib");
+    assert_eq!(result["linked"][0]["name"], "ServiceTools");
+    let first = session.ok("module.text", json!({"module": "Root.ServiceTools"}));
+    let second = session.ok("module.text", json!({"module": "Lib.ServiceTools"}));
+    assert_eq!(first, second);
+    assert_eq!(
+        first["text"],
+        SHARED_TOOLS.replace("VB_Name = \"Tools\"", "VB_Name = \"ServiceTools\"")
+    );
+    session.ok("module.save", json!({"module": "Lib.ServiceTools"}));
+}
+
 const SHARED_TOOLS: &str = "Attribute VB_Name = \"Tools\"\r
 Option Explicit\r
 \r

@@ -275,19 +275,26 @@ impl Server {
                 let Some(text) = current.module_text(module) else {
                     continue;
                 };
-                if !owed.contains(&module)
+                let name = current.module_name(module);
+                let previous_name = seen.module_name(module).filter(|old| Some(*old) != name);
+                if previous_name.is_none()
+                    && !owed.contains(&module)
                     && seen
                         .module_text(module)
                         .is_some_and(|before| same(before, text))
                 {
                     continue;
                 }
-                lines.push(event(json!({
+                let mut data = json!({
                     "project": current.project_name(project),
-                    "module": current.module_name(module),
+                    "module": name,
                     "text": text,
                     "version": current.module_version(module),
-                })));
+                });
+                if let Some(previous_name) = previous_name {
+                    data["previous_module"] = json!(previous_name);
+                }
+                lines.push(event(data));
             }
         }
         for project in seen.projects().into_iter().filter(|p| opened.contains(p)) {
@@ -427,6 +434,7 @@ impl Server {
             "workspace.status" => Ok(json!({"projects": self.project_infos(&self.ws.projects())})),
             "module.text" => self.module_text(args),
             "module.add" => self.module_add(args),
+            "module.rename" => self.module_rename(args),
             "module.remove" => self.module_remove(args),
             "module.set_text" => self.module_set_text(args),
             "module.change" => self.module_change(args),
@@ -879,6 +887,46 @@ impl Server {
         let module = self.module_arg(args)?;
         self.ws.remove_module(module).map_err(workspace_failure)?;
         Ok(json!({}))
+    }
+
+    fn module_rename(&mut self, args: &Value) -> Outcome {
+        let module = self.module_arg(args)?;
+        let name = str_arg(args, "new_name")?;
+        calcvba_language_service::rename::validate_identifier(name)
+            .map_err(|error| rename_refused("invalid_name", &error.to_string()))?;
+        if name.chars().count() > 31 {
+            return Err(rename_refused(
+                "invalid_name",
+                "a module name has at most 31 characters",
+            ));
+        }
+        let linked = self.ws.linked_modules(module);
+        let text = self.ws.module_text(module);
+        if linked
+            .iter()
+            .any(|other| self.ws.module_text(*other) != text)
+        {
+            return Err(fail(
+                codes::CONFLICTING_EDITS,
+                "the modules backed by this file have different text",
+            ));
+        }
+        let base = self.ws.snapshot();
+        let modules = std::iter::once(module).chain(linked.iter().copied());
+        let version = modules
+            .clone()
+            .filter_map(|id| self.ws.module_version(id))
+            .max()
+            .unwrap_or_default()
+            .saturating_add(1);
+        let mut next = self.ws.current_solution();
+        for id in modules {
+            next = next
+                .with_module_name(id, name, version)
+                .map_err(workspace_failure)?;
+        }
+        self.ws.try_apply(base, next).map_err(workspace_failure)?;
+        Ok(self.with_linked(self.module_info(module), &linked))
     }
 
     fn module_set_text(&mut self, args: &Value) -> Outcome {

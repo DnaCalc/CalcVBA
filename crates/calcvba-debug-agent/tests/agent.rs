@@ -128,6 +128,25 @@ impl DebugCompiler for Manifests {
         )
     }
 
+    fn project_unit(&self) -> usize {
+        self.0.len() - 1
+    }
+
+    fn compile_in_project(
+        &mut self,
+        unit: usize,
+        program: &CalcProgram,
+        input: FrameInput<'_>,
+    ) -> Result<FrameCode, FrameCompileError> {
+        calcvba_bind::frame_code::compile_in_project(
+            &self.0[unit],
+            &NullTypeLibs,
+            program,
+            input,
+            &ElaborateOptions::default(),
+        )
+    }
+
     fn compile_edit(
         &mut self,
         unit: usize,
@@ -910,6 +929,265 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
              [<Non-Basic Code>]",
         ]
     );
+}
+
+/// Q7 after Reset and Q7f (design mode): while no VBA runs, an Immediate line runs with no
+/// procedure, seeing what the project makes public (`? hits` is an implicit Empty), and a watch
+/// reads a Public variable; a procedure the line calls stops at its breakpoint with
+/// `[<Debug Window>]` below it (Q2c typed `Recurse 2` there). Hovers are break mode's only.
+#[test]
+fn the_immediate_window_and_watches_run_while_no_vba_runs() {
+    let modules: Modules = &[
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgStep", ModuleKind::Procedural, DBG_STEP_TWICE),
+    ];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let evaluate = |adapter: &mut Adapter, expression: &str, context| {
+            let reply = adapter.call(Command::Evaluate {
+                expression: expression.into(),
+                frame: None,
+                context,
+            });
+            match reply {
+                Ok(Reply::Evaluate { value }) => {
+                    format!("{expression}: {} {}", value.value, value.type_name)
+                }
+                Err(error) => format!("{expression}: {:?} {}", error.code, error.message),
+                other => format!("{expression}: {other:?}"),
+            }
+        };
+        for (expression, context) in [
+            ("Twice(2)", EvaluateContext::Watch),
+            ("? hits", EvaluateContext::Repl),
+            ("modObj Is Nothing", EvaluateContext::Watch),
+            ("hits", EvaluateContext::Watch),
+            (
+                "Set modObj = New Collection: modObj.Add 5",
+                EvaluateContext::Repl,
+            ),
+            ("modObj.Count", EvaluateContext::Watch),
+            ("modObj", EvaluateContext::Hover),
+        ] {
+            log.push(evaluate(adapter, expression, context));
+        }
+        let Ok(Reply::Breakpoints { breakpoints: set }) =
+            adapter.call(breakpoints(2, &[3], revision_text(DBG_STEP_TWICE)))
+        else {
+            panic!("breakpoints")
+        };
+        assert!(set[0].verified);
+        let line = adapter.send(Command::Evaluate {
+            expression: "? Twice(3)".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped in Twice")
+        };
+        log.push(format!(
+            "{:?} at line {}",
+            stopped.reason,
+            stopped.location.unwrap().line
+        ));
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        log.push(
+            frames
+                .iter()
+                .map(|frame| frame.name.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        log.push(evaluate(adapter, "v * 10", EvaluateContext::Watch));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log.push(format!("{:?}", adapter.response(line).map(|_| ())));
+        assert_eq!(
+            adapter.call(breakpoints(2, &[], revision_text(DBG_STEP_TWICE))),
+            Ok(Reply::Breakpoints {
+                breakpoints: Vec::new()
+            })
+        );
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Twice(2): 4 Long",
+            "? hits:  ",
+            "modObj Is Nothing: True Boolean",
+            "hits: Evaluation <Expression not defined in context>",
+            "Set modObj = New Collection: modObj.Add 5:  ",
+            "modObj.Count: 1 Long",
+            "modObj: NotPaused data tips show values in break mode only",
+            "Breakpoint at line 3",
+            "VBAProject.DbgStep.Twice, [<Debug Window>]",
+            "v * 10: 30 Long",
+            "Ok(())",
+        ]
+    );
+}
+
+/// A host that stays loaded between calls (DNA Calc between recalculations) is in the VBE's
+/// design mode then: an edit to a procedure body applies there and runs from the next call,
+/// module variables keeping their values; one that adds a procedure needs a reset, as at a
+/// stop; and an Immediate line reads the state the calls left.
+#[test]
+fn an_edit_between_calls_runs_from_the_next_call() {
+    const BEFORE: &str = "Public n As Long\r\n\r\nFunction Value() As Long\r\n    n = n + 1\r\n    Value = n * 10\r\nEnd Function\r\n";
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, BEFORE)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let units = compile_closure(projects);
+    let (manifest, program, map) = &units[0];
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(map)]).unwrap();
+    let (link, requests, replies) = Link::in_memory();
+    let sources = vec![ModuleSource {
+        unit: 0,
+        name: "Mod1".into(),
+        path: None,
+        text: BEFORE.into(),
+    }];
+    let session = Rc::new(RefCell::new(Session::new(
+        Some(link),
+        vec![program],
+        vec![Some(map)],
+        sources,
+        pause,
+    )));
+    session
+        .borrow_mut()
+        .set_compiler(Box::new(Manifests(vec![manifest.clone()])));
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    // The host's idle handler answers what arrived between calls.
+    let mut next = 0;
+    let mut ask = |vm: &mut Vm3<'_>, command: Command| -> Result<Reply, WireError> {
+        next += 1;
+        requests
+            .send(Inbound::Request(Request { id: next, command }))
+            .unwrap();
+        session.borrow_mut().attention(vm);
+        loop {
+            match replies.try_recv().expect("a reply") {
+                Message::Response(response) if response.id == next => {
+                    return response.into_result();
+                }
+                Message::Event(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    assert_eq!(ask(&mut vm, Command::ConfigurationDone), Ok(Reply::Done));
+    let value = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|f| f.name == "Value")
+            .unwrap(),
+    );
+    let call = |vm: &mut Vm3<'_>| {
+        vm.invoke_function_values(value, Vec::new())
+            .unwrap()
+            .as_i32()
+    };
+    assert_eq!(call(&mut vm), Some(10));
+    let edit = |text: String| Command::ApplyEdits {
+        edits: vec![ModuleEdit { module: 1, text }],
+    };
+    let Ok(Reply::Edited { changed, .. }) = ask(&mut vm, edit(BEFORE.replace("n * 10", "n * 100")))
+    else {
+        panic!("the edit applies between calls")
+    };
+    assert_eq!(changed, ["Mod1.Value"]);
+    assert_eq!(call(&mut vm), Some(200));
+    let refused = ask(&mut vm, edit(format!("{BEFORE}Sub Extra()\r\nEnd Sub\r\n")));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NeedsReset);
+    let Ok(Reply::Evaluate { value: n }) = ask(
+        &mut vm,
+        Command::Evaluate {
+            expression: "n".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        },
+    ) else {
+        panic!("a design-mode watch")
+    };
+    assert_eq!((n.value.as_str(), n.type_name.as_str()), ("2", "Long"));
+    assert_eq!(call(&mut vm), Some(300));
+}
+
+/// dap1's P3 (the VBE's Locals window edits, vbe1 2026-12-09): the typed text is an expression
+/// in the frame, assigned with the variable's type; a name not in scope is an implicit Empty
+/// (the module has no Option Explicit); a value the type cannot take is a run-time error and
+/// the variable keeps its value; an object row takes no value.
+#[test]
+fn locals_edits_are_expressions_assigned_as_the_vbe_assigns_them() {
+    const P3: &str = "Type Pt\r\n    x As Long\r\nEnd Type\r\nSub Main()\r\n    Dim r As Long, s As String, v As Variant, p As Pt\r\n    Dim a(1 To 3) As Long, c As Collection\r\n    Set c = New Collection\r\n    r = 1: s = \"a\": v = 2\r\n    Stop\r\n    Debug.Print r; s; v; p.x; a(2)\r\nEnd Sub\r\n";
+    let modules: Modules = &[("Module1", ModuleKind::Procedural, P3)];
+    let (log, outcome) = debug_project(modules, |adapter| {
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped at Stop")
+        };
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes {
+            frame: frames[0].id,
+        }) else {
+            panic!("scopes")
+        };
+        let locals = scopes[0].reference;
+        let mut log = Vec::new();
+        for (name, typed) in [
+            ("r", "41 + 1"),
+            ("r", "\"abc\""),
+            ("r", "abc"),
+            ("r", "2.5"),
+            ("s", "hi"),
+            ("s", "\"hi\""),
+            ("v", "\"x\""),
+            ("v", "3 + 4"),
+            ("c", "Nothing"),
+        ] {
+            let reply = adapter.call(Command::SetVariable {
+                reference: locals,
+                variable: name.into(),
+                value: typed.into(),
+            });
+            log.push(match reply {
+                Ok(Reply::Evaluate { value }) => {
+                    format!("{name} {typed}: {} {}", value.value, value.type_name)
+                }
+                Err(error) => format!("{name} {typed}: {}", error.message),
+                other => format!("{name} {typed}: {other:?}"),
+            });
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log[..8],
+        [
+            "r 41 + 1: 42 Long",
+            "r \"abc\": Run-time error '13': Type mismatch",
+            "r abc: 0 Long",
+            "r 2.5: 2 Long",
+            "s hi: \"\" String",
+            "s \"hi\": \"hi\" String",
+            "v \"x\": \"x\" Variant/String",
+            "v 3 + 4: 7 Variant/Integer",
+        ]
+    );
+    assert!(log[8].starts_with("c Nothing: "), "{}", log[8]);
+    assert!(!log[8].contains("Nothing Collection"), "{}", log[8]);
 }
 
 /// Q6d: a watch whose names are not all in scope in its procedure reads `<Expression not
@@ -1991,6 +2269,36 @@ mod hosted;
 
 /// A process has one rendezvous file: one attach point at a time.
 static ONE_ATTACH_POINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A host that turns its debugger off (DNA Calc's Debug VBA switch, the XLL's `xlAutoClose`)
+/// closes the agent's port with it: no adapter is greeted by a debugger that is gone, and an
+/// add-in unloaded afterwards leaves no thread of the agent's waiting in its code.
+#[test]
+fn dropping_the_attach_point_closes_its_port() {
+    use calcvba_debug_agent::AttachPoint;
+    use calcvba_debug_wire::{Hello, PROTOCOL, RunState};
+    let _one = ONE_ATTACH_POINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let hello = Hello {
+        protocol: PROTOCOL,
+        pid: std::process::id(),
+        host: "turns-off".into(),
+        program: "Book1.xlsm".into(),
+        token: None,
+        state: RunState::Idle,
+        modules: Vec::new(),
+    };
+    let (point, incoming) = AttachPoint::open(hello, std::sync::Arc::new(|| {})).unwrap();
+    let addr = point.local_addr();
+    drop(incoming);
+    drop(point);
+    let connected = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2));
+    assert!(
+        connected.is_err(),
+        "{addr} still accepts connections after its attach point was dropped"
+    );
+}
 
 /// The IDE's side of an adapter (`calcvba_dap::serve`) running in this process over pipes.
 struct Ide {

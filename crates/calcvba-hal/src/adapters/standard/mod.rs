@@ -18,6 +18,8 @@ macro_rules! hal_contract_assert {
     };
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod base64;
 #[cfg(not(windows))]
 mod builtin_com;
 mod com;
@@ -41,6 +43,8 @@ mod ui;
 mod virtual_fs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_declare;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod win32_profile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod win32_time;
 #[cfg(any(target_os = "linux", target_os = "wasi"))]
@@ -611,7 +615,7 @@ impl StandardHostServices {
                 );
                 if !self.policy.allow_filesystem_mutation {
                     hal_contract_assert!(
-                        entry.mode == 0,
+                        entry.mode == 0 || entry.read_only,
                         "op={} observed mutable handle {} while mutation policy is disabled",
                         op,
                         handle

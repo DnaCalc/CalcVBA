@@ -1129,3 +1129,42 @@ fn faithful_declare_set_last_error_sets_last_dll_error() {
         assert_eq!(stderr.trim(), "5|0|1234|-536870911", "{backend}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_crypt_base64_round_trips() {
+    // Win32 reference, CryptBinaryToStringW/CryptStringToBinaryW with CRYPT_STRING_BASE64: a NULL
+    // output asks for the size (the string's including its NUL, the bytes needed); a written
+    // string's count excludes the NUL; CRYPT_STRING_NOCRLF leaves out the new-line sequence;
+    // cchString 0 reads to the NUL; pdwSkip reads 0 with no header and pdwFlags the format
+    // used. Line breaks (no NOCRLF), a short output buffer and other characters are refused until
+    // Excel answers them (dc-8svfs.7).
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-base64.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "1|21|1|20|SGVsbG8sIFdvcmxkIQ==|1|13|0|1|1|13|Hello, World!\n\
+             344|AAECAwQF|/P3+/w==|1|256|True|1|3|Hel\n\
+             True|True|True",
+            "{backend}"
+        );
+    }
+}

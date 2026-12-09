@@ -699,6 +699,101 @@ fn edits_to_one_file_shared_by_two_projects_agree_or_write_nothing() {
     assert_eq!(std::fs::read_to_string(&util).unwrap(), four);
 }
 
+// cvr1 0249 findings 5 and 8: an IDE's save (`module.save`) of a module
+// whose file backs a module of another open project follows vbacli's rule:
+// the other module takes the saved text (and the saving IDE hears of it);
+// different unsaved text there refuses the save, and nothing is written.
+#[test]
+fn a_save_to_a_file_two_projects_share_gives_both_the_text_or_writes_nothing() {
+    let (app, lib, util) = shared_file_projects("shared-save");
+    let mut server = Server::new();
+    let hello = r#"{"id": 0, "command": "initialize", "args": {"events": ["module_text"]}}"#;
+    assert!(server.handle(hello).line.contains(r#""ok":true"#));
+    request(&mut server, 1, "workspace.open", json!({"path": app}));
+    request(&mut server, 2, "workspace.open", json!({"path": lib}));
+    let text_of = |server: &mut Server, module: &str| {
+        request(server, 0, "module.text", json!({"module": module}))["data"].clone()
+    };
+    let version = text_of(&mut server, "Lib.Util")["version"]
+        .as_i64()
+        .unwrap();
+
+    let mine = SHARED_UTIL.replace("Base = 1", "Base = 2");
+    request(
+        &mut server,
+        3,
+        "module.set_text",
+        json!({"module": "App.Util", "text": mine}),
+    );
+    assert!(server.events().is_empty());
+    request(&mut server, 4, "module.save", json!({"module": "App.Util"}));
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), mine);
+    let lib_util = text_of(&mut server, "Lib.Util");
+    assert_eq!(lib_util["text"], json!(mine), "{lib_util}");
+    assert!(
+        lib_util["version"].as_i64().unwrap() > version,
+        "{lib_util}"
+    );
+    let events: Vec<Value> = server
+        .events()
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["data"]["project"], json!("Lib"), "{events:?}");
+    assert_eq!(events[0]["data"]["text"], json!(mine), "{events:?}");
+
+    // Unsaved text of its own in Lib.Util: App.Util's save is refused.
+    let theirs = SHARED_UTIL.replace("Base = 1", "Base = 3");
+    request(
+        &mut server,
+        5,
+        "module.set_text",
+        json!({"module": "Lib.Util", "text": theirs}),
+    );
+    let again = SHARED_UTIL.replace("Base = 1", "Base = 4");
+    request(
+        &mut server,
+        6,
+        "module.set_text",
+        json!({"module": "App.Util", "text": again}),
+    );
+    let refused: Value = serde_json::from_str(
+        &server
+            .handle(
+                &json!({"id": 7, "command": "module.save", "args": {"module": "App.Util"}})
+                    .to_string(),
+            )
+            .line,
+    )
+    .unwrap();
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert_eq!(
+        refused["errors"][0]["code"],
+        json!("conflicting_edits"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), mine);
+    assert_eq!(text_of(&mut server, "Lib.Util")["text"], json!(theirs));
+
+    // When the two agree, the save writes, and either module saves again.
+    request(
+        &mut server,
+        8,
+        "module.set_text",
+        json!({"module": "App.Util", "text": theirs}),
+    );
+    request(&mut server, 9, "module.save", json!({"module": "App.Util"}));
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), theirs);
+    request(
+        &mut server,
+        10,
+        "module.save",
+        json!({"module": "Lib.Util"}),
+    );
+    assert_eq!(std::fs::read_to_string(&util).unwrap(), theirs);
+}
+
 // cvr1 0249 finding 5: a rename in a file two projects share gives the other
 // project the renamed declaration too; where that project still calls the
 // old name, the rename adds a compile error there and is refused.

@@ -343,3 +343,247 @@ fn an_edit_at_a_stop_runs_from_the_procedures_next_call_and_watches_see_it() {
     assert_eq!(scaled(8.0), 24.0);
     assert_eq!(seen.borrow().watches, [Some(21.0), Some(24.0)]);
 }
+
+/// The idle handler runs VBA too (the Immediate window and Watches in design mode,
+/// dc-jz14k.3), so a host's COM policy covers it as it covers a call: native COM is refused
+/// there under a host that denies it.
+#[test]
+fn the_idle_handler_runs_under_the_hosts_com_policy() {
+    struct Continue;
+    impl<'a> DebugHost<'a> for Continue {
+        fn stopped(&mut self, _vm: &mut Vm3<'a>, _stop: DebugStop) -> DebugResume {
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+    struct Probe(Rc<RefCell<Option<bool>>>);
+    impl DebugInstaller for Probe {
+        fn install<'a>(self: Box<Self>, _target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let refused = self.0;
+            DebugInstall {
+                host: Box::new(Continue),
+                idle: Box::new(move |_vm: &mut Vm3<'a>| {
+                    *refused.borrow_mut() =
+                        Some(calcvba_com::authorize_native_com("com.dispatch", "idle").is_err());
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+    let safe =
+        calcvba_hal::PolicyHost::safe(calcvba_hal::adapters::builder::HostBuilder::new().build());
+    let session = debug_module()
+        .with_host(safe.into_host())
+        .into_session(Backend::Interpreter)
+        .unwrap();
+    let refused = Rc::new(RefCell::new(None));
+    session
+        .attach_debugger(Box::new(Probe(Rc::clone(&refused))))
+        .unwrap();
+    session.debug_idle().unwrap();
+    assert_eq!(*refused.borrow(), Some(true));
+}
+
+/// A document module's event handler under the debugger (dc-95pu4): it has no typed entry, so
+/// the session attaches the document and runs the handler in VM3 frames, where it stops at a
+/// breakpoint like any call. Linux-runnable: the document type is the stand-in
+/// `AlphaLib.SheetDoc` (service_early_binding.rs), whose `Changed` event passes an `Item`.
+mod document_events {
+    use super::*;
+    use crate::service_early_binding::{NodeKind, TwoLibResolver, World, make_object};
+    use calcvba_host_api as api;
+
+    const API: &str = "Public Counter As Long\nPublic Function ReadCounter() As Long\n    ReadCounter = Counter\nEnd Function\n";
+    /// Line 3 is the breakpoint's.
+    const DOC: &str = "Private Sub SheetDoc_Changed(ByVal Target As AlphaLib.Item)\n    If Target Is Nothing Then Exit Sub\n    Counter = Counter + 1\nEnd Sub\n";
+
+    fn manifest() -> sym::SymbolProjectManifest {
+        let mut document = sym::ModuleAttributes::named("Doc1");
+        document.host_document_type = Some("AlphaLib.SheetDoc".into());
+        document.vb_predeclared_id = true;
+        let library = |name: &str| sym::ProjectReference::TypeLibrary {
+            name: name.into(),
+            guid: None,
+            version_major: Some(1),
+            version_minor: Some(0),
+            lcid: None,
+            import_lib: None,
+        };
+        sym::SymbolProjectManifest {
+            project_name: "VBAProject".into(),
+            project_kind: sym::ProjectKind::Library,
+            modules: vec![
+                sym::ModuleUnit {
+                    module_name: "Api".into(),
+                    module_kind: sym::ModuleKind::Procedural,
+                    attributes: sym::ModuleAttributes::named("Api"),
+                    source: API.into(),
+                },
+                sym::ModuleUnit {
+                    module_name: "Doc1".into(),
+                    module_kind: sym::ModuleKind::Document,
+                    attributes: document,
+                    source: DOC.into(),
+                },
+            ],
+            references: vec![library("AlphaLib"), library("BetaLib")],
+            reference_projects: vec![],
+            conditional_constants: Default::default(),
+            conditional_compilation_target: Default::default(),
+            codepage: None,
+        }
+    }
+
+    /// Records the procedure of each stop and continues.
+    struct Stops(Rc<RefCell<Vec<String>>>);
+    impl<'a> DebugHost<'a> for Stops {
+        fn stopped(&mut self, vm: &mut Vm3<'a>, stop: DebugStop) -> DebugResume {
+            let frame = vm.debug_frames().last().cloned().expect("a frame");
+            assert_eq!(frame.at.func, stop.at.func);
+            self.0.borrow_mut().push(format!("{:?}", stop.at.func));
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+
+    /// Sets a breakpoint at `line` of Doc1 while no VBA runs.
+    struct AtLine {
+        line: u32,
+        stops: Rc<RefCell<Vec<String>>>,
+        handler: Rc<RefCell<Option<String>>>,
+    }
+    impl DebugInstaller for AtLine {
+        fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let map = target.maps.last().copied().flatten().expect("a source map");
+            let module = &map.modules[map.module_index("Doc1").expect("module Doc1") as usize];
+            let SourceResolution::Bound(bound) =
+                map.resolve_line("Doc1", module.revision, self.line)
+            else {
+                panic!("line {} has no statement", self.line);
+            };
+            let unit = target.programs.len() - 1;
+            *self.handler.borrow_mut() = Some(format!("{:?}", bound.at.func));
+            let at = CodeLocation {
+                unit,
+                func: bound.at.func,
+                block: bound.entry,
+            };
+            DebugInstall {
+                host: Box::new(Stops(self.stops)),
+                idle: Box::new(move |vm: &mut Vm3<'a>| {
+                    vm.set_breakpoint(at);
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+
+    #[test]
+    fn a_document_event_handler_runs_in_frames_and_stops_at_its_breakpoint() {
+        let module = Module::load_project_for_debugging(
+            &manifest(),
+            Arc::new(TwoLibResolver),
+            portability::Mode::Native,
+        )
+        .unwrap();
+        let session = module.into_session(Backend::Interpreter).unwrap();
+        let world = Rc::new(World::default());
+        let sheet = make_object(world.clone(), NodeKind::Sheet("Main".into()));
+        // The typed route refused this: no handler of a session under the debugger has a typed
+        // entry.
+        session.attach_document("Doc1", &sheet).unwrap();
+        assert_eq!(world.callbacks.borrow().len(), 1);
+        let stops = Rc::new(RefCell::new(Vec::new()));
+        let handler = Rc::new(RefCell::new(None));
+        session
+            .attach_debugger(Box::new(AtLine {
+                line: 3,
+                stops: Rc::clone(&stops),
+                handler: Rc::clone(&handler),
+            }))
+            .unwrap();
+        session.debug_idle().unwrap();
+        let read = session
+            .bind("Api", "ReadCounter", ProcedureKind::Function)
+            .unwrap();
+        let counter = || {
+            session
+                .call_bound(&read, &[], 10_000)
+                .unwrap()
+                .as_i32()
+                .unwrap()
+        };
+        let fire = |target: Option<api::HostObject>| {
+            let callback = world.callbacks.borrow().last().cloned().unwrap();
+            callback(&mut [api::Value::Object(target)])
+        };
+        // The host's event while no VBA runs: the handler is the run, and stops at line 3.
+        let item = make_object(world.clone(), NodeKind::Item("A1".into()));
+        fire(Some(item.clone())).unwrap();
+        assert_eq!(counter(), 1);
+        let stopped_in = handler.borrow().clone().expect("the handler's function");
+        assert_eq!(*stops.borrow(), std::slice::from_ref(&stopped_in));
+        // Nothing for Target: the handler leaves before the breakpoint.
+        fire(None).unwrap();
+        assert_eq!(counter(), 1);
+        assert_eq!(stops.borrow().len(), 1);
+        // A host's reset re-attaches the document in frames, and the breakpoint stays.
+        session.reset().unwrap();
+        assert_eq!(counter(), 0);
+        fire(Some(item)).unwrap();
+        assert_eq!(counter(), 1);
+        assert_eq!(*stops.borrow(), [stopped_in.clone(), stopped_in]);
+    }
+}
+
+/// Between calls (the VBE's design mode, dc-jz14k.3) the host's compiler compiles a watch for
+/// no procedure and the idle handler runs it: Count's Static keeps counting across the calls
+/// and the watch.
+#[test]
+fn a_watch_runs_between_calls_through_the_hosts_compiler() {
+    struct Continue;
+    impl<'a> DebugHost<'a> for Continue {
+        fn stopped(&mut self, _vm: &mut Vm3<'a>, _stop: DebugStop) -> DebugResume {
+            DebugResume::Step(DebugStep::Continue)
+        }
+    }
+    struct Watcher(Rc<RefCell<Vec<Option<i32>>>>);
+    impl DebugInstaller for Watcher {
+        fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
+            let seen = self.0;
+            let unit = target.compiler.unit();
+            let program = target.programs[unit];
+            let compiler = target.compiler;
+            DebugInstall {
+                host: Box::new(Continue),
+                idle: Box::new(move |vm: &mut Vm3<'a>| {
+                    let code = compiler
+                        .compile_in_project(unit, program, FrameInput::Watch("Count() * 10"))
+                        .expect("the watch compiles for no procedure");
+                    let value = vm
+                        .debug_execute_idle(unit, code, None)
+                        .expect("the watch runs between calls")
+                        .and_then(|value| value.as_i32());
+                    seen.borrow_mut().push(value);
+                }),
+                take_reset: Box::new(|| false),
+            }
+        }
+    }
+    let session = debug_module().into_session(Backend::Interpreter).unwrap();
+    let count = session
+        .bind("Udfs", "Count", ProcedureKind::Function)
+        .unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    session
+        .attach_debugger(Box::new(Watcher(Rc::clone(&seen))))
+        .unwrap();
+    assert_eq!(
+        session.call_bound(&count, &[], 10_000).unwrap().as_i32(),
+        Some(1)
+    );
+    session.debug_idle().unwrap();
+    assert_eq!(
+        session.call_bound(&count, &[], 10_000).unwrap().as_i32(),
+        Some(3)
+    );
+    assert_eq!(*seen.borrow(), [Some(20)]);
+}

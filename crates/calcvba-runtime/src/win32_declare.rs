@@ -39,6 +39,15 @@ pub enum Win32Declare {
     SysReAllocString,
     GuidFromString,
     SetLastError,
+    CryptBinaryToStringWide,
+    CryptStringToBinaryWide,
+    GetPrivateProfileStringAnsi,
+    GetPrivateProfileStringWide,
+    WritePrivateProfileStringAnsi,
+    WritePrivateProfileStringWide,
+    MoveFileExWide,
+    CreateDirectoryWide,
+    GetFileAttributesWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -140,6 +149,41 @@ impl Win32Declare {
                 _ => None,
             };
         }
+        if library.eq_ignore_ascii_case("crypt32") || library.eq_ignore_ascii_case("crypt32.dll") {
+            // A byte buffer: the first element of a Byte array or an address.
+            let bytes =
+                |param: (&str, bool)| matches!(param, ("Byte" | "Any", true) | ("LongPtr", false));
+            // A DWORD out-parameter: a Long variable or an address (ByVal 0 for NULL).
+            let dword = |param: (&str, bool)| matches!(param, ("Long", true) | ("LongPtr", false));
+            return match (entry, params, result) {
+                (
+                    "CryptBinaryToStringW",
+                    [binary, ("Long", false), ("Long", false), text, length],
+                    Some("Long"),
+                ) if bytes(*binary)
+                    && matches!(*text, ("LongPtr", false) | ("Integer" | "Any", true))
+                    && dword(*length) =>
+                {
+                    Some(Self::CryptBinaryToStringWide)
+                }
+                (
+                    "CryptStringToBinaryW",
+                    [
+                        ("LongPtr", false),
+                        ("Long", false),
+                        ("Long", false),
+                        binary,
+                        size,
+                        skip,
+                        used,
+                    ],
+                    Some("Long"),
+                ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
+                    Some(Self::CryptStringToBinaryWide)
+                }
+                _ => None,
+            };
+        }
         if library.eq_ignore_ascii_case("ole32") || library.eq_ignore_ascii_case("ole32.dll") {
             return match (entry, params, result) {
                 ("CoCreateGuid", [("Any" | "Byte", true) | ("LongPtr", false)], Some("Long")) => {
@@ -198,7 +242,54 @@ impl Win32Declare {
         // A structure: a record (`As SYSTEMTIME` binds as a ByRef `Any`) or a raw address.
         let record = |param: &(&str, bool)| matches!(*param, ("Any", true) | ("LongPtr", false));
 
+        // An ANSI string argument of a profile function: a ByVal String's copy, a String or
+        // `0&` through `As Any`, or an address.
+        let ansi_text =
+            |param: (&str, bool)| matches!(param, ("String" | "Any" | "LongPtr", false));
+
         match (entry, params, result) {
+            (
+                "GetPrivateProfileStringA",
+                [section, key, default, buffer, ("Long", false), file],
+                Some("Long"),
+            ) if ansi_text(*section)
+                && ansi_text(*key)
+                && ansi_text(*default)
+                && matches!(*buffer, ("String" | "LongPtr", false))
+                && ansi_text(*file) =>
+            {
+                Some(Self::GetPrivateProfileStringAnsi)
+            }
+            ("WritePrivateProfileStringA", [section, key, value, file], Some("Long"))
+                if ansi_text(*section)
+                    && ansi_text(*key)
+                    && ansi_text(*value)
+                    && ansi_text(*file) =>
+            {
+                Some(Self::WritePrivateProfileStringAnsi)
+            }
+            (
+                "GetPrivateProfileStringW",
+                [
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                    ("Long", false),
+                    ("LongPtr", false),
+                ],
+                Some("Long"),
+            ) => Some(Self::GetPrivateProfileStringWide),
+            (
+                "WritePrivateProfileStringW",
+                [
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                    ("LongPtr", false),
+                ],
+                Some("Long"),
+            ) => Some(Self::WritePrivateProfileStringWide),
             ("GetSystemTime" | "GetLocalTime", [st], None) if record(st) => {
                 if entry == "GetSystemTime" {
                     Some(Self::GetSystemTime)
@@ -267,6 +358,19 @@ impl Win32Declare {
             }
             ("DeleteFileA", [("String", false)], Some("Long")) => Some(Self::DeleteFileAnsi),
             ("DeleteFileW", [("LongPtr", false)], Some("Long")) => Some(Self::DeleteFileWide),
+            (
+                "MoveFileExW",
+                [("LongPtr", false), ("LongPtr", false), ("Long", false)],
+                Some("Long"),
+            ) => Some(Self::MoveFileExWide),
+            (
+                "CreateDirectoryW",
+                [("LongPtr", false), ("LongPtr" | "Any", false)],
+                Some("Long"),
+            ) => Some(Self::CreateDirectoryWide),
+            ("GetFileAttributesW", [("LongPtr", false)], Some("Long")) => {
+                Some(Self::GetFileAttributesWide)
+            }
             ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryWide)
             }

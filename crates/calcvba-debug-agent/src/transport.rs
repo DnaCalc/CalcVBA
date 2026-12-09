@@ -5,8 +5,10 @@
 
 use std::io::{self, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use calcvba_debug_wire::{
@@ -173,6 +175,30 @@ pub struct Listener {
     listener: TcpListener,
     token: Option<String>,
     handshake: Duration,
+    /// Set when the host stops listening ([`Serving::stop`]): the next connection ends the
+    /// accept loop.
+    stopped: Arc<AtomicBool>,
+}
+
+/// The thread [`Listener::serve_shared`] accepts adapters on, for its owner to stop.
+pub(crate) struct Serving {
+    addr: SocketAddr,
+    stopped: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Serving {
+    /// Close the port: the accept loop ends at the next connection, which this makes itself,
+    /// and the thread is joined (a handshake under way finishes first).
+    pub(crate) fn stop(mut self) {
+        self.stopped.store(true, Ordering::Release);
+        let woken = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).is_ok();
+        if let Some(thread) = self.thread.take()
+            && (woken || thread.is_finished())
+        {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Listener {
@@ -189,6 +215,7 @@ impl Listener {
             listener,
             token,
             handshake: Duration::from_secs(10),
+            stopped: Arc::default(),
         })
     }
 
@@ -210,6 +237,12 @@ impl Listener {
     fn accept_with(&self, hello: &dyn Fn() -> Hello, waker: Waker) -> io::Result<Link> {
         loop {
             let (stream, _) = self.listener.accept()?;
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the agent stopped listening",
+                ));
+            }
             stream.set_nodelay(true)?;
             // A peer that connects and says nothing is dropped after the deadline.
             stream.set_read_timeout(Some(self.handshake))?;
@@ -255,8 +288,20 @@ impl Listener {
         hello: Arc<Mutex<Hello>>,
         waker: Waker,
     ) -> io::Result<Receiver<Link>> {
+        self.serve_stoppable(hello, waker)
+            .map(|(incoming, _serving)| incoming)
+    }
+
+    /// [`Self::serve_shared`], with the thread for its owner to stop.
+    pub(crate) fn serve_stoppable(
+        self,
+        hello: Arc<Mutex<Hello>>,
+        waker: Waker,
+    ) -> io::Result<(Receiver<Link>, Serving)> {
+        let addr = self.local_addr()?;
+        let stopped = Arc::clone(&self.stopped);
         let (links, incoming) = mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("calcvba-debug-listener".into())
             .spawn(move || {
                 let greeting = || match hello.lock() {
@@ -270,7 +315,14 @@ impl Listener {
                     waker();
                 }
             })?;
-        Ok(incoming)
+        Ok((
+            incoming,
+            Serving {
+                addr,
+                stopped,
+                thread: Some(thread),
+            },
+        ))
     }
 }
 

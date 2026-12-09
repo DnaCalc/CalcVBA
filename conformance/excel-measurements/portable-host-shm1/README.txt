@@ -109,3 +109,44 @@ CLSIDFromString on lower case, unbraced, malformed and empty text and on ProgIDs
 no writes). SetLastError 5 precedes each call. Creates and removes %TEMP%\shm1decl3. CalcVBA's
 windows_paths faithful_declare_delete_file_removes_a_mapped_file and portability_modes
 faithful_declare_guid_strings_parse_to_guid_records assert the documented cases.
+
+b64 -> dc-8svfs.7: CryptBinaryToStringW and CryptStringToBinaryW with CRYPT_STRING_BASE64 where
+the Win32 reference leaves the answer open: the line length and final new line without
+CRYPT_STRING_NOCRLF (13, 48, 49 and 100 bytes, and with CRYPT_STRING_NOCR), an empty input, an
+output buffer one or two characters short, decoding text with CR/LF, spaces, tabs, missing or
+inner padding, non-canonical last characters, URL-safe letters or nothing, a short byte buffer,
+and pdwSkip/pdwFlags/LastDllError after a size query and a call. No files, no registry.
+CalcVBA's portability_modes faithful_declare_crypt_base64_round_trips asserts the documented
+cases.
+
+ini1 -> dc-8svfs.7: GetPrivateProfileString/WritePrivateProfileString (A and W) where the Win32
+reference leaves the answer open: LastDllError after a found key, a missing key or section and a
+write; empty and missing section lists; nSize 0 and 1; a tab or spaces in the default; comment
+lines, blanks around names and values, a line without '=', a half-quoted value, repeated keys and
+sections, entries before the first section, LF-only and UTF-8/UTF-16 files; where a new key goes
+when a blank line follows its section, where a new section goes, which spelling a case-different
+key keeps, values with blanks, deleting a missing key or section or from a missing file, deleting a
+section followed by a blank line, writing to an LF-only, read-only or missing-folder file, the
+flush call, the encoding WritePrivateProfileStringW gives a new file, and a character the ANSI
+file cannot hold. Creates and removes %TEMP%\shm1ini1; one read names a relative file (the Windows
+directory; read only, the file does not exist). CalcVBA's windows_paths
+faithful_declare_private_profile_strings_read_and_write_ini_files asserts the documented cases.
+
+open1 -> bd-vms39 (CalcVBA tracker): Open with an Access clause and files with the read-only
+attribute, where the VBA reference leaves the answer open: Put on an Access Read file and the
+file after Close, plain Binary and Random of a read-only file, Access Write and Read Write and
+Append of a read-only file, Access Read of a missing file (created or not), Get on an Access Write
+file, Output/Append with Access Read (does Output still truncate), Input with Access Write, and a
+second Access Read open of the same file. Creates and removes %TEMP%\shm1open1. CalcVBA's
+windows_paths open_access_read_reads_a_read_only_file asserts the reads the access clause allows.
+
+decl4 -> dc-8svfs.7: MoveFileExW, CreateDirectoryW and GetFileAttributesW where the Win32
+reference leaves the answer open: a move onto an existing file without REPLACE_EXISTING (with
+and without COPY_ALLOWED), onto a read-only file, from a missing file, into a missing folder, a
+file onto a folder, a folder onto a folder or into itself, a case-only rename, a move onto
+itself, a trailing backslash; CreateDirectoryW over a file, with a trailing backslash, a
+relative or empty name, and LastDllError after success; GetFileAttributesW of a folder with a
+trailing backslash, a missing folder, a wildcard, an empty name and a drive root, and
+LastDllError after success. Creates and removes %TEMP%\shm1decl4 (and a relative folder in the
+current directory if Excel creates it). CalcVBA's windows_paths
+faithful_declare_move_create_and_attribute_entries_use_the_path_map asserts the documented cases.

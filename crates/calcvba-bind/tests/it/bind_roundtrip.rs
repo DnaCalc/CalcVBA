@@ -306,6 +306,19 @@ fn module_qualified_const_and_variable() {
 }
 
 #[test]
+fn module_qualified_own_variable_a_local_hides() {
+    // The VBE (dap1 P2, Excel 16.0 build 20625): in module Shapes, `Shapes.n` reaches the
+    // module's own `n`, declared with Dim or Private, while a local `n` hides it; `Debug.Print
+    // n, Shapes.n` printed 1 and 2. The debugger names such a module variable `Shapes.n`.
+    for declare in ["Dim", "Private"] {
+        let src = format!(
+            "{declare} n As Long\nSub Main()\n    Dim r As Long\n    Dim n As Long\n    n = 1\n    Mod1.n = 2\n    r = n * 10 + Mod1.n\nEnd Sub\n"
+        );
+        assert_eq!(run_main_local0(&src), Some(12.0), "{declare}");
+    }
+}
+
+#[test]
 fn module_qualified_const_initializer_folds() {
     // A local `Const` initializer is folded in the symbol layer before binding;
     // qualified module constants must therefore resolve there too, not only in

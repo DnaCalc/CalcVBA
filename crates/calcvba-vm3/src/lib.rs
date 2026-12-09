@@ -1076,6 +1076,45 @@ impl<'h> Vm3<'h> {
         outcome.map(|()| value)
     }
 
+    /// Run the event handler `proc` of linked unit `program` on receiver `me`: a host document's
+    /// event that its host session delivers in frames (under the debugger it has no typed entry).
+    /// `args` are the event's arguments after `Me`; a ByRef parameter's final value is written
+    /// back into its element, also when the handler fails. Called with no procedure running, the
+    /// handler is the run; from a host call of a running procedure it runs nested on that run
+    /// (the session reaches that through [`calcvba_runtime::events::call_project_handler_for`]).
+    pub fn invoke_handler_values(
+        &mut self,
+        program: usize,
+        proc: FuncId,
+        me: Variant,
+        args: &mut [Variant],
+    ) -> Result<(), Vm3Error> {
+        let func = self
+            .exec
+            .programs
+            .get(program)
+            .and_then(|loaded| loaded.program.funcs.get(proc.0))
+            .ok_or_else(|| Vm3Error::Malformed("handler index out of range".into()))?;
+        if func.param_count != args.len() + 1 {
+            return Err(Vm3Error::Malformed(
+                "handler invocation signature mismatch".into(),
+            ));
+        }
+        let aliases = (0..args.len()).collect::<Vec<_>>();
+        let values = args.to_vec();
+        let saved_cur = self.cur;
+        let result = self.run_proc_with_values_captured(
+            program,
+            proc,
+            me,
+            values,
+            false,
+            Some((args, &aliases)),
+        );
+        self.cur = saved_cur;
+        result.map(|_| ())
+    }
+
     /// A reentrant dynamic call: run procedure `func` of linked unit `unit` (no hidden receiver)
     /// with prepared value arguments while this VM is suspended inside a host call. The frames,
     /// globals and Err state are the running procedure's own; a Function's value is returned, a
@@ -9344,6 +9383,43 @@ impl calcvba_runtime::events::EventExecutor for Vm3<'_> {
                     help_file: fault.help_file.unwrap_or_default(),
                     help_context: fault.help_context.unwrap_or(0),
                 })
+            }
+        }
+    }
+
+    fn call_project_handler(
+        &mut self,
+        unit: usize,
+        proc: usize,
+        me: Variant,
+        args: &mut [Variant],
+    ) -> Result<(), calcvba_runtime::events::EventFault> {
+        match self.invoke_handler_values(unit, FuncId(proc), me, args) {
+            Ok(()) => Ok(()),
+            // `End` in the handler ends the whole run once the host call returns, as for a
+            // WithEvents handler (`deliver_event`).
+            Err(Vm3Error::Halted) => {
+                self.exec
+                    .events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::End);
+                Ok(())
+            }
+            Err(error) => {
+                let fault = match error {
+                    Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => fault,
+                    other => Fault::new(51, other.to_string()),
+                };
+                let reported = calcvba_runtime::events::EventFault {
+                    number: fault.code,
+                    description: fault.message.clone(),
+                    source: fault.source.clone().unwrap_or_default(),
+                };
+                self.exec
+                    .events
+                    .pending_abort
+                    .get_or_insert(calcvba_rt_abi::RunAbort::Fault(fault));
+                Err(reported)
             }
         }
     }

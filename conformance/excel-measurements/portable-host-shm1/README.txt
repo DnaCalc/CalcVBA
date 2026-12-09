@@ -84,3 +84,12 @@ Scriptlet.TypeLib's GUID: TypeName, length, the codes after the closing brace, c
 version digit, and whether a repeated read or a new object gives a new GUID. Reads only. CalcVBA's
 portable_com faithful_mode_wscript_network_answers_the_session_identity asserts the Environ
 agreement.
+
+xml3 -> dc-8svfs.8: MSXML DOM writing and serialization, once per ProgID: building with the
+create* methods, appendChild/insertBefore/removeChild/replaceChild/cloneNode, attribute and text
+writes, moving a node, wrong calls (a node of another document, a child of a text node, bad or
+empty names, removing a non-child, appending a node to itself, a second root), the xml text of
+built and parsed documents (declaration, empty elements, escaping, line breaks, white space),
+the bytes save writes for each declared encoding, and the bin.base64 / bin.hex dataType idiom.
+Writes and deletes %TEMP%\shm1xml3*.xml. The portable DOM builds none of this yet; the answers
+decide it.

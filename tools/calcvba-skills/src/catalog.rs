@@ -377,6 +377,10 @@ fn build() -> Vec<Command> {
                     "{file or module: sha256} the files must still have.",
                 ),
                 b("apply", "Write the files (default true)."),
+                b(
+                    "pretty_list",
+                    "Pretty-list the changed lines as the VBE lists code given to it: keyword case, spacing, and one spelling per name, a declaration re-casing its name in every module (default true).",
+                ),
                 b("include_diagnostics", "Compile after the edit and report (default true)."),
                 i("max_diagnostics", "Maximum diagnostics after the edit (default 20)."),
             ]),

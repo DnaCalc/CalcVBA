@@ -1,0 +1,424 @@
+//! Projects opened from files with `workspace.open`: where each project
+//! came from, the module documents (the files' own text) and the projects a
+//! project references.
+
+use std::path::{Path, PathBuf};
+
+use calcvba_service::Server;
+use serde_json::{Value, json};
+
+/// An empty scratch folder unique to this test process and `name`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "calcvba-service-projects-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// A `.basproj` named `project` with `items` (`<Module Include=.../>` ...).
+fn basproj(project: &str, items: &str) -> String {
+    format!(
+        "<Project><PropertyGroup><ProjectName>{project}</ProjectName>\
+         <OutputType>Library</OutputType></PropertyGroup><ItemGroup>{items}</ItemGroup></Project>"
+    )
+}
+
+struct Session {
+    server: Server,
+    next: u64,
+}
+
+impl Session {
+    fn started() -> Self {
+        let mut session = Self {
+            server: Server::new(),
+            next: 0,
+        };
+        session.ok("initialize", json!({}));
+        session
+    }
+
+    fn call(&mut self, command: &str, args: Value) -> Value {
+        self.next += 1;
+        let request = json!({"id": self.next, "command": command, "args": args});
+        serde_json::from_str(&self.server.handle(&request.to_string()).line).unwrap()
+    }
+
+    fn ok(&mut self, command: &str, args: Value) -> Value {
+        let response = self.call(command, args);
+        assert_eq!(response["ok"], json!(true), "{command}: {response}");
+        response["data"].clone()
+    }
+
+    fn error(&mut self, command: &str, args: Value) -> Value {
+        let response = self.call(command, args);
+        assert_eq!(response["ok"], json!(false), "{command}: {response}");
+        response["errors"][0].clone()
+    }
+
+    fn open(&mut self, path: &Path) -> Value {
+        self.ok("workspace.open", json!({"path": path.to_string_lossy()}))
+    }
+}
+
+/// 1-based line and UTF-16 column of the first `needle` in `text`.
+fn at(text: &str, needle: &str) -> Value {
+    let offset = text.find(needle).unwrap_or_else(|| panic!("no `{needle}`"));
+    let before = &text[..offset];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let column = text[line_start..offset].encode_utf16().count() + 1;
+    json!({"line": line, "column": column})
+}
+
+// cvr1 finding 5: a second project file whose project has an open project's
+// name is refused, and the workspace keeps the first; the same file opened
+// again (however its path is spelled) is the project already open.
+#[test]
+fn a_different_project_file_with_an_open_projects_name_is_refused() {
+    let dir = scratch("same-name");
+    let first = write(
+        &dir,
+        "A/Book.basproj",
+        &basproj("VBAProject", r#"<Module Include="Module1.bas"/>"#),
+    );
+    write(
+        &dir,
+        "A/Module1.bas",
+        "Attribute VB_Name = \"Module1\"\r\nPublic Function FromA() As Long\r\nEnd Function\r\n",
+    );
+    let second = write(
+        &dir,
+        "B/Book.basproj",
+        &basproj("VBAProject", r#"<Module Include="Module1.bas"/>"#),
+    );
+    write(
+        &dir,
+        "B/Module1.bas",
+        "Attribute VB_Name = \"Module1\"\r\nPublic Function FromB() As Long\r\nEnd Function\r\n",
+    );
+    let mut session = Session::started();
+    let opened = session.open(&first);
+    assert_eq!(opened["projects"][0]["name"], json!("VBAProject"));
+    let before = session.call("ping", json!({}))["snapshot"].clone();
+
+    let error = session.error("workspace.open", json!({"path": second.to_string_lossy()}));
+    assert_eq!(error["code"], json!("duplicate_project"), "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("VBAProject") && message.contains("Book.basproj"),
+        "{message}"
+    );
+    assert_eq!(session.call("ping", json!({}))["snapshot"], before);
+    let text = session.ok("module.text", json!({"module": "Module1"}));
+    assert!(text["text"].as_str().unwrap().contains("FromA"), "{text}");
+
+    // The same file again, by another spelling of its path: the open project.
+    let again = dir.join("B/../A/Book.basproj");
+    let reopened = session.open(&again);
+    assert_eq!(reopened["projects"], opened["projects"]);
+    assert_eq!(session.call("ping", json!({}))["snapshot"], before);
+    let status = session.ok("workspace.status", json!({}));
+    assert_eq!(status["projects"].as_array().unwrap().len(), 1);
+}
+
+const COUNTER_CLS: &str = "VERSION 1.0 CLASS\r
+BEGIN\r
+  MultiUse = -1  'True\r
+END\r
+Attribute VB_Name = \"Counter\"\r
+Attribute VB_GlobalNameSpace = False\r
+Attribute VB_Creatable = False\r
+Attribute VB_PredeclaredId = False\r
+Attribute VB_Exposed = False\r
+Option Explicit\r
+Private n As Long\r
+Public Sub Bump()\r
+    n = n + 1\r
+End Sub\r
+Public Property Get Count() As Long\r
+    Count = n\r
+End Property\r
+";
+
+const USES_COUNTER_BAS: &str = "Attribute VB_Name = \"Module1\"\r
+Option Explicit\r
+Public Function Counted() As Long\r
+    Dim c As New Counter\r
+    c.Bump\r
+    c.Bump\r
+    Counted = c.Count\r
+End Function\r
+";
+
+/// A project of `Counter.cls` (with its export header) and `Module1.bas`.
+fn counter_project(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    write(&dir, "Counter.cls", COUNTER_CLS);
+    write(&dir, "Module1.bas", USES_COUNTER_BAS);
+    write(
+        &dir,
+        "Counter.basproj",
+        &basproj(
+            "Counting",
+            r#"<Module Include="Module1.bas"/><ClassModule Include="Counter.cls"/>"#,
+        ),
+    )
+}
+
+// cvr1 finding 3: an opened class's document is its file, export header
+// included, and every range is a range of that file, before an editor ever
+// sends the text.
+#[test]
+fn a_class_file_is_its_own_document_with_file_coordinates() {
+    let project = counter_project("class-document");
+    let mut session = Session::started();
+    session.open(&project);
+    let text = session.ok("module.text", json!({"module": "Counter"}));
+    assert_eq!(text["text"], json!(COUNTER_CLS));
+
+    // The tree spells the file.
+    let tree = session.ok("syntax.tree", json!({"module": "Counter", "trivia": true}));
+    fn spell(node: &Value, out: &mut String) {
+        if let Some(text) = node.get("text").and_then(Value::as_str) {
+            out.push_str(text);
+        }
+        for child in node["children"].as_array().into_iter().flatten() {
+            spell(child, out);
+        }
+    }
+    let mut spelled = String::new();
+    spell(&tree["root"], &mut spelled);
+    assert_eq!(spelled, COUNTER_CLS);
+
+    // Outline, symbols and references are at file lines.
+    let outline = session.ok("outline", json!({"module": "Counter"}));
+    let bump = outline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == json!("Bump"))
+        .unwrap();
+    assert_eq!(
+        bump["selection_range"]["start"]["line"],
+        at(COUNTER_CLS, "Bump()")["line"]
+    );
+    let position = at(COUNTER_CLS, "n = n + 1");
+    let symbol = session.ok(
+        "symbol.at",
+        json!({"module": "Counter", "position": position}),
+    );
+    assert_eq!(symbol["symbol"]["name"], json!("n"));
+    assert_eq!(symbol["range"]["start"]["line"], position["line"]);
+    assert_eq!(
+        symbol["symbol"]["declaration"]["range"]["start"]["line"],
+        at(COUNTER_CLS, "n As Long")["line"]
+    );
+
+    // A rename's edits are file ranges.
+    let renamed = session.ok(
+        "edit.rename",
+        json!({"module": "Counter", "position": position, "new_name": "total"}),
+    );
+    let lines: Vec<&Value> = renamed["changes"][0]["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edit| &edit["range"]["start"]["line"])
+        .collect();
+    assert_eq!(lines, [&json!(11), &json!(13), &json!(13), &json!(16)]);
+
+    // A compile error is at its file line, and the header is not compiled.
+    assert_eq!(
+        session.ok("diagnostics", json!({})),
+        json!({"diagnostics": []})
+    );
+    let broken = COUNTER_CLS.replace("Count = n", "Count = m");
+    session.ok(
+        "module.set_text",
+        json!({"module": "Counter", "text": broken}),
+    );
+    let compiled = session.ok("compile", json!({}));
+    assert_eq!(compiled["ok"], json!(false));
+    assert_eq!(compiled["diagnostics"][0]["module"], json!("Counter"));
+    assert_eq!(
+        compiled["diagnostics"][0]["range"]["start"],
+        json!({"line": 16, "column": 13, "offset": at_offset(&broken, "m\r\n")}),
+    );
+
+    // The project runs from its documents.
+    session.ok(
+        "module.set_text",
+        json!({"module": "Counter", "text": COUNTER_CLS}),
+    );
+    let ran = session.ok("run", json!({"module": "Module1", "procedure": "Counted"}));
+    assert_eq!(ran["result"]["text"], json!("2"), "{ran}");
+}
+
+fn at_offset(text: &str, needle: &str) -> usize {
+    text[..text.find(needle).unwrap()].encode_utf16().count()
+}
+
+const FORM_FRM: &str = "VERSION 5.00\r
+Begin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Picker \r
+   Caption         =   \"Picker\"\r
+   ClientHeight    =   3015\r
+   ClientWidth     =   4560\r
+   StartUpPosition =   1  'CenterOwner\r
+End\r
+Attribute VB_Name = \"Picker\"\r
+Attribute VB_GlobalNameSpace = False\r
+Attribute VB_Creatable = False\r
+Attribute VB_PredeclaredId = True\r
+Attribute VB_Exposed = False\r
+Option Explicit\r
+Private picked As Long\r
+Public Sub Pick(ByVal value As Long)\r
+    picked = value\r
+End Sub\r
+";
+
+// cvr1 finding 3: a form's document is its `.frm` file, designer block
+// included.
+#[test]
+fn a_form_file_is_its_own_document_with_file_coordinates() {
+    let dir = scratch("form-document");
+    write(&dir, "Picker.frm", FORM_FRM);
+    let project = write(
+        &dir,
+        "Forms.basproj",
+        &basproj("Forms", r#"<FormModule Include="Picker.frm"/>"#),
+    );
+    let mut session = Session::started();
+    session.open(&project);
+    let text = session.ok("module.text", json!({"module": "Picker"}));
+    assert_eq!(text["text"], json!(FORM_FRM));
+    let position = at(FORM_FRM, "picked = value");
+    let symbol = session.ok(
+        "symbol.at",
+        json!({"module": "Picker", "position": position}),
+    );
+    assert_eq!(symbol["symbol"]["name"], json!("picked"));
+    assert_eq!(
+        symbol["symbol"]["declaration"]["range"]["start"]["line"],
+        at(FORM_FRM, "picked As Long")["line"]
+    );
+    let outline = session.ok("outline", json!({"module": "Picker"}));
+    let pick = outline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == json!("Pick"))
+        .unwrap();
+    assert_eq!(pick["selection_range"]["start"]["line"], json!(15));
+}
+
+const LIB_CODE: &str = "Attribute VB_Name = \"LibCode\"\r
+Option Explicit\r
+Public Function Twice(ByVal x As Long) As Long\r
+    Twice = x * 2\r
+End Function\r
+";
+
+const APP_CODE: &str = "Attribute VB_Name = \"AppCode\"\r
+Option Explicit\r
+Public Function UseLib() As Long\r
+    UseLib = Twice(21)\r
+End Function\r
+";
+
+/// `App/App.basproj` referencing `Lib/Lib.basproj`; the path of `App`.
+fn app_and_lib(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    write(&dir, "Lib/LibCode.bas", LIB_CODE);
+    write(
+        &dir,
+        "Lib/Lib.basproj",
+        &basproj("Lib", r#"<Module Include="LibCode.bas"/>"#),
+    );
+    write(&dir, "App/AppCode.bas", APP_CODE);
+    write(
+        &dir,
+        "App/App.basproj",
+        &basproj(
+            "App",
+            r#"<ProjectReference Include="../Lib/Lib.basproj"/><Module Include="AppCode.bas"/>"#,
+        ),
+    )
+}
+
+fn error_count(diagnostics: &Value) -> usize {
+    diagnostics["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == json!("error"))
+        .count()
+}
+
+// cvr1 finding 12: a referenced project the workspace opened is the one
+// its referrers bind against; closed, the reference finds nothing (the
+// loader's copy of the file's text does not come back), and opened again
+// it is found again.
+#[test]
+fn closing_a_referenced_project_leaves_the_reference_unresolved() {
+    let app = app_and_lib("close-dependency");
+    let mut session = Session::started();
+    let opened = session.open(&app);
+    let names: Vec<&Value> = opened["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names, [&json!("Lib"), &json!("App")]);
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    let ran = session.ok("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(ran["result"]["text"], json!("42"), "{ran}");
+
+    // The open dependency's current text is what the referrer binds.
+    let without_twice = LIB_CODE.replace("Twice", "Twice2");
+    session.ok(
+        "module.set_text",
+        json!({"module": "LibCode", "text": without_twice}),
+    );
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        1
+    );
+
+    // Closed, the dependency is not found: not its edited text, nor the
+    // text its file had when the referrer was opened.
+    session.ok("workspace.close", json!({"project": "Lib"}));
+    let diagnostics = session.ok("diagnostics", json!({"project": "App"}));
+    assert_eq!(error_count(&diagnostics), 1, "{diagnostics}");
+    let twice = at(APP_CODE, "Twice(21)");
+    let error = session.error("symbol.at", json!({"module": "AppCode", "position": twice}));
+    assert_eq!(error["code"], json!("symbol_not_found"), "{error}");
+    let compiled = session.ok("compile", json!({"project": "App"}));
+    assert_eq!(compiled["ok"], json!(false), "{compiled}");
+    let error = session.error("run", json!({"module": "AppCode", "procedure": "UseLib"}));
+    assert_eq!(error["code"], json!("compile_failed"), "{error}");
+
+    // Opened again, it is found again, from its file.
+    session.open(&app.parent().unwrap().join("../Lib/Lib.basproj"));
+    assert_eq!(
+        error_count(&session.ok("diagnostics", json!({"project": "App"}))),
+        0
+    );
+    let symbol = session.ok("symbol.at", json!({"module": "AppCode", "position": twice}));
+    assert_eq!(symbol["symbol"]["declaration"]["project"], json!("Lib"));
+}

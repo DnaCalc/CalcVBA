@@ -249,6 +249,41 @@ fn faithful_mode_file_system_object_takes_wildcards_in_the_last_component() {
 }
 
 #[test]
+fn faithful_mode_deletes_a_read_only_file_only_with_force() {
+    // DeleteFile and File.Delete: "force: True if files with the read-only attribute set are to
+    // be deleted; False (default) if they are not" (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-delete-read-only",
+        include_str!("../fixtures/portable-fso-delete-read-only.bas"),
+        "True:True|True:True|False|False",
+    );
+}
+
+#[test]
+fn faithful_mode_get_absolute_path_name_follows_the_reference_table() {
+    // GetAbsolutePathName (dc-8svfs.8): the VBA reference's table of pathspecs against a current
+    // directory, a drive-relative path taking that drive's current directory, `.` and `..`
+    // resolved but not past the root, wildcards kept, and a trailing separator only on a root.
+    assert_probe(
+        "fso-absolute-path",
+        include_str!("../fixtures/portable-fso-absolute-path.bas"),
+        "C:\\Data\\Reports|C:\\Data|C:\\|C:\\Data\\Reports\\*.*\\may97\
+         |C:\\Data\\Reports\\region1|C:\\Data|C:\\Data\\y",
+    );
+}
+
+#[test]
+fn faithful_mode_folder_size_root_and_file_times() {
+    // Folder.Size ("the size, in bytes, of all files and subfolders contained in the folder"),
+    // IsRootFolder, DateCreated and DateLastAccessed (VBA reference; dc-8svfs.8).
+    assert_probe(
+        "fso-entry-details",
+        include_str!("../fixtures/portable-fso-entry-details.bas"),
+        "8:Long|False:True:True|Date:Date:Date:True:True",
+    );
+}
+
+#[test]
 fn faithful_mode_copies_and_moves_folders() {
     // CopyFolder, MoveFolder and Folder.Copy (dc-8svfs.8), as the VBA language reference
     // describes them: a destination ending in a separator receives the folder by name; one

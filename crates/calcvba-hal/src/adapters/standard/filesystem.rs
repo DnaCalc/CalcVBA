@@ -18,7 +18,7 @@ use super::{
 
 // VBA file-attribute bits. These are deliberately identical to the Win32
 // `FILE_ATTRIBUTE_*` values, which is what `GetAttr`/`SetAttr` expose.
-const VB_READONLY: i32 = 0x0001;
+pub(super) const VB_READONLY: i32 = 0x0001;
 const VB_HIDDEN: i32 = 0x0002;
 const VB_SYSTEM: i32 = 0x0004;
 const VB_DIRECTORY: i32 = 0x0010;
@@ -818,7 +818,7 @@ fn same_host_path(files: &LocalFileSystem, left: &Path, right: &Path) -> bool {
 }
 
 impl StandardHostServices {
-    fn file_attributes(&self, path: &Path) -> std::io::Result<i32> {
+    pub(super) fn file_attributes(&self, path: &Path) -> std::io::Result<i32> {
         if let Some(tree) = &self.files.virtual_tree {
             return tree.borrow().attributes(path);
         }

@@ -66,6 +66,11 @@ compile errors the compiler reports.
   compile error per project. `diag.get_diagnostics --all` lists every one.
 - Mutating commands: `edit.rename_symbol` is a dry run unless `--apply`;
   `edit.transaction` applies unless `"apply": false`.
+- `edit.transaction` pretty-lists the lines it changes as the VBE lists code
+  given to it (`dim x as long` -> `Dim x As Long`, `x=x+1` -> `x = x + 1`).
+  A name you use takes the spelling the project has; a name you declare
+  re-cases every use of it in every module (`pretty_listed` names the
+  modules the listing changed). `"pretty_list": false` writes text as given.
 
 ## Start
 

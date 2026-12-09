@@ -548,3 +548,72 @@ fn an_edit_stages_its_own_temporary_files_and_leaves_none_behind() {
         ]
     );
 }
+
+/// A transaction pretty-lists the text it gives as the VBE lists text given
+/// through `CodeModule` (dc-jz14k.5): keyword case and spacing on the lines
+/// it changed, a use spelled as the project spells the name, and a
+/// declaration re-casing the name in every module file, a class file's
+/// header and CRLF line ends kept. `pretty_list: false` writes the text as
+/// given.
+#[test]
+fn a_transaction_pretty_lists_the_text_it_gives() {
+    let dir = scratch("pretty-list");
+    std::fs::write(
+        dir.join("Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim counter As Long\r\nSub Main()\r\n    counter = 1\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Class1.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Class1\"\r\nPublic Sub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n",
+    )
+    .unwrap();
+    let mut sessions = Sessions::default();
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "insert_text", "file_path": "Module1", "anchor_text": "End Sub", "position": "before", "insert_text": "    debug.print COUNTER*2\n"},
+        ]}),
+    ));
+    assert_eq!(data["pretty_listed"], json!(["Module1"]), "{data:#}");
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim counter As Long\r\nSub Main()\r\n    counter = 1\r\n    Debug.Print counter * 2\r\nEnd Sub\r\n"
+    );
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "Dim counter As Long", "new_text": "dim COUNTER as long"},
+        ]}),
+    ));
+    assert_eq!(
+        data["pretty_listed"],
+        json!(["Class1", "Module1"]),
+        "{data:#}"
+    );
+    assert_eq!(
+        read(&dir, "Module1.bas"),
+        "Attribute VB_Name = \"Module1\"\r\nDim COUNTER As Long\r\nSub Main()\r\n    COUNTER = 1\r\n    Debug.Print COUNTER * 2\r\nEnd Sub\r\n"
+    );
+    assert_eq!(
+        read(&dir, "Class1.cls"),
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Class1\"\r\nPublic Sub Bump()\r\n    COUNTER = COUNTER + 1\r\nEnd Sub\r\n"
+    );
+
+    let data = ok(run(
+        &mut sessions,
+        &dir,
+        "edit.transaction",
+        json!({"pretty_list": false, "operations": [
+            {"kind": "replace_text", "file_path": "Module1", "old_text": "Dim COUNTER As Long", "new_text": "dim counter as long"},
+        ]}),
+    ));
+    assert!(data.get("pretty_listed").is_none(), "{data:#}");
+    assert!(read(&dir, "Module1.bas").contains("\r\ndim counter as long\r\n"));
+    assert!(read(&dir, "Class1.cls").contains("COUNTER = COUNTER + 1"));
+}

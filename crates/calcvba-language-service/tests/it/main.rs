@@ -12,6 +12,7 @@ mod diagnostics;
 mod document;
 mod navigate;
 mod outline;
+mod pretty;
 mod projects;
 mod rename;
 mod robustness;

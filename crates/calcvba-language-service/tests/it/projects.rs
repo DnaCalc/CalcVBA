@@ -32,9 +32,19 @@ fn an_office_file_opens_as_a_project_of_its_modules() {
     let _ = ws.diagnostics(project);
     let _ = ws.outline(modules[0]);
 
-    // A second open of the same project is refused and changes nothing.
+    // A second open of the same file is the project already open, and
+    // changes nothing (cvr1 finding 5: a project is known by its file).
     let before = ws.snapshot();
-    let error = ws.load_office_file(&fixture("collection")).unwrap_err();
+    assert_eq!(ws.load_office_file(&fixture("collection")), Ok(project));
+    assert_eq!(ws.snapshot(), before);
+    assert_eq!(
+        ws.project_origin(project),
+        Some(fixture("collection").canonicalize().unwrap().as_path())
+    );
+    // Another project of that name, made in memory, is refused.
+    let mut manifest = ws.compiler_manifest(project);
+    manifest.reference_projects.clear();
+    let error = ws.add_project(manifest).unwrap_err();
     assert!(
         matches!(error, WorkspaceError::DuplicateProject(_)),
         "{error:?}"

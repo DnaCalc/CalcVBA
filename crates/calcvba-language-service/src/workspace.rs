@@ -15,8 +15,10 @@
 //! text; a project's analysis (the compiler's resolution environment) once
 //! per snapshot, on its first query.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -45,6 +47,15 @@ pub struct ModuleId(pub(crate) u32);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceError {
     DuplicateProject(String),
+    /// A project file whose project has the name of an open project read
+    /// from another file (or from none).
+    ProjectNameTaken {
+        name: String,
+        /// The file the open project was read from.
+        open: Option<PathBuf>,
+        /// The file asked for.
+        requested: PathBuf,
+    },
     DuplicateModule(String),
     UnknownModule,
     /// The project is not open (or was closed).
@@ -68,6 +79,21 @@ impl std::fmt::Display for WorkspaceError {
         match self {
             WorkspaceError::DuplicateProject(name) => {
                 write!(f, "a project named `{name}` is already open")
+            }
+            WorkspaceError::ProjectNameTaken {
+                name,
+                open,
+                requested,
+            } => {
+                write!(f, "a project named `{name}` is already open")?;
+                if let Some(open) = open {
+                    write!(f, " from `{}`", open.display())?;
+                }
+                write!(
+                    f,
+                    "; `{}` holds another project with that name",
+                    requested.display()
+                )
             }
             WorkspaceError::DuplicateModule(name) => {
                 write!(f, "the project already has a module named `{name}`")
@@ -107,6 +133,8 @@ pub(crate) struct ProjectState {
     pub(crate) modules: Vec<ModuleId>,
     /// Closed: kept so ids stay put, but no longer part of the solution.
     pub(crate) closed: bool,
+    /// The file the project was read from (canonical), if any.
+    pub(crate) origin: Option<PathBuf>,
 }
 
 pub(crate) struct ModuleState {
@@ -114,17 +142,22 @@ pub(crate) struct ModuleState {
     pub(crate) name: String,
     pub(crate) kind: ModuleKind,
     pub(crate) attributes: ModuleAttributes,
+    /// The module's document: its file's text (a class or form file's
+    /// export header included), or the text it was given.
     pub(crate) text: String,
+    /// The file the document was read from, if any.
+    pub(crate) file: Option<PathBuf>,
     pub(crate) version: i32,
     pub(crate) line_index: OnceLock<Arc<LineIndex>>,
     pub(crate) parse: OnceLock<Arc<ModuleParse>>,
 }
 
-/// One module's parse, as the compiler parses it (the compiler's view):
-/// conditional compilation first (directive lines and inactive code become
-/// spaces, so offsets stay those of the text), then the lossless parser. A
-/// directive error leaves the raw text parsed. [`Solution::document_tree`]
-/// puts the excluded lines back for a tree of the module's own text.
+/// One module's parse, as the compiler parses it (the compiler's view): a
+/// class or form file's export header and then, by conditional compilation,
+/// directive lines and inactive code become spaces, so offsets stay those of
+/// the text; then the lossless parser. A directive error leaves the text
+/// parsed with only its header blanked. [`Solution::document_tree`] puts the
+/// excluded lines back for a tree of the module's own text.
 pub struct ModuleParse {
     pub parse: Parse,
     /// The text the parser saw.
@@ -149,6 +182,9 @@ pub struct ExcludedLine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExcludedKind {
+    /// A line of a class or form file's export header (`VERSION`, its
+    /// `BEGIN ... END` block), which the compiler does not compile.
+    Header,
     /// A `#Const`, `#If`, `#ElseIf`, `#Else` or `#End If` line, or a line it
     /// continues onto.
     Directive,
@@ -156,8 +192,9 @@ pub enum ExcludedKind {
     Inactive,
 }
 
-/// The lines of `text` that `source` (its preprocessed form) blanks.
-fn excluded_lines(text: &str, source: &str) -> Vec<ExcludedLine> {
+/// The lines of `text` that `source` (its preprocessed form) blanks; those
+/// in the first `header` bytes are the export header's.
+fn excluded_lines(text: &str, source: &str, header: usize) -> Vec<ExcludedLine> {
     let mut out: Vec<ExcludedLine> = Vec::new();
     let mut start = 0usize;
     let mut continues_directive = false;
@@ -166,7 +203,16 @@ fn excluded_lines(text: &str, source: &str) -> Vec<ExcludedLine> {
         let lead = content.len() - content.trim_start().len();
         let seen = source.get(start..start + content.len()).unwrap_or("");
         let blanked = !content.trim().is_empty() && seen.trim().is_empty();
-        if blanked {
+        if blanked && start < header {
+            out.push(ExcludedLine {
+                range: crate::text::TextRange::new(
+                    (start + lead) as u32,
+                    (start + content.len()) as u32,
+                ),
+                kind: ExcludedKind::Header,
+            });
+            continues_directive = false;
+        } else if blanked {
             let directive = continues_directive || content.trim_start().starts_with('#');
             out.push(ExcludedLine {
                 range: crate::text::TextRange::new(
@@ -320,10 +366,28 @@ impl Solution {
 
     fn add_project(
         &mut self,
-        mut manifest: SymbolProjectManifest,
+        manifest: SymbolProjectManifest,
     ) -> Result<ProjectId, WorkspaceError> {
-        if self.project_by_name(&manifest.project_name).is_some() {
-            return Err(WorkspaceError::DuplicateProject(manifest.project_name));
+        self.add_project_from(manifest, None, HashMap::new())
+    }
+
+    /// Add a project read from `origin`, each module's document the file in
+    /// `documents` (by folded module name) when it has one.
+    fn add_project_from(
+        &mut self,
+        mut manifest: SymbolProjectManifest,
+        origin: Option<PathBuf>,
+        mut documents: HashMap<String, (PathBuf, String)>,
+    ) -> Result<ProjectId, WorkspaceError> {
+        if let Some(open) = self.project_by_name(&manifest.project_name) {
+            return Err(match origin {
+                Some(requested) => WorkspaceError::ProjectNameTaken {
+                    name: manifest.project_name,
+                    open: self.projects[open.0 as usize].origin.clone(),
+                    requested,
+                },
+                None => WorkspaceError::DuplicateProject(manifest.project_name),
+            });
         }
         // Check every module before the project becomes visible, so a
         // manifest that fails leaves the solution as it was.
@@ -333,29 +397,66 @@ impl Solution {
                 return Err(WorkspaceError::DuplicateModule(unit.module_name.clone()));
             }
         }
+        // A referenced project open in the workspace is bound from the
+        // workspace, its current text, for as long as it is open. The
+        // loader's copy of it is not kept: closed, the reference finds
+        // nothing, as the project's run closure does (cvr1 finding 12).
+        manifest
+            .reference_projects
+            .retain(|referenced| self.project_by_name(&referenced.project_name).is_none());
         let id = ProjectId(self.projects.len() as u32);
         let units = std::mem::take(&mut manifest.modules);
         self.projects.push(Arc::new(ProjectState {
             manifest,
             modules: Vec::new(),
             closed: false,
+            origin,
         }));
         for unit in units {
-            self.add_module_unit(id, unit)?;
+            let document = documents.remove(&fold_identifier(&unit.module_name));
+            self.add_module_unit(id, unit, document)?;
         }
         self.changed();
         Ok(id)
     }
 
+    /// The open project read from `origin` (canonical).
+    fn project_by_origin(&self, origin: &Path) -> Option<ProjectId> {
+        self.projects
+            .iter()
+            .position(|p| !p.closed && p.origin.as_deref() == Some(origin))
+            .map(|i| ProjectId(i as u32))
+    }
+
     fn load_project_file(&mut self, path: &Path) -> Result<Vec<ProjectId>, WorkspaceError> {
-        let closure = calcvba_project::load_project_closure(path)
+        let closure = calcvba_project::load_project_closure_files(path)
             .map_err(|error| WorkspaceError::Load(error.to_string()))?;
         let mut ids = Vec::new();
-        for manifest in closure {
-            match self.project_by_name(&manifest.project_name) {
-                Some(existing) => ids.push(existing),
-                None => ids.push(self.add_project(manifest)?),
+        for project in closure {
+            if let Some(open) = self.project_by_origin(&project.path) {
+                ids.push(open);
+                continue;
             }
+            // A module's document is its file when the compiler compiles
+            // the file as read (less a class's export header); a module the
+            // loader rewrote keeps the loader's text.
+            let mut files: HashMap<String, (PathBuf, String)> = project
+                .module_files
+                .into_iter()
+                .map(|file| (fold_identifier(&file.module_name), (file.path, file.text)))
+                .collect();
+            let documents = project
+                .manifest
+                .modules
+                .iter()
+                .filter_map(|unit| {
+                    let key = fold_identifier(&unit.module_name);
+                    let (path, text) = files.remove(&key)?;
+                    (calcvba_project::loaded_module_source(unit.module_kind, &text) == unit.source)
+                        .then_some((key, (path, text)))
+                })
+                .collect();
+            ids.push(self.add_project_from(project.manifest, Some(project.path), documents)?);
         }
         Ok(ids)
     }
@@ -375,26 +476,35 @@ impl Solution {
                 attributes: ModuleAttributes::named(name),
                 source: text.to_string(),
             },
+            None,
         )?;
         self.changed();
         Ok(id)
     }
 
+    /// Add `unit` to `project`; its document is `document`'s text (read
+    /// from its path) when given, else the unit's source.
     fn add_module_unit(
         &mut self,
         project: ProjectId,
         unit: ModuleUnit,
+        document: Option<(PathBuf, String)>,
     ) -> Result<ModuleId, WorkspaceError> {
         if self.module_by_name(project, &unit.module_name).is_some() {
             return Err(WorkspaceError::DuplicateModule(unit.module_name));
         }
+        let (file, text) = match document {
+            Some((path, text)) => (Some(path), text),
+            None => (None, unit.source),
+        };
         let id = ModuleId(self.modules.len() as u32);
         self.modules.push(Some(Arc::new(ModuleState {
             project,
             name: unit.module_name,
             kind: unit.module_kind,
             attributes: unit.attributes,
-            text: unit.source,
+            text,
+            file,
             version: 0,
             line_index: OnceLock::new(),
             parse: OnceLock::new(),
@@ -421,6 +531,12 @@ impl Solution {
     }
 
     fn load_office_file(&mut self, path: &Path) -> Result<ProjectId, WorkspaceError> {
+        let origin = path.canonicalize().map_err(|error| {
+            WorkspaceError::Load(format!("cannot read `{}`: {error}", path.display()))
+        })?;
+        if let Some(open) = self.project_by_origin(&origin) {
+            return Ok(open);
+        }
         let office = calcvba_office::OfficeFile::open(path).map_err(|error| {
             WorkspaceError::Load(format!(
                 "cannot read the VBA project of `{}`: {error}",
@@ -431,7 +547,7 @@ impl Solution {
             .project
             .to_manifest()
             .map_err(|error| WorkspaceError::Load(format!("`{}`: {error}", path.display())))?;
-        self.add_project(manifest)
+        self.add_project_from(manifest, Some(origin), HashMap::new())
     }
 
     fn remove_module(&mut self, module: ModuleId) -> Result<(), WorkspaceError> {
@@ -460,6 +576,7 @@ impl Solution {
             kind: old.kind,
             attributes: old.attributes.clone(),
             text: text.to_string(),
+            file: old.file.clone(),
             version,
             line_index: OnceLock::new(),
             parse: OnceLock::new(),
@@ -509,6 +626,12 @@ impl Solution {
         &self.projects[project.0 as usize].manifest.project_name
     }
 
+    /// The file `project` was read from (canonical): its `.basproj`,
+    /// `.vbp` or Office file. `None` for a project made in memory.
+    pub fn project_origin(&self, project: ProjectId) -> Option<&Path> {
+        self.projects[project.0 as usize].origin.as_deref()
+    }
+
     pub fn project_by_name(&self, name: &str) -> Option<ProjectId> {
         let folded = fold_identifier(name);
         self.projects
@@ -545,8 +668,25 @@ impl Solution {
         self.module_state(module).ok().map(|m| m.kind)
     }
 
+    /// The module's document: its file's text as read or as last set, a
+    /// class or form file's export header included.
     pub fn module_text(&self, module: ModuleId) -> Option<&str> {
         self.module_state(module).ok().map(|m| m.text.as_str())
+    }
+
+    /// The file the module's document was read from.
+    pub fn module_file(&self, module: ModuleId) -> Option<&Path> {
+        self.module_state(module)
+            .ok()
+            .and_then(|m| m.file.as_deref())
+    }
+
+    /// The text the compiler compiles for the module: its document with a
+    /// class or form file's export header blanked (offsets unchanged).
+    pub fn module_compiler_text(&self, module: ModuleId) -> Option<Cow<'_, str>> {
+        self.module_state(module)
+            .ok()
+            .map(ModuleState::compiler_text)
     }
 
     pub fn module_version(&self, module: ModuleId) -> Option<i32> {
@@ -579,10 +719,11 @@ impl Solution {
                     );
                     // The first directive error is the one `preprocess`
                     // stops at; the compiler reports it at its directive.
+                    let compiled = state.compiler_text();
                     let (source, directive_error) =
-                        match cond_comp::preprocess_collecting(&state.text, &constants) {
+                        match cond_comp::preprocess_collecting(&compiled, &constants) {
                             (source, errors) if errors.is_empty() => (source, None),
-                            (_, mut errors) => (state.text.clone(), Some(errors.swap_remove(0))),
+                            (_, mut errors) => (compiled.into_owned(), Some(errors.swap_remove(0))),
                         };
                     let (directive_error, directive_error_range) = match directive_error {
                         Some((message, (start, end))) => {
@@ -592,7 +733,7 @@ impl Solution {
                     };
                     Arc::new(ModuleParse {
                         parse: calcvba_syntax::parse(&source),
-                        excluded: excluded_lines(&state.text, &source),
+                        excluded: excluded_lines(&state.text, &source, state.header_len()),
                         source,
                         directive_error,
                         directive_error_range,
@@ -839,12 +980,42 @@ impl Workspace {
 }
 
 impl ModuleState {
+    /// The compiler's input for the module: its compiler text.
     fn unit(&self) -> ModuleUnit {
         ModuleUnit {
             module_name: self.name.clone(),
             module_kind: self.kind,
             attributes: self.attributes.clone(),
-            source: self.text.clone(),
+            source: self.compiler_text().into_owned(),
         }
+    }
+
+    /// The length of the export header the document starts with: a class,
+    /// document or form file's `VERSION` line and designer block.
+    fn header_len(&self) -> usize {
+        match self.kind {
+            ModuleKind::Class | ModuleKind::Document | ModuleKind::Form => {
+                calcvba_project::export_header_len(&self.text)
+            }
+            ModuleKind::Procedural | ModuleKind::Extension => 0,
+        }
+    }
+
+    /// The document with its export header blanked: spaces for the header's
+    /// text, its line breaks kept, so offsets and lines are the document's.
+    fn compiler_text(&self) -> Cow<'_, str> {
+        let header = self.header_len();
+        if header == 0 {
+            return Cow::Borrowed(&self.text);
+        }
+        let mut text = String::with_capacity(self.text.len());
+        for c in self.text[..header].chars() {
+            match c {
+                '\r' | '\n' => text.push(c),
+                _ => text.extend(std::iter::repeat_n(' ', c.len_utf8())),
+            }
+        }
+        text.push_str(&self.text[header..]);
+        Cow::Owned(text)
     }
 }

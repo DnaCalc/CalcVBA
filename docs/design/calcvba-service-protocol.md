@@ -70,7 +70,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.1",
+  "protocol": "1.2",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -103,7 +103,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.1", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.2", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -135,14 +135,14 @@ that snapshot. A query makes no event.
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.1", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.2", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.1",
+  "protocol": "1.2",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -152,7 +152,8 @@ The response data:
 
 - `protocol` is `major.minor`. A client asking for another major version
   gets `protocol_mismatch`; minor versions only add commands and fields
-  (1.1 added `skills.call`).
+  (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
+  the module commands).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`, see Events);
@@ -258,20 +259,27 @@ the next run on it; 73 ms from process start to exit.
 
 | command | args | data |
 |---|---|---|
-| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last |
+| `workspace.open` | `path`: a `.basproj` or `.vbp`, or an Office file (`.xlsm`, `.xlam`, `.xlsb`, `.xls`, `.docm`, `.pptm`, ...) | `{projects: [ProjectInfo]}`, the requested project last; `duplicate_project` (nothing opened) when a project of the closure has the name of an open project read from another file or made in memory |
 | `workspace.close` | `project` | `{}`; its modules leave the workspace and projects referencing it no longer find it |
 | `workspace.open_inline` | `project: {name, modules: [{name, kind, text}], references?: [name]}` | `{projects: [ProjectInfo]}` |
 | `workspace.status` | | `{projects: [ProjectInfo]}` |
 
-An Office file's project is read through `calcvba-office`; each module's
-text is its stream's source as the compiler compiles it, `Attribute` lines
-included (the VBE's code pane hides them). Edits stay in the workspace; the
-file is not written.
+A project is known by the file it was read from: opening a file whose
+project is already open (by any spelling of its path) answers that project
+and changes nothing. A project file's module text is its file's text as
+read: a class or form file keeps its export header (`VERSION`, the `BEGIN
+... END` designer block) and line breaks, and every position is a position
+in that file. The compiler compiles the text with the header blanked to
+spaces; a module the loader rewrites (a top-level mainline) keeps the
+loader's text. An Office file's project is read through `calcvba-office`;
+each module's text is its stream's source as the compiler compiles it,
+`Attribute` lines included (the VBE's code pane hides them). Edits stay in
+the workspace; the file is not written.
 | `module.text` | `module` | `{module, text, version}` |
-| `module.add` | `project`, `name`, `kind`, `text` | `ModuleInfo` |
+| `module.add` | `project`, `name`, `kind`, `text`, `pretty_list?` | `ModuleInfo` |
 | `module.remove` | `module` | `{}` |
-| `module.set_text` | `module`, `text`, `version?` | `ModuleInfo` |
-| `module.change` | `module`, `changes: [{range, text}]`, `version?` | `ModuleInfo` |
+| `module.set_text` | `module`, `text`, `version?`, `pretty_list?` | `ModuleInfo` |
+| `module.change` | `module`, `changes: [{range, text}]`, `version?`, `pretty_list?` | `ModuleInfo` |
 
 - `ProjectInfo` is `{name, modules: [ModuleInfo], references: [name]}`;
   `ModuleInfo` is `{name, project, kind, version, line_count}`.
@@ -279,6 +287,14 @@ file is not written.
 - `module.change` applies its changes in order, each `range` naming the
   text left by the changes before it (as LSP's incremental sync does).
   `version` is the client's document version, echoed in `ModuleInfo`.
+- With `pretty_list: true` (default `false`) the text the command gives is
+  pretty-listed as the VBE does text given through
+  `CodeModule.AddFromString`, `InsertLines` or `ReplaceLine` (see
+  `edit.pretty_list`): the lines it changed (for `module.add` the whole
+  module) and, for a name they declare, every use of it in the project.
+  `ModuleInfo` then has `changes: [ModuleChange]`, the edits the listing
+  made, with ranges in the text the command itself left (what the client
+  has after making its own change). The command makes one snapshot more.
 
 ### Syntax
 
@@ -296,14 +312,17 @@ file is not written.
   in a branch that is not compiled, each without its indentation and line
   break. With `trivia: true` whitespace, line breaks, line continuations
   and comments are included too and the tokens' texts concatenate to the
-  module text exactly (the tree is lossless). `Directive` and
-  `InactiveText` tokens are included either way.
+  module text exactly (the tree is lossless). A class or form file's export
+  header lines are `ExportHeader` tokens. `Directive`, `InactiveText` and
+  `ExportHeader` tokens are included either way.
 - The `compiler` view is the tree the compiler parses: the same text with
   the excluded lines blanked to spaces (offsets are the module text's), and
-  `excluded` lists those lines (`kind` is `directive` or `inactive`).
+  `excluded` lists those lines (`kind` is `directive`, `inactive`, or
+  `header` for an export header line).
 - `class` is a lexical class (`keyword`, `identifier`, `comment`, `string`,
   `number`, `date`, `operator`, `punctuation`, `preprocessor` for a
-  directive line, `inactive` for a line conditional compilation leaves out),
+  directive line, `inactive` for a line conditional compilation leaves out
+  or an export header line),
   or for a name the kind of the symbol it resolves to (as in Symbols);
   `identifier` is a name that resolves to nothing. Spans are in text order;
   whitespace is not classified.
@@ -351,6 +370,34 @@ of the original text. `message` and `code` are the compiler's own.
   `not_renamable`, `invalid_name`, `conflict`, `breaks_compile`.
 - With `apply: true` the edits become the workspace's next snapshot
   (`snapshot_after`); the envelope's `snapshot` is the one read.
+
+| command | args | data |
+|---|---|---|
+| `edit.pretty_list` | `module`, `range?` (default: the whole module), `apply?` (default `false`) | `{changes: [ModuleChange], snapshot_after?}` |
+
+`edit.pretty_list` pretty-lists the lines `range` touches (each with the
+lines it continues onto with ` _`) as the VBE does to a line it takes in, a
+line typed into a code pane once the caret leaves it as much as text given
+through `CodeModule`; an editor calls it when the caret leaves a line it
+changed. The rules are what Excel 365's VBE was seen to do
+(`crates/calcvba-language-service/src/pretty.rs`, tests in its
+`tests/it/pretty.rs`):
+
+- a keyword takes its own case (`dim` -> `Dim`, `#end if` -> `#End If`) and
+  `endif` becomes `End If`;
+- spaces go around a binary operator and after `,`, `;` and a `:` that ends
+  a statement, none after `(` or around `.`; a run of spaces after a
+  declaration's keyword becomes one, and a run before a later token keeps
+  that token's column (`Dim counter    As Long`); indentation stays;
+- one spelling per name across the project: a name declared on the lines
+  (`Dim`, `Const`, a procedure, a parameter, a `Type`, `Enum`, field, member
+  or label) gives its spelling to every use of that name in the project,
+  also where it names something else; any other name takes the spelling the
+  project has (its declaration's, else the VBA library's, else its uses'),
+  and a name new to the project keeps its own.
+
+Spacing the VBE was not seen to change (literals, comments, the space
+before a comment or `(`, named arguments, tabs) is left as written.
 
 ### Compile
 
@@ -410,6 +457,5 @@ against it. vbacli and `vbacli mcp` send every workspace command this way
 
 ## Not yet implemented
 
-Planned for this protocol, not served yet (`unknown_command` today):
-
-- `edit.normalize_case` (the VBE's case normalisation as text changes).
+Nothing planned is missing; `edit.normalize_case`, planned in 1.1, is
+`edit.pretty_list` (case normalisation is part of the VBE's pretty listing).

@@ -12,7 +12,8 @@ use super::{
     BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments, windows_file_name,
 };
 use crate::adapters::standard::StandardHostServices;
-use crate::adapters::standard::filesystem::expand_host_wildcard_paths;
+use crate::adapters::standard::filesystem::{VB_READONLY, expand_host_wildcard_paths};
+use crate::adapters::standard::time::system_time_to_local_vba_serial;
 use crate::traits::FileSystemHal;
 use crate::{CapabilityId, HalResult};
 
@@ -90,6 +91,10 @@ pub(super) fn path_text(
             let [path] = ordered_arguments(host, args, ["path"])?;
             parent_folder_name(&text(host, path)?)
         }
+        "getabsolutepathname" => {
+            let [path] = ordered_arguments(host, args, ["pathspec"])?;
+            absolute_path_name(host, &text(host, path)?)?
+        }
         "getdrivename" => {
             let [path] = ordered_arguments(host, args, ["path"])?;
             let path = text(host, path)?;
@@ -102,6 +107,84 @@ pub(super) fn path_text(
         _ => return Ok(None),
     };
     Ok(Some(Variant::from_utf16_units(&result)))
+}
+
+/// `GetAbsolutePathName`, as the VBA reference's table has it: a path without a drive or root
+/// starts at the current directory, a drive-relative one (`C:..`) at that drive's current
+/// directory; `.` and `..` resolve without passing the root, wildcards stay, and only a root
+/// keeps its trailing separator. Nothing is checked on disk.
+fn absolute_path_name(host: &StandardHostServices, spec: &[u16]) -> HalResult<Vec<u16>> {
+    let windows = host.uses_windows_paths();
+    let current = |drive: Option<u16>| -> HalResult<Vec<u16>> {
+        let drive = drive.map_or_else(Variant::empty, |letter| {
+            Variant::from_utf16_units(&[letter])
+        });
+        let dir = host.cur_dir_variant(drive)?;
+        Ok(variant_to_vba_string(&dir)
+            .map_err(|_| fault(host, 13))?
+            .payload_units()
+            .to_vec())
+    };
+    // (root, rest): the root is `C:`, `\\server\share` or empty (a Unix `/`).
+    let split_root = |path: &[u16]| -> (Vec<u16>, Vec<u16>) {
+        if windows && has_drive(path) {
+            (path[..2].to_vec(), path[2..].to_vec())
+        } else if windows && path.len() > 1 && is_separator(path[0]) && is_separator(path[1]) {
+            let mut parts = 0;
+            let end = path
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|&(_, &unit)| {
+                    parts += usize::from(is_separator(unit));
+                    parts == 2
+                })
+                .map_or(path.len(), |(index, _)| index);
+            (path[..end].to_vec(), path[end..].to_vec())
+        } else {
+            (Vec::new(), path.to_vec())
+        }
+    };
+    let (root, rest) = split_root(spec);
+    let rooted = rest.first().copied().is_some_and(is_separator) || root.len() > 2;
+    let (root, base) = if rooted && (!root.is_empty() || !windows) {
+        (root, Vec::new())
+    } else if !windows && root.is_empty() {
+        (Vec::new(), current(None)?)
+    } else {
+        // A path from the current directory: of the named drive, or of the current drive.
+        let named = root.first().copied().filter(|_| root.len() == 2);
+        let dir = current(named)?;
+        let (dir_root, dir_rest) = split_root(&dir);
+        if rooted {
+            (dir_root, Vec::new())
+        } else {
+            (dir_root, dir_rest)
+        }
+    };
+    let mut parts: Vec<&[u16]> = Vec::new();
+    for part in base
+        .split(|&unit| is_separator(unit))
+        .chain(rest.split(|&unit| is_separator(unit)))
+    {
+        match part {
+            [] | [DOT] => {}
+            [DOT, DOT] => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let separator = separator(host);
+    let mut result = root;
+    if parts.is_empty() {
+        result.push(separator);
+    }
+    for part in parts {
+        result.push(separator);
+        result.extend_from_slice(part);
+    }
+    Ok(result)
 }
 
 /// `GetParentFolderName`: `C:\Data\` gives `C:\` (ww33 fso1 GP2).
@@ -263,7 +346,14 @@ pub(super) fn file_operation(
             } else {
                 "fso_delete_folder"
             };
-            let [spec, _force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let [spec, force] = ordered_arguments(host, args, ["filespec", "force"])?;
+            let force = match force {
+                Some(value) => coerce_to(value, VarType::Boolean)
+                    .map_err(|_| fault(host, 13))?
+                    .as_bool()
+                    .unwrap_or(false),
+                None => false,
+            };
             let (paths, _) = matching(host, op, spec, !file, true)?;
             for path in paths {
                 let result = if file {
@@ -271,6 +361,21 @@ pub(super) fn file_operation(
                     // DelFileOnFolder 0; the folder is still there for MkSubTwice's 58).
                     if path.is_dir() {
                         continue;
+                    }
+                    // "force: True if files with the read-only attribute set are to be
+                    // deleted; False (default) if they are not" (VBA reference). The error's
+                    // number is not yet observed (shm1 fso3 probe).
+                    if !force
+                        && host
+                            .file_attributes(&path)
+                            .is_ok_and(|bits| bits & VB_READONLY != 0)
+                    {
+                        return Err(com_file_error(
+                            host,
+                            op,
+                            &path,
+                            io::ErrorKind::PermissionDenied.into(),
+                        ));
                     }
                     fs::remove_file(&path)
                 } else if path.is_dir() {
@@ -381,6 +486,23 @@ fn transfer_folder(
         return Err(fault(host, 5));
     }
     copy_tree(host, op, from, to, overwrite)
+}
+
+/// The bytes of every file below `folder`; linked folders are not followed.
+fn tree_size(folder: &Path) -> io::Result<u64> {
+    let mut total = 0;
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            total += tree_size(&item.path())?;
+        } else if let Ok(meta) = fs::metadata(item.path())
+            && meta.is_file()
+        {
+            total += meta.len();
+        }
+    }
+    Ok(total)
 }
 
 /// CopyFolder's copy of `from` as `to`: creates `to` when missing and copies every file and
@@ -702,17 +824,34 @@ pub(super) fn entry_property(
             .retain(host)
             .map(Some);
         }
-        "size" if !folder => {
-            let mapped = com_file_path(
-                host,
-                Some(&Variant::from_utf16_units(path)),
-                "fso_file_size",
-                false,
-            )?;
-            let length = fs::metadata(&mapped)
-                .map_err(|error| com_file_error(host, "fso_file_size", &mapped, error))?
-                .len();
+        // A folder's size is "the size, in bytes, of all files and subfolders contained in
+        // the folder" (VBA reference).
+        "size" => {
+            const OPERATION: &str = "fso_size";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let length = if folder {
+                tree_size(&mapped)
+            } else {
+                fs::metadata(&mapped).map(|meta| meta.len())
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
             Variant::from_i32(i32::try_from(length).map_err(|_| fault(host, 6))?)
+        }
+        "isrootfolder" if folder => Variant::from_bool(parent_folder_name(path).is_empty()),
+        // Local times, as DateLastModified (FileDateTime) reads them. A file system that keeps
+        // no birth time gives the modification time for DateCreated.
+        "datecreated" | "datelastaccessed" => {
+            const OPERATION: &str = "fso_file_times";
+            let mapped = com_file_path(host, Some(&path_value()), OPERATION, false)?;
+            let meta = fs::metadata(&mapped)
+                .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            let time = if member == "datecreated" {
+                meta.created().or_else(|_| meta.modified())
+            } else {
+                meta.accessed()
+            }
+            .map_err(|error| com_file_error(host, OPERATION, &mapped, error))?;
+            Variant::from_date_f64(system_time_to_local_vba_serial(time))
         }
         _ => return Ok(None),
     }))

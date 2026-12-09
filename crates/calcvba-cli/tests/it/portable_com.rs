@@ -154,6 +154,16 @@ fn early_bound_script_host_code_runs_on_the_portable_shell() {
     );
 }
 
+#[test]
+fn early_bound_dotnet_code_runs_on_the_portable_classes() {
+    assert_project_probe(
+        "mscorlib-early",
+        ("mscorlib", "BED7F4EA-1A96-11D2-8F08-00A0C9A6186D", 2),
+        include_str!("../fixtures/portable-mscorlib-early-bound.bas"),
+        "3|az|True|True|False|13|438|16|429",
+    );
+}
+
 /// The classes of a library that the engine does not serve are unavailable, as all of the
 /// library is when the engine serves none of it.
 #[test]

@@ -180,6 +180,22 @@ const CLASS_TYPES: &[(&str, &[&str])] = &[
     ("Stream", &["_Stream"]),
     ("IWshShell3", &["WshShell", "IWshShell", "IWshShell2"]),
     ("IWshNetwork2", &["WshNetwork", "IWshNetwork"]),
+    ("ArrayList", &[]),
+    ("StringBuilder", &[]),
+    ("ASCIIEncoding", &[]),
+    ("UnicodeEncoding", &[]),
+    ("UTF8Encoding", &[]),
+    ("MD5CryptoServiceProvider", &[]),
+    ("SHA1CryptoServiceProvider", &[]),
+    ("SHA1Managed", &[]),
+    ("SHA256Managed", &[]),
+    ("SHA384Managed", &[]),
+    ("SHA512Managed", &[]),
+    ("HMACMD5", &[]),
+    ("HMACSHA1", &[]),
+    ("HMACSHA256", &[]),
+    ("HMACSHA384", &[]),
+    ("HMACSHA512", &[]),
 ];
 
 /// Whether `type_name`, without its library, is a type of a portable class.

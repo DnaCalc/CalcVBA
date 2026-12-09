@@ -412,9 +412,8 @@ fn linux_templates_advertise_the_end_action() {
 }
 
 /// The Windows twin of `linux_templates_advertise_the_end_action`, for the checked-in Windows
-/// templates once they are built again on Windows (scripts/build-native-template.ps1).
+/// templates (built on Windows with scripts/build-native-template.ps1).
 #[test]
-#[ignore = "the Windows templates predate End's Class_Terminate action until built again on Windows (rvf6 RUN-ON-WINDOWS W4)"]
 fn windows_templates_advertise_the_end_action() {
     for bytes in [
         include_bytes!("../../../assets/native/calcvba-native-x64.dll").as_slice(),

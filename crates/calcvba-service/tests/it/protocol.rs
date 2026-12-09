@@ -59,7 +59,7 @@ impl Session {
         let response: Value = serde_json::from_str(&reply.line).unwrap();
         assert_eq!(response["id"], json!(self.next));
         assert_eq!(response["command"], json!(command));
-        assert_eq!(response["protocol"], json!("1.1"));
+        assert_eq!(response["protocol"], json!("1.2"));
         assert!(response["timings"]["execute_ms"].as_f64().is_some());
         assert!(response["timings"]["total_ms"].as_f64().is_some());
         response
@@ -110,7 +110,7 @@ fn malformed_lines_and_the_handshake() {
         json!("protocol_mismatch")
     );
     let data = session.ok("initialize", json!({"protocol": "1.2"}));
-    assert_eq!(data["protocol"], json!("1.1"));
+    assert_eq!(data["protocol"], json!("1.2"));
     assert_eq!(data["server"]["name"], json!("calcvba-service"));
     assert_eq!(data["position_encoding"], json!("utf-16"));
     assert_eq!(data["commands"], json!(COMMANDS));
@@ -463,6 +463,96 @@ fn rename_returns_checked_edits_and_applies_on_request() {
     assert_eq!(session.ok("compile", json!({}))["ok"], json!(true));
 }
 
+/// Pretty listing as the VBE does it (dc-jz14k.5): `edit.pretty_list`
+/// lists lines when asked (an editor, when the caret leaves a line), and
+/// `pretty_list: true` lists the text a module command gives, as
+/// `AddFromString`, `InsertLines` and `ReplaceLine` do.
+#[test]
+fn pretty_listing_of_lines_and_of_given_text() {
+    let mut session = Session::started();
+    let end_sub = at(MODULE1, "End Sub", 0);
+    session.ok(
+        "module.change",
+        json!({"module": "Module1", "changes": [{"range": {"start": end_sub, "end": end_sub}, "text": "    total=twice(1)+1\r\n"}]}),
+    );
+    let typed = MODULE1.replacen("End Sub\r\n", "    total=twice(1)+1\r\nEnd Sub\r\n", 1);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(typed)
+    );
+    let line = json!({"start": end_sub, "end": end_sub});
+    let data = session.ok(
+        "edit.pretty_list",
+        json!({"module": "Module1", "range": line}),
+    );
+    assert_eq!(data["changes"][0]["module"], json!("Module1"));
+    assert_eq!(data["changes"][0]["edits"].as_array().unwrap().len(), 4);
+    assert!(data.get("snapshot_after").is_none());
+    let applied = session.ok(
+        "edit.pretty_list",
+        json!({"module": "Module1", "range": line, "apply": true}),
+    );
+    assert!(applied["snapshot_after"].as_u64().is_some());
+    let listed = typed.replace("total=twice(1)+1", "total = Twice(1) + 1");
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed)
+    );
+
+    // A new module given its text: listed, and its declaration of TOTAL
+    // re-cases `total` across the project.
+    let info = session.ok(
+        "module.add",
+        json!({"project": "VBAProject", "name": "Probe2", "kind": "standard", "pretty_list": true,
+               "text": "Sub other()\r\ndim TOTAL as long\r\ntwice 3\r\nend sub"}),
+    );
+    assert_eq!(info["name"], json!("Probe2"));
+    let changed: Vec<&Value> = info["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["module"])
+        .collect();
+    assert_eq!(changed, vec![&json!("Module1"), &json!("Probe2")]);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("Sub other()\r\nDim TOTAL As Long\r\nTwice 3\r\nEnd Sub")
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed.replace("total", "TOTAL"))
+    );
+
+    // ReplaceLine through module.change: only the changed line is listed.
+    let line2 = at("Sub other()\r\nDim TOTAL As Long", "Dim", 0);
+    let line2_end = json!({"line": 2, "column": 18});
+    let info = session.ok(
+        "module.change",
+        json!({"module": "Probe2", "pretty_list": true,
+               "changes": [{"range": {"start": line2, "end": line2_end}, "text": "dim Total as long"}]}),
+    );
+    assert_eq!(info["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("Sub other()\r\nDim Total As Long\r\nTwice 3\r\nEnd Sub")
+    );
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Module1"}))["text"],
+        json!(listed.replace("total", "Total"))
+    );
+
+    // Without pretty_list a module command keeps the text as given.
+    let info = session.ok(
+        "module.set_text",
+        json!({"module": "Probe2", "text": "sub other()\r\nend sub"}),
+    );
+    assert!(info.get("changes").is_none());
+    assert_eq!(
+        session.ok("module.text", json!({"module": "Probe2"}))["text"],
+        json!("sub other()\r\nend sub")
+    );
+}
+
 // cvr1 finding 13: the editor's list has every compile error; `compile`
 // stops at the first, as Debug > Compile does.
 #[test]
@@ -791,7 +881,7 @@ fn diagnostics_events_follow_the_responses_that_change_them() {
     let events = take_events(&mut session);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["event"], json!("diagnostics"));
-    assert_eq!(events[0]["protocol"], json!("1.1"));
+    assert_eq!(events[0]["protocol"], json!("1.2"));
     assert_eq!(events[0]["data"]["project"], json!("VBAProject"));
     assert_eq!(events[0]["data"]["diagnostics"], json!([]));
     let snapshot = events[0]["snapshot"].as_u64().unwrap();

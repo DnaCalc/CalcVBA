@@ -485,7 +485,8 @@ control.
   IDE attaches to Excel's process id. A UDF stop is the agent's loop inside the
   XLL call. It pumps Excel's messages every 10 ms and drops keyboard and mouse
   wheel input, which Excel ignored with the VBE stopped there (dba1 D1 b, xll1
-  X5); a click still moves the cell cursor, as it did there. A message filter of
+  X5). It disables Excel's main windows until the call returns, as they were with
+  the VBE stopped there (xll1 X9), so the ribbon does nothing. A message filter of
   the XLL's own answers incoming COM calls `SERVERCALL_RETRYLATER` until the
   call returns, as the VBE stopped in a recalculation does (xll1 X4). A call
   into the stopped project from the pump gives `#VALUE!` and runs no VBA; Excel

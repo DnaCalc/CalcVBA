@@ -26,7 +26,8 @@
 //! Excel's recalculation, as the VBE stops a VBA worksheet function (dba1 D1): the agent's
 //! command loop runs there and pumps Excel's messages every 10 ms, so Excel keeps painting.
 //! Keyboard and mouse wheel input is dropped meanwhile, as Excel ignores it with the VBE
-//! stopped there ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
+//! stopped there, and Excel's main windows are disabled, as they are there
+//! ([`crate::stopped`]). While stopped the XLL answers incoming COM calls on this
 //! thread through its own message filter: calls on accessibility interfaces that read or
 //! select run, so UI Automation reads Excel as with the VBE stopped, and every other call, the
 //! object model's and the accessibility methods that act (setting a value, invoking, toggling,
@@ -46,7 +47,9 @@
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
 use crate::slots::{PROBE, SLOTS, set_handler};
-use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
+use crate::stopped::{
+    DisabledWindows, Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped,
+};
 use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlReference, XlValue, Xloper12, free_result,
@@ -69,6 +72,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumThreadWindows, GetClassNameW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
@@ -558,10 +562,13 @@ thread_local! {
     static FILTER: Cell<Option<*mut core::ffi::c_void>> = const { Cell::new(None) };
     /// A `WM_QUIT` the pump took while stopped, posted again once the call returns.
     static QUIT: Cell<Option<i32>> = const { Cell::new(None) };
+    /// Excel's main windows the stopped call disabled.
+    static DISABLED: Cell<DisabledWindows<HWND>> = const { Cell::new(DisabledWindows::none()) };
 }
 
 /// One worksheet function call on this thread: the outermost call, once it returns, gives
-/// back the message filter its stop registered and posts a `WM_QUIT` the pump took.
+/// back the message filter its stop registered, enables the windows its stop disabled and posts
+/// a `WM_QUIT` the pump took.
 struct Call;
 
 impl Call {
@@ -590,6 +597,11 @@ impl Drop for Call {
                 unsafe { com_release(previous) };
             }
         }
+        let mut disabled = DISABLED.with(|disabled| disabled.replace(DisabledWindows::none()));
+        disabled.resume(|window| {
+            // SAFETY: a window handle; EnableWindow does nothing for a window that is gone.
+            unsafe { EnableWindow(window, 1) };
+        });
         if let Some(code) = QUIT.with(Cell::take) {
             // SAFETY: posts to this thread's own queue.
             unsafe { PostQuitMessage(code) };
@@ -598,9 +610,18 @@ impl Drop for Call {
 }
 
 /// The agent's pump while a worksheet function is stopped: Excel's messages, so its windows
-/// paint and answer UI Automation, with external COM calls refused and keyboard and mouse
-/// wheel input dropped ([`while_stopped`]).
+/// paint and answer UI Automation, with external COM calls refused, keyboard and mouse wheel
+/// input dropped ([`while_stopped`]) and Excel's main windows disabled ([`DisabledWindows`]).
 fn pump() {
+    if CALLS.with(Cell::get) > 0 {
+        // Out of the cell while EnableWindow sends Excel's windows their messages.
+        let mut disabled = DISABLED.with(|disabled| disabled.replace(DisabledWindows::none()));
+        disabled.stop(main_windows, |window| {
+            // SAFETY: a live window of this thread; nonzero when it was disabled already.
+            unsafe { EnableWindow(window, 0) == 0 }
+        });
+        DISABLED.with(|slot| slot.set(disabled));
+    }
     if CALLS.with(Cell::get) > 0 && FILTER.with(|filter| filter.get().is_none()) {
         let mut previous: *mut core::ffi::c_void = core::ptr::null_mut();
         // SAFETY: a static filter object on this STA thread; the previous one comes back
@@ -635,6 +656,31 @@ fn pump() {
             }
         }
     }
+}
+
+/// Excel's main windows: this thread's top-level windows of class `XLMAIN`, one for each
+/// workbook window.
+fn main_windows() -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, windows: isize) -> i32 {
+        let mut class = [0u16; 16];
+        // SAFETY: a live window of this thread and a bounded buffer.
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        if String::from_utf16_lossy(&class[..len.max(0) as usize]) == "XLMAIN" {
+            // SAFETY: `windows` is the caller's list, live for the enumeration.
+            unsafe { (*(windows as *mut Vec<HWND>)).push(window) };
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: enumerates this thread's own top-level windows into a local list.
+    unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(add),
+            core::ptr::from_mut(&mut windows) as isize,
+        )
+    };
+    windows
 }
 
 #[link(name = "ole32")]
@@ -941,31 +987,12 @@ fn host_application() -> Result<Dispatch, (i32, String)> {
     let mut main = (oper.val[0] as u32 as usize) as HWND;
     if main.is_null() {
         // The XLMAIN window of this thread: Excel's main thread runs the add-in.
-        unsafe extern "system" fn find_main(window: HWND, found: isize) -> i32 {
-            let mut class = [0u16; 16];
-            // SAFETY: a live window of this thread and a bounded buffer.
-            let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
-            if String::from_utf16_lossy(&class[..len.max(0) as usize]) == "XLMAIN" {
-                // SAFETY: `found` is the caller's HWND slot for the enumeration.
-                unsafe { *(found as *mut HWND) = window };
-                return 0;
-            }
-            1
-        }
-        // SAFETY: enumerates this thread's own top-level windows into a local slot.
-        unsafe {
-            EnumThreadWindows(
-                GetCurrentThreadId(),
-                Some(find_main),
-                core::ptr::from_mut(&mut main) as isize,
-            )
-        };
-        if main.is_null() {
-            return Err(failure(format!(
+        main = *main_windows().first().ok_or_else(|| {
+            failure(format!(
                 "xlGetHwnd gave no window (xltype {:#x}) and this thread has no XLMAIN",
                 oper.xltype
-            )));
-        }
+            ))
+        })?;
     }
     // SAFETY: plain window lookups and an accessibility query on Excel's own windows; the
     // returned IDispatch carries one reference, which the Dispatch takes over.

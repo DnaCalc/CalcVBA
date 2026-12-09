@@ -88,6 +88,13 @@ impl Link {
         EventSender(self.outbox.clone())
     }
 
+    /// The writer thread, for a host whose session drops the link: joining it waits until
+    /// what was queued is sent, once the link and every [`EventSender`] are gone. The link's
+    /// [`Self::finish`] then only closes it.
+    pub fn take_writer(&mut self) -> Option<JoinHandle<()>> {
+        self.writer.take()
+    }
+
     /// Send what is queued and close the connection. Drop every [`EventSender`] first: the
     /// writer stops when the last sender goes.
     pub fn finish(self) {

@@ -486,6 +486,118 @@ fn a_design_mode_host_runs_immediate_lines_until_the_reset() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+const APP_MAIN: &str = "Attribute VB_Name = \"Main\"\r\nSub Run()\r\n    Dim c As New Counter\r\n    c.Add 5\r\n#If FLAVOR = 2 Then\r\n    Debug.Print \"flavor 2: \" & Twice(21) & \" \" & c.Total\r\n#Else\r\n    Debug.Print \"other flavor\"\r\n#End If\r\nEnd Sub\r\n";
+
+const APP_COUNTER: &str = "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"Counter\"\r\nAttribute VB_GlobalNameSpace = False\r\nAttribute VB_Creatable = False\r\nAttribute VB_PredeclaredId = False\r\nAttribute VB_Exposed = False\r\nOption Explicit\r\nPublic Total As Long\r\nPublic Sub Add(ByVal n As Long)\r\n    Total = Total + n\r\nEnd Sub\r\n";
+
+/// `App/App.basproj` (constant FLAVOR = 2, a class file with its export header) referencing
+/// `Lib/Lib.basproj`; returns the folder.
+fn app_and_lib_projects(tag: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!(
+        "calcvba-dap-{tag}-{}-{:?}",
+        std::process::id(),
+        Instant::now()
+    ));
+    for (name, text) in [
+        (
+            "Lib/LibCode.bas",
+            "Attribute VB_Name = \"LibCode\"\r\nPublic Function Twice(ByVal x As Long) As Long\r\n    Twice = x * 2\r\nEnd Function\r\n",
+        ),
+        (
+            "Lib/Lib.basproj",
+            "<Project><PropertyGroup><ProjectName>Lib</ProjectName><OutputType>Library</OutputType></PropertyGroup><ItemGroup><Module Include=\"LibCode.bas\"/></ItemGroup></Project>",
+        ),
+        ("App/Main.bas", APP_MAIN),
+        ("App/Counter.cls", APP_COUNTER),
+        (
+            "App/App.basproj",
+            "<Project><PropertyGroup><ProjectName>App</ProjectName><OutputType>Library</OutputType><DefineConstants>FLAVOR=2</DefineConstants></PropertyGroup><ItemGroup><ProjectReference Include=\"../Lib/Lib.basproj\"/><Module Include=\"Main.bas\"/><ClassModule Include=\"Counter.cls\"/></ItemGroup></Project>",
+        ),
+    ] {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    folder.canonicalize().unwrap()
+}
+
+/// A `.basproj` launched through the adapter (cvr1 2339 finding 7, dk3): the host compiles the
+/// project's closure with its references and conditional constants, as calcvba-service does,
+/// a class file keeps its export header (lines are the file's), and breakpoints by path bind in
+/// the project and the project it references.
+#[test]
+fn a_basproj_launch_runs_the_project_with_its_references_and_constants() {
+    let folder = app_and_lib_projects("basproj");
+    let project = folder.join("App/App.basproj");
+    let counter = folder.join("App/Counter.cls");
+    let lib = folder.join("Lib/LibCode.bas");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": project.to_str().unwrap(), "entry": "Main.Run"}),
+    );
+    client.event("initialized");
+    for (path, line) in [(&counter, 13), (&lib, 3)] {
+        let set = client.request(
+            "setBreakpoints",
+            json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": line}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{path:?}: {set}");
+    }
+    client.request("configurationDone", json!({}));
+    for (path, line, name) in [
+        (&counter, 13, "App.Counter.Add"),
+        (&lib, 3, "Lib.LibCode.Twice"),
+    ] {
+        assert_eq!(client.event("stopped")["reason"], "breakpoint");
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        assert_eq!(top["name"], name, "{stack}");
+        assert_eq!(top["line"], line, "{stack}");
+        assert_eq!(top["source"]["path"], path.to_str().unwrap(), "{stack}");
+        client.request("continue", json!({"threadId": 1}));
+    }
+    assert_eq!(client.event("output")["output"], "flavor 2: 42 5\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+
+    // The editor's unsaved text runs (`sourceTexts`), and a breakpoint binds in it.
+    let main = folder.join("App/Main.bas");
+    let edited = APP_MAIN.replace("    c.Add 5\r\n", "    c.Add 5\r\n    c.Add 1\r\n");
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": project.to_str().unwrap(), "entry": "Main.Run", "stopOnEntry": true,
+            "sourceTexts": [{"path": main.to_str().unwrap(), "text": edited}]}),
+    );
+    client.event("initialized");
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": main.to_str().unwrap()}, "breakpoints": [{"line": 5}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    client.request("configurationDone", json!({}));
+    assert_eq!(client.event("stopped")["reason"], "entry");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("stopped")["reason"], "breakpoint");
+    // An edit gives a class file's whole text, its export header too.
+    let counter_text = APP_COUNTER.replace("Total + n", "Total + n * 10");
+    let edited = client.request(
+        "applyEdits",
+        json!({"edits": [{"source": {"path": counter.to_str().unwrap()}, "text": counter_text}]}),
+    );
+    assert_eq!(edited["changed"], json!(["Counter.Add"]), "{edited}");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "flavor 2: 42 15\n");
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
 /// stopped, and `applyEdits` puts the new code into the run.
 #[test]

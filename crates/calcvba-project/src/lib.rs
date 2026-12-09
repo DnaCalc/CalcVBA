@@ -36,8 +36,9 @@ pub use closure::{
 };
 pub use error::BasProjError;
 pub use load::{
-    LoadedProject, ModuleSourceFile, export_header_len, infer_project_name_from_path, load_basproj,
-    load_basproj_from_str, loaded_module_source, override_loaded_project_entry_point,
+    LoadedProject, ModuleSourceFile, blank_export_header, export_header_len,
+    infer_project_name_from_path, load_basproj, load_basproj_from_str, loaded_module_source,
+    override_loaded_project_entry_point,
 };
 pub use manifest::{
     DeclareParamType, ExportKind, ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind,

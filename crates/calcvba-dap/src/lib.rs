@@ -108,6 +108,9 @@ struct Adapter<W: Write> {
     generation: u64,
     /// The launch request's arguments, for a restart.
     launched: Option<Value>,
+    /// The launch's `sourceTexts`: the editor's text of those files, which the host runs and
+    /// the client's lines are in; an edit the run takes replaces it.
+    source_texts: Vec<(PathBuf, String)>,
     /// DAP breakpoint ids are the adapter's: agent id -> DAP id for the current host.
     breakpoint_ids: HashMap<u64, u64>,
     next_breakpoint: u64,
@@ -144,6 +147,15 @@ fn line_text(text: &str, line: u32) -> Option<&str> {
 
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments.get(name).and_then(Value::as_str)
+}
+
+/// A file the adapter writes for the host it launches, removed when the launch is over.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -205,6 +217,7 @@ impl<W: Write> Adapter<W> {
             paused: false,
             generation: 0,
             launched: None,
+            source_texts: Vec::new(),
             breakpoint_ids: HashMap::new(),
             next_breakpoint: 0,
             breakpoint_sets: Vec::new(),
@@ -729,9 +742,19 @@ impl<W: Write> Adapter<W> {
     fn module_of(&self, source: &Value) -> Result<(u64, String), String> {
         let info = self.resolve(source)?;
         let revision = str_arg(source, "path")
-            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|path| self.document(path))
             .map_or_else(|| info.revision.clone(), |text| revision_text(&text));
         Ok((info.id, revision))
+    }
+
+    /// The text of the file at `path` as the client has it: the launch's `sourceTexts`, else
+    /// the file.
+    fn document(&self, path: &str) -> Option<String> {
+        self.source_texts
+            .iter()
+            .find(|(own, _)| same_path(own, Path::new(path)))
+            .map(|(_, text)| text.clone())
+            .or_else(|| std::fs::read_to_string(path).ok())
     }
 
     fn edits_of(&self, arguments: &Value) -> Result<Vec<ModuleEdit>, String> {
@@ -751,8 +774,8 @@ impl<W: Write> Adapter<W> {
                     None => {
                         let path = str_arg(&source, "path")
                             .ok_or("an edit without text needs a source path")?;
-                        std::fs::read_to_string(path)
-                            .map_err(|error| format!("cannot read {path}: {error}"))?
+                        self.document(path)
+                            .ok_or_else(|| format!("cannot read {path}"))?
                     }
                 };
                 Ok(ModuleEdit { module, text })
@@ -1238,9 +1261,51 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    /// The run took an edit: a file the launch gave the text of now has the edit's text,
+    /// which a restart runs too.
+    fn edited_texts(&mut self, arguments: &Value) {
+        let edits = arguments.get("edits").and_then(Value::as_array);
+        for item in edits.into_iter().flatten() {
+            let path = item
+                .get("source")
+                .and_then(|source| str_arg(source, "path"));
+            if let (Some(path), Some(text)) = (path, str_arg(item, "text"))
+                && let Some((_, own)) = self
+                    .source_texts
+                    .iter_mut()
+                    .find(|(own, _)| same_path(own, Path::new(path)))
+            {
+                *own = text.to_string();
+            }
+        }
+        let texts: Vec<Value> = self
+            .source_texts
+            .iter()
+            .map(|(path, text)| json!({"path": path, "text": text}))
+            .collect();
+        if let Some(launched) = self.launched.as_mut()
+            && launched.get("sourceTexts").is_some()
+        {
+            launched["sourceTexts"] = Value::Array(texts);
+        }
+    }
+
     fn launch(&mut self, arguments: &Value) -> Result<(), String> {
         let program = str_arg(arguments, "program").ok_or("launch needs a program")?;
         self.launched = Some(arguments.clone());
+        self.source_texts = match arguments.get("sourceTexts") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(
+                    |item| match (str_arg(item, "path"), str_arg(item, "text")) {
+                        (Some(path), Some(text)) => Ok((PathBuf::from(path), text.to_string())),
+                        _ => Err("each of sourceTexts is {path, text}".to_string()),
+                    },
+                )
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err("sourceTexts is an array of {path, text}".into()),
+        };
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let token = new_token();
@@ -1269,6 +1334,26 @@ impl<W: Write> Adapter<W> {
         {
             process.arg("--stop-on-entry");
         }
+        // The editor's texts reach the host in a file: a command line has a length limit.
+        let _texts = if self.source_texts.is_empty() {
+            None
+        } else {
+            static LAUNCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let launch = LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = TempFile(std::env::temp_dir().join(format!(
+                "calcvba-dap-texts-{}-{launch}.json",
+                std::process::id()
+            )));
+            let texts: Vec<Value> = self
+                .source_texts
+                .iter()
+                .map(|(path, text)| json!({"path": path, "text": text}))
+                .collect();
+            std::fs::write(&file.0, Value::Array(texts).to_string())
+                .map_err(|error| format!("cannot write {}: {error}", file.0.display()))?;
+            process.arg("--texts").arg(&file.0);
+            Some(file)
+        };
         process
             .args(["--connect", &format!("127.0.0.1:{port}")])
             .env("CALCVBA_DEBUG_TOKEN", &token)
@@ -1552,7 +1637,7 @@ impl<W: Write> Adapter<W> {
                 let text = arguments
                     .get("source")
                     .and_then(|source| str_arg(source, "path"))
-                    .and_then(|path| std::fs::read_to_string(path).ok());
+                    .and_then(|path| self.document(path));
                 let mut targets = Vec::new();
                 for range in ranges {
                     self.goto_targets
@@ -1644,6 +1729,7 @@ impl<W: Write> Adapter<W> {
             }
             Reply::Source { text } => json!({"content": text, "mimeType": "text/x-vba"}),
             Reply::Edited { changed, modules } => {
+                self.edited_texts(&arguments);
                 let before = std::mem::replace(&mut self.modules, modules);
                 let changed_sources: Vec<Value> = self
                     .modules

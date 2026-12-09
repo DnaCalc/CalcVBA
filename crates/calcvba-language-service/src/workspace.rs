@@ -1074,18 +1074,6 @@ impl ModuleState {
     /// The document with its export header blanked: spaces for the header's
     /// text, its line breaks kept, so offsets and lines are the document's.
     fn compiler_text(&self) -> Cow<'_, str> {
-        let header = self.header_len();
-        if header == 0 {
-            return Cow::Borrowed(&self.text);
-        }
-        let mut text = String::with_capacity(self.text.len());
-        for c in self.text[..header].chars() {
-            match c {
-                '\r' | '\n' => text.push(c),
-                _ => text.extend(std::iter::repeat_n(' ', c.len_utf8())),
-            }
-        }
-        text.push_str(&self.text[header..]);
-        Cow::Owned(text)
+        calcvba_project::blank_export_header(self.kind, &self.text)
     }
 }

@@ -18,7 +18,7 @@ use calcvba_debug_wire::{
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::source_map::{
-    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable,
+    FrameCode, SourceMap, SourceResolution, SourceRevision, SourceSlot, SourceSpan, SourceVariable,
     SourceVariableKind, UnboundReason,
 };
 use calcvba_ir::{CalcProgram, FuncId};
@@ -1097,9 +1097,8 @@ impl<'p> Session<'p> {
                 Some((_, map, index)) => {
                     let index = *index;
                     let compiled = map.modules[index as usize].revision;
-                    let compiled_text = format!("{:016x}:{}", compiled.hash, compiled.len);
                     let name = &map.modules[index as usize].name;
-                    if revision != compiled_text {
+                    if !self.names_compiled(module, revision, compiled) {
                         SourceResolution::Unbound(UnboundReason::RevisionMismatch { compiled })
                     } else {
                         match breakpoint.column {
@@ -1203,7 +1202,7 @@ impl<'p> Session<'p> {
         });
         if let Some((unit, map, index)) = target {
             let compiled = map.modules[index as usize].revision;
-            if revision == format!("{:016x}:{}", compiled.hash, compiled.len) {
+            if self.names_compiled(module, revision, compiled) {
                 for at in map.module_statements(index) {
                     let Some(statement) = map.statement(at) else {
                         continue;
@@ -1257,6 +1256,16 @@ impl<'p> Session<'p> {
     }
 
     /// The module with [`ModuleInfo::id`] `id`.
+    /// Whether the client's lines, in a text of `revision`, are the lines module `module`
+    /// compiled from (revision `compiled`): the compiled text's, or the module's text as the
+    /// host gave it, a class file whose export header the compiler read as blank lines.
+    fn names_compiled(&self, module: u64, revision: &str, compiled: SourceRevision) -> bool {
+        revision == format!("{:016x}:{}", compiled.hash, compiled.len)
+            || self
+                .source(module)
+                .is_some_and(|source| revision == revision_text(&source.text))
+    }
+
     fn source(&self, id: u64) -> Option<&ModuleSource> {
         let index = usize::try_from(id.checked_sub(1)?).ok()?;
         self.sources.get(index)

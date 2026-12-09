@@ -71,7 +71,9 @@ impl UnitSource<'_> {
                 .iter_mut()
                 .find(|module| module.module_name.eq_ignore_ascii_case(name))
                 .ok_or_else(|| format!("the project has no module {name}"))?;
-            module.source = (*text).to_string();
+            // The IDE's whole document: a class file's export header is no code.
+            module.source =
+                calcvba_project::blank_export_header(module.module_kind, text).into_owned();
         }
         Ok(manifest)
     }

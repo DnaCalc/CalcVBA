@@ -1,20 +1,25 @@
-//! `debug`: run VBA source files on VM3 with the in-process debug agent; `dap`: the debug
-//! adapter (Debug Adapter Protocol on stdin/stdout) that launches or attaches to `debug` hosts.
+//! `debug`: run VBA source files, or a `.basproj` with the projects it references, on VM3 with
+//! the in-process debug agent; `dap`: the debug adapter (Debug Adapter Protocol on
+//! stdin/stdout) that launches or attaches to `debug` hosts.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+use calcvba_debug_agent::hosted::Options;
 use calcvba_debug_agent::standalone::{self, Connection, DebugProgram};
-use calcvba_debug_agent::{DebugCompiler, ModuleSource};
+use calcvba_debug_agent::{DebugCompiler, Launch, LaunchedDebugger, ModuleSource};
 use calcvba_debug_wire::RunOutcome;
 use calcvba_engine::{Engine, HostConfig};
+use calcvba_host::{Backend, BoundProcedure, OwnedSession, ProcedureKind};
 use calcvba_ir::source_map::{FrameCode, SourceMap};
 use calcvba_ir::{CalcProgram, FuncId};
+use calcvba_language_service::Workspace;
 use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure | --design] [--stop-on-entry] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli dap";
+const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli debug <project.basproj> [--entry [Module.]Procedure | --design] [--stop-on-entry] [--texts texts.json] --connect 127.0.0.1:port\n       calcvba-cli dap";
 
 struct Args {
     files: Vec<String>,
@@ -22,6 +27,9 @@ struct Args {
     /// No run: the VBE's design mode, for the Immediate window and watches.
     design: bool,
     stop_on_entry: bool,
+    /// A JSON array of `{path, text}`: the editor's text of those files, run in place of what
+    /// the files hold.
+    texts: Option<String>,
     listen: Option<String>,
     no_wait: bool,
     connect: Option<String>,
@@ -33,6 +41,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         entry: None,
         design: false,
         stop_on_entry: false,
+        texts: None,
         listen: None,
         no_wait: false,
         connect: None,
@@ -44,6 +53,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--stop-on-entry" => parsed.stop_on_entry = true,
             "--design" => parsed.design = true,
             "--no-wait" => parsed.no_wait = true,
+            "--texts" => parsed.texts = Some(iter.next().ok_or(USAGE)?.clone()),
             "--connect" => parsed.connect = Some(iter.next().ok_or(USAGE)?.clone()),
             "--listen" => {
                 parsed.listen = Some(match iter.peek() {
@@ -81,13 +91,46 @@ fn module_name(path: &Path, text: &str) -> String {
         })
 }
 
-fn read_module(file: &str) -> Result<(ModuleUnit, ModuleSource), String> {
+/// The file as the host names it: canonical when it exists.
+fn file_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The `--texts` file: each file's text as the editor has it.
+fn read_texts(file: &str) -> Result<Vec<(PathBuf, String)>, String> {
+    let json =
+        std::fs::read_to_string(file).map_err(|error| format!("cannot read {file}: {error}"))?;
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(&json).map_err(|error| format!("{file}: {error}"))?;
+    items
+        .iter()
+        .map(|item| {
+            let path = item.get("path").and_then(serde_json::Value::as_str);
+            let text = item.get("text").and_then(serde_json::Value::as_str);
+            match (path, text) {
+                (Some(path), Some(text)) => Ok((file_key(Path::new(path)), text.to_string())),
+                _ => Err(format!("{file}: each item is {{\"path\", \"text\"}}")),
+            }
+        })
+        .collect()
+}
+
+fn read_module(
+    file: &str,
+    texts: &[(PathBuf, String)],
+) -> Result<(ModuleUnit, ModuleSource), String> {
     let path = Path::new(file)
         .canonicalize()
         .map_err(|error| format!("cannot read {file}: {error}"))?;
-    let bytes = std::fs::read(&path).map_err(|error| format!("cannot read {file}: {error}"))?;
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|error| error.into_bytes().iter().map(|&b| char::from(b)).collect());
+    let text = match texts.iter().find(|(own, _)| *own == path) {
+        Some((_, text)) => text.clone(),
+        None => {
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("cannot read {file}: {error}"))?;
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| error.into_bytes().iter().map(|&b| char::from(b)).collect())
+        }
+    };
     let name = module_name(&path, &text);
     let kind = if path
         .extension()
@@ -174,12 +217,186 @@ impl DebugCompiler for Compiler<'_> {
     }
 }
 
+/// The procedure `--entry` names in the project (its `Sub Main` without one): a public Sub or
+/// Function of a standard module, as the VBE's Macros dialog runs.
+fn project_entry(session: &OwnedSession, entry: Option<&str>) -> Result<BoundProcedure, String> {
+    let (module, name) = match entry.map(|entry| entry.split_once('.').ok_or(entry)) {
+        Some(Ok((module, name))) => (Some(module), name),
+        Some(Err(name)) => (None, name),
+        None => (None, "Main"),
+    };
+    let found: Vec<_> = session
+        .procedures()
+        .filter(|procedure| {
+            procedure.name.eq_ignore_ascii_case(name)
+                && module.is_none_or(|module| procedure.module.eq_ignore_ascii_case(module))
+                && match entry {
+                    None => procedure.kind == ProcedureKind::Sub,
+                    Some(_) => {
+                        matches!(procedure.kind, ProcedureKind::Sub | ProcedureKind::Function)
+                    }
+                }
+        })
+        .collect();
+    match (found.as_slice(), entry) {
+        ([procedure], _) => session
+            .bind(&procedure.module, &procedure.name, procedure.kind)
+            .map_err(|error| error.to_string()),
+        ([], None) => Err("no Sub Main: pass --entry [Module.]Procedure".into()),
+        ([], Some(entry)) => Err(format!("no public procedure {entry}")),
+        (_, _) => Err(format!(
+            "{name} is a procedure of more than one module: pass --entry Module.{name}"
+        )),
+    }
+}
+
+/// Debug a `.basproj` the adapter launched: the project and the projects it references,
+/// directly or not, with its conditional constants, compiled as calcvba-service compiles it
+/// (class files' export headers read as blank lines), in a host session under the agent.
+fn run_project(args: &Args, project_file: &Path) -> Result<RunOutcome, String> {
+    let Some(addr) = args.connect.clone() else {
+        return Err("a .basproj is debugged as the adapter launches it: --connect".into());
+    };
+    let token = std::env::var("CALCVBA_DEBUG_TOKEN")
+        .map_err(|_| "--connect needs CALCVBA_DEBUG_TOKEN from the adapter")?;
+    let texts = match &args.texts {
+        Some(file) => read_texts(file)?,
+        None => Vec::new(),
+    };
+    let mut workspace = Workspace::new();
+    let loaded = workspace
+        .load_project_file(project_file)
+        .map_err(|error| format!("cannot load {}: {error}", project_file.display()))?;
+    let project = *loaded.last().ok_or("the project file holds no project")?;
+    for (path, text) in &texts {
+        let solution = workspace.current_solution();
+        let modules: Vec<_> = solution
+            .projects()
+            .into_iter()
+            .flat_map(|owner| solution.modules(owner))
+            .filter(|&module| {
+                solution
+                    .module_file(module)
+                    .is_some_and(|file| file_key(file) == *path)
+            })
+            .collect();
+        if modules.is_empty() {
+            return Err(format!(
+                "no module of {} is read from {}",
+                project_file.display(),
+                path.display()
+            ));
+        }
+        for module in modules {
+            workspace
+                .set_module_text(module, text, 1)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let solution = workspace.current_solution();
+    let mut paths = Vec::new();
+    let mut documents = Vec::new();
+    for owner in solution.project_closure(project) {
+        for module in solution.modules(owner) {
+            let Some(name) = solution.module_name(module) else {
+                continue;
+            };
+            let key = if owner == project {
+                name.to_string()
+            } else {
+                format!("{}.{name}", solution.project_name(owner))
+            };
+            if let Some(file) = solution.module_file(module) {
+                paths.push((key.clone(), file.to_string_lossy().into_owned()));
+            }
+            if let Some(text) = solution.module_text(module) {
+                documents.push((key, text.to_string()));
+            }
+        }
+    }
+    let engine = Engine::new(HostConfig::default());
+    let module = calcvba_host::Module::load_project_graph_for_debugging(
+        &solution.compiler_closure(project),
+        solution.type_libraries(),
+        solution.portability_mode(project),
+    )
+    .map_err(|error| error.to_string())?
+    .with_host(engine.host_services());
+    let session = Rc::new(
+        module
+            .into_session(Backend::Interpreter)
+            .map_err(|error| error.to_string())?,
+    );
+    let entry = if args.design {
+        None
+    } else {
+        Some(project_entry(&session, args.entry.as_deref())?)
+    };
+    let debugger = LaunchedDebugger::connect(
+        Rc::clone(&session),
+        Options {
+            host: "calcvba-cli".into(),
+            program: project_file.display().to_string(),
+            paths,
+            ..Options::default()
+        },
+        Launch {
+            addr,
+            token,
+            stop_on_entry: args.stop_on_entry,
+            texts: documents,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let outcome = match entry {
+        None => {
+            debugger.serve_design();
+            RunOutcome::Completed
+        }
+        Some(entry) => {
+            debugger.configure();
+            let result = session.call_bound(&entry, &[], u64::MAX);
+            let reset = debugger.reset_asked();
+            match result {
+                Ok(_) => RunOutcome::Completed,
+                // `End` ends the run as it completes; the IDE's Reset ends it unfinished.
+                Err(calcvba_host::Error::Ended) if reset => RunOutcome::Terminated,
+                Err(calcvba_host::Error::Ended) => RunOutcome::Completed,
+                Err(calcvba_host::Error::Runtime {
+                    number,
+                    description,
+                    ..
+                }) => RunOutcome::Error {
+                    number,
+                    description,
+                },
+                Err(error) => RunOutcome::Failed {
+                    message: error.to_string(),
+                },
+            }
+        }
+    };
+    debugger.exited(outcome.clone());
+    Ok(outcome)
+}
+
 fn run(args: &[String]) -> Result<RunOutcome, String> {
     let args = parse(args)?;
+    if let [file] = args.files.as_slice()
+        && Path::new(file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("basproj"))
+    {
+        return run_project(&args, &file_key(Path::new(file)));
+    }
+    let texts = match &args.texts {
+        Some(file) => read_texts(file)?,
+        None => Vec::new(),
+    };
     let mut units = Vec::new();
     let mut sources = Vec::new();
     for file in &args.files {
-        let (unit, source) = read_module(file)?;
+        let (unit, source) = read_module(file, &texts)?;
         units.push(unit);
         sources.push(source);
     }

@@ -16,17 +16,24 @@
 //! `terminate`) ends a stopped call as `End` does (`calcvba_host::Error::Ended`, `#VALUE!` in a
 //! worksheet) and the session resets the project's module-level and Static state, keeping the
 //! agent and the attached IDE.
+//!
+//! A process the adapter launched to debug a project (`calcvba-cli debug` on a `.basproj`)
+//! gives its session to [`LaunchedDebugger::connect`] instead: the agent connects back to the
+//! adapter, answers it until `configurationDone` ([`LaunchedDebugger::configure`]) or, with
+//! no run, in the VBE's design mode until the Reset ([`LaunchedDebugger::serve_design`]), and
+//! reports how the host's run ended ([`LaunchedDebugger::exited`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
-use calcvba_debug_wire::{Hello, PROTOCOL, RunState};
+use calcvba_debug_wire::{Event, Hello, PROTOCOL, RunOutcome, RunState};
 use calcvba_hal::{HostOutputTap, ThreadOutputTapGuard, install_thread_output_tap};
 use calcvba_host::{DebugInstall, DebugInstaller, DebugTarget, FrameCompiler, OwnedSession};
 use calcvba_ir::source_map::{FrameCode, SourceMap, SourceRevision};
@@ -35,6 +42,7 @@ use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::DebugPauseHandle;
 
 use crate::session::{DebugCompiler, ModuleSource, Session, module_infos};
+use crate::transport::{EventSender, connect};
 use crate::{AgentHost, AttachPoint, Waker};
 
 /// The host's handler for an edit the run took: module name, whole text.
@@ -84,7 +92,29 @@ impl std::fmt::Debug for SessionDebugger {
 struct Installed {
     point: Option<AttachPoint>,
     tap: Option<Arc<dyn HostOutputTap>>,
+    /// A launched host's link: its events and writer thread.
+    events: Option<EventSender>,
+    writer: Option<JoinHandle<()>>,
     error: Option<io::Error>,
+}
+
+/// How the installed agent reaches its adapters.
+enum Reach {
+    /// Listen on a free loopback port and write the rendezvous file ([`SessionDebugger`]).
+    Listen,
+    /// Connect back to the adapter that launched this process ([`LaunchedDebugger`]).
+    Connect(Launch),
+}
+
+/// What the owner thread's idle handler does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleWork {
+    /// Answer what arrived.
+    Attend,
+    /// Answer until the adapter sends `configurationDone`.
+    Configure,
+    /// The VBE's design mode: answer until the Reset.
+    Design,
 }
 
 /// The agent's compiler: watches, Immediate lines and edits compile against the project.
@@ -139,16 +169,24 @@ impl DebugCompiler for Compiler<'_> {
 
 struct Installer {
     options: Options,
+    reach: Reach,
     pause: Arc<Mutex<Option<DebugPauseHandle>>>,
     waker: Waker,
     installed: Rc<RefCell<Installed>>,
+    work: Rc<Cell<IdleWork>>,
+    /// The session reset for the IDE's Reset.
+    reset_seen: Rc<Cell<bool>>,
 }
 
 /// The modules as the adapter sees them, of the project and of each project it references
 /// that was compiled for the debugger: the texts they compiled from, named as the source map
 /// names them (a module's `Attribute VB_Name` names it), with the file `paths` gives (a
-/// referenced project's module as `Project.Module`).
-fn project_sources(target: &DebugTarget<'_>, paths: &[(String, String)]) -> Vec<ModuleSource> {
+/// referenced project's module as `Project.Module`) and the document `texts` gives.
+fn project_sources(
+    target: &DebugTarget<'_>,
+    paths: &[(String, String)],
+    texts: &[(String, String)],
+) -> Vec<ModuleSource> {
     let project = target.compiler.unit();
     let mut sources = Vec::new();
     for (unit, modules) in target.compiler.units() {
@@ -183,15 +221,16 @@ fn project_sources(target: &DebugTarget<'_>, paths: &[(String, String)]) -> Vec<
             } else {
                 format!("{project_name}.{name}")
             };
-            let path = paths
-                .iter()
-                .find(|(module, _)| module.eq_ignore_ascii_case(&key))
-                .map(|(_, path)| path.clone());
+            let keyed = |list: &[(String, String)]| {
+                list.iter()
+                    .find(|(module, _)| module.eq_ignore_ascii_case(&key))
+                    .map(|(_, value)| value.clone())
+            };
             sources.push(ModuleSource {
                 unit,
                 name,
-                path,
-                text: module.source.clone(),
+                path: keyed(paths),
+                text: keyed(texts).unwrap_or_else(|| module.source.clone()),
             });
         }
     }
@@ -202,15 +241,22 @@ impl DebugInstaller for Installer {
     fn install<'a>(self: Box<Self>, target: DebugTarget<'a>) -> DebugInstall<'a> {
         let Self {
             options,
+            reach,
             pause,
             waker,
             installed,
+            work,
+            reset_seen,
         } = *self;
         if let Ok(mut pause) = pause.lock() {
             *pause = Some(target.pause.clone());
         }
-        let sources = project_sources(&target, &options.paths);
-        let hello = Hello {
+        let texts = match &reach {
+            Reach::Listen => &[][..],
+            Reach::Connect(launch) => &launch.texts[..],
+        };
+        let sources = project_sources(&target, &options.paths, texts);
+        let mut hello = Hello {
             protocol: PROTOCOL,
             pid: std::process::id(),
             host: options.host,
@@ -219,18 +265,43 @@ impl DebugInstaller for Installer {
             state: RunState::Idle,
             modules: module_infos(&target.programs, &sources),
         };
-        let mut session = Session::new(None, target.programs, target.maps, sources, target.pause);
+        let mut link = None;
+        let mut incoming = None;
+        let mut stop_on_entry = false;
+        match reach {
+            Reach::Listen => match AttachPoint::open(hello, waker) {
+                Ok((point, accepted)) => {
+                    incoming = Some(accepted);
+                    installed.borrow_mut().point = Some(point);
+                }
+                Err(error) => installed.borrow_mut().error = Some(error),
+            },
+            Reach::Connect(launch) => {
+                hello.token = Some(launch.token);
+                hello.state = RunState::Configuring;
+                stop_on_entry = launch.stop_on_entry;
+                match connect(launch.addr.as_str(), hello, waker) {
+                    Ok(mut connected) => {
+                        let mut installed = installed.borrow_mut();
+                        installed.writer = connected.take_writer();
+                        installed.events = Some(connected.events());
+                        link = Some(connected);
+                    }
+                    Err(error) => installed.borrow_mut().error = Some(error),
+                }
+            }
+        }
+        let mut session = Session::new(link, target.programs, target.maps, sources, target.pause);
+        if let Some(incoming) = incoming {
+            session.adopt_from(incoming);
+        }
+        if stop_on_entry {
+            session.stop_on_entry();
+        }
         session.set_compiler(Box::new(Compiler {
             frame: target.compiler,
             on_edit: options.on_edit,
         }));
-        match AttachPoint::open(hello, waker) {
-            Ok((point, incoming)) => {
-                session.adopt_from(incoming);
-                installed.borrow_mut().point = Some(point);
-            }
-            Err(error) => installed.borrow_mut().error = Some(error),
-        }
         if let Some((pump, interval)) = options.pump {
             session.set_pump(pump, interval);
         }
@@ -241,12 +312,69 @@ impl DebugInstaller for Installer {
         DebugInstall {
             host: Box::new(AgentHost(session)),
             idle: Box::new(move |vm: &mut Vm3<'a>| {
-                // A pause or terminate request has nothing to stop while no VBA runs.
-                let _ = idle.borrow_mut().attention(vm);
+                let mut session = idle.borrow_mut();
+                match work.get() {
+                    // A pause or terminate request has nothing to stop while no VBA runs.
+                    IdleWork::Attend => {
+                        let _ = session.attention(vm);
+                    }
+                    IdleWork::Configure => session.configure(vm),
+                    IdleWork::Design => session.serve_design(vm),
+                }
             }),
-            take_reset: Box::new(move || reset.borrow_mut().take_reset()),
+            take_reset: Box::new(move || {
+                let asked = reset.borrow_mut().take_reset();
+                if asked {
+                    reset_seen.set(true);
+                }
+                asked
+            }),
         }
     }
+}
+
+/// Install the agent `reach` names in `session`; what the installer left.
+fn install(
+    session: &OwnedSession,
+    options: Options,
+    reach: Reach,
+    work: &Rc<Cell<IdleWork>>,
+    reset_seen: &Rc<Cell<bool>>,
+) -> io::Result<Installed> {
+    let pause: Arc<Mutex<Option<DebugPauseHandle>>> = Arc::default();
+    let waker: Waker = {
+        let pause = Arc::clone(&pause);
+        let wake = options.wake.clone();
+        Arc::new(move || {
+            // Running VBA looks at its next statement entry; an idle owner is woken.
+            if let Ok(pause) = pause.lock()
+                && let Some(pause) = pause.as_ref()
+            {
+                pause.request();
+            }
+            if let Some(wake) = &wake {
+                wake();
+            }
+        })
+    };
+    let installed = Rc::new(RefCell::new(Installed::default()));
+    session
+        .attach_debugger(Box::new(Installer {
+            options,
+            reach,
+            pause,
+            waker,
+            installed: Rc::clone(&installed),
+            work: Rc::clone(work),
+            reset_seen: Rc::clone(reset_seen),
+        }))
+        .map_err(io::Error::other)?;
+    let mut installed = installed.take();
+    if let Some(error) = installed.error.take() {
+        let _ = session.detach_debugger();
+        return Err(error);
+    }
+    Ok(installed)
 }
 
 impl SessionDebugger {
@@ -254,37 +382,11 @@ impl SessionDebugger {
     /// with a fresh token and write the rendezvous file. The calling thread owns the session:
     /// it runs the project's VBA, stops there, and calls [`Self::idle`] when woken.
     pub fn listen(session: Rc<OwnedSession>, options: Options) -> io::Result<Self> {
-        let pause: Arc<Mutex<Option<DebugPauseHandle>>> = Arc::default();
-        let waker: Waker = {
-            let pause = Arc::clone(&pause);
-            let wake = options.wake.clone();
-            Arc::new(move || {
-                // Running VBA looks at its next statement entry; an idle owner is woken.
-                if let Ok(pause) = pause.lock()
-                    && let Some(pause) = pause.as_ref()
-                {
-                    pause.request();
-                }
-                if let Some(wake) = &wake {
-                    wake();
-                }
-            })
-        };
-        let installed = Rc::new(RefCell::new(Installed::default()));
-        session
-            .attach_debugger(Box::new(Installer {
-                options,
-                pause,
-                waker,
-                installed: Rc::clone(&installed),
-            }))
-            .map_err(io::Error::other)?;
-        let installed = installed.take();
+        let work = Rc::new(Cell::new(IdleWork::Attend));
+        let installed = install(&session, options, Reach::Listen, &work, &Rc::default())?;
         let (Some(point), Some(tap)) = (installed.point, installed.tap) else {
             let _ = session.detach_debugger();
-            return Err(installed
-                .error
-                .unwrap_or_else(|| io::Error::other("the session did not install the agent")));
+            return Err(io::Error::other("the session did not install the agent"));
         };
         Ok(Self {
             session,
@@ -325,6 +427,123 @@ impl Drop for SessionDebugger {
     fn drop(&mut self) {
         // The agent goes with its link (an attached adapter sees the connection close); the
         // attach point then removes the rendezvous file.
+        let _ = self.session.detach_debugger();
+    }
+}
+
+/// Where a launched host's agent connects and how its run starts.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    /// The adapter's loopback address (`calcvba-cli debug --connect`).
+    pub addr: String,
+    /// The token the adapter gave the process it launched (`CALCVBA_DEBUG_TOKEN`).
+    pub token: String,
+    /// Stop at the first statement the run enters.
+    pub stop_on_entry: bool,
+    /// The text of each module's document where it is not the text that compiled, keyed as
+    /// [`Options::paths`]: a class file's export header, which the compiler reads as blank
+    /// lines. The IDE's lines are the document's; an edit's whole text is a document too.
+    pub texts: Vec<(String, String)>,
+}
+
+/// The agent installed in the session of a process the adapter launched, connected back to
+/// that adapter. Dropping it removes the agent.
+pub struct LaunchedDebugger {
+    session: Rc<OwnedSession>,
+    work: Rc<Cell<IdleWork>>,
+    reset_seen: Rc<Cell<bool>>,
+    events: Option<EventSender>,
+    writer: Option<JoinHandle<()>>,
+    tap: Option<ThreadOutputTapGuard>,
+}
+
+impl std::fmt::Debug for LaunchedDebugger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchedDebugger").finish_non_exhaustive()
+    }
+}
+
+impl LaunchedDebugger {
+    /// Turn debugging on for `session` and connect to the adapter that launched this process.
+    /// The calling thread owns the session: it configures, runs the host's entry and reports
+    /// the end of the run.
+    pub fn connect(
+        session: Rc<OwnedSession>,
+        options: Options,
+        launch: Launch,
+    ) -> io::Result<Self> {
+        let work = Rc::new(Cell::new(IdleWork::Attend));
+        let reset_seen = Rc::new(Cell::new(false));
+        let installed = install(
+            &session,
+            options,
+            Reach::Connect(launch),
+            &work,
+            &reset_seen,
+        )?;
+        let Some(tap) = installed.tap else {
+            let _ = session.detach_debugger();
+            return Err(io::Error::other("the session did not install the agent"));
+        };
+        Ok(Self {
+            session,
+            work,
+            reset_seen,
+            events: installed.events,
+            writer: installed.writer,
+            tap: Some(install_thread_output_tap(tap)),
+        })
+    }
+
+    /// The session under the debugger.
+    pub fn session(&self) -> &Rc<OwnedSession> {
+        &self.session
+    }
+
+    fn idle(&self, work: IdleWork) {
+        self.work.set(work);
+        let _ = self.session.debug_idle();
+        self.work.set(IdleWork::Attend);
+    }
+
+    /// Answer the adapter until it sends `configurationDone` (or goes away); the host then
+    /// makes its call.
+    pub fn configure(&self) {
+        self.idle(IdleWork::Configure);
+    }
+
+    /// No run: the VBE's design mode, where Immediate lines and watches run in the project and
+    /// module variables keep their values from line to line, until the IDE's Reset
+    /// (`terminate`) or the adapter goes away.
+    pub fn serve_design(&self) {
+        self.idle(IdleWork::Design);
+    }
+
+    /// After the host's call: answer what arrived, and whether the IDE asked for the VBE's
+    /// Reset (a call it ended returned `calcvba_host::Error::Ended`, as after `End`). The
+    /// session has reset the project for it.
+    pub fn reset_asked(&self) -> bool {
+        self.idle(IdleWork::Attend);
+        self.reset_seen.get()
+    }
+
+    /// The run ended: tell the adapter how, remove the agent and wait until the adapter has
+    /// what was sent.
+    pub fn exited(mut self, outcome: RunOutcome) {
+        if let Some(events) = self.events.take() {
+            events.event(Event::Exited { outcome });
+        }
+        self.tap = None;
+        let _ = self.session.detach_debugger();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+impl Drop for LaunchedDebugger {
+    fn drop(&mut self) {
+        self.tap = None;
         let _ = self.session.detach_debugger();
     }
 }

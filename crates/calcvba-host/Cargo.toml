@@ -20,6 +20,7 @@ browser-worker = []
 
 [dependencies]
 calcvba-host-api.workspace = true
+calcvba-project.workspace = true
 calcvba-com.workspace = true
 calcvba-bind.workspace = true
 calcvba-bundle.workspace = true

@@ -1038,6 +1038,33 @@ pub fn loaded_module_source(kind: calcvba_symbol::manifest::ModuleKind, text: &s
     normalize_loaded_module_source(kind, text.to_string())
 }
 
+/// The text the compiler reads for a module of `kind` whose document (its
+/// file's text, or the editor's) is `text`: a class, document or form file's
+/// export header ([`export_header_len`]) blanked to spaces with its line breaks
+/// kept, so offsets and lines are the document's. Other text as it is.
+pub fn blank_export_header(
+    kind: calcvba_symbol::manifest::ModuleKind,
+    text: &str,
+) -> std::borrow::Cow<'_, str> {
+    use calcvba_symbol::manifest::ModuleKind as Kind;
+    let header = match kind {
+        Kind::Class | Kind::Document | Kind::Form => export_header_len(text),
+        Kind::Procedural | Kind::Extension => 0,
+    };
+    if header == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut blanked = String::with_capacity(text.len());
+    for c in text[..header].chars() {
+        match c {
+            '\r' | '\n' => blanked.push(c),
+            _ => blanked.extend(std::iter::repeat_n(' ', c.len_utf8())),
+        }
+    }
+    blanked.push_str(&text[header..]);
+    std::borrow::Cow::Owned(blanked)
+}
+
 /// The length in bytes of the export header a class or form file starts
 /// with, which the compiler does not compile: from a first line `VERSION ...`
 /// to the `Attribute VB_Name` line (for a `VERSION ... CLASS` file without

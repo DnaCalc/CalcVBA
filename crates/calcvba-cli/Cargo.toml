@@ -22,5 +22,7 @@ calcvba-bind.workspace = true
 calcvba-debug-agent.workspace = true
 calcvba-debug-wire.workspace = true
 calcvba-dap.workspace = true
+calcvba-host.workspace = true
+calcvba-language-service.workspace = true
 [lints]
 workspace = true

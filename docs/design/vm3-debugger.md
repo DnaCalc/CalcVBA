@@ -460,6 +460,11 @@ control.
   (`Engine::compile_with_source_map`). The process's main thread owns the VM,
   runs `Sub Main` or the entry, streams `Debug.Print` as output events and
   exits after the run. `calcvba-cli dap` is the adapter.
+  `calcvba-cli debug <project.basproj> [--entry ...] [--texts texts.json] --connect addr`
+  loads the project and the projects it references through the language
+  service's workspace, as calcvba-service does, and runs the entry in a
+  `calcvba-host` session with `hosted::LaunchedDebugger`: the agent connects
+  back, answers until `configurationDone`, and reports how the call ended.
 - **DNA Calc.** The session selects `Debugging` when the user turns debugging
   on. The host then enables debugging on the session's VM, installs the agent
   and listens. A recalculation calling a UDF, or a macro run, stops in place
@@ -487,7 +492,7 @@ control.
 | DAP | Wire / agent |
 | --- | --- |
 | `initialize` | Adapter capabilities (see Capabilities) |
-| `launch {program, modules, entry, stopOnEntry, cwd, hostPath, designMode}` | Start the host, accept its connect-back hello. With `designMode: true` (dk3, jzs2 J12) the host (`calcvba-cli debug --design`) runs nothing at `configurationDone` and stays in the VBE's design mode for the Immediate window and watches (`evaluate` with no frame, as below; module variables keep their values from line to line, a line stops in what it calls, a failed line fails alone) until `terminate`, the VBE's Reset, ends it (`exited`, `terminated`) |
+| `launch {program, modules, entry, stopOnEntry, cwd, hostPath, designMode, sourceTexts}` | Start the host, accept its connect-back hello. A `program` that is a `.basproj` (cvr1 2339 finding 7, dk3) runs with the projects it references and its `DefineConstants`, compiled as calcvba-service compiles it, in a `calcvba-host` session under the agent (`hosted::LaunchedDebugger`); a class file's lines are the file's, export header included, and an edit may give the whole file. `entry` is `[Module.]Procedure`, a public Sub or Function of a standard module (`Sub Main` without it). `sourceTexts: [{path, text}]` is the editor's text of those files: the host runs it, breakpoints by path bind in it, and an edit the run takes replaces it. With `designMode: true` (dk3, jzs2 J12) the host (`calcvba-cli debug --design`) runs nothing at `configurationDone` and stays in the VBE's design mode for the Immediate window and watches (`evaluate` with no frame, as below; module variables keep their values from line to line, a line stops in what it calls, a failed line fails alone) until `terminate`, the VBE's Reset, ends it (`exited`, `terminated`) |
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello; the rendezvous file names the port and token |
 | `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's. A source names its module by its `adapterData` (`{project, module}`, as the adapter's sources carry it), else by its path, `origin` naming the project when several linked projects include the file (a path they share names no module without it), else by its reference or name. Breakpoints are kept per module |
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |

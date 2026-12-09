@@ -21,7 +21,7 @@ use calcvba_vm3::Vm3;
 use calcvba_vm3::debug::{DebugHost, DebugResume, DebugStop};
 
 pub use attach::AttachPoint;
-pub use hosted::SessionDebugger;
+pub use hosted::{Launch, LaunchedDebugger, SessionDebugger};
 pub use session::{DebugCompiler, ModuleSource, Session, module_infos};
 pub use transport::{Inbound, Link, Listener, Waker, connect};
 

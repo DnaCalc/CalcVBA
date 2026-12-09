@@ -674,6 +674,55 @@ End Sub
 }
 
 #[test]
+fn faithful_declare_move_file_replace_that_fails_keeps_the_destination() {
+    // MoveFileExW with MOVEFILE_REPLACE_EXISTING either replaces the destination or leaves it
+    // alone (Win32 reference). Here the host rename fails after every check passed: the source
+    // sits in a folder the process may not change, as a source on another Linux mount fails
+    // with EXDEV. The refused move must keep b.txt (cvr1 06:00 finding 1).
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("calcvba-movefail-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function MoveFileExW Lib "kernel32" (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal dwFlags As Long) As Long
+
+Sub Main()
+    Dim r As Long
+    On Error Resume Next
+    r = MoveFileExW(StrPtr("C:\Data\Locked\in.txt"), StrPtr("C:\Data\b.txt"), 1)
+    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") = "b.txt", Dir$("C:\Data\Locked\in.txt") = "in.txt"
+    Debug.Print FileLen("C:\Data\b.txt")
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        let locked = drive.join("Data").join("Locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("in.txt"), "incoming\r\n").unwrap();
+        fs::write(drive.join("Data").join("b.txt"), "bb\r\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // A process that may still change the folder (root) cannot see the failure.
+        let privileged = fs::write(locked.join("probe"), b"").is_ok();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        let output = run_mapped_path_probe(&entry, backend);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        (backend, privileged, output)
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, privileged, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        if privileged {
+            continue;
+        }
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["True", "True", "True", "4"],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
 fn faithful_declare_find_files_lists_a_mapped_folder() {
     // Win32 reference: FindFirstFile returns a search handle and the first matching entry
     // (WIN32_FIND_DATA: attributes, three FILETIMEs, size, name), or INVALID_HANDLE_VALUE with

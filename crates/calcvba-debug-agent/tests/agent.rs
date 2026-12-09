@@ -815,8 +815,9 @@ fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
 const DBG_STEP_TWICE: &str = "Function Twice(v As Long) As Long\r\n    Static calls As Long\r\n    calls = calls + 1\r\n    Twice = v * 2\r\nEnd Function\r\n";
 
 /// Q7c: an Immediate line that calls a procedure with a breakpoint breaks there, nested in
-/// the first break; the Call Stack shows the Immediate window as `[<Debug Window>]`. F5 ends
-/// the line (it prints) and the first break is back.
+/// the first break; the Call Stack shows the Immediate window as `[<Debug Window>]`. Watches
+/// and Immediate lines work at the nested break. F5 ends the line (it prints) and the first
+/// break is back.
 #[test]
 fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
     let modules: Modules = &[
@@ -862,6 +863,22 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
             stopped.location.unwrap().line
         ));
         log.push(names(adapter));
+        // Input at the nested break runs in Twice's frame, nested in the first line.
+        for (expression, context) in [
+            ("v * 10", EvaluateContext::Watch),
+            ("v = v + 1", EvaluateContext::Repl),
+            ("v * 10", EvaluateContext::Watch),
+        ] {
+            let reply = adapter.call(Command::Evaluate {
+                expression: expression.into(),
+                frame: None,
+                context,
+            });
+            log.push(match reply {
+                Ok(Reply::Evaluate { value }) => format!("{expression}: {}", value.value),
+                other => format!("{expression}: {other:?}"),
+            });
+        }
         assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
         let printed = adapter.response(evaluate);
         log.push(format!("{:?}", printed.map(|_| ())));
@@ -884,6 +901,9 @@ fn an_immediate_line_breaks_inside_a_procedure_it_calls() {
             "Breakpoint at line 3",
             "VBAProject.DbgStep.Twice, [<Debug Window>], VBAProject.DbgLocals.LocalsInner, \
              [<Non-Basic Code>], VBAProject.DbgLocals.Main, [<Non-Basic Code>]",
+            "v * 10: 30",
+            "v = v + 1: ",
+            "v * 10: 40",
             "Ok(())",
             "Breakpoint at line 23",
             "VBAProject.DbgLocals.LocalsInner, [<Non-Basic Code>], VBAProject.DbgLocals.Main, \

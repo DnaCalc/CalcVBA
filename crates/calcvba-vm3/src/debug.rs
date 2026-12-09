@@ -1436,6 +1436,7 @@ impl<'h> Vm3<'h> {
             return Err(malformed("not a frame of the current stop"));
         }
         self.check_frame_code(frame.at.unit, frame.at.func, &code)?;
+        let code = self.fit_frame_code(frame.at.unit, code)?;
         let FrameCode {
             program,
             func,
@@ -1472,7 +1473,9 @@ impl<'h> Vm3<'h> {
         outcome
     }
 
-    /// Whether `code` was compiled for procedure `func` of unit `unit` as linked now.
+    /// Whether `code` was compiled for procedure `func` of unit `unit`'s program. While
+    /// Immediate lines run at a stop, the unit runs that program with their functions
+    /// appended ([`Vm3::fit_frame_code`]).
     fn check_frame_code(
         &self,
         unit: usize,
@@ -1485,8 +1488,15 @@ impl<'h> Vm3<'h> {
             .get(unit)
             .ok_or_else(|| malformed("unit out of range"))?
             .program;
-        let count = linked.funcs.len();
-        if code.program.funcs.len() != count + 1 || code.func.0 != count {
+        let count = code.program.funcs.len().saturating_sub(1);
+        let running = self
+            .debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.immediate > 0);
+        if code.func.0 != count
+            || code.program.funcs.is_empty()
+            || !(linked.funcs.len() == count || running && linked.funcs.len() > count)
+        {
             return Err(malformed(
                 "the frame code was not compiled for this program",
             ));
@@ -1506,6 +1516,45 @@ impl<'h> Vm3<'h> {
             ));
         }
         Ok(())
+    }
+
+    /// `code` (checked) as unit `unit` runs it now: at a break nested in Immediate lines that
+    /// run there (RUN-ON-WINDOWS Q7c), its function goes after theirs.
+    fn fit_frame_code(&self, unit: usize, mut code: FrameCode) -> Result<FrameCode, Vm3Error> {
+        let linked = self.exec.programs[unit].program;
+        let count = code.func.0;
+        if linked.funcs.len() == count {
+            return Ok(code);
+        }
+        let mut program = std::mem::take(&mut code.program);
+        let input = program
+            .funcs
+            .pop()
+            .expect("checked: the frame code has its function");
+        // Imports the input's compilation added, or the running lines', are kept.
+        let imports = if program.imports.starts_with(&linked.imports) {
+            program.imports.clone()
+        } else if linked.imports.starts_with(&program.imports) {
+            linked.imports.clone()
+        } else {
+            return Err(malformed(
+                "the input uses another library member than the Immediate line it is nested in",
+            ));
+        };
+        let mut own = linked.clone();
+        let running = own.funcs.split_off(count);
+        own.imports = imports.clone();
+        program.imports = imports;
+        if program != own {
+            return Err(malformed(
+                "the frame code was not compiled for this program",
+            ));
+        }
+        program.funcs.extend(running);
+        program.funcs.push(input);
+        code.func = FuncId(program.funcs.len() - 1);
+        code.program = program;
+        Ok(code)
     }
 
     /// Run `func` of `program` (unit `unit`'s program with that function appended) with its

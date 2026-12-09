@@ -196,8 +196,9 @@ nested in the stop it was typed at: `Vm3::debug_execute_nested` installs the
 agent as the host for the line's run and puts the current stop back when it is
 over. The Call Stack shows the line as `[<Debug Window>]` below the procedure it
 called. F5 finishes the line, its reply comes, and the agent announces the first
-stop again. Break watches are not evaluated, edits are refused and a further
-Immediate line in the same project fails while such a line runs.
+stop again. Watches and further Immediate lines work at the nested break: the
+VM appends their code after the running line's. Break watches are not evaluated
+and edits are refused while such a line runs.
 
 ### Edit-and-continue
 
@@ -523,8 +524,7 @@ pipes and loopback TCP.
   offer them; a client that sends one anyway gets a breakpoint that says it stops every time.
 - The Watch window's display of contexts (`<Out of context>`) and `Debug.Print`'s item
   formatting (numbers with sign and trailing spaces, `;` adjacent, `,` print zones; today items
-  are joined by tabs) (`dc-jz14k.3`, jzs1 Windows Q7). An Immediate line typed at a nested
-  break in the same project (`dc-jz14k.3`).
+  are joined by tabs) (`dc-jz14k.3`, jzs1 Windows Q7).
 - Offering the reset when an edit needs one (`dc-jz14k.4`, the adapter's prompt).
 - `End`'s own reset of module-level state in a host that stays loaded (`dc-gp951`); after a DAP
   Reset the host calls `calcvba_host::Session::reset`, which links a fresh VM and, while an IDE

@@ -1713,11 +1713,13 @@ End Sub");
     assert_eq!(snap, vec![Variant::from_date_f64(46_056.0)]);
 }
 
+/// Let of text to a Date reads it as CDate does, in the host's date order (Excel, atlas
+/// conv-edges LetDate rows: "1/2" is 2 January of this year), so `"2/3/2026"` is 3 February
+/// 2026 under the default United States order.
 #[test]
-fn scalar_ambiguous_string_date_store_rejected() {
-    let err = run_result("Sub Main()\nDim stamp As Date\nstamp = \"2/3/2026\"\nEnd Sub")
-        .expect_err("ambiguous numeric Date text should be rejected");
-    assert!(err.contains("Type mismatch"), "unexpected error: {err}");
+fn scalar_numeric_string_date_store_reads_text_as_cdate() {
+    let snap = run("Sub Main()\nDim stamp As Date\nstamp = \"2/3/2026\"\nEnd Sub");
+    assert_eq!(snap, vec![Variant::from_date_f64(46_056.0)]);
 }
 
 #[test]

@@ -108,7 +108,8 @@ fn number_text_parts(s: &str) -> Option<(bool, &str)> {
 /// and the Automation radix forms `&HFF` / `&O17`. Rust-only spellings such as `NaN`/`inf` and
 /// the type-suffixed `&HFF&` are rejected.
 pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
-    let t = s.trim();
+    let text = number_text_body(s);
+    let t = text.as_str();
     if let Some(value) = parse_vba_prefixed_integer(t) {
         return Ok(value as f64);
     }
@@ -127,6 +128,25 @@ pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
         return Err(NumberTextError::Overflow);
     }
     Ok(if negative { -value } else { value })
+}
+
+/// Number text as VBA's conversions read it: trimmed, the regional currency symbol dropped from
+/// the front, and spaces and nonbreaking spaces inside the mantissa removed, not in the exponent
+/// (Excel in en-ZA: CDbl("R5") and `d = "R5"` are 5, "$5" is 13, "1 000" is 1000, "1e3 0" 13).
+fn number_text_body(s: &str) -> String {
+    let t = s.trim();
+    let region = crate::regional::current();
+    let symbol = region.currency_symbol.as_str();
+    let t = match t.strip_prefix(symbol) {
+        Some(rest) if !symbol.is_empty() => rest.trim_start(),
+        _ => t,
+    };
+    let (mantissa, exponent) = t.split_at(t.find(['e', 'E', 'd', 'D']).unwrap_or(t.len()));
+    mantissa
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\u{a0}'))
+        .chain(exponent.chars())
+        .collect()
 }
 
 /// The exact integer a number string spells when it is plain digits (with any of the sign
@@ -540,10 +560,8 @@ pub fn currency_scaled_from_f64(value: f64) -> Option<i64> {
 /// Currency text rounds the decimal digits directly to four places, without
 /// passing through Double or a Decimal with a limited number of digits.
 pub fn currency_scaled_from_text(text: &str) -> Result<i64, NumberTextError> {
-    let exponent = text.find(['e', 'E', 'd', 'D']).unwrap_or(text.len());
-    let (mantissa, exponent) = text.split_at(exponent);
-    let text = mantissa.replace([' ', '\u{a0}'], "") + exponent;
-    let t = text.trim();
+    let text = number_text_body(text);
+    let t = text.as_str();
     if let Some(integer) = parse_vba_prefixed_integer(t) {
         return integer.checked_mul(10_000).ok_or(NumberTextError::Overflow);
     }
@@ -901,6 +919,21 @@ mod tests {
 
     #[test]
     fn number_text_grammar_matches_excel() {
+        // Excel's answers come from an en-ZA machine (currency symbol R, group separator U+00A0).
+        crate::regional::with_settings(
+            crate::regional::RegionalSettings::en_za(),
+            number_text_grammar_matches_excel_in_en_za,
+        );
+    }
+
+    fn number_text_grammar_matches_excel_in_en_za() {
+        // vra1's conv-edges rows: the regional currency symbol may lead, and spaces inside the
+        // mantissa are ignored (CDbl("R5") is 5, `d = "1 000"` is 1000; "1e3 0" is 13).
+        assert_eq!(parse_vba_number("R5"), Ok(5.0));
+        assert_eq!(parse_vba_number(" R5 "), Ok(5.0));
+        assert_eq!(parse_vba_number("1 000"), Ok(1000.0));
+        assert_eq!(parse_vba_number("1\u{a0}000"), Ok(1000.0));
+        assert_eq!(parse_vba_number("1e3 0"), Err(NumberTextError::Mismatch));
         // SpecTypes dbl1d3, dblSpSign, dblParen, dblTrailMinus, dblHex, dblPad, dblE400,
         // dblThou, dblDollar.
         assert_eq!(parse_vba_number("1d3"), Ok(1000.0));

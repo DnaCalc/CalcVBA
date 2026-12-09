@@ -2765,12 +2765,7 @@ fn conv_f64(value: &Variant) -> LibResult<f64> {
 }
 
 fn conv_number_text(text: &str) -> LibResult<f64> {
-    let exponent = text.find(['e', 'E', 'd', 'D']).unwrap_or(text.len());
-    let (mantissa, exponent) = text.split_at(exponent);
-    // Excel ignores spaces and nonbreaking spaces in the mantissa, but not
-    // tabs or spaces inside the exponent ("1 000" works; "1e3 0" fails).
-    let text = mantissa.replace([' ', '\u{a0}'], "") + exponent;
-    calcvba_runtime::coerce::parse_vba_number(&text)
+    calcvba_runtime::coerce::parse_vba_number(text)
         .map_err(|error| LibError::new(error.code(), default_error_message(error.code())))
 }
 /// Read a conversion argument as `i64` with VBA banker's rounding, parsing a numeric
@@ -3188,6 +3183,10 @@ pub fn cbool(args: &[Variant]) -> LibResult<Variant> {
         // agree; any other string falls through to the numeric path (non-zero → True).
         if let Some(b) = calcvba_runtime::coerce::parse_bool_text(&as_str(value)?) {
             return Ok(vbool(b));
+        }
+        // Excel: CBool(vbNullString) is 5; CBool("") and CBool(" ") are 13.
+        if value.raw_bstr_ptr().is_null() {
+            return Err(LibError::invalid_call(default_error_message(5)));
         }
     }
     Ok(vbool(conv_f64(value)? != 0.0))
@@ -4286,15 +4285,7 @@ pub fn is_numeric(args: &[Variant]) -> LibResult<Variant> {
             let target = v.clone();
             return is_numeric(std::slice::from_ref(&target));
         }
-        VarType::String => {
-            let text = as_str(v)?;
-            let region = calcvba_runtime::regional::current();
-            conv_number_text(&text).is_ok()
-                || text
-                    .trim()
-                    .strip_prefix(region.currency_symbol.as_str())
-                    .is_some_and(|amount| conv_number_text(amount).is_ok())
-        }
+        VarType::String => conv_number_text(&as_str(v)?).is_ok(),
         VarType::Empty
         | VarType::Boolean
         | VarType::Integer
@@ -4681,6 +4672,48 @@ mod tests {
                 assert_eq!(shown(format_currency(&inf)), Ok("Rinf.00".into()));
                 assert_eq!(shown(format_percent(&inf)), Ok("in\u{a0}f00.00%".into()));
                 assert_eq!(shown(format_percent(&nan)), Ok("na\u{a0}n00.00%".into()));
+            },
+        );
+    }
+
+    /// Conversions of number and date text on Excel's en-ZA machine (vra1's conv-edges rows):
+    /// CDbl/CInt/CCur take a leading "R", CBool(vbNullString) is 5 (CBool("") 13, as in the
+    /// library tranche), and CDate/IsDate read "1,000" as January 2000.
+    #[test]
+    fn conversions_of_currency_empty_and_month_year_text_as_excel_vba() {
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                let text = |s: &str| [Variant::from_string(s)];
+                let num = |r: LibResult<Variant>| {
+                    r.map(|v| {
+                        calcvba_runtime::coerce::coerce_to(&v, VarType::Double)
+                            .ok()
+                            .and_then(|d| d.as_f64())
+                    })
+                    .map_err(|e| e.code)
+                };
+                assert_eq!(num(cdbl(&text("R5"))), Ok(Some(5.0)));
+                assert_eq!(num(cint(&text("R5"))), Ok(Some(5.0)));
+                assert_eq!(num(ccur(&text("R5"))), Ok(Some(5.0)));
+                assert_eq!(num(cdbl(&text("$5"))), Err(13));
+                assert_eq!(num(cbool(&text("R5"))).map(|v| v.is_some()), Ok(true));
+                let null_string = [Variant::null_string()];
+                assert_eq!(cbool(&null_string).map_err(|e| e.code).map(|_| ()), Err(5));
+                assert_eq!(cbool(&text("")).map_err(|e| e.code).map(|_| ()), Err(13));
+                assert_eq!(cbool(&text(" ")).map_err(|e| e.code).map(|_| ()), Err(13));
+                for s in ["1,000", "1,00", "1 000"] {
+                    assert_eq!(
+                        cdate(&text(s)).map(|v| v.as_date_f64()).map_err(|e| e.code),
+                        Ok(Some(36526.0)),
+                        "{s}"
+                    );
+                    assert_eq!(
+                        is_date(&text(s)).map(|v| v.as_bool()).map_err(|e| e.code),
+                        Ok(Some(true)),
+                        "{s}"
+                    );
+                }
             },
         );
     }

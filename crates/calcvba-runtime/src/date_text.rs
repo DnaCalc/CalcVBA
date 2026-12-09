@@ -203,11 +203,21 @@ fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
                 Some((year, day, month))
             }
         }
-        // A numeric month and day without a year use this calendar year.
-        (None, [a, b]) => match region.date_order {
-            DateOrder::DayMonthYear => Some((current_year(calendar), *b, *a)),
-            _ => Some((current_year(calendar), *a, *b)),
-        },
+        // A numeric month and day without a year use this calendar year; two numbers that are
+        // not a day of this year are a month and a year (Excel: "1,000" and "1 00" are
+        // 1 January 2000).
+        (None, [a, b]) => {
+            let year = current_year(calendar);
+            let (month, day) = match region.date_order {
+                DateOrder::DayMonthYear => (*b, *a),
+                _ => (*a, *b),
+            };
+            if ymd_is_valid(year, month, day, calendar) {
+                Some((year, month, day))
+            } else {
+                Some((window(*b), *a, 1))
+            }
+        }
         _ => None,
     }
 }

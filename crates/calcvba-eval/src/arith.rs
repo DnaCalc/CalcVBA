@@ -1241,6 +1241,14 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
             if let Some(b) = parsed_bool {
                 return Ok(Variant::from_bool(b));
             }
+            // Excel: a vbNullString raises 5, as CBool(vbNullString) does ("" and " " are 13;
+            // vra1's conv-edges.6437 and library-tranche CBoolS.0).
+            if v.vtype() == VarType::String && v.raw_bstr_ptr().is_null() {
+                return Err(ArithError {
+                    code: 5,
+                    message: calcvba_runtime::default_error_message(5).to_string(),
+                });
+            }
             Ok(Variant::from_bool(num(v)? != 0.0))
         }
         NumericCoerceTarget::Byte => {
@@ -1532,6 +1540,10 @@ mod tests {
         assert_eq!(date("13:30"), Ok((VarType::Date, 0.5625)));
         assert_eq!(date("12:00 PM"), Ok((VarType::Date, 0.5)));
         assert_eq!(date("2020/01/02"), Ok((VarType::Date, 43832.0)));
+        // Two numbers that are not a month and day of this year are a month and year
+        // (Excel: "1,000" and "1,00" are 1 January 2000).
+        assert_eq!(date("1,000"), Ok((VarType::Date, 36526.0)));
+        assert_eq!(date("1,00"), Ok((VarType::Date, 36526.0)));
         let jan_2 = calcvba_runtime::date::with_date_clock(
             || 46_000.0, // 2025-12-09
             || date("1/2"),
@@ -1548,6 +1560,48 @@ mod tests {
                 .map_err(|e| e.code)
                 .map(|_| ()),
             Err(6)
+        );
+    }
+
+    /// Let reads number text as the conversion functions do (Excel, vra1's conv-edges rows, an
+    /// en-ZA machine): spaces inside the number and a leading currency symbol are allowed, and
+    /// vbNullString to a Boolean is 5 ("" is 13).
+    #[test]
+    fn let_reads_number_text_as_cdbl() {
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                let coerce = |text: &str, target| {
+                    coerce_numeric(&Variant::from_string(text), target)
+                        .map(|v| coerce_to(&v, VarType::Double).ok().and_then(|d| d.as_f64()))
+                        .map_err(|e| e.code)
+                };
+                assert_eq!(
+                    coerce("1 000", NumericCoerceTarget::Double),
+                    Ok(Some(1000.0))
+                );
+                assert_eq!(
+                    coerce("1 000", NumericCoerceTarget::Integer),
+                    Ok(Some(1000.0))
+                );
+                assert_eq!(coerce("1 000", NumericCoerceTarget::Byte), Err(6));
+                assert_eq!(coerce("R5", NumericCoerceTarget::Currency), Ok(Some(5.0)));
+                assert_eq!(coerce("R5", NumericCoerceTarget::Long), Ok(Some(5.0)));
+                assert_eq!(coerce("$5", NumericCoerceTarget::Double), Err(13));
+                let null_string =
+                    coerce_numeric(&Variant::null_string(), NumericCoerceTarget::Boolean);
+                assert_eq!(null_string.map_err(|e| e.code).map(|_| ()), Err(5));
+                assert_eq!(coerce("", NumericCoerceTarget::Boolean), Err(13));
+                assert_eq!(coerce(" ", NumericCoerceTarget::Boolean), Err(13));
+                assert_eq!(coerce("", NumericCoerceTarget::Integer), Err(13));
+                let bool_of = |text: &str| {
+                    coerce_numeric(&Variant::from_string(text), NumericCoerceTarget::Boolean)
+                        .map(|v| v.as_bool())
+                        .map_err(|e| e.code)
+                };
+                assert_eq!(bool_of("R5"), Ok(Some(true)));
+                assert_eq!(bool_of("1 000"), Ok(Some(true)));
+            },
         );
     }
 

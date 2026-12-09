@@ -49,7 +49,13 @@ fn check_module(module: &str) {
     let expected = read(&format!("{module}.excel.txt")).replace("\r\n", "\n");
     let mut wrong = Vec::new();
     for executor in [Executor::Vm3, Executor::Jit] {
-        let got = run(executor, module, &source).unwrap_or_else(|e| panic!("{module}: {e}"));
+        // The Excel answers were measured under en-ZA regional settings (currency symbol R:
+        // dblDollar's "$5" is a type mismatch there).
+        let got = calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || run(executor, module, &source),
+        )
+        .unwrap_or_else(|e| panic!("{module}: {e}"));
         let got: Vec<&str> = got.lines().collect();
         for (i, want) in expected.lines().enumerate() {
             let key = want.split('=').next().unwrap_or("");

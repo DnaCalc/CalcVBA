@@ -250,3 +250,52 @@ fn a_project_file_loads_and_names_the_files_its_modules_compiled_from() {
     assert_eq!(paths[0].0, "Udfs");
     assert!(paths[0].1.ends_with("Udfs.bas"), "{paths:?}");
 }
+
+/// Excel calls a worksheet function with at most 255 arguments. Each function is registered
+/// with that many, so a formula with more arguments than the function has parameters is
+/// accepted and gives `#VALUE!`, as for a VBA worksheet function.
+#[test]
+fn every_function_is_registered_with_excels_255_arguments() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    assert_eq!(calcvba_excel::udf::MAX_ARGUMENTS, 255);
+    for function in host.functions() {
+        let types = function.type_text();
+        assert_eq!(types.len(), 256, "{}", function.name);
+        assert!(types.chars().all(|c| c == 'Q'), "{types}");
+    }
+    let twice = &host.functions()[0];
+    assert_eq!(twice.argument_text(), "x");
+}
+
+/// `=Total(1, 2, ..., 40)`: Excel passes the 40 values and `xltypeMissing` for the rest of
+/// the 255; the ParamArray gets the 40. `=Twice(1, 2)` is `#VALUE!`.
+#[test]
+fn a_paramarray_takes_every_argument_the_formula_passes() {
+    let host = host(&[("Udfs", UDFS)], Run::Vm3);
+    let mut args: Vec<XlValue> = (1..=40).map(|n| XlValue::Num(f64::from(n))).collect();
+    args.resize(calcvba_excel::udf::MAX_ARGUMENTS, XlValue::Missing);
+    assert_eq!(call(&host, "Total", &args), XlValue::Num(820.0));
+    let mut args = vec![XlValue::Num(1.0), XlValue::Num(2.0)];
+    args.resize(calcvba_excel::udf::MAX_ARGUMENTS, XlValue::Missing);
+    assert_eq!(call(&host, "Twice", &args), XlValue::Err(XLERR_VALUE));
+}
+
+/// `xlfRegister` takes at most 255 characters of argument names: a longer list is cut after
+/// the last whole name that fits (only Excel's Function Arguments dialog shows them).
+#[test]
+fn argument_names_past_255_characters_are_cut_after_a_whole_name() {
+    let names: Vec<String> = (0..30).map(|i| format!("parameter_{i:02}")).collect();
+    let source = format!(
+        "Attribute VB_Name = \"Wide\"\r\nPublic Function Wide({}) As Long\r\nWide = 1\r\nEnd Function\r\n",
+        names
+            .iter()
+            .map(|name| format!("Optional {name} As Variant"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let host = host(&[("Wide", &source)], Run::Vm3);
+    let text = host.functions()[0].argument_text();
+    // 19 names of 12 characters and their commas: 246 characters; a 20th would make 259.
+    assert_eq!(text, names[..19].join(","));
+    assert_eq!(text.len(), 246);
+}

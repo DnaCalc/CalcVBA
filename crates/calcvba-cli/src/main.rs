@@ -290,7 +290,7 @@ fn main() {
 }
 fn print_usage() {
     eprintln!(
-        "usage:\n  calcvba-cli run <source.bas> [--backend vm3|jit] [--dump-values]\n  calcvba-cli run-project [path] [--entry Module.Procedure] [--backend vm3|jit]\n  calcvba-cli build <project> --target OxImage|NativeLibrary|Exe|ComExe|ComServer --out-dir <dir>\n  calcvba-cli run-image <project.oxi> [--backend vm3|jit]\n  calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)\n  calcvba-cli dap   (Debug Adapter Protocol on stdin/stdout)\n  calcvba-cli triage <project|source.bas>   (predicted capabilities as JSON)
+        "usage:\n  calcvba-cli run <source.bas> [--backend vm3|jit] [--dump-values]\n  calcvba-cli run-project [path] [--entry Module.Procedure] [--backend vm3|jit]\n  calcvba-cli build <project> --target OxImage|NativeLibrary|Exe|ComExe|ComLibrary|ComServer --out-dir <dir>\n  calcvba-cli run-image <project.oxi> [--backend vm3|jit]\n  calcvba-cli debug <module.bas>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [addr] | --connect addr)\n  calcvba-cli dap   (Debug Adapter Protocol on stdin/stdout)\n  calcvba-cli triage <project|source.bas>   (predicted capabilities as JSON)
   calcvba-cli check --portability [--host <host>] <project|source.bas|workbook>\n  calcvba-cli inspect-vba <workbook>\n  calcvba-cli export-vba <workbook> --out-dir <new-folder>\n  calcvba-cli write-vba <workbook> --project <project.basproj> --out <new-workbook>\n\n  --profile <id>  --policy safe|full  --portability-mode windows-faithful|strict|native  --pass-env NAME  --dump-bootstrap  --diagnostic-format human|json"
     );
 }
@@ -514,12 +514,16 @@ fn run_project(args: Vec<String>) {
 fn run_build(args: Vec<String>) {
     let parsed = parse_build_args_from(args).unwrap_or_else(|| {
         eprintln!(
-            "usage: calcvba-cli build <project.basproj|project.vbp> --target <ComServer|OxImage|NativeLibrary|Exe|ComExe> --out-dir <dir> [--diagnostic-format <human|json>]"
+            "usage: calcvba-cli build <project.basproj|project.vbp> --target <ComServer|OxImage|NativeLibrary|Exe|ComExe|ComLibrary> --out-dir <dir> [--diagnostic-format <human|json>]"
         );
         std::process::exit(2);
     });
 
-    if parsed.native_library || parsed.native_executable || parsed.com_executable {
+    if parsed.native_library
+        || parsed.native_executable
+        || parsed.com_executable
+        || parsed.com_library
+    {
         let options = calcvba_build::NativeLibraryBuildOptions {
             project_path: parsed.project_path,
             out_dir: parsed.out_dir,
@@ -531,6 +535,15 @@ fn run_build(args: Vec<String>) {
         } else if parsed.native_executable {
             calcvba_build::build_native_executable(&options)
                 .map(|out| ("EXE", out.exe_path, out.map_path))
+        } else if parsed.com_library {
+            calcvba_build::build_native_com_library(&options).map(|out| {
+                let kind = if out.dll_path.extension().is_some_and(|ext| ext == "so") {
+                    "COM SO"
+                } else {
+                    "COM DLL"
+                };
+                (kind, out.dll_path, out.map_path)
+            })
         } else {
             calcvba_build::build_native_library(&options).map(|out| {
                 let kind = if out.dll_path.extension().is_some_and(|ext| ext == "so") {
@@ -731,6 +744,7 @@ struct BuildArgs {
     native_library: bool,
     native_executable: bool,
     com_executable: bool,
+    com_library: bool,
 }
 
 /// Why the arguments of `run` did not parse: a usage error, or a source file that cannot be read
@@ -852,10 +866,12 @@ fn parse_build_args_from(args: Vec<String>) -> Option<BuildArgs> {
     let native_library = target.eq_ignore_ascii_case("NativeLibrary");
     let native_executable = target.eq_ignore_ascii_case("Exe");
     let com_executable = target.eq_ignore_ascii_case("ComExe");
+    let com_library = target.eq_ignore_ascii_case("ComLibrary");
     if !oximage
         && !native_library
         && !native_executable
         && !com_executable
+        && !com_library
         && !target.eq_ignore_ascii_case("ComServer")
         && !target.eq_ignore_ascii_case("WrappedComServer")
     {
@@ -870,6 +886,7 @@ fn parse_build_args_from(args: Vec<String>) -> Option<BuildArgs> {
         native_library,
         native_executable,
         com_executable,
+        com_library,
     })
 }
 

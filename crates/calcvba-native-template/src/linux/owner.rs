@@ -32,6 +32,12 @@ pub extern "C" fn cvb_enter_scalar() -> i32 {
     }
 }
 
+/// Whether this thread is the image's owning thread. Unlike [`cvb_enter_scalar`] it claims
+/// nothing and records no error.
+pub(super) fn is_owner() -> bool {
+    IS_OWNER.with(Cell::get)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

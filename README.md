@@ -84,9 +84,26 @@ E_NOINTERFACE, and passing a server's own object back into one of its Object
 parameters keeps that instance alive until shutdown; both are open. Optional
 parameters of other types, exported events and custom interfaces are refused.
 
+ComLibrary emits a compiled in-process COM server: on GNU/Linux x86-64 a shared
+object `<Project>.so`, with `<Project>.comserver.json` (class and interface
+identities, ProgIDs and members) and `<Project>.idl` beside it. It exports
+`DllGetClassObject` and `DllCanUnloadNow`, and needs no registry, type library
+or system COM: a host loads it, asks for a class object by CLSID and calls
+`IClassFactory::CreateInstance`. Each instance has the class's dual interface,
+whose vtable entries are the compiled members, and `IDispatch`, which the
+server answers from its own class table: `GetIDsOfNames` resolves member and
+parameter names, `Invoke` converts each argument to the parameter's type by
+VBA's conversions, writes ByRef parameters back, takes named and omitted
+Optional arguments, and reports a VBA error in `EXCEPINFO`. The boundary is
+ComExe's. The first thread to call the library owns it; other threads' calls
+return `RPC_E_WRONG_THREAD`, and an instance they release runs its
+`Class_Terminate` at the owner's next call. The Windows DLL of the same target
+waits on rebuilt Windows templates.
+
 ```powershell
 cargo run -p calcvba-cli -- build examples/native/scalars/NativeScalars.basproj --target NativeLibrary --out-dir out
 cargo run -p calcvba-cli -- build examples/native/comexe/NativeCounter.basproj --target ComExe --out-dir out
+cargo run -p calcvba-cli -- build examples/native/comlibrary/Ledger.basproj --target ComLibrary --out-dir out
 ```
 
 `scripts/test-native-com-exe-variant.ps1 -ServerDirectory out -Directory temp/comexe-variant-proof`

@@ -42,6 +42,45 @@ pub struct NativeComClass {
     pub single_use: bool,
 }
 
+/// What a compiled in-process COM server (`OutputType=ComLibrary`) knows about its classes:
+/// identities, member names and Automation signatures, and the position of each compiled
+/// entry in the image's entry table. The image holds this as JSON; it has no VBA instructions.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeComLibrary {
+    pub classes: Vec<NativeComLibraryClass>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeComLibraryClass {
+    pub name: String,
+    pub clsid: String,
+    /// The class's default dual interface.
+    pub iid: String,
+    /// Entry-table index of the compiled `New` of the class.
+    pub constructor: u32,
+    /// Entry-table index of the compiled release of an instance (runs `Class_Terminate`).
+    pub release: u32,
+    /// In dual-interface order: member `n` is vtable slot `7 + n`.
+    pub members: Vec<NativeComMember>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeComMember {
+    pub name: String,
+    pub dispid: i32,
+    /// `DISPATCH_METHOD` 1, `DISPATCH_PROPERTYGET` 2, `DISPATCH_PROPERTYPUT` 4 or
+    /// `DISPATCH_PROPERTYPUTREF` 8.
+    pub kind: u16,
+    /// Entry-table index of the compiled vtable entry.
+    pub entry: u32,
+    /// Each parameter's `VARTYPE`, with `VT_BYREF` (0x4000) for a ByRef parameter.
+    pub parameters: Vec<u16>,
+    /// The parameters' names, for named arguments.
+    pub parameter_names: Vec<String>,
+    /// Which parameters are Optional.
+    pub optional: Vec<bool>,
+    /// The result's `VARTYPE`; `None` for a Sub or a property put.
+    pub result: Option<u16>,
+}
+
 /// The typed status of `End` in native code: the run ends at once, past every `On Error`
 /// handler. No VBA error number takes it (`Err.Raise` turns a number above 65535 into error 5).
 pub const END_STATUS: i32 = 0x1_0000;

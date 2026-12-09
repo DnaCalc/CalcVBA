@@ -268,10 +268,10 @@ jit typed-shape typed-shape.13235
 jit typed-shape typed-shape.13236
 
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
-# rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
-# vbTuesday and vbFirstFourDays, CDate and CVDate of NaN, CVar of infinities (the questions are
-# the unanswered sets conv-text-edges and week-shape).
-# conv-edges 41/41; date-edges 1/1; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
+# rounding (2.4703282292062328e-324, 9007199254740993.0000001), ww with vbTuesday and
+# vbFirstFourDays, CDate and CVDate of NaN, CVar of infinities (the questions are the unanswered
+# sets conv-text-edges and week-shape).
+# conv-edges 28/28; date-edges 1/1; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195
 vm3 conv-edges conv-edges.383
@@ -280,19 +280,6 @@ vm3 conv-edges conv-edges.647
 vm3 conv-edges conv-edges.758
 vm3 conv-edges conv-edges.1454
 vm3 conv-edges conv-edges.1570
-vm3 conv-edges conv-edges.2301
-vm3 conv-edges conv-edges.2333
-vm3 conv-edges conv-edges.2365
-vm3 conv-edges conv-edges.2397
-vm3 conv-edges conv-edges.2429
-vm3 conv-edges conv-edges.2461
-vm3 conv-edges conv-edges.2493
-vm3 conv-edges conv-edges.2589
-vm3 conv-edges conv-edges.2621
-vm3 conv-edges conv-edges.2653
-vm3 conv-edges conv-edges.2685
-vm3 conv-edges conv-edges.2717
-vm3 conv-edges conv-edges.2749
 vm3 conv-edges conv-edges.3461
 vm3 conv-edges conv-edges.3491
 vm3 conv-edges conv-edges.3521
@@ -321,19 +308,6 @@ jit conv-edges conv-edges.647
 jit conv-edges conv-edges.758
 jit conv-edges conv-edges.1454
 jit conv-edges conv-edges.1570
-jit conv-edges conv-edges.2301
-jit conv-edges conv-edges.2333
-jit conv-edges conv-edges.2365
-jit conv-edges conv-edges.2397
-jit conv-edges conv-edges.2429
-jit conv-edges conv-edges.2461
-jit conv-edges conv-edges.2493
-jit conv-edges conv-edges.2589
-jit conv-edges conv-edges.2621
-jit conv-edges conv-edges.2653
-jit conv-edges conv-edges.2685
-jit conv-edges conv-edges.2717
-jit conv-edges conv-edges.2749
 jit conv-edges conv-edges.3461
 jit conv-edges conv-edges.3491
 jit conv-edges conv-edges.3521

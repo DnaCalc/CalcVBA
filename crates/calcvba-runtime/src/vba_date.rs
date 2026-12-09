@@ -93,6 +93,47 @@ pub fn serial_to_hms(serial: f64) -> (i64, i64, i64) {
     (total / 3600, (total % 3600) / 60, total % 60)
 }
 
+/// The date Excel VBA formats a NaN with (vra1's conv-edges Format rows): 0000/01/01.
+pub const NAN_DATE_YMD: (i64, i64, i64) = (0, 1, 1);
+
+/// The time of day Excel VBA formats a NaN with: the seconds -2147483648 split by truncating
+/// division into 16-bit hour, minute and second fields, 58837:65522:65528 (Format(NaN, "Long
+/// Time") is "\u{172B}7:\u{19C8}2:\u{19C8}8").
+pub const NAN_DATE_HMS: (i64, i64, i64) = (58837, 65522, 65528);
+
+/// The `(year, month, day)` and `(hour, minute, second)` Format and CStr show for `serial`.
+pub fn display_parts(serial: f64) -> ((i64, i64, i64), (i64, i64, i64)) {
+    if serial.is_nan() {
+        (NAN_DATE_YMD, NAN_DATE_HMS)
+    } else {
+        (serial_to_ymd(serial), serial_to_hms(serial))
+    }
+}
+
+/// The 12-hour clock's hour: 12 for 0, `hour - 12` past 12 (a NaN date's 58837 shows as 58825).
+pub fn hour_of_12(hour: i64) -> i64 {
+    match hour {
+        0 => 12,
+        13.. => hour - 12,
+        _ => hour,
+    }
+}
+
+/// Write a date field of `width` digits (a one-digit field grows to two). Past 99 a two-digit
+/// field is '0' + v / 10 then '0' + v % 10, as Excel VBA writes a NaN date's 58837 hours
+/// (U+172B, '7').
+pub fn push_date_field(out: &mut String, value: i64, width: usize) {
+    use std::fmt::Write as _;
+    if width > 2 || (0..100).contains(&value) || value < 0 {
+        let _ = write!(out, "{value:0width$}");
+        return;
+    }
+    for digit in [value / 10, value % 10] {
+        let unit = u32::try_from(0x30 + digit).ok().and_then(char::from_u32);
+        out.push(unit.unwrap_or('?'));
+    }
+}
+
 /// VBA's General Date text uses the host's short date and long time formats.
 pub fn format_general_date(serial: f64) -> String {
     crate::regional::current().format_general_date(serial)

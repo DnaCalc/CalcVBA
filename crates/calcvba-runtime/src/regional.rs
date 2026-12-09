@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::vba_date::{days_from_civil, serial_day_and_seconds, serial_to_hms, serial_to_ymd};
+use crate::vba_date::{days_from_civil, serial_day_and_seconds};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateOrder {
@@ -152,7 +152,8 @@ impl RegionalSettings {
         let (day, seconds) = serial_day_and_seconds(serial);
         let date = || self.format_date_pattern(serial, &self.short_date, pad_year);
         let time = || self.format_date_pattern(serial, &self.long_time, true);
-        match (day != 0, seconds != 0) {
+        // A NaN shows both its date and its time (Excel: "0000/01/01 \u{172B}7:...").
+        match (day != 0 || serial.is_nan(), seconds != 0 || serial.is_nan()) {
             (true, true) => format!("{} {}", date(), time()),
             (true, false) => date(),
             (false, _) => time(),
@@ -161,12 +162,11 @@ impl RegionalSettings {
 
     /// Render a Windows regional date or time pattern.
     pub fn format_date_pattern(&self, serial: f64, pattern: &str, pad_year: bool) -> String {
-        let (y, m, d) = serial_to_ymd(serial);
-        let (h, minute, s) = serial_to_hms(serial);
+        let ((y, m, d), (h, minute, s)) = crate::vba_date::display_parts(serial);
         let month = (m - 1) as usize;
         let day = (days_from_civil(y, m, d).rem_euclid(7) + 4) % 7;
         let day = day as usize;
-        let hour12 = (h + 11) % 12 + 1;
+        let hour12 = crate::vba_date::hour_of_12(h);
         let mut chars = pattern.chars().peekable();
         let mut output = String::new();
         while let Some(token) = chars.next() {
@@ -211,8 +211,12 @@ impl RegionalSettings {
             if token == 'y' && width >= 3 && !pad_year {
                 width = 1;
             }
-            use std::fmt::Write as _;
-            let _ = write!(output, "{number:0width$}");
+            if token == 'y' {
+                use std::fmt::Write as _;
+                let _ = write!(output, "{number:0width$}");
+            } else {
+                crate::vba_date::push_date_field(&mut output, number, width);
+            }
         }
         output
     }

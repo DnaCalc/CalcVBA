@@ -433,6 +433,7 @@ impl Server {
             "module.save" => self.module_save(args),
             "syntax.tree" => self.syntax_tree(args),
             "syntax.classify" => self.classify(args),
+            "watch.check" => watch_check(args),
             "outline" => self.outline(args),
             "diagnostics" => self.diagnostics(args),
             "symbol.at" => self.symbol_at(args),
@@ -1764,6 +1765,26 @@ fn given_after(given: &[TextRange], range: TextRange, len: u32) -> Vec<TextRange
     }
     out.push(taken);
     out
+}
+
+/// The VBE's Add Watch check (dk3 Q1): text that is not one expression is refused with
+/// "Invalid watch expression". Names are not looked up: a watch of a name the project does not
+/// define shows `<Out of context>`.
+fn watch_check(args: &Value) -> Outcome {
+    let expression = args
+        .get("expression")
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail(codes::INVALID_ARGS, "`expression` is a string"))?;
+    let parse = calcvba_syntax::parse_expression(expression);
+    // The expression is the whole text: nothing is left after it.
+    let whole = !expression.trim().is_empty()
+        && parse.errors().is_empty()
+        && parse.syntax().width() as usize == expression.len();
+    Ok(if whole {
+        json!({"valid": true})
+    } else {
+        json!({"valid": false, "message": "Invalid watch expression"})
+    })
 }
 
 fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, Failure> {

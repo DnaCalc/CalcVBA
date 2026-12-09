@@ -99,7 +99,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.5",
+  "protocol": "1.6",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -132,7 +132,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.5", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.6", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -154,7 +154,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.5", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.6", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 ### Error codes
@@ -188,14 +188,14 @@ uses it to replace the text of a document another client changed:
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.5", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.6", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.5",
+  "protocol": "1.6",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
@@ -208,7 +208,8 @@ The response data:
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
   the module commands, 1.3 the `module_text` event and `module.save`, 1.4
-  `workspace`, 1.5 `linked` on `module.set_text` and `module.change`).
+  `workspace`, 1.5 `linked` on `module.set_text` and `module.change`, 1.6
+  `watch.check`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
@@ -406,6 +407,7 @@ the workspace; the file is not written.
 | `syntax.tree` | `module`, `trivia?` (default `false`), `view?` (`document`, the default, or `compiler`) | `{root: Node}`; the compiler view adds `excluded: [{range, kind}]` |
 | `syntax.classify` | `module`, `range?` | `{spans: [{range, class}]}` |
 | `outline` | `module` | `{items: [OutlineItem]}` |
+| `watch.check` | `expression` | `{valid: true}`, or `{valid: false, message: "Invalid watch expression"}` |
 
 - `Node` is `{kind, range, children: [Node | Token]}`; `Token` is
   `{kind, text, range}`. The `document` view is the module's own text: the
@@ -430,6 +432,10 @@ the workspace; the file is not written.
   `identifier` is a name that resolves to nothing. Spans are in text order;
   whitespace is not classified.
 - `OutlineItem` is `{name, kind, range, selection_range, children}`.
+- `watch.check` (1.6) is the VBE's Add Watch check: text that is not one
+  expression (`1 +`, `x y`, `Dim x`, a line break, nothing) is refused with
+  the VBE's message (dk3 Q1). Names are not looked up: a watch of a name the
+  project does not define is added and shows `<Out of context>`.
 
 ### Diagnostics
 

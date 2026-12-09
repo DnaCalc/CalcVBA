@@ -193,6 +193,11 @@ pub struct SourceVariable {
     pub name: String,
     pub kind: SourceVariableKind,
     pub slot: SourceSlot,
+    /// An object variable's declared class as VBA spells it (`Collection`, `Range`), or an
+    /// array's element class followed by `()`, which the IR's type names only for project
+    /// classes. `None` for any other variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_type: Option<String>,
 }
 
 /// A procedure's source facts.

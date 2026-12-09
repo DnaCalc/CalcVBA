@@ -824,6 +824,17 @@ impl<'h> Vm3<'h> {
         self.exec.programs.get(unit)?.globals.get(global)
     }
 
+    /// The class name `TypeName` gives the object `value` holds (`None` for Nothing or no
+    /// object), for the class part of a `Collection/Collection` type in the Locals window.
+    /// Runs no VBA.
+    pub fn debug_object_type_name(&self, value: &Variant) -> Option<String> {
+        let object = value.as_object_ref()?;
+        if object.is_nothing_placeholder() {
+            return None;
+        }
+        self.object_type_name(&object)
+    }
+
     fn set_debug_mode(&mut self, step: DebugStep) {
         let Some(debugger) = self.debugger.as_mut() else {
             return;

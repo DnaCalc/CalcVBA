@@ -1363,6 +1363,10 @@ impl<W: Write> Adapter<W> {
                         let mut value = self.range_fields(frame.range.as_ref());
                         value["id"] = json!(Self::handle_id(&mut self.frames, frame.id));
                         value["name"] = json!(frame.name);
+                        // A Call Stack row that is no VBA frame (`[<Non-Basic Code>]`).
+                        if frame.id == 0 {
+                            value["presentationHint"] = json!("label");
+                        }
                         value
                     })
                     .collect();

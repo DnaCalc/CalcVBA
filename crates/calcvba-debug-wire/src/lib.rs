@@ -401,8 +401,9 @@ pub struct Range {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frame {
+    /// 0 for a row of the VBE's Call Stack that is no VBA frame (`[<Non-Basic Code>]`).
     pub id: u64,
-    /// `Module.Procedure`.
+    /// `Project.Module.Procedure`, as the VBE's Call Stack names it.
     pub name: String,
     /// The paused statement (top frame) or the call site (callers).
     #[serde(default, skip_serializing_if = "Option::is_none")]

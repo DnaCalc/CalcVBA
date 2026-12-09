@@ -5,8 +5,9 @@ use calcvba_bundle::source::{
     CoreSourceMap, ProcSource, SourceModule, SourceRecord, SourceSlot, SourceSpan, SourceVariable,
     SourceVariableKind,
 };
+use calcvba_bundle::vartype::VarTypeRef;
 use calcvba_symbol::manifest::{ModuleKind, SymbolProjectManifest};
-use calcvba_symbol::model::SymbolKind;
+use calcvba_symbol::model::{SymbolImpl, SymbolKind};
 use calcvba_symbol::provider::ResolutionEnvironment;
 use calcvba_syntax::{SyntaxElement, SyntaxKind, SyntaxNode};
 
@@ -212,6 +213,12 @@ pub(crate) fn proc_source(
             .map(|local| local.name.clone())
             .unwrap_or_default()
     };
+    let local_type = |local: usize| {
+        local
+            .checked_sub(param_count)
+            .and_then(|index| bound.locals.get(index))
+            .and_then(|local| object_type(env, &local.ty))
+    };
     let mut variables = Vec::new();
     for (index, param) in info.params.iter().enumerate() {
         let (name, kind) = if info.me_local.map(|local| local.0) == Some(index) {
@@ -223,6 +230,7 @@ pub(crate) fn proc_source(
             name,
             kind,
             slot: SourceSlot::Local(index),
+            object_type: object_type(env, &param.ty),
         });
     }
     let mut declared: Vec<usize> = info
@@ -238,6 +246,7 @@ pub(crate) fn proc_source(
             name: local_name(local),
             kind: SourceVariableKind::Local,
             slot: SourceSlot::Local(local),
+            object_type: local_type(local),
         });
     }
     for local in &bound.implicit_locals {
@@ -245,10 +254,11 @@ pub(crate) fn proc_source(
             name: local_name(local.0),
             kind: SourceVariableKind::Implicit,
             slot: SourceSlot::Local(local.0),
+            object_type: None,
         });
     }
     let symbols = &env.symbols;
-    let mut statics: Vec<(usize, String)> = symbols
+    let mut statics: Vec<(usize, String, Option<String>)> = symbols
         .symbols_in_scope(info.proc_scope)
         .unwrap_or_default()
         .into_iter()
@@ -259,15 +269,16 @@ pub(crate) fn proc_source(
             }
             let global = ids.global_of.get(&id)?;
             let name = symbols.name(symbol.name)?.first_spelling.clone();
-            Some((global.0, name))
+            Some((global.0, name, declared_object_type(env, &symbol.imp)))
         })
         .collect();
     statics.sort();
-    for (global, name) in statics {
+    for (global, name, object_type) in statics {
         variables.push(SourceVariable {
             name,
             kind: SourceVariableKind::Static,
             slot: SourceSlot::Global(global),
+            object_type,
         });
     }
     if let Some(result) = info.return_local {
@@ -275,6 +286,7 @@ pub(crate) fn proc_source(
             name: info.name.clone(),
             kind: SourceVariableKind::Result,
             slot: SourceSlot::Local(result.0),
+            object_type: local_type(result.0),
         });
     }
     ProcSource {
@@ -386,24 +398,29 @@ pub(crate) fn program_source_map(
         if module.module_kind != ModuleKind::Procedural {
             continue;
         }
-        let mut globals: Vec<(usize, String)> = symbols
+        let mut globals: Vec<(usize, String, Option<String>)> = symbols
             .symbols_in_scope(module.module_scope)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|id| {
                 let global = ids.global_of.get(&id)?;
                 let symbol = symbols.symbol(id)?;
-                Some((global.0, symbols.name(symbol.name)?.first_spelling.clone()))
+                Some((
+                    global.0,
+                    symbols.name(symbol.name)?.first_spelling.clone(),
+                    declared_object_type(env, &symbol.imp),
+                ))
             })
             .collect();
         globals.sort();
-        for (global, name) in globals {
+        for (global, name, object_type) in globals {
             module_variables.push((
                 index as u32,
                 SourceVariable {
                     name,
                     kind: SourceVariableKind::Module,
                     slot: SourceSlot::Global(global),
+                    object_type,
                 },
             ));
         }
@@ -413,6 +430,41 @@ pub(crate) fn program_source_map(
         procs,
         module_variables,
         records,
+    }
+}
+
+/// An object type as VBA spells it (the binder's type names are folded): a project class's
+/// name, a library or referenced project's class as it publishes it, else the last part of
+/// the name as written. `None` for a type that is no object or an array of objects.
+fn object_type(env: &ResolutionEnvironment, ty: &VarTypeRef) -> Option<String> {
+    match ty {
+        VarTypeRef::Object(folded) => {
+            let name = folded.rsplit('.').next().unwrap_or(folded);
+            if name == "object" {
+                return Some("Object".into());
+            }
+            let symbols = &env.symbols;
+            let spelled = symbols
+                .lookup_name(name)
+                .and_then(|id| symbols.name(id))
+                .map(|name| name.first_spelling.clone())
+                .or_else(|| {
+                    env.resolve_extern_class_identity(folded)
+                        .map(|(_, class)| class)
+                });
+            Some(spelled.unwrap_or_else(|| name.to_string()))
+        }
+        VarTypeRef::Array(element) | VarTypeRef::FixedArray { element, .. } => {
+            object_type(env, element).map(|element| format!("{element}()"))
+        }
+        _ => None,
+    }
+}
+
+fn declared_object_type(env: &ResolutionEnvironment, imp: &SymbolImpl) -> Option<String> {
+    match imp {
+        SymbolImpl::DeclaredType(ty) => object_type(env, ty),
+        _ => None,
     }
 }
 

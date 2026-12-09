@@ -388,13 +388,16 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
             "stopped at line {}",
             stopped.location.as_ref().unwrap().line
         ));
-        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+        let Ok(Reply::StackTrace { mut frames }) = adapter.call(Command::StackTrace) else {
             panic!("stack")
         };
         for frame in &frames {
-            let range = frame.range.as_ref().unwrap();
-            log.push(format!("frame {} line {}", frame.name, range.line));
+            match frame.range.as_ref() {
+                Some(range) => log.push(format!("frame {} line {}", frame.name, range.line)),
+                None => log.push(format!("row {} id {}", frame.name, frame.id)),
+            }
         }
+        frames.retain(|frame| frame.id != 0);
         for (name, value, ty) in variables(adapter, frames[0].id) {
             log.push(format!("Twice: {name} = {value} As {ty}"));
         }
@@ -442,10 +445,14 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
             "bp false Some(\"Breakpoint not allowed on this line\")",
             "bp false Some(\"the module has 14 lines\")",
             "stopped at line 2",
-            "frame Mod1.Twice line 2",
-            "frame Mod1.Main line 11",
+            "frame Proj.Mod1.Twice line 2",
+            "row [<Non-Basic Code>] id 0",
+            "frame Proj.Mod1.Main line 11",
+            "row [<Non-Basic Code>] id 0",
+            "Twice: Mod1 =  As Mod1/Mod1",
             "Twice: v = 3 As Long",
             "Twice: Twice = 0 As Long",
+            "Main: Mod1 =  As Mod1/Mod1",
             "Main: r = 3 As Long",
             "Main: s = \"a\"\"b\" As String",
             "Main: x = 1.5 As Variant/Double",
@@ -541,9 +548,9 @@ fn a_breakpoint_binds_in_the_project_its_module_id_names() {
             };
             let frames: Vec<String> = frames
                 .iter()
-                .map(|frame| {
-                    let range = frame.range.as_ref().unwrap();
-                    format!("{} {}:{}", frame.name, range.module, range.line)
+                .map(|frame| match frame.range.as_ref() {
+                    Some(range) => format!("{} {}:{}", frame.name, range.module, range.line),
+                    None => frame.name.clone(),
                 })
                 .collect();
             let at = stopped.location.unwrap();
@@ -574,9 +581,9 @@ fn a_breakpoint_binds_in_the_project_its_module_id_names() {
             "bp 1:2 Some(\"the module was compiled from different text; recompile to bind\")",
             "bp 1:2 -> 1:2",
             "bp 2:3 -> 2:3",
-            "stopped 2:3 [Module1.Main 2:3]",
+            "stopped 2:3 [AppProj.Module1.Main 2:3, [<Non-Basic Code>]]",
             "source r = Twice(21)",
-            "stopped 1:2 [Module1.Twice 1:2, Module1.Main 2:3]",
+            "stopped 1:2 [LibProj.Module1.Twice 1:2, [<Non-Basic Code>], AppProj.Module1.Main 2:3, [<Non-Basic Code>]]",
             "source Twice = v * 2",
         ]
     );
@@ -685,6 +692,121 @@ const SHAPES: Modules = &[
     ),
 ];
 
+/// The variables under `reference`, each with its children indented below it: the rows of the
+/// VBE's Locals window with every "+" opened (`Expression | Value | Type`).
+fn tree(adapter: &mut Adapter, reference: u64, depth: usize, out: &mut Vec<String>) {
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+        reference,
+        start: None,
+        count: None,
+    }) else {
+        panic!("variables")
+    };
+    for variable in variables {
+        out.push(format!(
+            "{}{} | {} | {}{}",
+            "  ".repeat(depth),
+            variable.name,
+            variable.value,
+            variable.type_name,
+            if variable.reference == 0 { "" } else { " +" }
+        ));
+        if variable.reference != 0 {
+            tree(adapter, variable.reference, depth + 1, out);
+        }
+    }
+}
+
+/// RUN-ON-WINDOWS Q6 (jzs1): the VBE's DbgLocals probe, with `Main` for `LocalsProbe`.
+const DBG_LOCALS: &str = "Option Explicit\r\nPrivate modArr(1 To 2) As Variant\r\nPublic modObj As Collection\r\n\r\nSub Main()\r\n    Dim v As Variant, s As String, d As Double, arr(0 To 2) As Long, c As Collection, e As Variant\r\n    Dim dt As Date, cur As Currency, b As Boolean, o As Object, nc As New Collection\r\n    v = 1.5: s = \"abc\": d = 2.25: arr(1) = 7\r\n    Set c = New Collection: c.Add 1: c.Add \"two\"\r\n    e = Empty\r\n    dt = #1/2/2003#\r\n    cur = 1.2345\r\n    b = True\r\n    modArr(1) = \"m\"\r\n    Set modObj = c\r\n    Debug.Print LocalsInner(5, s); s\r\nEnd Sub\r\n\r\nFunction LocalsInner(ByVal n As Long, ByRef t As String) As Long\r\n    Static hits As Long\r\n    hits = hits + 1\r\n    t = t & \"!\"\r\n    LocalsInner = n + hits\r\n    Debug.Print \"err:\"; Err.Number; \" n:\"; n\r\nEnd Function\r\n";
+
+/// Q6a-c: the Call Stack and Locals rows at a breakpoint on `LocalsInner = n + hits`.
+#[test]
+fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
+    let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let Ok(Reply::Breakpoints {
+            breakpoints: placed,
+        }) = adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert!(placed[0].verified);
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Breakpoint);
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let mut log: Vec<String> = frames.iter().map(|frame| frame.name.clone()).collect();
+        for frame in [&frames[0], &frames[2]] {
+            let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes { frame: frame.id })
+            else {
+                panic!("scopes")
+            };
+            log.push(format!(
+                "{}: {:?}",
+                frame.name,
+                scopes.iter().map(|scope| &scope.name).collect::<Vec<_>>()
+            ));
+            tree(adapter, scopes[0].reference, 0, &mut log);
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let module = [
+        "DbgLocals |  | DbgLocals/DbgLocals +",
+        "  modArr |  | Variant(1 to 2) +",
+        "    modArr(1) | \"m\" | Variant/String",
+        "    modArr(2) | Empty | Variant/Empty",
+        "  modObj |  | Collection/Collection +",
+        "    Item 1 | 1 | Variant/Integer",
+        "    Item 2 | \"two\" | Variant/String",
+    ];
+    let mut expected = vec![
+        "VBAProject.DbgLocals.LocalsInner",
+        "[<Non-Basic Code>]",
+        "VBAProject.DbgLocals.Main",
+        "[<Non-Basic Code>]",
+        "VBAProject.DbgLocals.LocalsInner: [\"Locals\"]",
+        // The Static comes first, above the module.
+        "hits | 1 | Long",
+    ];
+    expected.extend(module);
+    expected.extend([
+        "n | 5 | Long",
+        "t | \"abc!\" | String",
+        "LocalsInner | 0 | Long",
+        "VBAProject.DbgLocals.Main: [\"Locals\"]",
+    ]);
+    expected.extend(module);
+    expected.extend([
+        "v | 1.5 | Variant/Double",
+        "s | \"abc!\" | String",
+        "d | 2.25 | Double",
+        "arr |  | Long(0 to 2) +",
+        "  arr(0) | 0 | Long",
+        "  arr(1) | 7 | Long",
+        "  arr(2) | 0 | Long",
+        "c |  | Collection/Collection +",
+        "  Item 1 | 1 | Variant/Integer",
+        "  Item 2 | \"two\" | Variant/String",
+        "e | Empty | Variant/Empty",
+        // The VBE writes a date in the PC's short-date order, as `Debug.Print` does.
+        "dt | #1/2/2003# | Date",
+        "cur | 1.2345 | Currency",
+        "b | True | Boolean",
+        "o | Nothing | Object",
+        // `As New`, never used: the Locals window does not create it.
+        "nc | Nothing | Collection",
+    ]);
+    assert_eq!(log, expected);
+}
+
 #[test]
 fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     let (log, outcome) = debug_project(SHAPES, |adapter| {
@@ -727,19 +849,20 @@ fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     assert_eq!(
         log,
         [
-            "a = Long(1 to 3) As Long(1 to 3)",
-            "  (1) = 0 As Long",
-            "  (2) = 7 As Long",
-            "  (3) = 0 As Long",
-            "m = Variant(0 to 1, 1 to 2) As Variant(0 to 1, 1 to 2)",
-            "  (0, 1) = 5 As Variant/Integer",
-            "  (1, 1) = Empty As Variant/Empty",
-            "  (0, 2) = Empty As Variant/Empty",
-            "  (1, 2) = \"x\" As Variant/String",
-            "c = Class1 As Class1",
+            "Mod1 =  As Mod1/Mod1",
+            "a =  As Long(1 to 3)",
+            "  a(1) = 0 As Long",
+            "  a(2) = 7 As Long",
+            "  a(3) = 0 As Long",
+            "m =  As Variant(0 to 1, 1 to 2)",
+            "  m(0, 1) = 5 As Variant/Integer",
+            "  m(1, 1) = Empty As Variant/Empty",
+            "  m(0, 2) = Empty As Variant/Empty",
+            "  m(1, 2) = \"x\" As Variant/String",
+            "c =  As Class1/Class1",
             "  n = 4 As Long",
             "  s = \"\" As String",
-            "p = Pt As Pt",
+            "p =  As Pt",
             "  x = 3 As Long",
             "  tag = \"q\" As String",
         ]
@@ -820,7 +943,7 @@ fn watches_and_immediate_lines_run_in_the_stopped_frame() {
             "Hover s & r -> Evaluation: no data tip",
             // No statement: the repl shows the expression's value.
             "Repl r + 1 -> 11 As Long",
-            "Watch Make(r + 1) -> Class1 As Class1 [\"n = 11 As Long\"]",
+            "Watch Make(r + 1) ->  As Class1/Class1 [\"n = 11 As Long\"]",
             "Watch r + -> Evaluation: Compile error",
             "Watch r / 0 -> Evaluation: Run-time error '11'",
         ]
@@ -1232,7 +1355,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         assert_eq!(stopped["reason"], "breakpoint");
         let stack = ide.request("stackTrace", json!({"threadId": 1}));
         let top = &stack["stackFrames"][0];
-        assert_eq!(top["name"], "Mod1.Twice");
+        assert_eq!(top["name"], "Proj.Mod1.Twice");
         assert_eq!(top["line"], 2);
         assert_eq!(
             top["source"],

@@ -17,10 +17,11 @@ use calcvba_debug_wire::{
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::source_map::{
-    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
+    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable,
+    SourceVariableKind, UnboundReason,
 };
 use calcvba_ir::{CalcProgram, FuncId};
-use calcvba_runtime::{VarType, Variant};
+use calcvba_runtime::{ObjectRefExt, VarType, Variant};
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
     EditError, ErrorTrapping, ObjectFields, StopReason, WatchBreak, object_fields, record_fields,
@@ -77,6 +78,8 @@ enum Step {
     Field(usize),
     /// An array element by its storage index.
     Element(usize),
+    /// A `Collection`'s item by its position from 0.
+    Item(usize),
 }
 
 /// Where a value with children is read from.
@@ -161,6 +164,8 @@ struct Opened {
     root: Root,
     path: Vec<Step>,
     declared: String,
+    /// The value's row name, which names its elements (`arr` gives `arr(0)`).
+    label: String,
     /// The expression naming the value, which names its children.
     name: Option<String>,
 }
@@ -195,7 +200,14 @@ fn step(value: &Variant, step: Step, maps: Maps<'_, '_>) -> Option<Variant> {
             .nth(index)
             .map(|(_, value)| value),
         Step::Element(index) => value.safearray_element(index)?.ok(),
+        Step::Item(index) => collection_items(value)?.into_iter().nth(index),
     }
+}
+
+/// The items of the `Collection` `value` holds, read without running VBA. `None` for any
+/// other value, and for a `Collection` nothing was ever added to.
+fn collection_items(value: &Variant) -> Option<Vec<Variant>> {
+    value.as_object_ref()?.native_collection_snapshot()
 }
 
 /// The subscripts of storage index `flat` (the first dimension varies fastest).
@@ -225,17 +237,21 @@ impl Page {
     }
 }
 
-/// The children of `value`: name, step, stored value and declared type ("" when unknown).
+/// The children of `value`, whose row is named `label`: name, step, stored value and declared
+/// type ("" when unknown). Elements are named as the VBE's Locals window names them: `arr(0)`
+/// under `arr`, `Item 1` under a `Collection`.
 fn children(
     value: &Variant,
+    label: &str,
     declared: &str,
     maps: Maps<'_, '_>,
     page: Page,
 ) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared, maps, page);
+        return children(&value.clone(), label, declared, maps, page);
     }
-    if let Some(fields) = fields(value, maps) {
+    // A `Collection` is an object without fields.
+    if let Some(fields) = fields(value, maps).filter(|fields| !fields.fields.is_empty()) {
         return fields
             .fields
             .into_iter()
@@ -252,11 +268,29 @@ fn children(
             .filter_map(|flat| {
                 let item = value.safearray_element(flat)?.ok()?;
                 Some((
-                    subscripts(&bounds, flat),
+                    format!("{label}{}", subscripts(&bounds, flat)),
                     Step::Element(flat),
                     item,
                     element.clone(),
                 ))
+            })
+            .collect();
+    }
+    if let Some(items) = collection_items(value) {
+        let end = page.start.saturating_add(page.count).min(items.len());
+        let start = page.start.min(end);
+        return items
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(end - start)
+            .map(|(index, item)| {
+                (
+                    format!("Item {}", index + 1),
+                    Step::Item(index),
+                    item,
+                    "Variant".to_string(),
+                )
             })
             .collect();
     }
@@ -281,6 +315,7 @@ fn has_children(value: &Variant, maps: Maps<'_, '_>) -> bool {
     }
     fields(value, maps).is_some_and(|fields| !fields.fields.is_empty())
         || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
+        || collection_items(value).is_some_and(|items| !items.is_empty())
 }
 
 /// The agent on the owning VBA thread.
@@ -1063,9 +1098,17 @@ impl<'p> Session<'p> {
                     map.statement(statement)?.span,
                 )
             });
-            let name = self.frame_name(frame);
+            let project = &self.programs[frame.at.unit].unit_name;
+            let name = format!("{project}.{}", self.frame_name(frame));
             let id = self.handle(Handle::Frame(*frame));
             out.push(Frame { id, name, range });
+            // The VBE's Call Stack has this row below each VBA procedure's (RUN-ON-WINDOWS Q5b,
+            // Q6a), the procedure's caller being VBA or not.
+            out.push(Frame {
+                id: 0,
+                name: "[<Non-Basic Code>]".into(),
+                range: None,
+            });
         }
         Reply::StackTrace { frames: out }
     }
@@ -1074,19 +1117,13 @@ impl<'p> Session<'p> {
         let Handle::Frame(frame) = self.lookup(frame)? else {
             return Err((ErrorCode::BadRequest, "not a frame id".into()));
         };
+        // The VBE's Locals window: a standard module's variables are a row in it.
         let locals = self.handle(Handle::Locals(frame));
-        let module = self.handle(Handle::Module(frame));
         Ok(Reply::Scopes {
-            scopes: vec![
-                Scope {
-                    name: "Locals".into(),
-                    reference: locals,
-                },
-                Scope {
-                    name: "Module".into(),
-                    reference: module,
-                },
-            ],
+            scopes: vec![Scope {
+                name: "Locals".into(),
+                reference: locals,
+            }],
         })
     }
 
@@ -1108,9 +1145,12 @@ impl<'p> Session<'p> {
             .collect()
     }
 
-    fn declared(&self, frame: &DebugFrame, slot: SourceSlot) -> String {
+    fn declared(&self, frame: &DebugFrame, variable: &SourceVariable) -> String {
+        if let Some(object_type) = &variable.object_type {
+            return object_type.clone();
+        }
         let program = &*self.programs[frame.at.unit];
-        let declared = match slot {
+        let declared = match variable.slot {
             SourceSlot::Local(local) => program
                 .funcs
                 .get(frame.at.func.0)
@@ -1132,8 +1172,13 @@ impl<'p> Session<'p> {
     }
 
     /// Show `value`; a value with children gets a reference that walks `path` from `root`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a row's label, value and type, and where its children are read"
+    )]
     fn show(
         &mut self,
+        vm: &Vm3<'_>,
         label: Label,
         value: Option<&Variant>,
         declared: String,
@@ -1152,13 +1197,14 @@ impl<'p> Session<'p> {
                 indexed: None,
             };
         };
-        let (mut text, mut type_name) = values::describe(value, &declared);
-        if let Some(fields) = fields(value, &self.maps) {
-            // Without a declaration (an evaluated value) the instance's class names the type.
-            if declared.is_empty() {
-                type_name.clone_from(&fields.type_name);
-            }
-            text = fields.type_name;
+        let class = vm.debug_object_type_name(&deref(value.clone()));
+        let (text, mut type_name) = values::describe(value, &declared, class.as_deref());
+        // Without a declaration (an evaluated value) a record's type names the type.
+        if declared.is_empty()
+            && class.is_none()
+            && let Some(fields) = fields(value, &self.maps)
+        {
+            type_name = fields.type_name;
         }
         let reference = if has_children(value, &self.maps) {
             self.handle(Handle::Children(Opened {
@@ -1166,11 +1212,14 @@ impl<'p> Session<'p> {
                 root: root.clone(),
                 path,
                 declared: declared.clone(),
+                label: name.clone(),
                 name: expression.clone(),
             }))
         } else {
             0
         };
+        // A row that opens shows no value (RUN-ON-WINDOWS Q6b-c: arrays, objects).
+        let text = if reference == 0 { text } else { String::new() };
         Variable {
             name,
             value: text,
@@ -1189,9 +1238,10 @@ impl<'p> Session<'p> {
         variable: &SourceVariable,
         expression: Option<String>,
     ) -> Variable {
-        let declared = self.declared(frame, variable.slot);
+        let declared = self.declared(frame, variable);
         let value = Self::stored(vm, frame, variable.slot);
         self.show(
+            vm,
             Label {
                 name: variable.name.clone(),
                 expression,
@@ -1210,23 +1260,24 @@ impl<'p> Session<'p> {
         reference: u64,
         page: Page,
     ) -> Result<Reply, (ErrorCode, String)> {
-        let (frame, list, module) = match self.lookup(reference)? {
-            Handle::Locals(frame) => (frame, self.frame_variables(&frame), false),
-            Handle::Module(frame) => (frame, self.module_variables(&frame), true),
+        let (frame, list) = match self.lookup(reference)? {
+            Handle::Locals(frame) => {
+                return Ok(Reply::Variables {
+                    variables: self.locals(vm, frame),
+                });
+            }
+            Handle::Module(frame) => (frame, self.module_variables(&frame)),
             Handle::Children(opened) => return Ok(self.children(vm, &opened, page)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
         };
         // A module variable that a local of the same name hides has no name in the frame.
-        let hidden: Vec<String> = if module {
-            self.frame_variables(&frame)
-                .into_iter()
-                .map(|variable| variable.name)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let hidden: Vec<String> = self
+            .frame_variables(&frame)
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect();
         Ok(Reply::Variables {
             variables: list
                 .iter()
@@ -1241,12 +1292,60 @@ impl<'p> Session<'p> {
         })
     }
 
+    /// The VBE's Locals window for `frame` (RUN-ON-WINDOWS Q6b-c): the Statics, a standard
+    /// module's row, then the parameters and variables in declaration order, the function
+    /// result last.
+    fn locals(&mut self, vm: &Vm3<'_>, frame: DebugFrame) -> Vec<Variable> {
+        let (statics, rest): (Vec<_>, Vec<_>) = self
+            .frame_variables(&frame)
+            .into_iter()
+            .partition(|variable| variable.kind == SourceVariableKind::Static);
+        let mut rows: Vec<Variable> = statics
+            .iter()
+            .map(|variable| self.read(vm, &frame, variable, Some(variable.name.clone())))
+            .collect();
+        rows.extend(self.module_row(&frame));
+        for variable in &rest {
+            rows.push(self.read(vm, &frame, variable, Some(variable.name.clone())));
+        }
+        rows
+    }
+
+    /// The Locals window's row for the variables of `frame`'s module when it is a standard
+    /// module: `DbgLocals | | DbgLocals/DbgLocals`.
+    fn module_row(&mut self, frame: &DebugFrame) -> Option<Variable> {
+        let name = {
+            let map = self.map(frame.at.unit)?;
+            let module = map
+                .modules
+                .get(map.func(frame.at.func)?.module() as usize)?;
+            if module.class_module {
+                return None;
+            }
+            module.name.clone()
+        };
+        let reference = if self.module_variables(frame).is_empty() {
+            0
+        } else {
+            self.handle(Handle::Module(*frame))
+        };
+        Some(Variable {
+            type_name: format!("{name}/{name}"),
+            name,
+            value: String::new(),
+            reference,
+            evaluate_name: None,
+            indexed: None,
+        })
+    }
+
     fn children(&mut self, vm: &Vm3<'_>, opened: &Opened, page: Page) -> Reply {
         let Opened {
             frame,
             root: from,
             path,
             declared,
+            label,
             name,
         } = opened;
         let root = match from {
@@ -1270,20 +1369,29 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared, &self.maps, page)
+        let variables = children(value, label, declared, &self.maps, page)
             .into_iter()
             .map(|(child, next, item, item_declared)| {
                 let mut item_path = path.clone();
                 item_path.push(next);
                 let expression = name.as_ref().map(|parent| match next {
                     Step::Field(_) => format!("{parent}.{child}"),
-                    Step::Element(_) => format!("{parent}{child}"),
+                    Step::Element(_) => format!("{parent}{}", &child[label.len()..]),
+                    Step::Item(index) => format!("{parent}.Item({})", index + 1),
                 });
                 let label = Label {
                     name: child,
                     expression,
                 };
-                self.show(label, Some(&item), item_declared, frame, from, item_path)
+                self.show(
+                    vm,
+                    label,
+                    Some(&item),
+                    item_declared,
+                    frame,
+                    from,
+                    item_path,
+                )
             })
             .collect();
         Reply::Variables { variables }
@@ -1469,6 +1577,7 @@ impl<'p> Session<'p> {
                     expression: Some(text.to_string()),
                 };
                 self.show(
+                    vm,
                     label,
                     Some(&value),
                     String::new(),
@@ -1541,6 +1650,7 @@ impl<'p> Session<'p> {
             expression: Some(text.to_string()),
         };
         Some(self.show(
+            vm,
             label,
             Some(&value),
             String::new(),

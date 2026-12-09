@@ -263,9 +263,15 @@ on the owner thread until a continue, step or terminate. No native frame
 unwinds and a UDF does not return, so this is the VBE's break mode during a
 recalculation: the calculation that called the UDF waits on the stack below
 the stop. Stack, scopes and variables come from raw frame reads, which never
-run VBA: they run no default members and create no `As New` objects. Arrays
-open to their elements (first dimension fastest, at most 1000 shown), and
-class instances and records open to their fields. Evaluate does run VBA. A
+run VBA: they run no default members and create no `As New` objects. The
+stack and the one Locals scope show the rows of the VBE's Call Stack and
+Locals windows (RUN-ON-WINDOWS Q6): `Project.Module.Procedure` with a
+`[<Non-Basic Code>]` row (frame id 0) below each, and the Statics, a standard
+module's row, the parameters and variables, the function result. Arrays open
+to their elements (`arr(0)`, first dimension fastest, at most 1000 shown),
+`Collection`s to `Item 1`..., class instances and records to their fields; a
+row that opens shows no value and an object's type is `Declared/Class`
+(`Collection/Collection`). Evaluate does run VBA. A
 watch or Immediate line goes to a compiler the host provides
 (`DebugCompiler`; the host holds the project manifests), and `debug_execute`
 runs the result in the stopped frame. The same compiler compiles edits.

@@ -143,8 +143,14 @@ impl RegionalSettings {
     }
 
     pub fn format_general_date(&self, serial: f64) -> String {
+        self.format_general_date_with(serial, false)
+    }
+
+    /// The general date form, the short date's year in four digits when `pad_year` (Format with
+    /// no mask shows 100/01/01 as 0100/01/01; CStr does not).
+    pub fn format_general_date_with(&self, serial: f64, pad_year: bool) -> String {
         let (day, seconds) = serial_day_and_seconds(serial);
-        let date = || self.format_date_pattern(serial, &self.short_date, false);
+        let date = || self.format_date_pattern(serial, &self.short_date, pad_year);
         let time = || self.format_date_pattern(serial, &self.long_time, true);
         match (day != 0, seconds != 0) {
             (true, true) => format!("{} {}", date(), time()),

@@ -1435,6 +1435,9 @@ pub fn format(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
     if matches!(value.vtype(), VarType::ArrayVariant | VarType::Error) {
         return Err(LibError::type_mismatch("Format expects a scalar value"));
     }
+    if crate::format::date_overflows(value, &mask, calendar) {
+        return Err(LibError::overflow("Format date out of range"));
+    }
     let units = crate::format::apply_units(value, &mask, first_day, first_week, calendar);
     Ok(vunits(&crate::format::restore_unpaired(&units)))
 }
@@ -1443,11 +1446,12 @@ pub fn format_number(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
     let early = fixed_format_guard(value)?;
     let options = fixed_format_options(args, i32::MAX)?;
-    if let Some(early) = early {
-        return Ok(early);
-    }
+    let value = match early {
+        Ok(value) => value,
+        Err(early) => return Ok(early),
+    };
     Ok(vstr(crate::format::format_number(
-        value,
+        &value,
         options.decimals,
         options.include_leading_digit,
         options.parens_for_negative,
@@ -1459,11 +1463,12 @@ pub fn format_currency(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
     let early = fixed_format_guard(value)?;
     let options = fixed_format_options(args, 255)?;
-    if let Some(early) = early {
-        return Ok(early);
-    }
+    let value = match early {
+        Ok(value) => value,
+        Err(early) => return Ok(early),
+    };
     Ok(vstr(crate::format::format_currency(
-        value,
+        &value,
         options.decimals,
         options.include_leading_digit,
         options.parens_for_negative,
@@ -1475,11 +1480,12 @@ pub fn format_percent(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
     let early = fixed_format_guard(value)?;
     let options = fixed_format_options(args, i32::MAX)?;
-    if let Some(early) = early {
-        return Ok(early);
-    }
+    let value = match early {
+        Ok(value) => value,
+        Err(early) => return Ok(early),
+    };
     Ok(vstr(crate::format::format_percent(
-        value,
+        &value,
         options.decimals,
         options.include_leading_digit,
         options.parens_for_negative,
@@ -1489,6 +1495,16 @@ pub fn format_percent(args: &[Variant]) -> LibResult<Variant> {
 
 pub fn format_date_time(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
+    let named_format = match opt(args, 1) {
+        Some(value) if !matches!(value.vtype(), VarType::Empty) => as_i32(value)?,
+        _ => 0,
+    };
+    // The NamedFormat is checked first: FormatDateTime(Null, 5) raises 5 (Excel).
+    if !(0..=4).contains(&named_format) {
+        return Err(LibError::invalid_call(
+            "FormatDateTime named format must be 0 to 4",
+        ));
+    }
     if value.vtype() == VarType::Null {
         return Ok(vstr(String::new()));
     }
@@ -1497,10 +1513,6 @@ pub fn format_date_time(args: &[Variant]) -> LibResult<Variant> {
     {
         return Err(LibError::type_mismatch("FormatDateTime needs a date"));
     }
-    let named_format = match opt(args, 1) {
-        Some(value) if !matches!(value.vtype(), VarType::Empty) => as_i32(value)?,
-        _ => 0,
-    };
     crate::format::format_date_time(value, named_format)
         .map(vstr)
         .ok_or_else(|| LibError::invalid_call("FormatDateTime named format must be 0 to 4"))
@@ -1513,16 +1525,22 @@ struct FixedFormatOptions {
     group_digits: bool,
 }
 
-/// The fixed formats return an empty string for Null and Empty. Nonnumeric text is a type mismatch.
-fn fixed_format_guard(value: &Variant) -> LibResult<Option<Variant>> {
+/// The fixed formats return an empty string for Null and Empty. Text formats as its number, or
+/// as its serial when it reads as a date (Excel: FormatNumber("2020/01/02") is "43 832.00");
+/// other text is a type mismatch. `Err(early)` is the answer; `Ok(value)` the value to format.
+fn fixed_format_guard(value: &Variant) -> LibResult<Result<Variant, Variant>> {
     match value.vtype() {
-        VarType::Null | VarType::Empty => Ok(Some(vstr(""))),
-        VarType::String
-            if calcvba_runtime::coerce::parse_vba_numeric_string(&as_str(value)?).is_none() =>
-        {
-            Err(LibError::type_mismatch("expected a numeric value"))
+        VarType::Null | VarType::Empty => Ok(Err(vstr(""))),
+        VarType::String => {
+            let text = as_str(value)?;
+            if calcvba_runtime::coerce::parse_vba_numeric_string(&text).is_some() {
+                return Ok(Ok(value.clone()));
+            }
+            date_time_text_serial_in(&text, Calendar::Gregorian)
+                .map(|serial| Ok(Variant::from_f64(serial)))
+                .map_err(|_| LibError::type_mismatch("expected a numeric value"))
         }
-        _ => Ok(None),
+        _ => Ok(Ok(value.clone())),
     }
 }
 
@@ -4683,6 +4701,105 @@ pub fn mac_script(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Excel VBA's FormatNumber family (vra1's atlas run, conv-edges.2775 to .3431): a value that
+    /// rounds to zero shows no sign, date text formats as its serial, and FormatDateTime checks
+    /// its NamedFormat before it looks at a Null (dc-759hh.4).
+    #[test]
+    fn fixed_formats_and_format_date_time_as_excel_vba() {
+        let shown = |result: LibResult<Variant>| {
+            result
+                .map(|v| v.as_bstr().map(|b| b.as_str()).unwrap_or_default())
+                .map_err(|e| e.code)
+        };
+        let text = |s: &str| Variant::from_string(s.to_string());
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                let tenth = Variant::from_f64(-0.125);
+                let digits = Variant::from_i32(0);
+                assert_eq!(
+                    shown(format_number(&[tenth.clone(), digits.clone()])),
+                    Ok("0".into())
+                );
+                assert_eq!(shown(format_currency(&[tenth, digits])), Ok("R0".into()));
+                assert_eq!(
+                    shown(format_number(&[Variant::from_currency_scaled_i64(-5)])),
+                    Ok("0.00".into())
+                );
+                assert_eq!(
+                    shown(format_number(&[text("2020/01/02")])),
+                    Ok("43\u{a0}832.00".into())
+                );
+                assert_eq!(
+                    shown(format_percent(&[text("2020/01/02")])),
+                    Ok("4\u{a0}383\u{a0}200.00%".into())
+                );
+                for named in [-1, 5] {
+                    assert_eq!(
+                        shown(format_date_time(&[
+                            Variant::null(),
+                            Variant::from_i32(named)
+                        ])),
+                        Err(5)
+                    );
+                }
+            },
+        );
+    }
+
+    /// Excel VBA's Format (vra1's atlas run, conv-edges): a mask is a named format only as the
+    /// name itself (" Fixed" and "Standard " are custom date masks: d is the day, s the second, n
+    /// the minute); text a named format cannot read comes back unchanged and date text formats as
+    /// its serial; a date mask raises 6 for a serial outside the Date range; General Number keeps
+    /// the sign of -0 (dc-759hh.4).
+    #[test]
+    fn format_named_masks_text_and_date_range_as_excel_vba() {
+        let text = |s: &str| Variant::from_string(s.to_string());
+        let format_of = |value: Variant, mask: &str| {
+            format(&[value, text(mask)], Calendar::Gregorian)
+                .map(|v| v.as_bstr().map(|b| b.as_str()).unwrap_or_default())
+                .map_err(|e| e.code)
+        };
+        let cases: [(Variant, &str, Result<&str, i32>); 12] = [
+            (Variant::from_f64(1.0), " Fixed", Ok(" Fixe31")),
+            (
+                Variant::from_f64(1234.5678),
+                "Standard ",
+                Ok("38ta3718ar18 "),
+            ),
+            (text("abc"), "Fixed", Ok("abc")),
+            (text("abc"), "Short Date", Ok("abc")),
+            (text("abc"), " Fixed", Ok("abc")),
+            (text("2020/01/02"), "General Number", Ok("43832")),
+            (text("2020/01/02"), "Yes/No", Ok("Yes")),
+            (Variant::from_f64(-0.0), "General Number", Ok("-0")),
+            (Variant::from_f64(1e15), "Short Date", Err(6)),
+            (Variant::from_f64(123_456_789.987_654), "Long Time", Err(6)),
+            (Variant::from_f64(f64::INFINITY), "c", Err(6)),
+            (Variant::from_f64(1e15), " Fixed", Err(6)),
+        ];
+        // With no mask, a Date shows its year in four digits (CStr does not) and numeric text
+        // formats as its number (conv-edges.543, .564).
+        calcvba_runtime::regional::with_settings(
+            calcvba_runtime::regional::RegionalSettings::en_za(),
+            || {
+                assert_eq!(
+                    format_of(Variant::from_date_f64(-657_434.0), ""),
+                    Ok("0100/01/01".to_string())
+                );
+                assert_eq!(format_of(text("1.50"), ""), Ok("1.5".to_string()));
+            },
+        );
+        for (value, mask, want) in cases {
+            let shown = format!("{value:?} {mask:?}");
+            assert_eq!(
+                format_of(value, mask).as_deref().map_err(|e| *e),
+                want,
+                "{shown}"
+            );
+        }
+    }
 
     /// Int and Fix of a NaN give the same bits on every host: the signalling NaN comes back quiet,
     /// as the Windows C runtime gives it (dc-759hh.4: Linux's `floor`/`trunc` passed

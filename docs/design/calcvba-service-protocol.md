@@ -42,8 +42,10 @@ section "Not yet implemented" lists what it does not serve yet.
   reading: the service closes that connection.
 - The socket is made readable and writable by its user only, and a path
   that exists already is an error (the service removes only the socket it
-  made, when it stops). The pipe refuses remote clients, and a name another
-  process serves is an error.
+  made, when it stops). The pipe refuses remote clients, every instance has
+  a DACL whose one entry lets the service's user open it (the default DACL
+  also lets Everyone and Anonymous read), and a name another process serves
+  is an error.
 - The process exits after answering `shutdown` (on any connection, with
   `--listen`), or when stdin closes (stdio mode). With `--listen` and
   `--idle-exit <seconds>` it also exits once it has had no connection and

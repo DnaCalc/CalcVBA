@@ -50,3 +50,12 @@ an attribute node; item out of range and negative; getAttribute of a missing att
 only text nodes (childNodes.length), text and xml normalisation; parseError for "<broken>" and
 after a good load. In memory only. CalcVBA's portable_com
 portable_dom_selects_node_lists_and_reads_attributes asserts the plain cases.
+
+xml2 -> dc-8svfs.8: MSXML DOM tree walking, once per ProgID as xml1: the document before any
+load; the XML declaration as a child of the document (count, TypeName, nodeName, nodeType,
+nodeValue, attributes); an attribute node's children, siblings, parent and owner; attributes of a
+text node and an instruction; TypeName of childNodes, attributes and getElementsByTagName; a CDATA
+section, comment and instruction as children; a DOCTYPE; a padded text node's nodeValue and text
+with preserveWhiteSpace False; the document's text; parentNode and ownerDocument after the
+DOMDocument variable is released. In memory only. CalcVBA's portable_com
+portable_dom_walks_the_node_tree asserts the plain cases.

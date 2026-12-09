@@ -19,7 +19,7 @@ use super::StandardHostServices;
 use crate::{HalError, HalResult, model::CapabilityId};
 use ado_stream::AdoStream;
 use text_stream::TextStream;
-use xml::XmlElement;
+use xml::{NodeKind, XmlElement};
 
 pub(super) enum BuiltinObject {
     FileSystem,
@@ -38,16 +38,21 @@ pub(super) enum BuiltinObject {
     WshShell,
     Document(RefCell<Document>),
     Element(XmlElement),
-    /// `selectNodes`' result: the nodes, and `nextNode`'s position.
+    /// A node list, or with `named` an element's attributes: the nodes, and `nextNode`'s
+    /// position.
     NodeList {
         items: Vec<Variant>,
         cursor: RefCell<usize>,
+        named: bool,
     },
 }
 
 pub(super) struct Document {
     asynchronous: bool,
-    root: Variant,
+    preserve_white_space: bool,
+    /// The document node of what was loaded (an empty document before a load or after a
+    /// failed one).
+    tree: XmlElement,
 }
 
 impl BuiltinObject {
@@ -62,9 +67,16 @@ impl BuiltinObject {
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
             Self::Document(_) => "DOMDocument",
-            Self::Element(node) if node.is_attribute() => "IXMLDOMAttribute",
-            Self::Element(_) => "IXMLDOMElement",
-            Self::NodeList { .. } => "IXMLDOMNodeList",
+            Self::Element(node) => match node.kind {
+                NodeKind::Attribute => "IXMLDOMAttribute",
+                NodeKind::Text => "IXMLDOMText",
+                NodeKind::Comment => "IXMLDOMComment",
+                NodeKind::Instruction => "IXMLDOMProcessingInstruction",
+                NodeKind::Element => "IXMLDOMElement",
+                NodeKind::Document => "DOMDocument",
+            },
+            Self::NodeList { named: false, .. } => "IXMLDOMNodeList",
+            Self::NodeList { named: true, .. } => "IXMLDOMNamedNodeMap",
         }
     }
 
@@ -78,7 +90,8 @@ impl BuiltinObject {
             Some(BuiltinProgId::WshShell) if host.policy.windows_faithful => Self::WshShell,
             Some(BuiltinProgId::XmlDocument) => Self::Document(RefCell::new(Document {
                 asynchronous: true,
-                root: Variant::nothing(),
+                preserve_white_space: false,
+                tree: XmlElement::empty(),
             })),
             _ => return Ok(None),
         };
@@ -110,10 +123,15 @@ impl BuiltinObject {
             }
             _ => return Err(fault(host, 438)),
         };
-        object
-            .call(host, &member, request.call_kind_hint, &request.args)
-            .map(RuntimeCallResult::value)
-            .map(Some)
+        let value = object.call(host, &member, request.call_kind_hint, &request.args)?;
+        if let Self::Document(document) = &*object {
+            let identity = request.object.compat_identity();
+            document
+                .borrow()
+                .tree
+                .link_document(identity, Rc::downgrade(&object));
+        }
+        Ok(Some(RuntimeCallResult::value(value)))
     }
 
     /// The items `For Each` visits in a built-in collection, or `None` for another object.
@@ -238,6 +256,15 @@ impl BuiltinObject {
             Self::Document(doc) if member == "async" && !put && args.is_empty() => {
                 Ok(Variant::from_bool(doc.borrow().asynchronous))
             }
+            Self::Document(doc) if member == "preservewhitespace" && kind == Some(PropertyLet) => {
+                let value = argument(host, args, "")?;
+                let value = coerce_to(value, VarType::Boolean).map_err(|_| fault(host, 13))?;
+                doc.borrow_mut().preserve_white_space = value.as_bool().unwrap_or(false);
+                Ok(Variant::empty())
+            }
+            Self::Document(doc) if member == "preservewhitespace" && !put && args.is_empty() => {
+                Ok(Variant::from_bool(doc.borrow().preserve_white_space))
+            }
             Self::Document(doc) if matches!(member, "loadxml" | "load") && !put => {
                 let text = if member == "load" {
                     xml::read_file(host, argument(host, args, "xmlSource")?)?
@@ -246,40 +273,37 @@ impl BuiltinObject {
                         .map_err(|_| fault(host, 13))?;
                     String::from_utf16(xml.payload_units()).ok()
                 };
-                let element = text.and_then(|text| XmlElement::parse(&text).map(Self::Element));
-                let loaded = element.is_some();
-                doc.borrow_mut().root = match element {
-                    Some(root) => root.retain(host)?,
-                    None => Variant::nothing(),
+                let mut doc = doc.borrow_mut();
+                let tree = match text {
+                    Some(text) => match XmlElement::parse(&text, doc.preserve_white_space) {
+                        // The parser refuses document type declarations; whether MSXML loads
+                        // one depends on the version (ProhibitDTD), which this object does not
+                        // know.
+                        None if text.contains("<!DOCTYPE") => {
+                            return Err(
+                                host.unsupported(CapabilityId::ComActivationDispatch, "xml_dtd")
+                            );
+                        }
+                        tree => tree,
+                    },
+                    None => None,
                 };
+                let loaded = tree.is_some();
+                doc.tree = tree.unwrap_or_else(XmlElement::empty);
                 Ok(Variant::from_bool(loaded))
             }
             Self::Document(doc) if member == "documentelement" && !put && args.is_empty() => {
-                Ok(doc.borrow().root.clone())
+                doc.borrow().tree.document_element(host)
             }
-            Self::Document(doc) if matches!(member, "selectsinglenode" | "selectnodes") && !put => {
-                let all = member == "selectnodes";
-                let root = doc
-                    .borrow()
-                    .root
-                    .as_object_ref()
-                    .and_then(|object| object.local_state::<Self>());
-                match root.as_deref() {
-                    Some(Self::Element(node)) => node.select(host, args, true, all),
-                    _ if all => Self::NodeList {
-                        items: Vec::new(),
-                        cursor: RefCell::default(),
-                    }
-                    .retain(host),
-                    _ => Ok(Variant::nothing()),
-                }
+            Self::Document(doc) if !put => {
+                let doc = doc.borrow();
+                doc.tree
+                    .member(host, member, args)?
+                    .ok_or_else(|| fault(host, 438))
             }
-            Self::Element(node) if matches!(member, "selectsinglenode" | "selectnodes") && !put => {
-                node.select(host, args, false, member == "selectnodes")
-            }
-            Self::Element(node) if member == "getattribute" && !put => {
-                node.get_attribute(host, args)
-            }
+            Self::Element(node) if !put => node
+                .member(host, member, args)?
+                .ok_or_else(|| fault(host, 438)),
             Self::NodeList { items, .. } if member == "length" && !put && args.is_empty() => Ok(
                 Variant::from_i32(i32::try_from(items.len()).map_err(|_| fault(host, 6))?),
             ),
@@ -291,7 +315,9 @@ impl BuiltinObject {
                     .and_then(|index| items.get(index).cloned())
                     .unwrap_or_else(Variant::nothing))
             }
-            Self::NodeList { items, cursor } if member == "nextnode" && !put && args.is_empty() => {
+            Self::NodeList { items, cursor, .. }
+                if member == "nextnode" && !put && args.is_empty() =>
+            {
                 let mut cursor = cursor.borrow_mut();
                 let next = items.get(*cursor).cloned().unwrap_or_else(Variant::nothing);
                 *cursor = (*cursor + 1).min(items.len());
@@ -301,11 +327,21 @@ impl BuiltinObject {
                 *cursor.borrow_mut() = 0;
                 Ok(Variant::empty())
             }
-            Self::Element(node) if member == "nodename" && !put && args.is_empty() => {
-                Ok(Variant::from_string(node.name.as_str()))
-            }
-            Self::Element(node) if member == "text" && !put && args.is_empty() => {
-                Ok(Variant::from_string(node.text.as_str()))
+            // The attribute of that name, or Null.
+            Self::NodeList {
+                items, named: true, ..
+            } if member == "getnameditem" && !put => {
+                let name = variant_to_vba_string(argument(host, args, "name")?)
+                    .map_err(|_| fault(host, 13))?;
+                let name = String::from_utf16_lossy(name.payload_units());
+                let found = items.iter().find(|item| {
+                    item.as_object_ref()
+                        .and_then(|object| object.local_state::<Self>())
+                        .is_some_and(
+                            |state| matches!(&*state, Self::Element(node) if node.name() == name),
+                        )
+                });
+                Ok(found.cloned().unwrap_or_else(Variant::nothing))
             }
             _ => Err(fault(host, 438)),
         }

@@ -361,6 +361,24 @@ fn portable_dom_loads_a_file() {
 }
 
 #[test]
+fn portable_dom_walks_the_node_tree() {
+    // MSXML reference: childNodes, firstChild, lastChild, nextSibling, previousSibling and
+    // parentNode ("Attribute, Document ... nodes return Null"; a root element's parent is the
+    // document); nodeType 1/2/3/8/9 with nodeName "#text", "#comment", "#document"; nodeValue
+    // Null for elements and the document; "If there are no children, this property returns an
+    // empty node list"; attributes as an IXMLDOMNamedNodeMap; getElementsByTagName("*") for
+    // every element; with preserveWhiteSpace False (the default) white space alone between
+    // elements is stripped (dc-8svfs.8).
+    assert_probe(
+        "xml-tree",
+        include_str!("../fixtures/portable-xml-tree.bas"),
+        "3:True:a:b|8:#comment:note:IXMLDOMComment|3:#text:two:two:IXMLDOMText|True:1:True:c:three\
+|True:True:True:True|9:#document:1:True:True|2:y:2:1:True:2:IXMLDOMNamedNodeMap|4:1:one\
+|0:True:False|True:3:1",
+    );
+}
+
+#[test]
 fn faithful_file_system_object_matches_excel_ww33_fso1() {
     // Excel 16.0.20625 (ww33, portable-host-ww33/fso1.bas): BuildPath joins with one separator
     // and keeps a path alone for an empty name; GetBaseName and GetParentFolderName read past a

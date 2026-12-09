@@ -331,3 +331,54 @@ End Sub\n";
         assert_eq!(text(&values), "0,12,0|2222,2222,34,34,0|408", "{name}");
     }
 }
+
+/// dc-nk6k4: a Public Declare is a project-wide name ([MS-VBAL] 5.2.3.5 applies the procedure
+/// declaration rules to it): another module calls it bare or qualified by its module, as a
+/// function and as a statement, and each call is the external call.
+#[test]
+fn a_public_declare_runs_when_called_from_another_module() {
+    use calcvba_symbol::manifest::{
+        ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+    };
+    let module = |name: &str, source: &str| ModuleUnit {
+        module_name: name.into(),
+        module_kind: ModuleKind::Procedural,
+        attributes: ModuleAttributes::named(name),
+        source: source.into(),
+    };
+    let manifest = SymbolProjectManifest {
+        project_name: "Proj".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![
+            module(
+                "Decls",
+                "Public Declare PtrSafe Function AbsL Lib \"libc.so.6\" Alias \"abs\" (ByVal a As Long) As Long\n\
+                 Declare PtrSafe Sub CopyMemory Lib \"libc.so.6\" Alias \"memcpy\" (ByRef dst As Any, ByRef src As Any, ByVal n As LongPtr)\n",
+            ),
+            module(
+                "Main",
+                "Public result As String\n\
+Sub Main()\n\
+    Dim a As Long, b As Long, c As Long\n\
+    b = 42\n\
+    CopyMemory a, b, 4\n\
+    Decls.CopyMemory c, a, 4\n\
+    result = CStr(AbsL(-5)) & \"|\" & CStr(Decls.AbsL(-6)) & \"|\" & CStr(Proj.Decls.AbsL(-7)) & \"|\" & CStr(a) & \"|\" & CStr(c)\n\
+End Sub\n",
+            ),
+        ],
+        references: Vec::new(),
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    for (name, config) in [("vm3", HostConfig::vm3()), ("jit", HostConfig::jit())] {
+        let mut engine = Engine::new(config);
+        engine.set_host_policy(HostPolicy::native());
+        let values = engine
+            .execute_manifest_with_variant_snapshot(&manifest)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(text(&values), "5|6|7|42|42", "{name}");
+    }
+}

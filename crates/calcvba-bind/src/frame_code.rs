@@ -14,7 +14,8 @@
 //! makes public, and no module's Private members.
 
 use calcvba_bundle::ProcedureKind;
-use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map};
+use calcvba_ir::com::extends_interfaces;
+use calcvba_ir::elaborate::{ElaborateOptions, elaborate_with_source_map_keeping_interfaces};
 use calcvba_ir::source_map::{
     FrameCode, SourceMap, SourceRevision, SourceSlot, SourceVariable, SourceVariableKind,
 };
@@ -300,6 +301,22 @@ fn input_compile_error(
     })
 }
 
+/// The interface table of `program`, the input's compilation, which must extend `linked`'s
+/// (library interfaces and members only the input uses come after the project's); `program`
+/// is left with `linked`'s table, to compare the rest.
+fn linked_interfaces(
+    program: &mut CalcProgram,
+    linked: &CalcProgram,
+) -> Result<Vec<calcvba_ir::ComInterface>, FrameCompileError> {
+    let interfaces = std::mem::replace(&mut program.com_interfaces, linked.com_interfaces.clone());
+    if !extends_interfaces(&interfaces, &linked.com_interfaces) {
+        return Err(unsupported(
+            "the input's compilation changed the project's library interfaces",
+        ));
+    }
+    Ok(interfaces)
+}
+
 fn local_variables(variables: &[SourceVariable]) -> impl Iterator<Item = (&SourceVariable, usize)> {
     variables.iter().filter_map(|variable| match variable.slot {
         SourceSlot::Local(local) => Some((variable, local)),
@@ -378,8 +395,11 @@ pub fn compile_in_frame(
             ];
             input_compile_error(error, names, at + 2, &statements)
         })?;
-    let (mut program, copy_map) = elaborate_with_source_map(&core, options)
-        .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
+    // Typed library calls are numbered by first use too: keep the linked program's interface
+    // table, so a member only the input calls comes after the project's own.
+    let (mut program, copy_map) =
+        elaborate_with_source_map_keeping_interfaces(&core, options, &linked.com_interfaces)
+            .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
     let copy_map = copy_map.ok_or_else(|| unsupported("no source map for the input"))?;
     let copy_source = copy_map
         .func(func)
@@ -397,12 +417,14 @@ pub fn compile_in_frame(
         return Err(unsupported("the input's compilation lost imports"));
     }
     let added_imports = program.imports.split_off(linked.imports.len());
+    let interfaces = linked_interfaces(&mut program, linked)?;
     if program != *linked {
         return Err(unsupported(
             "the input needs more of the project to change than its procedure",
         ));
     }
     program.imports.extend(added_imports);
+    program.com_interfaces = interfaces;
     let mut aliases = Vec::new();
     let mut value = None;
     for (variable, local) in local_variables(&copy_source.proc.variables) {
@@ -475,8 +497,9 @@ pub fn compile_in_project(
                 &statements,
             )
         })?;
-    let (mut program, copy_map) = elaborate_with_source_map(&core, options)
-        .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
+    let (mut program, copy_map) =
+        elaborate_with_source_map_keeping_interfaces(&core, options, &linked.com_interfaces)
+            .map_err(|error| unsupported(format!("the input does not elaborate: {error}")))?;
     let copy_map = copy_map.ok_or_else(|| unsupported("no source map for the input"))?;
     // The project's procedures keep their ids; the input's comes after them, before the
     // global initializer the compiler puts last.
@@ -507,12 +530,14 @@ pub fn compile_in_project(
         return Err(unsupported("the input's compilation lost imports"));
     }
     let added_imports = program.imports.split_off(linked.imports.len());
+    let interfaces = linked_interfaces(&mut program, linked)?;
     if program != *linked {
         return Err(unsupported(
             "the input needs more of the project to change than its own procedure",
         ));
     }
     program.imports.extend(added_imports);
+    program.com_interfaces = interfaces;
     // A procedure of its own runs from its entry, prologue included.
     let entry = code.entry;
     program.funcs.push(code);

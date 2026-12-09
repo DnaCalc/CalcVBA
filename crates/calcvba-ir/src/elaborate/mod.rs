@@ -19,6 +19,7 @@ pub mod types;
 
 pub use lower::{
     ElaborateError, ElaborateOptions, elaborate, elaborate_with, elaborate_with_source_map,
+    elaborate_with_source_map_keeping_interfaces,
 };
 pub use types::{
     NameResolver, ResolvedTypeName, lower_declared_var_type_with_longptr_width,

@@ -11,8 +11,11 @@
 //! on its calculation (main) thread. Each is registered with as many arguments as
 //! `xlfRegister` takes, up to 255, Excel's limit for a function call
 //! ([`crate::udf::Registrar`]; `CALCVBA.STATUS()` says when Excel took fewer); the XLL exports
-//! 1024 of them (build.rs), and `CALCVBA.STATUS()` names any function past those as not
-//! registered. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3. `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
+//! 1024 of them, each reading only the arguments Excel passed it ([`crate::slots`]), and
+//! `CALCVBA.STATUS()` names any function past those as not registered. `xlAutoClose` unregisters every function it registered and deletes the hidden
+//! name `xlfRegister` defined for it ([`crate::udf::Registrations`]), so an unloaded project
+//! leaves no names behind. `CALCVBA_XLL_BACKEND=jit` runs them on the JIT; the default is VM3.
+//! `CALCVBA_XLL_DEBUG=1` puts the project under the debugger
 //! (docs/design/vm3-debugger.md, Hosts): the XLL listens for an IDE, which attaches to Excel's
 //! process id (`calcvba-cli dap`, `attach {processId}`).
 //!
@@ -37,8 +40,9 @@
 //! Running Object Table.
 
 use crate::abi::{Dispatch, Entry, failure, register, run};
+use crate::slots::{SLOTS, set_handler};
 use crate::stopped::{Incoming, Pumped, iid_text, incoming_call, interface_name, while_stopped};
-use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Run, UdfHost};
+use crate::udf::{DebugOptions, MAX_ARGUMENTS, Registrar, Registrations, Run, UdfHost, Unregister};
 use crate::xloper::{
     XLERR_VALUE, XLTYPE_ERR, XLTYPE_NUM, XLTYPE_STR, XlValue, Xloper12, free_result,
 };
@@ -71,6 +75,7 @@ const XL_GET_NAME: i32 = 9 | XL_SPECIAL;
 const XL_GET_HWND: i32 = 8 | XL_SPECIAL;
 const XLF_REGISTER: i32 = 149;
 const XLF_UNREGISTER: i32 = 201;
+const XLF_SET_NAME: i32 = 88;
 const OBJID_NATIVEOM: i32 = 0xFFFF_FFF0_u32 as i32;
 const EXCEL_GLOBAL: &str = "{00020812-0000-0000-C000-000000000046}";
 const EXCEL_LIBID: &str = "{00020813-0000-0000-C000-000000000046}";
@@ -211,8 +216,8 @@ struct Loaded {
     host: Option<Rc<UdfHost>>,
     /// What `CALCVBA.STATUS()` says.
     status: String,
-    /// The register ids `xlAutoClose` unregisters.
-    registered: Vec<f64>,
+    /// The functions Excel registered, which `xlAutoClose` takes back.
+    registered: Registrations,
     /// The arguments each slot's function was registered with: what Excel passes it.
     arguments: Vec<usize>,
     /// The project's host services, until Excel's `Application` is registered in them (it
@@ -245,7 +250,13 @@ pub extern "system" fn xlAutoOpen() -> i32 {
         "source,module,entry,backend",
     );
     let status = register_function(&mut name, "calcvba_xll_status", "Q", "CALCVBA.STATUS", "");
-    let mut registered: Vec<f64> = run.into_iter().chain(status).collect();
+    set_handler(call_slot);
+    let mut registered = Registrations::default();
+    for (id, text) in [(run, "CALCVBA.RUN"), (status, "CALCVBA.STATUS")] {
+        if let Some(id) = id {
+            registered.push(id, text);
+        }
+    }
     let mut arguments = Vec::new();
     let text = open_project(&mut name, &mut registered, &mut arguments);
     LOADED.with(|loaded| {
@@ -258,16 +269,23 @@ pub extern "system" fn xlAutoOpen() -> i32 {
     i32::from(run.is_some())
 }
 
-/// Turns the debugger off, unregisters the worksheet functions and drops the project.
+/// Turns the debugger off, unregisters the worksheet functions, deletes their names and drops
+/// the project.
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    for id in &loaded.registered {
-        let mut id = Xloper12::number(*id);
-        if let Some(mut result) = excel(XLF_UNREGISTER, &mut [&mut id]) {
+    loaded.registered.unregister(|call| {
+        let result = match call {
+            Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
+            Unregister::Name(text) => {
+                let mut text = XlString::new(text);
+                excel(XLF_SET_NAME, &mut [&mut text.oper()])
+            }
+        };
+        if let Some(mut result) = result {
             let _ = excel(XL_FREE, &mut [&mut result]);
         }
-    }
+    });
     if let Some(host) = &loaded.host {
         let _ = host.stop_debugging();
     }
@@ -293,10 +311,10 @@ pub extern "system" fn calcvba_xll_status() -> *mut Xloper12 {
 }
 
 /// Loads the project `CALCVBA_XLL_PROJECT` names and registers its worksheet functions (their
-/// register ids in `registered`, each slot's arguments in `arguments`); the status text.
+/// registrations in `registered`, each slot's arguments in `arguments`); the status text.
 fn open_project(
     dll: &mut Xloper12,
-    registered: &mut Vec<f64>,
+    registered: &mut Registrations,
     arguments: &mut Vec<usize>,
 ) -> String {
     let Ok(path) = std::env::var(PROJECT_VARIABLE) else {
@@ -337,7 +355,7 @@ fn open_project(
             register_function(dll, SLOTS[index], types, &function.name, &names)
         }) {
             Some((id, width)) => {
-                registered.push(id);
+                registered.push(id, &function.name);
                 arguments.resize(index, 0);
                 arguments.push(width);
                 count += 1;
@@ -412,16 +430,12 @@ fn register_application(services: &dyn HostServices) -> bool {
     .is_ok()
 }
 
-// The worksheet function slots `calcvba_udf_0` ... and `SLOTS`, their names (build.rs): each
-// takes `MAX_ARGUMENTS` arguments and calls `call_slot` with its index.
-include!(concat!(env!("OUT_DIR"), "/udf_slots.rs"));
-
-/// Worksheet function `index` called by Excel with its arguments.
+/// Worksheet function `index` called by Excel through its slot export ([`crate::slots`]).
 ///
 /// # Safety
-/// The first arguments, as many as the slot's function was registered with, are live
-/// XLOPER12s from Excel; the rest are not arguments Excel passed and are not read.
-unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *mut Xloper12 {
+/// `args` holds the live XLOPER12s Excel passed, as many as the slot's function was
+/// registered with; no more are read.
+unsafe fn call_slot(index: usize, args: *const *const Xloper12) -> *mut Xloper12 {
     // The project is taken out of the thread's state first: a call Excel makes while this
     // one is stopped reads it again.
     let (host, pending, width) = LOADED.with(|loaded| {
@@ -440,10 +454,9 @@ unsafe fn call_slot(index: usize, args: &[*const Xloper12; MAX_ARGUMENTS]) -> *m
     {
         LOADED.with(|loaded| loaded.borrow_mut().pending_application = None);
     }
-    // SAFETY: Excel's live arguments, per the caller.
-    let values: Vec<XlValue> = args[..width.min(MAX_ARGUMENTS)]
-        .iter()
-        .map(|&arg| unsafe { XlValue::read(arg) })
+    // SAFETY: Excel's live arguments, as many as the function was registered with.
+    let values: Vec<XlValue> = (0..width.min(MAX_ARGUMENTS))
+        .map(|i| unsafe { XlValue::read(*args.add(i)) })
         .collect();
     let call = Call::enter();
     let value = host.call(index, &values);
@@ -1049,8 +1062,9 @@ mod tests {
         // xlcall.h: xlGetHwnd is 8 | xlSpecial, xlEnableXLMsgs is 10 | xlSpecial.
         assert_eq!(XL_GET_HWND, 0x4008);
         assert_eq!(XL_GET_NAME, 0x4009);
-        // xlfUnregister is 201.
+        // xlfUnregister is 201, xlfSetName 88.
         assert_eq!(XLF_UNREGISTER, 201);
+        assert_eq!(XLF_SET_NAME, 88);
     }
 
     #[test]

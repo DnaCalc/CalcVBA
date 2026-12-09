@@ -65,6 +65,57 @@ fn a_continued_statement_is_one_logical_line_and_compiles() {
     compiles(&ws, project);
 }
 
+/// A line that does not parse is "Syntax error" with the whole line selected,
+/// its indent included: the VBE names no token.
+#[test]
+fn a_line_that_does_not_parse_is_a_syntax_error_on_the_whole_line() {
+    let source = "Option Explicit\r\n\
+                  Public Sub CheckBoundary()\r\n    \
+                  Dim result As Long\r\n    \
+                  result = (2 + 3\r\n\
+                  End Sub\r\n";
+    let (ws, project) = one_module("Broken", ModuleKind::Procedural, source);
+    assert_eq!(
+        compile_error(&ws, project),
+        (
+            "Syntax error".into(),
+            4,
+            1,
+            20,
+            "    result = (2 + 3".into()
+        )
+    );
+}
+
+/// Without ` _` the first physical line is a logical line of its own: the
+/// compile stops there, at the whole of line 4, and does not reach line 5.
+#[test]
+fn without_the_underscore_the_first_line_is_the_syntax_error() {
+    let source = CONTINUED.replace(" _\r\n", "\r\n");
+    let (ws, project) = one_module("Continued", ModuleKind::Procedural, &source);
+    let line4 = (
+        "Syntax error".to_string(),
+        4,
+        1,
+        18,
+        "    result = (2 +".to_string(),
+    );
+    assert_eq!(compile_error(&ws, project), line4);
+    // The editor lists each line that does not parse.
+    let editor: Vec<_> = ws
+        .diagnostics(project)
+        .iter()
+        .map(|d| selection(&ws, d))
+        .collect();
+    assert_eq!(
+        editor,
+        [
+            line4,
+            ("Syntax error".into(), 5, 1, 11, "        3)".into())
+        ]
+    );
+}
+
 const PROBE_PANEL: &str = "Option Explicit\r\n\
                            Private total As Long\r\n\
                            Public Function ReadTotal() As Long\r\n    \

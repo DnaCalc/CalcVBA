@@ -11,6 +11,8 @@ pub mod red;
 pub mod syntax_kind;
 
 pub use green::{Checkpoint, GreenChild, GreenNode, GreenNodeBuilder};
-pub use parser::{Parse, ParseError, parse, parse_expression};
+pub use parser::{
+    Parse, ParseError, ParseErrorKind, SYNTAX_ERROR, logical_line_span, parse, parse_expression,
+};
 pub use red::{SyntaxElement, SyntaxNode, SyntaxToken};
 pub use syntax_kind::{SyntaxKind, keyword_kind};

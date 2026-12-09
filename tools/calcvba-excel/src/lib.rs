@@ -16,12 +16,15 @@
 //! The XLL loader ([`xll`]) also registers a project's public functions as worksheet
 //! functions ([`udf`]) that Excel's recalculation calls on its calculation thread, and can put
 //! that project under the debugger (docs/design/vm3-debugger.md, Hosts). [`udf`],
-//! [`xloper`] and [`stopped`] are portable, so their behaviour is tested off Windows too.
+//! [`xloper`] and [`stopped`] are portable, and the worksheet function exports ([`slots`]) run
+//! on any x86-64 host, so their behaviour is tested off Windows too.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod abi;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use abi::*;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod slots;
 pub mod stopped;
 pub mod udf;
 #[cfg(all(windows, target_arch = "x86_64"))]

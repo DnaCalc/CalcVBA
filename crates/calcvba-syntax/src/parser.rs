@@ -15,10 +15,48 @@ pub struct Parse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub offset: u32,
+    /// What the parser expected (`expected `)``), or the VBE's own text for a
+    /// [`ParseErrorKind::Own`] error.
     pub message: String,
+    pub kind: ParseErrorKind,
 }
 
+/// How the VBE reports a parse error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseErrorKind {
+    /// The logical line does not parse. The VBE's Debug > Compile says
+    /// "Syntax error" and selects the whole line, indent and comment included
+    /// (Excel 16.0.20625.20174: `    result = (2 + 3` and, without its ` _`,
+    /// `    result = (2 +`).
+    Line,
+    /// A line that parses but breaks a rule its message names (`Option Base 2`:
+    /// "Expected: 0 or 1"), or a block that does not close (`expected `End If``).
+    Own,
+}
+
+/// The VBE's message for a line that does not parse.
+pub const SYNTAX_ERROR: &str = "Syntax error";
+
 impl ParseError {
+    /// The message Debug > Compile shows for this error.
+    pub fn vbe_message(&self) -> &str {
+        match self.kind {
+            ParseErrorKind::Line => SYNTAX_ERROR,
+            ParseErrorKind::Own => &self.message,
+        }
+    }
+
+    /// The span the VBE selects in `source` for this error: the whole logical
+    /// line holding it (from its first physical line's start to its last one's
+    /// end, without the line break) for a line that does not parse, else the
+    /// error's offset.
+    pub fn vbe_span(&self, source: &str) -> (u32, u32) {
+        match self.kind {
+            ParseErrorKind::Line => logical_line_span(source, self.offset),
+            ParseErrorKind::Own => (self.offset, self.offset),
+        }
+    }
+
     pub fn to_diagnostic(&self) -> Diagnostic {
         self.to_diagnostic_with_context(None, None)
     }
@@ -28,16 +66,64 @@ impl ParseError {
         module: Option<&str>,
         source_text: Option<&str>,
     ) -> Diagnostic {
-        let mut source = DiagnosticSource::new().with_span(SourceSpan::point(self.offset));
+        let span = source_text.map_or((self.offset, self.offset), |text| self.vbe_span(text));
+        let mut source = DiagnosticSource::new().with_span(SourceSpan::new(span.0, span.1));
         if let Some(module) = module {
             source = source.with_module(module);
         }
         if let Some(source_text) = source_text {
             source = source.with_source_text(source_text);
         }
-        Diagnostic::error("SYN-E-PARSE", DiagnosticPhase::Syntax, self.message.clone())
-            .with_source(source)
+        let diagnostic = Diagnostic::error(
+            "SYN-E-PARSE",
+            DiagnosticPhase::Syntax,
+            self.vbe_message().to_string(),
+        )
+        .with_source(source);
+        match self.kind {
+            ParseErrorKind::Line => diagnostic.with_help(self.message.clone()),
+            ParseErrorKind::Own => diagnostic,
+        }
     }
+}
+
+/// The logical line of `source` holding `offset`: physical lines joined by a
+/// trailing ` _` count as one, and the span ends before the last one's line
+/// break.
+pub fn logical_line_span(source: &str, offset: u32) -> (u32, u32) {
+    let offset = (offset as usize).min(source.len());
+    let line_start = |at: usize| source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = |at: usize| {
+        source[at..]
+            .find(['\r', '\n'])
+            .map_or(source.len(), |i| at + i)
+    };
+    let continued = |start: usize| {
+        let line = &source[start..line_end(start)];
+        let body = line.trim_end_matches([' ', '\t']);
+        body.ends_with('_') && body[..body.len() - 1].ends_with([' ', '\t'])
+    };
+    let mut start = line_start(offset);
+    while start > 0 {
+        let previous = line_start(start - 1);
+        if !continued(previous) {
+            break;
+        }
+        start = previous;
+    }
+    let mut last = line_start(offset);
+    let mut end = line_end(last);
+    while continued(last) && end < source.len() {
+        let next = source[end..]
+            .find('\n')
+            .map_or(source.len(), |i| end + i + 1);
+        if next >= source.len() {
+            break;
+        }
+        last = next;
+        end = line_end(last);
+    }
+    (start as u32, end as u32)
 }
 
 impl Parse {
@@ -272,10 +358,21 @@ impl<'a> Parser<'a> {
 
     // ── Error handling ──────────────────────────────────────
 
+    /// The current logical line does not parse ("Syntax error").
     fn error(&mut self, message: String) {
         self.errors.push(ParseError {
             offset: self.offset,
             message,
+            kind: ParseErrorKind::Line,
+        });
+    }
+
+    /// An error reported with its own message (see [`ParseErrorKind::Own`]).
+    fn error_own(&mut self, message: &str) {
+        self.errors.push(ParseError {
+            offset: self.offset,
+            message: message.to_string(),
+            kind: ParseErrorKind::Own,
         });
     }
 
@@ -1111,7 +1208,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(bit) = kind {
             if self.options_seen & bit != 0 {
-                self.error("Duplicate Option statement".into());
+                self.error_own("Duplicate Option statement");
             }
             self.options_seen |= bit;
         }
@@ -1124,11 +1221,11 @@ impl<'a> Parser<'a> {
                 // `0`/`1`, with an integer type character allowed (`Option Base 1&`).
                 let text = self.tokens[self.pos].1;
                 if !matches!(text.trim_end_matches(['%', '&', '^']), "0" | "1") {
-                    self.error("Expected: 0 or 1".into());
+                    self.error_own("Expected: 0 or 1");
                 }
                 self.bump();
             } else {
-                self.error("Expected: 0 or 1".into());
+                self.error_own("Expected: 0 or 1");
             }
         } else if self.at(SyntaxKind::KwCompare) {
             self.bump();
@@ -1140,7 +1237,7 @@ impl<'a> Parser<'a> {
                     && (text.eq_ignore_ascii_case("text")
                         || text.eq_ignore_ascii_case("database")));
             if !known {
-                self.error("Expected: Text or Binary".into());
+                self.error_own("Expected: Text or Binary");
             }
             if self.at(SyntaxKind::KwBinary) || self.at(SyntaxKind::Ident) {
                 self.bump();
@@ -2132,10 +2229,10 @@ impl<'a> Parser<'a> {
             if self.at(SyntaxKind::KwIf) {
                 self.bump();
             } else {
-                self.error("expected `End If`".into());
+                self.error_own("expected `End If`");
             }
         } else {
-            self.error("expected `End If`".into());
+            self.error_own("expected `End If`");
         }
         self.eat_to_eol();
 
@@ -2242,7 +2339,7 @@ impl<'a> Parser<'a> {
         } else if self.at(SyntaxKind::KwNext) {
             self.parse_next_clause();
         } else {
-            self.error("expected `Next`".into());
+            self.error_own("expected `Next`");
         }
 
         self.for_depth -= 1;
@@ -2276,7 +2373,7 @@ impl<'a> Parser<'a> {
             let available_enclosing = self.for_depth.saturating_sub(1);
             self.pending_multinext_closures += extra.min(available_enclosing);
             if extra > available_enclosing {
-                self.error("`Next` without matching `For`".into());
+                self.error_own("`Next` without matching `For`");
             }
         }
         self.eat_to_clause_end();
@@ -2317,7 +2414,7 @@ impl<'a> Parser<'a> {
             }
             self.eat_to_clause_end();
         } else {
-            self.error("expected `Loop`".into());
+            self.error_own("expected `Loop`");
         }
 
         self.finish_node();
@@ -2470,10 +2567,10 @@ impl<'a> Parser<'a> {
             if self.at(SyntaxKind::KwWith) {
                 self.bump();
             } else {
-                self.error("expected `End With`".into());
+                self.error_own("expected `End With`");
             }
         } else {
-            self.error("expected `End With`".into());
+            self.error_own("expected `End With`");
         }
         self.eat_to_clause_end();
 
@@ -3451,6 +3548,7 @@ End Property
         let error = ParseError {
             offset: 13,
             message: "expected Identifier".to_string(),
+            kind: ParseErrorKind::Line,
         };
         let diagnostic =
             error.to_diagnostic_with_context(Some("Main"), Some("Sub Main()\n  Dim\nEnd Sub\n"));
@@ -3460,8 +3558,13 @@ End Property
             .as_ref()
             .expect("parse diagnostic should carry source");
         assert_eq!(source.module.as_deref(), Some("Main"));
+        // The VBE says "Syntax error" and selects the whole line; the help keeps
+        // what the parser expected.
+        assert_eq!(diagnostic.message, SYNTAX_ERROR);
+        assert_eq!(source.span, Some(SourceSpan::new(11, 16)));
         assert_eq!(source.line, Some(2));
-        assert_eq!(source.column, Some(3));
+        assert_eq!(source.column, Some(1));
+        assert_eq!(diagnostic.help.as_deref(), Some("expected Identifier"));
     }
 
     #[test]

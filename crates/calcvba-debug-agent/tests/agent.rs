@@ -1032,6 +1032,164 @@ fn the_immediate_window_and_watches_run_while_no_vba_runs() {
     );
 }
 
+/// A host that stays loaded between calls (DNA Calc between recalculations) is in the VBE's
+/// design mode then: an edit to a procedure body applies there and runs from the next call,
+/// module variables keeping their values; one that adds a procedure needs a reset, as at a
+/// stop; and an Immediate line reads the state the calls left.
+#[test]
+fn an_edit_between_calls_runs_from_the_next_call() {
+    const BEFORE: &str = "Public n As Long\r\n\r\nFunction Value() As Long\r\n    n = n + 1\r\n    Value = n * 10\r\nEnd Function\r\n";
+    let modules: Modules = &[("Mod1", ModuleKind::Procedural, BEFORE)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let units = compile_closure(projects);
+    let (manifest, program, map) = &units[0];
+    let services = NullHostServices::new(HostPolicy::default());
+    let mut vm = Vm3::link(&[program], &services).unwrap();
+    let pause = vm.enable_debugging(&[Some(map)]).unwrap();
+    let (link, requests, replies) = Link::in_memory();
+    let sources = vec![ModuleSource {
+        unit: 0,
+        name: "Mod1".into(),
+        path: None,
+        text: BEFORE.into(),
+    }];
+    let session = Rc::new(RefCell::new(Session::new(
+        Some(link),
+        vec![program],
+        vec![Some(map)],
+        sources,
+        pause,
+    )));
+    session
+        .borrow_mut()
+        .set_compiler(Box::new(Manifests(vec![manifest.clone()])));
+    vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
+        .unwrap();
+    // The host's idle handler answers what arrived between calls.
+    let mut next = 0;
+    let mut ask = |vm: &mut Vm3<'_>, command: Command| -> Result<Reply, WireError> {
+        next += 1;
+        requests
+            .send(Inbound::Request(Request { id: next, command }))
+            .unwrap();
+        session.borrow_mut().attention(vm);
+        loop {
+            match replies.try_recv().expect("a reply") {
+                Message::Response(response) if response.id == next => {
+                    return response.into_result();
+                }
+                Message::Event(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    assert_eq!(ask(&mut vm, Command::ConfigurationDone), Ok(Reply::Done));
+    let value = FuncId(
+        program
+            .funcs
+            .iter()
+            .position(|f| f.name == "Value")
+            .unwrap(),
+    );
+    let call = |vm: &mut Vm3<'_>| {
+        vm.invoke_function_values(value, Vec::new())
+            .unwrap()
+            .as_i32()
+    };
+    assert_eq!(call(&mut vm), Some(10));
+    let edit = |text: String| Command::ApplyEdits {
+        edits: vec![ModuleEdit { module: 1, text }],
+    };
+    let Ok(Reply::Edited { changed, .. }) = ask(&mut vm, edit(BEFORE.replace("n * 10", "n * 100")))
+    else {
+        panic!("the edit applies between calls")
+    };
+    assert_eq!(changed, ["Mod1.Value"]);
+    assert_eq!(call(&mut vm), Some(200));
+    let refused = ask(&mut vm, edit(format!("{BEFORE}Sub Extra()\r\nEnd Sub\r\n")));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NeedsReset);
+    let Ok(Reply::Evaluate { value: n }) = ask(
+        &mut vm,
+        Command::Evaluate {
+            expression: "n".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        },
+    ) else {
+        panic!("a design-mode watch")
+    };
+    assert_eq!((n.value.as_str(), n.type_name.as_str()), ("2", "Long"));
+    assert_eq!(call(&mut vm), Some(300));
+}
+
+/// dap1's P3 (the VBE's Locals window edits, vbe1 2026-12-09): the typed text is an expression
+/// in the frame, assigned with the variable's type; a name not in scope is an implicit Empty
+/// (the module has no Option Explicit); a value the type cannot take is a run-time error and
+/// the variable keeps its value; an object row takes no value.
+#[test]
+fn locals_edits_are_expressions_assigned_as_the_vbe_assigns_them() {
+    const P3: &str = "Type Pt\r\n    x As Long\r\nEnd Type\r\nSub Main()\r\n    Dim r As Long, s As String, v As Variant, p As Pt\r\n    Dim a(1 To 3) As Long, c As Collection\r\n    Set c = New Collection\r\n    r = 1: s = \"a\": v = 2\r\n    Stop\r\n    Debug.Print r; s; v; p.x; a(2)\r\nEnd Sub\r\n";
+    let modules: Modules = &[("Module1", ModuleKind::Procedural, P3)];
+    let (log, outcome) = debug_project(modules, |adapter| {
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped at Stop")
+        };
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes {
+            frame: frames[0].id,
+        }) else {
+            panic!("scopes")
+        };
+        let locals = scopes[0].reference;
+        let mut log = Vec::new();
+        for (name, typed) in [
+            ("r", "41 + 1"),
+            ("r", "\"abc\""),
+            ("r", "abc"),
+            ("r", "2.5"),
+            ("s", "hi"),
+            ("s", "\"hi\""),
+            ("v", "\"x\""),
+            ("v", "3 + 4"),
+            ("c", "Nothing"),
+        ] {
+            let reply = adapter.call(Command::SetVariable {
+                reference: locals,
+                variable: name.into(),
+                value: typed.into(),
+            });
+            log.push(match reply {
+                Ok(Reply::Evaluate { value }) => {
+                    format!("{name} {typed}: {} {}", value.value, value.type_name)
+                }
+                Err(error) => format!("{name} {typed}: {}", error.message),
+                other => format!("{name} {typed}: {other:?}"),
+            });
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log[..8],
+        [
+            "r 41 + 1: 42 Long",
+            "r \"abc\": Run-time error '13': Type mismatch",
+            "r abc: 0 Long",
+            "r 2.5: 2 Long",
+            "s hi: \"\" String",
+            "s \"hi\": \"hi\" String",
+            "v \"x\": \"x\" Variant/String",
+            "v 3 + 4: 7 Variant/Integer",
+        ]
+    );
+    assert!(log[8].starts_with("c Nothing: "), "{}", log[8]);
+    assert!(!log[8].contains("Nothing Collection"), "{}", log[8]);
+}
+
 /// Q6d: a watch whose names are not all in scope in its procedure reads `<Expression not
 /// defined in context>`; one that is reads its value.
 #[test]

@@ -314,7 +314,8 @@ fn const_str<'a>(args: &[Arg<'a>], index: usize) -> Option<&'a str> {
     }
 }
 
-/// A constant `Open` mode: `Some(false)` is `For Input`, `Some(true)` can write.
+/// A constant `Open` mode: `Some(false)` is `For Input` or `Access Read`, `Some(true)` can
+/// write.
 fn open_mode(args: &[Arg<'_>], index: usize) -> Option<bool> {
     let code = match args.get(index) {
         Some(Arg::Operand(CalcOperand::Const(CalcConst::I32(n)))) => i64::from(*n),
@@ -323,7 +324,8 @@ fn open_mode(args: &[Arg<'_>], index: usize) -> Option<bool> {
         Some(Arg::Const(n)) => i64::from(*n),
         _ => return None,
     };
-    Some(code & 0xFFFF != 0)
+    // Bits 0-3 are the mode (0 = Input), bits 4-5 the access (1 = Read).
+    Some(code & 0xF != 0 && (code >> 4) & 3 != 1)
 }
 
 fn note_builtin(prediction: &mut Prediction, id: NativeImplId, args: &[Arg<'_>]) {

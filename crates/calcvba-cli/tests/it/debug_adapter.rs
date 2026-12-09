@@ -252,7 +252,8 @@ fn the_adapter_attaches_to_a_standalone_host_and_stops_at_a_breakpoint() {
         json!({"expression": "? v * 3", "frameId": frames[0]["id"], "context": "repl"}),
     );
     assert_eq!(printed["result"], "");
-    assert_eq!(client.event("output")["output"], "60\n");
+    // `?` is `Debug.Print`: a number prints with its sign space and a trailing space.
+    assert_eq!(client.event("output")["output"], " 60 \n");
 
     // Round trips through IDE -> adapter -> agent -> adapter -> IDE while stopped.
     let mut threads_rt = Vec::new();
@@ -361,6 +362,49 @@ fn the_immediate_window_and_watches_run_before_the_run_starts() {
     );
     client.request("evaluate", json!({"expression": "Main", "context": "repl"}));
     assert_eq!(client.event("output")["output"], "r is 42\n");
+    // A procedure the line calls stops at its breakpoint, over the Immediate window's row.
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 3}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true);
+    let line = client.send("evaluate", json!({"expression": "Main", "context": "repl"}));
+    assert_eq!(client.event("stopped")["reason"], "breakpoint");
+    let stack = client.request("stackTrace", json!({"threadId": 1}));
+    let names: Vec<&str> = stack["stackFrames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "VBAProject.Demo.Twice",
+            "[<Non-Basic Code>]",
+            "VBAProject.Demo.Main",
+            "[<Debug Window>]"
+        ]
+    );
+    let v = client.request(
+        "evaluate",
+        json!({"expression": "v", "context": "watch", "frameId": stack["stackFrames"][0]["id"]}),
+    );
+    assert_eq!(v["result"], "20");
+    client.request("continue", json!({"threadId": 1}));
+    assert_eq!(client.event("output")["output"], "r is 42\n");
+    loop {
+        let message = client.next();
+        if message["type"] == "response" && message["request_seq"] == line {
+            assert_eq!(message["success"], true, "{message}");
+            break;
+        }
+        client.events.push(message);
+    }
+    client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": []}),
+    );
     client.request("configurationDone", json!({}));
     assert_eq!(client.event("output")["output"], "r is 42\n");
     assert_eq!(client.event("exited")["exitCode"], 0);
@@ -399,6 +443,13 @@ fn an_edit_to_a_procedure_off_the_stack_runs_from_its_next_call() {
         refused["message"],
         "the edit needs a reset: procedures were added or removed"
     );
+    // The IDE offers the VBE's reset prompt for this failure only ("This action will reset
+    // your project, proceed anyway?", RUN-ON-WINDOWS Q8f, i, k, l), not for a compile error.
+    assert_eq!(refused["body"]["error"]["variables"]["code"], "needsReset");
+    std::fs::write(&path, DEMO.replace("v * 2", "v * * 2")).unwrap();
+    let broken = client.response("applyEdits", edit.clone());
+    assert_eq!(broken["success"], false);
+    assert_eq!(broken["body"]["error"]["variables"]["code"], "compile");
 
     std::fs::write(&path, DEMO.replace("v * 2", "v * 3")).unwrap();
     let edited = client.request("applyEdits", edit);
@@ -697,9 +748,14 @@ fn variables_open_to_elements_and_fields_and_name_themselves() {
         "variables",
         json!({"variablesReference": locals["variables"][0]["variablesReference"]}),
     );
-    // A local of the same name hides the module's variable: no expression in the frame names
-    // it (whether `Shapes.n` reaches a private one is RUN-ON-WINDOWS P2).
-    assert_eq!(shown(&module), ["n = 2 As Long [-]"]);
+    // A local of the same name hides the module's variable: the module's name qualifies it
+    // (the VBE compiles `Shapes.n` there and reaches the module's variable, dap1 P2).
+    assert_eq!(shown(&module), ["n = 2 As Long [Shapes.n]"]);
+    let named = client.request(
+        "evaluate",
+        json!({"expression": "Shapes.n * 10 + n", "context": "watch", "frameId": frame}),
+    );
+    assert_eq!(named["result"], "21");
     let open = |client: &mut Client, index: usize, extra: Value| {
         let mut arguments =
             json!({"variablesReference": locals["variables"][index]["variablesReference"]});
@@ -1189,6 +1245,11 @@ fn a_print_list_reaches_the_ide_as_the_host_prints_it() {
     let printed = String::from_utf8(host.stderr).unwrap();
     let lines: Vec<&str> = printed.lines().collect();
     assert_eq!(lines.len(), 3, "{printed:?}");
+    // The Print method page: a semicolon puts the next item right after the last
+    // character; a number prints with its sign space and a trailing space, and `,`
+    // moves to the next 14-column print zone (dc-kp82z).
+    assert_eq!(lines[0], "r is 42");
+    assert_eq!(lines[1], "a             b 42 -3 ");
     // Each item appears once, in order, on its statement's line.
     for (line, items) in lines.iter().zip([
         &["r", " is ", "42"][..],

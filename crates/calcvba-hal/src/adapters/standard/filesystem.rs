@@ -587,6 +587,8 @@ pub(super) struct FileHandleState {
     pub(super) host_path: Option<PathBuf>,
     pub(super) data: Vec<u8>,
     modified: bool,
+    /// Opened `Access Read` (Binary or Random): never written, not rewritten at Close.
+    pub(super) read_only: bool,
     /// Output line width set by `Width #n` (`0` disables wrapping).
     pub(super) width: i32,
     /// Zero-based print column for sequential formatted output.
@@ -833,7 +835,11 @@ impl StandardHostServices {
     }
 
     fn flush_host_file(&self, entry: &FileHandleState) -> HalResult<()> {
-        let Some(path) = entry.host_path.as_ref().filter(|_| entry.mode != 0) else {
+        let Some(path) = entry
+            .host_path
+            .as_ref()
+            .filter(|_| entry.mode != 0 && !entry.read_only)
+        else {
             return Ok(());
         };
         let flush = || -> std::io::Result<()> {
@@ -947,6 +953,274 @@ impl StandardHostServices {
         Ok(Ok(()))
     }
 
+    /// A full path (`X:\\...`) a path Declare names, mapped; `None` for anything else (relative,
+    /// UNC, wildcards, a trailing separator), which the shims refuse.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_full_path(
+        &self,
+        text: Option<&str>,
+        operation: &'static str,
+        write: bool,
+    ) -> Option<(char, PathBuf)> {
+        let text = text?;
+        let bytes = text.as_bytes();
+        let full = bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !text.contains(['*', '?', '/'])
+            && !text.ends_with('\\');
+        if !full {
+            return None;
+        }
+        let path = self
+            .map_path(text, CapabilityId::FileSystemIo, operation, write)
+            .ok()?;
+        Some((char::from(bytes[0].to_ascii_uppercase()), path))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn declare_path_ready(&self, operation: &'static str, write: bool) -> HalResult<()> {
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, operation));
+        }
+        if write && !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, operation));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn open_by_handle(&self, path: &Path, operation: &'static str) -> HalResult<bool> {
+        Ok(self
+            .borrow_fs(CapabilityId::FileSystemIo, operation)?
+            .handles
+            .values()
+            .any(|entry| {
+                entry
+                    .host_path
+                    .as_deref()
+                    .is_some_and(|open| same_host_path(&self.files, open, path))
+            }))
+    }
+
+    /// MoveFileExW through the Windows path map (Win32 reference): a file or folder renamed on
+    /// its drive, or with MOVEFILE_REPLACE_EXISTING (1) onto an existing file. COPY_ALLOWED (2)
+    /// and WRITE_THROUGH (8) change nothing on one drive. Every other case is refused: the
+    /// reference does not give its error.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_move_file(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        flags: u32,
+    ) -> HalResult<()> {
+        const OPERATION: &str = "declare_move_file";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        if flags & !(1 | 2 | 8) != 0 {
+            return Err(refused());
+        }
+        let (from_drive, source) = self
+            .declare_full_path(from, OPERATION, true)
+            .ok_or_else(refused)?;
+        let (to_drive, target) = self
+            .declare_full_path(to, OPERATION, true)
+            .ok_or_else(refused)?;
+        if from_drive != to_drive
+            || !self.files.entry_exists(&source)
+            || same_host_path(&self.files, &source, &target)
+            || target.starts_with(&source)
+            || !target
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent))
+            || self.open_by_handle(&source, OPERATION)?
+        {
+            return Err(refused());
+        }
+        if self.files.entry_exists(&target) {
+            let replace = flags & 1 != 0
+                && self.files.is_file(&source)
+                && self.files.is_file(&target)
+                && !self
+                    .file_attributes(&target)
+                    .is_ok_and(|bits| bits & VB_READONLY != 0)
+                && !self.open_by_handle(&target, OPERATION)?;
+            if !replace {
+                return Err(refused());
+            }
+            self.files.remove_file(&target).map_err(|_| refused())?;
+        }
+        self.files.rename(&source, &target).map_err(|_| refused())
+    }
+
+    /// CreateDirectoryW through the Windows path map: `Ok(Err(183))` when the folder exists,
+    /// `Ok(Err(3))` when its parent does not (the Win32 reference's two errors).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_create_directory(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<(), i32>> {
+        const OPERATION: &str = "declare_create_directory";
+        self.declare_path_ready(OPERATION, true)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let (_, path) = self
+            .declare_full_path(text, OPERATION, true)
+            .ok_or_else(refused)?;
+        if self.files.entry_exists(&path) {
+            return if self.files.is_dir(&path) {
+                Ok(Err(183))
+            } else {
+                Err(refused())
+            };
+        }
+        let Some(parent) = path.parent() else {
+            return Err(refused());
+        };
+        if !self.files.entry_exists(parent) {
+            return Ok(Err(3));
+        }
+        if !self.files.is_dir(parent) {
+            return Err(refused());
+        }
+        self.files
+            .mkdir(&path, self.file_time())
+            .map(Ok)
+            .map_err(|_| refused())
+    }
+
+    /// GetFileAttributesW through the Windows path map: the FILE_ATTRIBUTE_* bits (GetAttr's,
+    /// or FILE_ATTRIBUTE_NORMAL alone), or `Ok(Err(2))` for a missing file in an existing folder.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_file_attributes(
+        &self,
+        text: Option<&str>,
+    ) -> HalResult<Result<u32, i32>> {
+        const OPERATION: &str = "declare_file_attributes";
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+        self.declare_path_ready(OPERATION, false)?;
+        let refused = || self.unsupported(CapabilityId::FileSystemIo, OPERATION);
+        let (_, path) = self
+            .declare_full_path(text, OPERATION, false)
+            .ok_or_else(refused)?;
+        if !self.files.entry_exists(&path) {
+            let folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            return if folder { Ok(Err(2)) } else { Err(refused()) };
+        }
+        let bits = self.file_attributes(&path).map_err(|_| refused())? as u32;
+        Ok(Ok(if bits == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            bits
+        }))
+    }
+
+    /// The file a profile Declare (GetPrivateProfileString, WritePrivateProfileString) names,
+    /// through the Windows path map. A name without a drive is refused: the Win32 reference
+    /// sends it to the Windows directory.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_path(
+        &self,
+        text: Option<&str>,
+        write: bool,
+    ) -> HalResult<PathBuf> {
+        const OPERATION: &str = "declare_profile";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        let text = text
+            .filter(|text| {
+                let bytes = text.as_bytes();
+                bytes.len() > 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\'
+                    && !text.contains(['*', '?'])
+                    && !text.ends_with(['\\', '/'])
+            })
+            .ok_or_else(refused)?;
+        self.map_path(text, capability, OPERATION, write)
+            .map_err(|_| refused())
+    }
+
+    /// An initialization file's text in the active code page; `Ok(None)` when it does not exist
+    /// in an existing folder. A byte-order mark (a Unicode file), a folder, a missing folder or
+    /// bytes the code page does not map are refused.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_read(&self, path: &Path) -> HalResult<Option<String>> {
+        const OPERATION: &str = "declare_profile_read";
+        let capability = CapabilityId::FileSystemIo;
+        let refused = || self.unsupported(capability, OPERATION);
+        if !self.files.entry_exists(path) {
+            let folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            return if folder { Ok(None) } else { Err(refused()) };
+        }
+        if !self.files.is_file(path) {
+            return Err(refused());
+        }
+        let bytes = self.files.read(path).map_err(|_| refused())?;
+        if bytes.starts_with(&[0xFF, 0xFE])
+            || bytes.starts_with(&[0xFE, 0xFF])
+            || bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        {
+            return Err(refused());
+        }
+        let codepage = calcvba_runtime::ansi::active_codepage()
+            .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
+        calcvba_runtime::ansi::decode_codepage(&bytes, codepage, true)
+            .map(Some)
+            .ok_or_else(refused)
+    }
+
+    /// Replace an initialization file's text, in the active code page. A read-only or open file
+    /// and text the code page cannot hold are refused.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_profile_write(&self, path: &Path, text: &str) -> HalResult<()> {
+        const OPERATION: &str = "declare_profile_write";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        if self.files.entry_exists(path)
+            && self
+                .file_attributes(path)
+                .is_ok_and(|bits| bits & VB_READONLY != 0)
+        {
+            return Err(refused());
+        }
+        let open = self
+            .borrow_fs(capability, OPERATION)?
+            .handles
+            .values()
+            .any(|entry| {
+                entry
+                    .host_path
+                    .as_deref()
+                    .is_some_and(|open| same_host_path(&self.files, open, path))
+            });
+        if open {
+            return Err(refused());
+        }
+        let codepage = calcvba_runtime::ansi::active_codepage()
+            .unwrap_or(calcvba_runtime::ansi::DEFAULT_CODEPAGE);
+        let (bytes, replaced) = calcvba_runtime::ansi::encode_codepage(text, codepage, false, b"?")
+            .ok_or_else(refused)?;
+        if replaced {
+            return Err(refused());
+        }
+        self.files
+            .write(path, &bytes, self.file_time())
+            .map_err(|_| refused())
+    }
+
     fn kill_host_file(&self, path: &Path) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
         let fault = |code| {
@@ -1033,8 +1307,10 @@ impl FileSystemHal for StandardHostServices {
         }
         let mode_raw = self.variant_to_i32(&mode, capability, "open", "mode")?;
         let requested_handle = mode_raw >> 16;
-        let mode = mode_raw & 0xFFFF;
-        if mode != 0 && !self.policy.allow_filesystem_mutation {
+        let mode = mode_raw & 0xF;
+        // Access Read (bits 4-5 = 1) on a Binary or Random file: read without a write handle.
+        let read_only = matches!(mode, MODE_BINARY | MODE_RANDOM) && (mode_raw >> 4) & 3 == 1;
+        if mode != 0 && !read_only && !self.policy.allow_filesystem_mutation {
             return Err(self.denied(capability, "open"));
         }
         if let Some(path_text) = path.as_bstr() {
@@ -1062,8 +1338,12 @@ impl FileSystemHal for StandardHostServices {
                 })?
             };
             let host_path = if self.file_storage_enabled() {
-                let host_path =
-                    self.map_path(&path_text.as_str(), capability, "open", mode != 0)?;
+                let host_path = self.map_path(
+                    &path_text.as_str(),
+                    capability,
+                    "open",
+                    mode != 0 && !read_only,
+                )?;
                 self.require_file_parent(&host_path, "open")?;
                 Some(host_path)
             } else {
@@ -1073,6 +1353,23 @@ impl FileSystemHal for StandardHostServices {
                 host_path.as_ref()
             {
                 match mode {
+                    // Whether Access Read creates a missing file is not in the reference.
+                    _ if read_only && !self.files.is_file(host_path) => {
+                        return Err(self.unsupported(capability, "open_access_read"));
+                    }
+                    _ if read_only => {
+                        let data = self.files.read(host_path).map_err(|err| {
+                            HalError::adapter_fault(
+                                self.profile,
+                                capability,
+                                "open",
+                                format!("failed to read host path {}: {err}", host_path.display()),
+                            )
+                            .with_host_error_code(io_error_code(&err, 53, 53))
+                        })?;
+                        let len = clamp_u64_to_i32(data.len() as u64);
+                        (data, len, 0)
+                    }
                     0 => {
                         let data = self.files.read(host_path).map_err(|err| {
                             HalError::adapter_fault(
@@ -1183,6 +1480,7 @@ impl FileSystemHal for StandardHostServices {
                     host_path,
                     data: initial_data,
                     modified: mode == 1,
+                    read_only,
                     width: 0,
                     print_column,
                     locks: Vec::new(),
@@ -1315,6 +1613,7 @@ impl FileSystemHal for StandardHostServices {
                 host_path,
                 data: initial_data,
                 modified: mode == 1,
+                read_only: false,
                 width: 0,
                 print_column,
                 locks: Vec::new(),
@@ -1364,7 +1663,7 @@ impl FileSystemHal for StandardHostServices {
         }
         let handle = self.open_variant(path, mode)?;
         // Random files use `Len = N` as the record length, 128 when it is omitted.
-        let len = match (mode_raw & 0xFFFF, len) {
+        let len = match (mode_raw & 0xF, len) {
             (MODE_RANDOM, len) if len <= 0 => 128,
             (_, len) => len,
         };
@@ -1817,6 +2116,10 @@ impl FileSystemHal for StandardHostServices {
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "write_bytes")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "write_bytes")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "write_bytes_access_read"));
+        }
         let pos = seq_write_offset(entry);
         let end = pos + bytes.len();
         if end > entry.data.len() {
@@ -1854,6 +2157,10 @@ impl FileSystemHal for StandardHostServices {
         let bytes = ansi_encode(&text);
         let mut state = self.borrow_fs(capability, "print_line")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "print_line")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "print_line_access_read"));
+        }
         let pos = seq_write_offset(entry);
         let end = pos + bytes.len();
         if end > entry.data.len() {
@@ -1993,6 +2300,10 @@ impl FileSystemHal for StandardHostServices {
             != 0;
         let mut state = self.borrow_fs(capability, "put")?;
         let entry = self.fs_entry_mut(&mut state, handle_id, "put")?;
+        if entry.read_only {
+            // What Excel raises for a write to an Access Read file is not settled (bd-vms39).
+            return Err(self.unsupported(capability, "put_access_read"));
+        }
         let mode = entry.mode;
         let bytes = if let Some(layout) = value.vba_record_layout() {
             serialize_udt_field(&VbaRecordFieldKind::Record(layout.clone()), &value).map_err(
@@ -2926,6 +3237,7 @@ pub(super) fn dir_listing(
     if wildcard
         && attrs & VB_DIRECTORY != 0
         && let Some(last) = pattern.file_name()
+        && pattern.parent().is_some_and(|folder| files.is_dir(folder))
     {
         let last = last.to_string_lossy();
         for dots in [".", ".."] {
@@ -3454,5 +3766,19 @@ mod vba_file_tests {
         assert_eq!(dir_all(&host, folder, 0), ["a.txt"]);
         // A bare `Dir()` after the listing ended has no pattern to continue (error 5).
         assert_eq!(code(host.dir_variant(Variant::empty(), int(0))), Some(5));
+    }
+
+    #[test]
+    fn dir_with_vb_directory_finds_nothing_in_a_missing_folder() {
+        // The VBA reference: "Dir returns a zero-length string if pathname is not found";
+        // a missing folder has no `.` or `..` to list.
+        let dir = Scratch::new("dirmissing");
+        let host = host();
+        let missing = |suffix: &str| {
+            Variant::from_string(format!("{}/no/{suffix}", dir.0.display()).as_str())
+        };
+        assert_eq!(dir_all(&host, missing("*"), 16), Vec::<String>::new());
+        assert_eq!(dir_all(&host, missing(""), 16), Vec::<String>::new());
+        assert_eq!(dir_all(&host, missing("*.*"), 16), Vec::<String>::new());
     }
 }

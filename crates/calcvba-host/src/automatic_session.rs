@@ -269,6 +269,9 @@ impl Session<'_> {
         args: &mut [Value],
         context: &mut api::TypedContext,
     ) -> Result<(), i32> {
+        if self.module.debuggable() {
+            return self.call_event_in_frames(unit, procedure, owner, args, context);
+        }
         let _activation = self.enter_typed(context).map_err(number)?;
         self.validate_reachable(unit, procedure).map_err(number)?;
         let me = match self.owning_typed[unit][procedure.0]
@@ -303,39 +306,128 @@ impl Session<'_> {
         // SAFETY: each cell is a live element of args, which outlives the stack.
         unsafe { stack.alias_host_cells(&cells) }.map_err(number)?;
         let result = self.execute_frame(&mut stack, context, u64::MAX);
-        let status = result.map_err(|error| {
-            if self.automatic.unhandled.borrow().is_none() {
-                *self.automatic.unhandled.borrow_mut() = Some(error.clone());
-            }
-            let code = match &error {
-                Error::Runtime { number, .. } => *number,
-                Error::BudgetExceeded => -1,
-                _ => 5,
-            };
-            let (description, source) = match error {
-                Error::Runtime {
-                    description,
-                    vba_source,
-                    ..
-                } => (description, Some(vba_source)),
-                error => (error.to_string(), None),
-            };
-            api::publish_unhandled_event_fault(
-                context,
-                api::TypedFault {
-                    number: code,
-                    description,
-                    source,
-                    help_file: None,
-                    help_context: None,
-                },
-            );
-            code
-        })?;
+        let status = result.map_err(|error| self.unhandled_event_error(error, context))?;
         if status != 0 {
             return Err(5);
         }
         Ok(())
+    }
+    /// A handler's unhandled error: kept for [`OwnedSession::take_event_error`] and published to
+    /// the host's callback context; the source sees its number.
+    fn unhandled_event_error(&self, error: Error, context: &mut api::TypedContext) -> i32 {
+        if self.automatic.unhandled.borrow().is_none() {
+            *self.automatic.unhandled.borrow_mut() = Some(error.clone());
+        }
+        let code = match &error {
+            Error::Runtime { number, .. } => *number,
+            Error::BudgetExceeded => -1,
+            _ => 5,
+        };
+        let (description, source) = match error {
+            Error::Runtime {
+                description,
+                vba_source,
+                ..
+            } => (description, Some(vba_source)),
+            error => (error.to_string(), None),
+        };
+        api::publish_unhandled_event_fault(
+            context,
+            api::TypedFault {
+                number: code,
+                description,
+                source,
+                help_file: None,
+                help_context: None,
+            },
+        );
+        code
+    }
+    /// [`Self::call_event`] under the debugger: the handler runs in VM3 frames, where it stops
+    /// at a breakpoint like any call. With no call of this session running the handler is the
+    /// run (a host edit's event); from a host call of a running procedure it runs nested on that
+    /// run (the event a macro's write raised). The event's ByRef Boolean (`Cancel`) takes the
+    /// handler's final value.
+    fn call_event_in_frames(
+        &self,
+        unit: usize,
+        procedure: FuncId,
+        owner: &calcvba_runtime::ObjectRef,
+        args: &mut [Value],
+        context: &mut api::TypedContext,
+    ) -> Result<(), i32> {
+        let Executable::Interpreter(state) = &self.executable else {
+            return Err(5);
+        };
+        let mut values = args
+            .iter()
+            .map(|arg| {
+                Ok(match arg {
+                    Value::Empty => Variant::empty(),
+                    Value::Long(n) => Variant::from_i32(*n),
+                    Value::Double(n) => Variant::from_f64(*n),
+                    Value::Boolean(b) => Variant::from_bool(*b),
+                    Value::Variant(v) => v.clone(),
+                    Value::Object(None) => Variant::nothing(),
+                    Value::Object(Some(object)) => Variant::from_object_ref(object.object_ref()),
+                    Value::RuntimeObject(object) => Variant::from_object_ref(object.clone()),
+                    Value::String(_) | Value::Record(_) | Value::Array(_) => return Err(13),
+                })
+            })
+            .collect::<Result<Vec<_>, i32>>()?;
+        let me = Variant::from_object_ref(owner.clone());
+        let _codepage =
+            calcvba_runtime::ansi::enter_codepage(effective_codepage(self.host, self.module));
+        let _object_scope = self.object_owner.borrow().enter();
+        let _policy = self.host.enter_com_policy();
+        let idle = if self.suspended.get() != 0 {
+            None
+        } else {
+            self.executing
+                .try_borrow_mut()
+                .ok()
+                .and_then(|executing| Some((executing, state.try_borrow_mut().ok()?)))
+        };
+        let owner_id = self.object_owner.borrow().id();
+        let values_in = &mut values;
+        // The handler's run is a native call of its own: an event the handler's own writes raise
+        // finds this context (as the typed route's delivery gives it), and runs nested.
+        let result = api::with_native_call(context, || match idle {
+            Some((_executing, mut vm)) => {
+                vm.set_execution_budget(u64::MAX);
+                // An earlier run the debugger ended is not this handler's.
+                vm.debug_take_terminated();
+                let result = vm
+                    .invoke_handler_values(unit, procedure, me, values_in)
+                    .map_err(vm_error);
+                if vm.debug_take_terminated() {
+                    Err(Error::Ended)
+                } else {
+                    result
+                }
+            }
+            None => match calcvba_runtime::events::call_project_handler_for(
+                owner_id,
+                unit,
+                procedure.0,
+                me,
+                values_in,
+            ) {
+                None => Err(Error::Reentry),
+                Some(Ok(())) => Ok(()),
+                Some(Err(fault)) => Err(Error::Runtime {
+                    number: fault.number,
+                    description: fault.description.to_string_lossy(),
+                    vba_source: fault.source.to_string_lossy(),
+                }),
+            },
+        });
+        for (arg, value) in args.iter_mut().zip(&values) {
+            if let Value::Boolean(b) = arg {
+                *b = value.as_bool().unwrap_or(*b);
+            }
+        }
+        result.map_err(|error| self.unhandled_event_error(error, context))
     }
     pub(crate) fn attach_document(
         &self,
@@ -357,10 +449,13 @@ impl Session<'_> {
             .find(|d| d.name.eq_ignore_ascii_case(module))
             .ok_or_else(|| Error::UnknownProcedure(module.into()))?;
         let unit = self.module.reference_programs.len();
+        // The typed route checks each handler's whole call graph before anything runs; under
+        // the debugger every handler runs in VM3 frames, which run any body.
+        let in_frames = self.module.debuggable();
         for route in self.programs[unit]
             .event_routes
             .iter()
-            .filter(|route| route.document_class == Some(document.class))
+            .filter(|route| route.document_class == Some(document.class) && !in_frames)
         {
             self.validate_reachable(unit, FuncId(route.handler))?;
         }
@@ -433,7 +528,7 @@ impl Session<'_> {
                 binding,
                 Variant::from_object_ref(source.object_ref()),
                 self.programs[unit],
-                &self.owning_typed[unit],
+                (!in_frames).then_some(&self.owning_typed[unit][..]),
             )
             .map_err(|n| self.typed_error(n))?;
         self.automatic

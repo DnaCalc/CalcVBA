@@ -100,6 +100,28 @@ pub trait EventExecutor {
         let _ = (unit, proc, args);
         Err(MemberFault::from_number(438))
     }
+
+    /// Run the event handler `proc` of linked unit `unit` on receiver `me` (a host document's
+    /// event the host session delivers while a procedure of this run is inside a host call: the
+    /// handler a write of that procedure raised). `args` are the event's arguments after `Me`; a
+    /// ByRef parameter's final value is written back into its element. As for [`deliver_event`],
+    /// a failure the handler leaves unhandled ends the run once the host call returns.
+    ///
+    /// [`deliver_event`]: Self::deliver_event
+    fn call_project_handler(
+        &mut self,
+        unit: usize,
+        proc: usize,
+        me: Variant,
+        args: &mut [Variant],
+    ) -> Result<(), EventFault> {
+        let _ = (unit, proc, me, args);
+        Err(EventFault {
+            number: 438,
+            description: default_error_message(438).into(),
+            source: Utf16String::new(),
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +283,25 @@ pub fn call_project_procedure_for(
     })?;
     // SAFETY: as for `call_project_procedure`.
     Some(unsafe { (*executor.as_ptr()).call_project_procedure(unit, proc, args) })
+}
+
+/// [`EventExecutor::call_project_handler`] on the innermost run of the session whose object owner
+/// is `owner`. `None` when no run of that session is active on this thread.
+pub fn call_project_handler_for(
+    owner: u64,
+    unit: usize,
+    proc: usize,
+    me: Variant,
+    args: &mut [Variant],
+) -> Option<Result<(), EventFault>> {
+    let executor = EXECUTORS.with(|stack| {
+        stack.borrow().iter().rev().find_map(|entry| match *entry {
+            ActiveExecutor::Event(executor, id) if id == owner => Some(executor),
+            _ => None,
+        })
+    })?;
+    // SAFETY: as for `call_project_procedure`.
+    Some(unsafe { (*executor.as_ptr()).call_project_handler(unit, proc, me, args) })
 }
 
 /// Whether an event executor is registered on this thread.

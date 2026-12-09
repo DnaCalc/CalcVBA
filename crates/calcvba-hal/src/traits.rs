@@ -1016,8 +1016,27 @@ pub trait DiagnosticsHal {
     fn emit_variant(&self, _code: Variant, _payload: Variant) -> HalResult<Variant> {
         variant_companion_not_overridden(CapabilityId::DiagnosticsTelemetry, "emit_variant")
     }
+    /// Show one Immediate window line.
     fn debug_print_variant(&self, _text: Variant) -> HalResult<Variant> {
         variant_companion_not_overridden(CapabilityId::DiagnosticsTelemetry, "debug_print_variant")
+    }
+    /// The Immediate window's insertion column (0 at the start of a line) that
+    /// `Debug.Print` lays its output list out from: a trailing `;` or `,` leaves the
+    /// insertion point after the text it printed.
+    fn debug_print_column(&self) -> usize {
+        0
+    }
+    /// `Debug.Print`'s laid-out output: each `\r\n` ends an Immediate line; text after
+    /// the last one stays on the open line, which a later `Debug.Print` continues.
+    /// Without an open line of its own a host shows that text as a line.
+    fn debug_write_variant(&self, text: Variant) -> HalResult<Variant> {
+        let text = text.as_bstr().map(|text| text.as_str()).unwrap_or_default();
+        let text = text.strip_suffix("\r\n").unwrap_or(&text);
+        let mut result = Variant::from_i32(0);
+        for line in text.split("\r\n") {
+            result = self.debug_print_variant(Variant::from_string(line))?;
+        }
+        Ok(result)
     }
 }
 

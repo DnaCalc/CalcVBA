@@ -136,7 +136,15 @@ End Sub
             stderr.lines().collect::<Vec<_>>(),
             // Excel 16.0.20625 (portable-host-ww33): ReadOnly sets bit 1 and
             // Opening for Output raises 75 without truncating the file.
-            ["1", "75", "Path/File access error", "keep", "3", "0", "32"]
+            [
+                " 1 ",
+                " 75 ",
+                "Path/File access error",
+                "keep",
+                " 3 ",
+                " 0 ",
+                " 32 "
+            ]
         );
     }
 }
@@ -275,15 +283,15 @@ End Sub
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
             [
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "53",
+                " 53 ",
                 "File not found",
-                "5",
+                " 5 ",
                 "Invalid procedure call or argument",
-                "52",
+                " 52 ",
             ]
         );
     }
@@ -406,6 +414,259 @@ End Sub
             [
                 "True", "True", "0", "2", "0", "5", "True", "True", "True", "True", "True", "True",
                 "True"
+            ],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_private_profile_strings_read_and_write_ini_files() {
+    // Win32 reference, GetPrivateProfileString/WritePrivateProfileString: a missing file or key
+    // gives the default with its trailing blanks stripped (LastDllError 2 for a missing file);
+    // names are not case-sensitive; enclosing quotes are discarded; a NULL section or key lists
+    // the names, each followed by a NUL and the last by a second; a short buffer truncates and
+    // returns nSize - 1 (nSize - 2 for a list); a write creates the file and the key, replaces
+    // a value, and a NULL string or key deletes the key or the whole section. A new section in an
+    // existing file and a relative file name are refused until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-profile-{}", std::process::id()));
+    let source = r##"
+Private Declare PtrSafe Function GetPrivateProfileString Lib "kernel32" Alias "GetPrivateProfileStringA" (ByVal lpApplicationName As String, ByVal lpKeyName As Any, ByVal lpDefault As String, ByVal lpReturnedString As String, ByVal nSize As Long, ByVal lpFileName As String) As Long
+Private Declare PtrSafe Function WritePrivateProfileString Lib "kernel32" Alias "WritePrivateProfileStringA" (ByVal lpApplicationName As String, ByVal lpKeyName As Any, ByVal lpString As Any, ByVal lpFileName As String) As Long
+Private Declare PtrSafe Function GetPrivateProfileStringW Lib "kernel32" (ByVal lpAppName As LongPtr, ByVal lpKeyName As LongPtr, ByVal lpDefault As LongPtr, ByVal lpReturnedString As LongPtr, ByVal nSize As Long, ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Function WritePrivateProfileStringW Lib "kernel32" (ByVal lpAppName As LongPtr, ByVal lpKeyName As LongPtr, ByVal lpString As LongPtr, ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal dwErrCode As Long)
+
+Function Shown(ByVal text As String) As String
+    Shown = Replace(Replace(text, vbCrLf, "/"), vbNullChar, "|")
+End Function
+
+Function ReadIni(ByVal section As String, ByVal key As String, ByVal file As String, Optional ByVal size As Long = 64) As String
+    Dim buffer As String, n As Long
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(section, key, "none  ", buffer, size, file)
+    ReadIni = n & ":" & Shown(Left$(buffer, n + 1))
+End Function
+
+Function Bytes(ByVal file As String) As String
+    Dim f As Integer, text As String
+    f = FreeFile
+    Open file For Binary As #f
+    text = Space$(LOF(f))
+    Get #f, , text
+    Close #f
+    Bytes = Shown(text)
+End Function
+
+Sub Main()
+    Dim r As Long, buffer As String, n As Long, ini As String, two As String, f As Integer
+    ini = "C:\Data\app.ini"
+    two = "C:\Data\two.ini"
+    SetLastError 5
+    Debug.Print ReadIni("Main", "Name", ini), Err.LastDllError
+    r = WritePrivateProfileString("Main", "Name", "Ann", ini)
+    Debug.Print r <> 0, Bytes(ini)
+    r = WritePrivateProfileString("Main", "Size", "12", ini)
+    r = WritePrivateProfileString("Main", "Name", "Bob", ini)
+    Debug.Print Bytes(ini), ReadIni("MAIN", "name", ini), ReadIni("Main", "Gone", ini)
+    r = WritePrivateProfileString("Main", "Size", vbNullString, ini)
+    Debug.Print r <> 0, Bytes(ini)
+
+    f = FreeFile
+    Open two For Output As #f
+    Print #f, "[One]"
+    Print #f, "a=""quoted"""
+    Print #f, "b='x'"
+    Print #f, "[Two]"
+    Print #f, "c=1"
+    Close #f
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(vbNullString, 0&, "", buffer, 64, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString("One", 0&, "", buffer, 64, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    Debug.Print ReadIni("One", "a", two), ReadIni("One", "b", two), ReadIni("One", "a", two, 4)
+    buffer = String$(64, "#")
+    n = GetPrivateProfileString(vbNullString, 0&, "", buffer, 5, two)
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 2))
+    r = WritePrivateProfileString("Two", 0&, 0&, two)
+    Debug.Print r <> 0, Bytes(two)
+
+    buffer = String$(16, "#")
+    n = GetPrivateProfileStringW(StrPtr("one"), StrPtr("A"), StrPtr(""), StrPtr(buffer), 16, StrPtr(two))
+    Debug.Print n & ":" & Shown(Left$(buffer, n + 1))
+    r = WritePrivateProfileStringW(StrPtr("One"), StrPtr("c"), StrPtr(ChrW(233)), StrPtr(two))
+    Debug.Print r <> 0, Bytes(two) = "[One]/a=""quoted""/b='x'/c=" & ChrW(233) & "/"
+
+    On Error Resume Next
+    r = WritePrivateProfileString("New", "k", "v", ini)
+    Debug.Print Err.Number <> 0, Bytes(ini)
+    Err.Clear
+    r = WritePrivateProfileString("Main", "k", "v", "app.ini")
+    Debug.Print Err.Number <> 0
+End Sub
+"##;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                "4:none|",
+                "2",
+                "True",
+                "[Main]/Name=Ann/",
+                "[Main]/Name=Bob/Size=12/",
+                "3:Bob|",
+                "4:none|",
+                "True",
+                "[Main]/Name=Bob/",
+                "8:One|Two||",
+                "4:a|b||",
+                "6:quoted|",
+                "1:x|",
+                "3:quo|",
+                "3:One||",
+                "True",
+                "[One]/a=\"quoted\"/b='x'/",
+                "6:quoted|",
+                "True",
+                "True",
+                "True",
+                "[Main]/Name=Bob/",
+                "True",
+            ],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn open_access_read_reads_a_read_only_file() {
+    // VBA reference, Open: access names "the operations permitted on the open file: Read,
+    // Write, or Read Write". A Binary or Random file opened Access Read is only read, so the
+    // read-only attribute does not stop it (it raised 70); Access Read Write still writes
+    // (bd-vms39).
+    let root = std::env::temp_dir().join(format!("calcvba-open-access-{}", std::process::id()));
+    let source = r#"
+Sub Main()
+    Dim s As String, b As Byte
+    Open "C:\Data\ro.txt" For Output As #1
+    Print #1, "abc"
+    Close #1
+    SetAttr "C:\Data\ro.txt", vbReadOnly
+    Open "C:\Data\ro.txt" For Binary Access Read As #1
+    s = Space$(3)
+    Get #1, , s
+    Debug.Print s, LOF(1), FileAttr(1, 1)
+    Close #1
+    Open "C:\Data\ro.txt" For Random Access Read As #2 Len = 1
+    Get #2, 2, b
+    Debug.Print b, FileAttr(2, 1)
+    Close #2
+    Debug.Print GetAttr("C:\Data\ro.txt") And vbReadOnly, FileLen("C:\Data\ro.txt")
+    SetAttr "C:\Data\ro.txt", vbNormal
+    Open "C:\Data\rw.txt" For Binary Access Read Write As #3
+    Put #3, , "xyz"
+    Close #3
+    Open "C:\Data\rw.txt" For Input Access Read As #3
+    Line Input #3, s
+    Close #3
+    Debug.Print s
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            ["abc", "5", "32", "98", "4", "1", "5", "xyz"],
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn faithful_declare_move_create_and_attribute_entries_use_the_path_map() {
+    // Win32 reference: MoveFileExW renames a file or folder on its volume and, with
+    // MOVEFILE_REPLACE_EXISTING, replaces an existing file; CreateDirectoryW fails with
+    // ERROR_ALREADY_EXISTS (183) or ERROR_PATH_NOT_FOUND (3, a missing intermediate folder);
+    // GetFileAttributesW gives the FILE_ATTRIBUTE_* bits (NORMAL, 0x80, alone) or
+    // INVALID_FILE_ATTRIBUTES. A move onto an existing name without the flag, a missing source
+    // and other flags are refused until Excel answers (dc-8svfs.7).
+    let root = std::env::temp_dir().join(format!("calcvba-movefile-{}", std::process::id()));
+    let source = r#"
+Private Declare PtrSafe Function MoveFileExW Lib "kernel32" (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CreateDirectoryW Lib "kernel32" (ByVal lpPathName As LongPtr, ByVal lpSecurityAttributes As LongPtr) As Long
+Private Declare PtrSafe Function GetFileAttributesW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
+Private Declare PtrSafe Sub SetLastError Lib "kernel32" (ByVal dwErrCode As Long)
+
+Sub Main()
+    Dim r As Long
+    Open "C:\Data\a.txt" For Output As #1
+    Print #1, "a"
+    Close #1
+    Open "C:\Data\b.txt" For Output As #1
+    Print #1, "bb"
+    Close #1
+    r = MoveFileExW(StrPtr("C:\Data\a.txt"), StrPtr("C:\Data\c.txt"), 0)
+    Debug.Print r <> 0, Dir$("C:\Data\a.txt") = "", FileLen("C:\Data\c.txt")
+    r = MoveFileExW(StrPtr("C:\Data\c.txt"), StrPtr("C:\Data\b.txt"), 1)
+    Debug.Print r <> 0, Dir$("C:\Data\c.txt") = "", FileLen("C:\Data\b.txt")
+    SetLastError 5
+    r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
+    Debug.Print r <> 0, GetAttr("C:\Data\Sub") And vbDirectory, Err.LastDllError
+    r = CreateDirectoryW(StrPtr("C:\Data\Sub"), 0)
+    Debug.Print r, Err.LastDllError
+    r = CreateDirectoryW(StrPtr("C:\Data\No\Deeper"), 0)
+    Debug.Print r, Err.LastDllError
+    r = MoveFileExW(StrPtr("C:\Data\Sub"), StrPtr("C:\Data\Moved"), 0)
+    Debug.Print r <> 0, Dir$("C:\Data\Moved", vbDirectory)
+    SetAttr "C:\Data\b.txt", vbReadOnly
+    Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt"))), Hex$(GetFileAttributesW(StrPtr("C:\Data\Moved")))
+    SetAttr "C:\Data\b.txt", vbNormal
+    Debug.Print Hex$(GetFileAttributesW(StrPtr("C:\Data\b.txt")))
+    SetLastError 5
+    Debug.Print GetFileAttributesW(StrPtr("C:\Data\none.txt")), Err.LastDllError
+    On Error Resume Next
+    r = MoveFileExW(StrPtr("C:\Data\b.txt"), StrPtr("C:\Data\Moved"), 0)
+    Debug.Print Err.Number <> 0, Dir$("C:\Data\b.txt") <> ""
+End Sub
+"#;
+    let runs = ["vm3", "jit"].map(|backend| {
+        let drive = root.join(backend);
+        fs::create_dir_all(drive.join("Data")).unwrap();
+        let entry = drive.join("entry.bas");
+        fs::write(&entry, source).unwrap();
+        (backend, run_mapped_path_probe(&entry, backend))
+    });
+    fs::remove_dir_all(root).unwrap();
+    for (backend, output) in runs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.split_whitespace().collect::<Vec<_>>(),
+            [
+                "True", "True", "3", "True", "True", "3", "True", "16", "5", "0", "183", "0", "3",
+                "True", "Moved", "1", "10", "80", "-1", "2", "True", "True"
             ],
             "{backend}"
         );

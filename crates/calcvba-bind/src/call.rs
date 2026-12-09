@@ -3195,16 +3195,29 @@ impl<'a> ProcLower<'a> {
         let owner_binding = self.resolve(owner)?;
         let (owner_kind, enum_scope) = kind_of(&owner_binding)?;
         if owner_kind == SymbolKind::Module {
-            // `Module1.Helper` from inside Module1: its own Private members are visible by
-            // the scope chain, so the member must be declared in a Module scope called `owner`.
-            let member_binding = self.resolve(member)?;
-            let (_, member_scope) = kind_of(&member_binding)?;
+            // `Module1.Helper` from inside Module1: its own Private members are visible, so
+            // the member must be declared in the procedure's module, called `owner`. It is
+            // looked up from the module's scope: a local of the same name does not hide it
+            // (the VBE, dap1 P2: `Shapes.n` reaches the module's `n` while a local `n` hides
+            // it from the bare name).
             let symbols = &self.g.env.symbols;
-            let scope = symbols.scope(member_scope).ok()?;
-            let name = scope.name.and_then(|id| symbols.name(id))?;
-            return (scope.kind == calcvba_symbol::model::ScopeKind::Module
-                && name.folded == calcvba_symbol::model::fold_identifier(owner))
-            .then_some(member_binding);
+            let mut scope = symbols.scope(self.info.proc_scope).ok();
+            while let Some(at) = scope
+                && at.kind != calcvba_symbol::model::ScopeKind::Module
+            {
+                scope = at.parent.and_then(|parent| symbols.scope(parent).ok());
+            }
+            let module = scope?;
+            let name = module.name.and_then(|id| symbols.name(id))?;
+            if name.folded != calcvba_symbol::model::fold_identifier(owner) {
+                return None;
+            }
+            let member_binding = self.g.env.resolve(
+                &calcvba_symbol::provider::ResolutionContext::at(module.id),
+                crate::unbracket_identifier(member),
+            )?;
+            let (_, member_scope) = kind_of(&member_binding)?;
+            return (member_scope == module.id).then_some(member_binding);
         }
         if owner_kind != SymbolKind::Enum {
             return None;

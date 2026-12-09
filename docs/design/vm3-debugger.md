@@ -387,7 +387,10 @@ control.
   - the 31-bit ids DAP clients expect;
   - source paths, and source references for modules without a file (workbook
     modules);
-  - launch arguments and the host's stdout/stderr;
+  - launch arguments and the host's stdout/stderr. Debug.Print reaches the
+    IDE once, through the agent: the host's stderr copy is dropped, also a
+    copy read after the agent closed. `exited` follows the host's last
+    events and output lines;
   - client quirks. DNA Kode's client counts `Content-Length` in UTF-16 units,
     so the adapter reads leniently and writes ASCII-only JSON.
 - The wire protocol is the agent's Rust API in JSON:
@@ -481,7 +484,7 @@ control.
 | `setVariable`, `setExpression` | `setVariable`/`setExpression`: `<evaluateName> = <value>` compiled as an Immediate statement in the frame and run there |
 | `evaluate {context}` | `watch`: an expression compiled in the frame (`compile_in_frame`, then `debug_execute`); `repl`: an Immediate line (a statement, or `?` and a print list), or an expression when it is no statement; `hover`: the VBE's Auto Data Tips, a variable or a field/element path read from storage, no VBA run. Object and record results expand. While no VBA runs (the VBE's design mode: before `configurationDone`, or a host between calls) `repl` and `watch` without a frame still run: `compile_in_project` compiles the input as a procedure of its own in the host's project, so it sees what the project makes public, and `Vm3::debug_execute_idle` runs it on an empty stack; a `repl` line can stop in a procedure it calls, over `[<Debug Window>]`; `hover` needs a stop |
 | `continue`, `next`, `stepIn`, `stepOut`, `pause` | `DebugStep::{Continue, Over, Into, Out}`; pause through the attention flag |
-| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. The stopped procedure goes on with its edit from its stop line; an edit to a caller on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while stopped or before `configurationDone`; the client then sets the edited sources' breakpoints again |
+| `applyEdits {edits: [{source, text?}]}` (CalcVBA's own; DAP has none) | `applyEdits {module id, text}`. The host compiles the edited project, keeping the running program's import numbering, and `debug_replace_program` takes it. The reply names the changed procedures and a `loadedSource` changed event follows per module. The stopped procedure goes on with its edit from its stop line; an edit to a caller on the stack, or to anything but bodies, fails as needing a reset and leaves the run as it was. Allowed while no VBA runs: stopped, before `configurationDone`, or in a host between calls (the VBE's design mode, where a body edit runs from the next call and module variables keep their values); the client then sets the edited sources' breakpoints again |
 | `terminate` | The VBE's Reset: a stopped or running run ends as `End` ends it; a host between calls ends no run. `Session::take_reset` tells the host to reset module-level and Static state; a host that links a fresh VM for that hands the debugger over (`Vm3::debug_hand_over`: breakpoints, watches, Error Trapping, front end, pause flag and edits move). A launched host then exits (`exited`, `terminated`); an attached host that stays loaded stays attached (`continued`) |
 | `restart` | Launch sessions: Reset, start the host again on the files as saved, replay the exception filter, breakpoints and data breakpoints under the DAP ids the client has, run. Refused in attach sessions |
 | `disconnect` | Launch: ends the host. Attach: detach clears breakpoints, watches and error trapping and lets the host run on (`terminateDebuggee` resets first) |

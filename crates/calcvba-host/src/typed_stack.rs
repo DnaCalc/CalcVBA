@@ -795,7 +795,7 @@ impl TypedStack {
                         *binding,
                         value.clone(),
                         program,
-                        &entries[current],
+                        Some(&entries[current]),
                     )?;
                     let frame = &mut self.frames.last_mut().ok_or(5)?.activation;
                     let ty = frame

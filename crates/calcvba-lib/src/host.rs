@@ -765,15 +765,33 @@ pub fn evaluate_foreign(args: &[Variant], host: &dyn HostServices) -> LibResult<
 }
 
 // ── Diagnostics ──
+/// `Debug.Print <output list>`. The binder passes `Print #`'s print arguments without a
+/// file number: `args[0]` the separator spec, `args[1]` the item kind spec, then the
+/// items. The Print method page's rules are `Print #`'s: `;` or a space keeps the
+/// insertion point after the last character, `,` moves to the next print zone, and a
+/// trailing `;`/`,` keeps the Immediate line open. The Immediate window has no width.
 pub fn debug_print(args: &[Variant], host: &dyn HostServices) -> LibResult<Variant> {
-    Ok(host.diag().debug_print_variant(print_joined(args))?)
+    let spec = |index: usize| {
+        opt(args, index)
+            .and_then(|value| value.as_bstr())
+            .map(|spec| spec.as_str())
+            .unwrap_or_default()
+    };
+    let record = assemble_print_record_with_column(
+        &spec(0),
+        &spec(1),
+        args.get(2..).unwrap_or(&[]),
+        host.diag().debug_print_column(),
+        0,
+    )?;
+    Ok(host
+        .diag()
+        .debug_write_variant(Variant::from_string(record))?)
 }
 
-/// Join `Print`/`Debug.Print` arguments into the single display string the host
-/// emits. VBA's `,` separator advances to the next print zone; we render it as a
-/// tab (the `;` no-space separator and `Tab()`/`Spc()` positioning are a deferred
-/// fidelity refinement — see POST_CLEANUP.md). An empty arg list prints a blank
-/// line.
+/// Join a stdio host's console `Print` arguments (not VBA; `Debug.Print` and
+/// `Print #` lay out their output lists) into one tab-separated line. An empty arg
+/// list prints a blank line.
 fn print_joined(args: &[Variant]) -> Variant {
     let text = args
         .iter()

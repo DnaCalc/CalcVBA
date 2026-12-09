@@ -374,3 +374,77 @@ fn the_ide_breaks_on_a_line_of_the_file_the_project_file_names() {
     assert_eq!(frame["source"]["path"], json!(file), "{frame}");
     assert_eq!(value, XlValue::Num(10.0));
 }
+
+/// bd-jctdw: a project that references another VBA project, under the debugger. The IDE
+/// breaks on `Quarter = Half(Half(x))` in the project's own App.bas; the recalculation stops
+/// there and, continued, calls into the referenced project and gives 2.5.
+#[test]
+fn a_project_that_references_another_stops_in_its_own_function() {
+    let _one = ONE_DEBUGGER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("calcvba-excel-refdebug-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::udf_calls::write_app_and_lib(&dir);
+    let (host, paths) = UdfHost::load_file(
+        &dir.join("App.basproj"),
+        Arc::new(calcvba_symbol::CatalogTypeLibResolver),
+        None,
+        Run::Debugging,
+    )
+    .unwrap();
+    let file = dir.join("App.bas").to_string_lossy().into_owned();
+    assert!(
+        paths.contains(&("AppCode".to_string(), file.clone())),
+        "{paths:?}"
+    );
+    let (wake, woken) = mpsc::channel();
+    host.listen(DebugOptions {
+        program: dir.join("App.basproj").to_string_lossy().into_owned(),
+        paths,
+        wake: Some(Arc::new(move || {
+            let _ = wake.send(());
+        })),
+        pump: Some((Box::new(|| {}), Duration::from_millis(2))),
+    })
+    .unwrap();
+    let (ready, configured) = mpsc::channel();
+    let path = file.clone();
+    let ide = std::thread::spawn(move || {
+        let mut ide = Ide::start();
+        ide.request("initialize", json!({"adapterID": "calcvba"}));
+        ide.request("attach", json!({"processId": std::process::id()}));
+        ide.event("initialized");
+        let set = ide.request(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": [{"line": 3}]}),
+        );
+        ide.request("configurationDone", json!({}));
+        ready.send(()).unwrap();
+        let stopped = ide.event("stopped");
+        let stack = ide.request("stackTrace", json!({"threadId": 1}));
+        let frame = stack["stackFrames"][0].clone();
+        let x = ide.request(
+            "evaluate",
+            json!({"expression": "x", "frameId": frame["id"], "context": "watch"}),
+        )["result"]
+            .clone();
+        ide.request("continue", json!({"threadId": 1}));
+        ide.request("disconnect", json!({}));
+        (set, stopped, frame, x)
+    });
+    idle_until(&host, &woken, || configured.try_recv().is_ok());
+    let value = host.call(0, &[XlValue::Num(10.0)]);
+    idle_until(&host, &woken, || ide.is_finished());
+    let (set, stopped, frame, x) = ide.join().unwrap();
+    host.stop_debugging().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    assert_eq!(stopped["reason"], "breakpoint", "{stopped}");
+    assert_eq!(frame["name"], "VBAProject.AppCode.Quarter", "{frame}");
+    assert_eq!(frame["line"], 3, "{frame}");
+    assert_eq!(frame["source"]["path"], json!(file), "{frame}");
+    assert_eq!(x, "10");
+    assert_eq!(value, XlValue::Num(2.5));
+}

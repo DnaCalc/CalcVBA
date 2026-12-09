@@ -273,7 +273,11 @@ fn put_writes_array_data() {
         });
         let written = (std::fs::read(&binary), std::fs::read(&random));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(outcome.unsupported.is_none(), "{executor:?}: {:?}", outcome.unsupported);
+        assert!(
+            outcome.unsupported.is_none(),
+            "{executor:?}: {:?}",
+            outcome.unsupported
+        );
         outcome
             .result
             .unwrap_or_else(|e| panic!("{executor:?}: run failed: {e}"));

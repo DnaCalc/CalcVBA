@@ -118,22 +118,63 @@ pub fn parse_vba_number(s: &str) -> Result<f64, NumberTextError> {
         Some(i) => (&body[..i], &body[i + 1..]),
         None => (body, "0"),
     };
-    let mantissa = first_significant_digits(mantissa, 20);
-    let (whole, frac) = mantissa.split_once('.').unwrap_or((&mantissa, ""));
-    let whole = if whole.is_empty() { "0" } else { whole };
-    let frac = if frac.is_empty() { "0" } else { frac };
-    let value: f64 = format!("{whole}.{frac}e{exponent}")
-        .parse()
-        .map_err(|_| NumberTextError::Mismatch)?;
+    let value = decimal_text_value(mantissa, exponent, 20).ok_or(NumberTextError::Mismatch)?;
     if !value.is_finite() {
         return Err(NumberTextError::Overflow);
     }
     Ok(if negative { -value } else { value })
 }
 
-/// `digits[.digits]` with every digit after the first `count` significant ones made 0. Excel VBA
-/// reads number text into a Double this way: `CDbl("1.000000000000000111022303")` is 1, below the
-/// nearest Double's 1.0000000000000002 (wfx1's conv-text-edges).
+/// The Double Excel VBA reads from `digits[.digits]` and a decimal exponent: the nearest one to
+/// the first `significant` digits (20 in the conversions, 30 in Val). `CDbl` of
+/// "1.000000000000000111022303" is 1, below the nearest Double's 1.0000000000000002 (wfx1's
+/// conv-text-edges). From 2^-1021 up the smallest Doubles round twice, as if what the nearest
+/// Double leaves over were itself rounded to a Double, a multiple of 2^-1074, and added back
+/// (wfx1's numtext-shape).
+pub fn decimal_text_value(mantissa: &str, exponent: &str, significant: usize) -> Option<f64> {
+    let mantissa = first_significant_digits(mantissa, significant);
+    let (whole, frac) = mantissa.split_once('.').unwrap_or((&mantissa, ""));
+    let value: f64 = format!("0{whole}.{frac}0e{exponent}").parse().ok()?;
+    // Above this, 30 digits are too coarse to show the second rounding.
+    if !(2.0 * f64::MIN_POSITIVE..1e-290).contains(&value) {
+        return Some(value);
+    }
+    let exponent: i64 = exponent.parse().ok()?;
+    Some(value + small_text_minus(whole, frac, exponent, value))
+}
+
+/// `whole.frac * 10^exponent - value`, both below 1, as the nearest Double.
+fn small_text_minus(whole: &str, frac: &str, exponent: i64, value: f64) -> f64 {
+    // Every decimal place of a Double, and of 30 digits from 2^-1021 up.
+    const PLACES: usize = 1100;
+    let digits: Vec<u8> = whole.bytes().chain(frac.bytes()).collect();
+    let text: Vec<u8> = (whole.len() as i64 + exponent..)
+        .take(PLACES)
+        .map(|i| usize::try_from(i).ok().and_then(|i| digits.get(i)).copied())
+        .map(|digit| digit.unwrap_or(b'0'))
+        .collect();
+    let exact = format!("{value:.PLACES$}");
+    let exact = &exact.as_bytes()["0.".len()..];
+    let below = text.as_slice() < exact;
+    let (large, small) = if below {
+        (exact, &*text)
+    } else {
+        (&*text, exact)
+    };
+    let mut difference = vec![0; PLACES];
+    let mut borrow = 0;
+    for i in (0..PLACES).rev() {
+        let digit = large[i] as i8 - small[i] as i8 - borrow;
+        borrow = i8::from(digit < 0);
+        difference[i] = b'0' + (digit + 10 * borrow) as u8;
+    }
+    let difference: f64 = format!("0.{}", String::from_utf8_lossy(&difference))
+        .parse()
+        .unwrap_or(0.0);
+    if below { -difference } else { difference }
+}
+
+/// `digits[.digits]` with every digit after the first `count` significant ones made 0.
 fn first_significant_digits(mantissa: &str, count: usize) -> String {
     let mut significant = 0;
     mantissa
@@ -739,11 +780,31 @@ pub fn variant_to_vba_string(value: &Variant) -> Result<BStr, String> {
         VarType::Null => {
             return Err("runtime error: 13 (Type mismatch)".to_string());
         }
-        VarType::Object | VarType::ArrayVariant | VarType::Record | VarType::ProcRef => {
+        VarType::ArrayVariant => {
+            return byte_array_string(value)
+                .unwrap_or_else(|| Err("cannot convert ArrayVariant to String".to_string()));
+        }
+        VarType::Object | VarType::Record | VarType::ProcRef => {
             return Err(format!("cannot convert {:?} to String", value.vtype()));
         }
     };
     Ok(text)
+}
+
+/// The String whose storage is a Byte array's bytes, which is what the array Let-converts to
+/// (Excel: `bb = "AB": s = bb` gives "AB"; an odd byte stays, portable-host-cpa1 c7d). `None` for
+/// any other value.
+pub fn byte_array_string(value: &Variant) -> Option<Result<BStr, String>> {
+    let array = value
+        .as_safearray()
+        .filter(|array| array.element_vartype() == crate::safe_array::VT_UI1_VALUE)?;
+    let bytes: Option<Vec<u8>> = array
+        .variant_elements()
+        .and_then(|elements| elements.iter().map(Variant::as_u8).collect());
+    Some(match bytes {
+        Some(bytes) => BStr::from_bytes(&bytes),
+        None => Err("Byte array has no elements".to_string()),
+    })
 }
 
 /// Convert a `Decimal96` to the nearest `f64`. The 96-bit magnitude is divided
@@ -1190,6 +1251,26 @@ mod tests {
             ),
         ] {
             assert_eq!(super::parse_vba_number(text), Ok(want), "{text}");
+        }
+    }
+
+    /// Excel VBA's CDbl, wfx1's numtext-shape: the first is above the tie and the last below.
+    #[test]
+    fn number_text_near_the_smallest_normal_double_rounds_twice() {
+        for (text, want) in [
+            ("4.4501477170144033E-308", 0x0020_0000_0000_0000),
+            ("4.4501477170144038E-308", 0x0020_0000_0000_0001),
+            ("4.4501477170144042E-308", 0x0020_0000_0000_0002),
+            ("8.9002954340288050E-308", 0x0030_0000_0000_0000),
+            ("3.56011817361152261E-307", 0x0050_0000_0000_0000),
+            ("3.56011817361152339E-307", 0x0050_0000_0000_0002),
+            ("2.2250738585072014E-308", 0x0010_0000_0000_0000),
+        ] {
+            assert_eq!(
+                super::parse_vba_number(text).unwrap().to_bits(),
+                want,
+                "{text}"
+            );
         }
     }
 

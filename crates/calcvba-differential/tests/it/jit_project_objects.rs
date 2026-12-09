@@ -815,21 +815,21 @@ fn jit_project_object_default_member_property_set_matches_vm3_without_fallback()
 }
 
 #[test]
-fn jit_project_typeof_unset_object_matches_vm3_without_fallback() {
+fn jit_project_typeof_unset_object_raises_91_as_vm3_does() {
     let modules = [
         (
             "Main",
             Procedural,
-            "Public r As Long\nSub Main()\n  Dim w As Widget\n  If TypeOf w Is Widget Then\n    r = 7\n  Else\n    r = 3\n  End If\nEnd Sub\n",
+            "Public r As Long\nSub Main()\n  On Error Resume Next\n  Dim w As Widget\n  Dim b As Boolean\n  b = TypeOf w Is Widget\n  If Err.Number = 91 Then r = 91\nEnd Sub\n",
         ),
         ("Widget", Class, "' project class marker\n"),
     ];
 
     let vm3 = run_modules(Executor::Vm3, &modules, "VBAProject");
-    assert_completed_with_i32("VM3", vm3, 3);
+    assert_completed_with_i32("VM3", vm3, 91);
 
     let jit = run_modules(Executor::Jit, &modules, "VBAProject");
-    assert_completed_with_i32("JIT", jit, 3);
+    assert_completed_with_i32("JIT", jit, 91);
 }
 
 #[test]
@@ -851,21 +851,21 @@ fn jit_project_typeof_live_object_matches_vm3_without_fallback() {
 }
 
 #[test]
-fn jit_project_typeof_nothing_matches_vm3_without_descriptors() {
+fn jit_project_typeof_nothing_raises_91_as_vm3_does() {
     let modules = [
         (
             "Main",
             Procedural,
-            "Public r As Long\nSub Main()\n  If TypeOf Nothing Is Widget Then\n    r = 7\n  Else\n    r = 3\n  End If\nEnd Sub\n",
+            "Public r As Long\nSub Main()\n  On Error Resume Next\n  Dim b As Boolean\n  b = TypeOf Nothing Is Widget\n  If Err.Number = 91 Then r = 91\nEnd Sub\n",
         ),
         ("Widget", Class, "' project class marker\n"),
     ];
 
     let vm3 = run_modules(Executor::Vm3, &modules, "VBAProject");
-    assert_completed_with_i32("VM3", vm3, 3);
+    assert_completed_with_i32("VM3", vm3, 91);
 
     let jit = run_modules(Executor::Jit, &modules, "VBAProject");
-    assert_completed_with_i32("JIT", jit, 3);
+    assert_completed_with_i32("JIT", jit, 91);
 }
 
 /// MS-VBAL 5.6.7: a `TypeOf...Is` whose value is of none of the named types is False. A Variant

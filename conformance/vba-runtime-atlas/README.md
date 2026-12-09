@@ -118,7 +118,7 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `maths-edges` | 1,656 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): special words (signed zero, subnormals, infinities, NaNs), k*pi/2 neighbours, 2^k, the trig error-5 words, Exp and Log range edges, rounding ties for Round, Int, Fix and the conversions, `^` and the arithmetic operators over subtype pairs, Rnd seeds |
 | `probe-cells` | 28 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): `CVar` of every cell kind, which must come back unchanged (the probe's own check in Excel) |
 | `pow-shape` | 2,000 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): `^` over Double pairs (fractional and integer exponents, wide magnitudes, negative bases) |
-| `pow-tie-shape` | 1,616 | none yet (dc-q6brh.112): `^` where the exact power is within 0.012 ulp of a tie, so the answer tells one C runtime `pow` from another: integer powers of decimals, compound growth, fractional exponents, wide magnitudes |
+| `pow-tie-shape` | 1,616 | wfx1-r2 (Excel 16.0.20625, 64-bit, 2026-12-09; dc-q6brh.112): `^` where the exact power is within 0.012 ulp of a tie, so the answer tells one C runtime `pow` from another: integer powers of decimals, compound growth, fractional exponents, wide magnitudes |
 | `round-shape` | 1,315 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): Round over decimal ties as stored Doubles, exact and near .5 ties, digit counts 0..22, Currency |
 | `conv-shape` | 1,068 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): CInt CLng CByte CLngLng CCur CSng over ties and near ties, LongLong edges, Hex and Oct, and `CStr(CDec(x))` (the digits CDec keeps from Doubles and Singles, and whether text keeps the Decimal scale) |
 | `cy-shape` | 1,307 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09): Currency `* / +` rounding, Int Fix Abs Round of Currency, `\` and Mod operand rounding, Integer and Long overflow |
@@ -136,12 +136,13 @@ finished batches are kept. `save` checks every row was answered and writes `exce
 | `logic-edges` | 2,244 | vra1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09; dc-759hh.1): Not And Or Xor Eqv Imp over 20 x 20 subtype pairs (Null, Empty, Boolean, Byte, Integer, Long, LongLong, halves and 2^31-0.5 as Double, Single, Currency, Date, numeric and other text, Error) and Not over 38 cells; CLngPtr ties, LongLong edges and other subtypes; IsArray IsEmpty IsError IsNull IsObject IsMissing of every cell kind and of the Error values 0, 448 and 80020004 |
 | `conv-text-edges` | 6,586 | wfx1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09; dc-759hh.4): `&H`/`&O` text of 1 to 23 digits into every numeric target, Let and `+`; decimal text on and beside the ties between neighbouring Doubles at 16 to 40 significant digits into CDbl, Val, Let, CSng, CCur and CDate; the one-letter time designators (`1:30 p`); NaN, infinities and the Date range edges from a Variant into a Date |
 | `week-shape` | 14,112 | wfx1-r1 (Excel 16.0.20625, 64-bit, 2026-12-09; dc-759hh.4): Format "ww" and DatePart "ww" for 24 December to 8 January of 2009/10 to 2029/30, every first day of the week and first week of the year |
-| `numtext-shape` | 5,901 | none yet (dc-759hh.4): number text at the ties of tiny Doubles, and 2^-54 to 2^-104 either side of ties over the exponent range, into CDbl and Val; Val at 26 to 45 digits; dotted date text with 26 to 45 zeros, and a time before a date, into CDate, IsDate, TimeValue and DateValue |
+| `numtext-shape` | 5,901 | wfx1-r2 (Excel 16.0.20625, 64-bit, 2026-12-09; dc-759hh.4): number text at the ties of tiny Doubles, and 2^-54 to 2^-104 either side of ties over the exponent range, into CDbl and Val; Val at 26 to 45 digits; dotted date text with 26 to 45 zeros, and a time before a date, into CDate, IsDate, TimeValue and DateValue |
 
 `atlas.py rows` regenerates every set without a `captured` in its name. `maths-edges`, `logic-edges` and `probe-cells` are the maths
 canaries; `conv-edges`, `typelib-edges`, `text-edges`, `date-edges` and `fin-edges` the conversion, text, date and financial ones: the test runs them on every host and after every change to CalcVBA's runtime functions.
 `pow-shape` is the `^` counterpart of MathShape: on Windows, `atlas.py score-crt` counts how
-many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Recipe-driven rows
+many of Excel's answers each C runtime (msvcr100/110/120, ucrtbase) reproduces, per function. Excel's `^` is
+ucrtbase's `pow`, and `crates/calcvba-runtime/src/pow.rs` gives the same answers on every host. Recipe-driven rows
 (DnaCalc's `dnacalc-gen/1` with index addressing) are the smart-fuzzer programmes of dc-759hh.8.
 
 ## Families, in order

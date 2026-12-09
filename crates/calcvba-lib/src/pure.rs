@@ -118,18 +118,11 @@ fn string_units(value: &Variant) -> LibResult<Vec<u16>> {
 fn string_bytes(value: &Variant) -> LibResult<Vec<u8>> {
     // A Byte array reads as the String whose storage is those bytes, as its Let conversion does
     // (Excel 16.0.20625, ww33 win32.bas: `MidB(tz, 5, 64)` over `Dim tz(0 To 171) As Byte`).
-    if let Some(array) = value.as_safearray()
-        && array.element_vartype() == VT_UI1_VALUE
-    {
-        return array
-            .variant_elements()
-            .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))?
-            .iter()
-            .map(|byte| {
-                byte.as_u8()
-                    .ok_or_else(|| LibError::type_mismatch("expected a Byte array"))
-            })
-            .collect();
+    if let Some(text) = calcvba_runtime::coerce::byte_array_string(value) {
+        return Ok(Variant::from_string(text?)
+            .borrowed_string_bytes()
+            .unwrap_or_default()
+            .to_vec());
     }
     match value.borrowed_string_bytes() {
         Some(bytes) => Ok(bytes.to_vec()),
@@ -2503,7 +2496,7 @@ pub fn len_b(args: &[Variant]) -> LibResult<Variant> {
         },
         VarType::Empty | VarType::Null => 0,
         VarType::Error => return Err(LibError::type_mismatch("LenB of an error value")),
-        _ => as_str(value)?.encode_utf16().count() * 2,
+        _ => string_bytes(value)?.len(),
     };
     Ok(vi32(bytes as i32))
 }
@@ -2769,8 +2762,16 @@ fn val_decimal_prefix(text: &str) -> Option<(f64, &str)> {
         }
     }
 
-    let token = text[..pos].replace(['d', 'D'], "E");
-    token.parse::<f64>().ok().map(|value| (value, &text[pos..]))
+    let signed = text.starts_with(['+', '-']);
+    let exponent = if pos > mantissa_end {
+        &text[mantissa_end + 1..pos]
+    } else {
+        "0"
+    };
+    let mantissa = &text[usize::from(signed)..mantissa_end];
+    let value = calcvba_runtime::coerce::decimal_text_value(mantissa, exponent, 30)?;
+    let value = if text.starts_with('-') { -value } else { value };
+    Some((value, &text[pos..]))
 }
 pub fn cdate(args: &[Variant]) -> LibResult<Variant> {
     let v = need(args, 0)?;
@@ -4326,12 +4327,12 @@ pub fn type_name(args: &[Variant]) -> LibResult<Variant> {
         VarType::Currency => "Currency",
         VarType::Date => "Date",
         VarType::String => "String",
+        // Nothing is no object, or the runtime's placeholder for it. An object the runtime did
+        // not make has no identity number and is still an object.
         VarType::Object
             if value
                 .as_object_ref()
-                .map(|object| object.raw())
-                .unwrap_or(0)
-                == 0 =>
+                .is_none_or(|object| object.is_nothing_placeholder()) =>
         {
             "Nothing"
         }
@@ -4612,6 +4613,47 @@ pub fn grant_access_to_multiple_files(args: &[Variant]) -> LibResult<Variant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `TypeName` documents "Nothing" for an "object variable that doesn't refer to an object".
+    /// An object the runtime did not make is its interface pointer and has no identity number
+    /// of the runtime's, and it is an object that is there.
+    #[test]
+    fn type_name_of_an_object_the_runtime_did_not_make_is_not_nothing() {
+        use calcvba_runtime::com::{E_NOINTERFACE, Guid, HResult, IUnknownVtbl};
+        use core::ffi::c_void;
+        unsafe extern "system" fn query(
+            _: *mut c_void,
+            _: *const Guid,
+            out: *mut *mut c_void,
+        ) -> HResult {
+            // SAFETY: the caller's out pointer.
+            unsafe { out.write(core::ptr::null_mut()) };
+            E_NOINTERFACE
+        }
+        unsafe extern "system" fn count(_: *mut c_void) -> u32 {
+            1
+        }
+        static TABLE: IUnknownVtbl = IUnknownVtbl {
+            query_interface: query,
+            add_ref: count,
+            release: count,
+        };
+        // The object: one pointer to its vtable.
+        let stranger: *const IUnknownVtbl = &TABLE;
+        // SAFETY: a live object whose reference counting does nothing.
+        let object = unsafe {
+            calcvba_runtime::ObjectRef::from_raw_iunknown_addref(
+                core::ptr::from_ref(&stranger).cast_mut().cast(),
+            )
+        }
+        .unwrap();
+        let name = |value: Variant| {
+            let name = type_name(&[value]).unwrap();
+            name.as_bstr().unwrap().as_str().to_string()
+        };
+        assert_eq!(name(Variant::from_object_ref(object)), "Object");
+        assert_eq!(name(Variant::nothing()), "Nothing");
+    }
 
     /// Excel VBA's FormatNumber family (vra1's atlas run, conv-edges.2775 to .3431): a value that
     /// rounds to zero shows no sign, date text formats as its serial, and FormatDateTime checks
@@ -5015,6 +5057,20 @@ mod tests {
     }
     fn bstr_units(result: LibResult<Variant>) -> Vec<u16> {
         result.unwrap().as_bstr().unwrap().payload_units().to_vec()
+    }
+
+    /// Excel VBA, wfx1's numtext-shape.
+    #[test]
+    fn val_reads_thirty_significant_digits() {
+        assert_eq!(
+            val_("1.00000000000000011102230246252E0"),
+            1.000_000_000_000_000_2
+        );
+        assert_eq!(val_("1.000000000000000111022302462516E0"), 1.0);
+        assert_eq!(
+            val_("4.4501477170144033E-308").to_bits(),
+            0x0020_0000_0000_0000
+        );
     }
 
     /// Excel VBA under code page 1252 (the atlas's text-edges.2085-2126): the case conversions

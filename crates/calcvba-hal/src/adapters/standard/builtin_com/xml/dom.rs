@@ -116,17 +116,20 @@ pub(super) struct ParseError {
     pub line: i32,
     pub line_position: i32,
     pub file_position: i32,
-    pub source_text: String,
+    pub source_text: Vec<u16>,
     pub url: String,
 }
 
 /// The document's properties.
+#[derive(Clone)]
 pub(super) struct Settings {
     pub asynchronous: bool,
     pub validate_on_parse: bool,
     pub resolve_externals: bool,
     pub preserve_white_space: bool,
     pub prohibit_dtd: bool,
+    /// The `MaxElementDepth` property: 0 for any.
+    pub max_element_depth: usize,
     /// `SelectionLanguage` is XPath, not XSLPattern.
     pub xpath: bool,
     /// `SelectionNamespaces` as set, and the prefixes it declares.
@@ -156,7 +159,9 @@ impl Dom {
                 validate_on_parse: true,
                 resolve_externals: !six,
                 preserve_white_space: false,
-                prohibit_dtd: true,
+                // Excel, portable-host-cpa1 c6a.
+                prohibit_dtd: six,
+                max_element_depth: if six { 256 } else { 0 },
                 xpath: six,
                 namespaces_text: String::new(),
                 namespaces: Vec::new(),
@@ -352,6 +357,28 @@ pub(super) fn detach(nodes: &mut [Node], id: usize) {
         nodes[parent].children.retain(|&child| child != id);
         nodes[parent].attributes.retain(|&child| child != id);
     }
+}
+
+/// Joins the text nodes next to each other in an element and in what it holds.
+pub(super) fn normalize(nodes: &mut [Node], id: usize) {
+    let mut kept: Vec<usize> = Vec::new();
+    for child in std::mem::take(&mut nodes[id].children) {
+        if let Some(&last) = kept.last()
+            && nodes[last].kind == Kind::Text
+            && nodes[child].kind == Kind::Text
+        {
+            let text = nodes[child].value.clone();
+            nodes[last].value.push_str(&text);
+            nodes[last].space_after = nodes[child].space_after;
+            nodes[child].parent = None;
+            continue;
+        }
+        if nodes[child].kind == Kind::Element {
+            normalize(nodes, child);
+        }
+        kept.push(child);
+    }
+    nodes[id].children = kept;
 }
 
 /// Copies a node, its attributes and with `deep` its children to the end of `target`, outside

@@ -8,6 +8,7 @@ Attribute VB_Exposed = True
 Option Explicit
 Private balance As Long
 Private label As String
+Private kept As Object
 Private Sub Class_Initialize()
     balance = 10
     Opened = Opened + 1
@@ -103,4 +104,77 @@ Public Function Total(ByVal source As Object) As Long
 End Function
 Public Function Fourth(ByVal source As Object) As Long
     Fourth = source(4)
+End Function
+Public Function Chain(ByVal source As Object) As Long
+    Chain = source.Child.Answer(2)
+End Function
+Public Sub Hold(ByVal source As Object)
+    Set kept = source
+    Set source.Owner = Me
+    source.Keep Me
+End Sub
+Public Function Held() As Long
+    Held = kept.Answer(5)
+    Set kept = Nothing
+End Function
+Public Function Cells(ByVal source As Object) As String
+    source.Cell(2, 3) = 7
+    source(4) = 9
+    With source
+        .Note = "with"
+        Cells = .Note & ":" & CStr(.Cell(2, 3)) & ":" & CStr(source Is Nothing) & ":" & CStr(source Is kept)
+    End With
+End Function
+Public Function Kind(ByVal source As Object) As String
+    Kind = TypeName(source)
+End Function
+Public Function Plus(ByVal source As Object) As Long
+    Plus = source + 1
+End Function
+Public Function Shown(ByVal source As Object) As String
+    Dim value As Variant
+    value = source
+    Shown = TypeName(value) & ":" & CStr(value)
+End Function
+Public Function Added(ByVal source As Object) As Long
+    Dim held As Variant
+    Set held = source
+    Added = held + 1
+End Function
+Public Function Text(ByVal source As Object) As String
+    Dim held As Variant
+    Set held = source
+    Text = CStr(source) & "|" & CStr(held) & "|" & held & "x" & "|" & CStr(-held)
+End Function
+Public Function Alike(ByVal source As Object, ByVal other As Object) As Boolean
+    Alike = source Is other
+End Function
+Public Function Unset() As String
+    Dim z As Variant, o As Object, n As Variant, s As String
+    Set z = Nothing
+    On Error Resume Next
+    n = z + 1: Unset = CStr(Err.Number): Err.Clear
+    n = 1 - z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z * 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z / 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z \ 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z Mod 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z ^ 2: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    s = z & "x": Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    s = "x" & z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = (z < 1): Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = (z = "a"): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z And 1: Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = z Or 1: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Not z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = -z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    s = CStr(z): Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    s = CStr(o): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Len(z): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Abs(z): Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = z Like "x": Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = o + 1: Unset = Unset & "|" & CStr(Err.Number): Err.Clear
+    n = z + Null: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Null + z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
+    n = Null & z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
 End Function

@@ -1,7 +1,7 @@
 //! Shared native library calls and VBA activation/error state.
 use super::services::{read, runtime, shutdown, write};
 use calcvba_rt_abi::native_export::Context;
-use calcvba_runtime::{VarType, Variant};
+use calcvba_runtime::{ObjectRefExt, VarType, Variant};
 
 pub(super) type Frame = (u32, calcvba_rt_abi::SavedErrState, i32, Vec<u32>, String);
 
@@ -64,6 +64,24 @@ pub unsafe extern "C" fn cvb_library(
                     arguments.add(index).read(),
                     metadata.add(index + 2).read(),
                 )?);
+            }
+            // A library function reads an object argument's default member, except those
+            // that take the object itself.
+            if calcvba_bundle::NativeImplId::ALL
+                .get(native as usize)
+                .is_some_and(|id| !id.keeps_object_args())
+            {
+                for value in &mut values {
+                    if !holds_object(value) {
+                        continue;
+                    }
+                    // A value-reading function of Nothing is error 91.
+                    if is_nothing(value) {
+                        return Err(91);
+                    }
+                    let object = std::mem::replace(value, Variant::empty());
+                    *value = super::members::own_value(context, object)?;
+                }
             }
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
@@ -308,6 +326,52 @@ pub(super) unsafe fn raise_explicit(
     }
 }
 
+/// Whether `value` is an object value: an object or Nothing.
+fn holds_object(value: &Variant) -> bool {
+    matches!(value.core().raw_vt(), 9 | 13)
+}
+
+/// Whether an object value is Nothing.
+fn is_nothing(value: &Variant) -> bool {
+    value
+        .as_object_ref()
+        .is_none_or(|object| object.is_nothing_placeholder())
+}
+
+/// A binary operator's operands when one holds an object, as VM3's `operator_pair` reads
+/// them, left first: Nothing is error 13 in arithmetic and 91 in every other operator, before
+/// Null is looked at, and a client's object gives its default member. An operand that holds
+/// one of the image's own class objects leaves both as they are.
+///
+/// # Safety
+/// Context is the active frame's; an object in an operand is a live COM object of this thread.
+unsafe fn operands(
+    context: *mut Context,
+    a: Variant,
+    b: Variant,
+    arithmetic: bool,
+) -> Result<(Variant, Variant), i32> {
+    if !holds_object(&a) && !holds_object(&b) {
+        return Ok((a, b));
+    }
+    if !matches!(calcvba_rt_abi::class_operand_pick(&a, &b), Ok(None)) {
+        return Ok((a, b));
+    }
+    let value = |value: Variant| {
+        if !holds_object(&value) {
+            Ok(value)
+        } else if is_nothing(&value) {
+            Err(if arithmetic { 13 } else { 91 })
+        } else {
+            // SAFETY: inherited.
+            unsafe { super::members::own_value(context, value) }
+        }
+    };
+    let a = value(a)?;
+    let b = value(b)?;
+    Ok((a, b))
+}
+
 /// # Safety
 /// All cells have the exact declared native kinds and remain live for the call.
 #[unsafe(no_mangle)]
@@ -328,8 +392,12 @@ pub unsafe extern "C" fn cvb_value_binary(
         // SAFETY: generated operands are borrowed only while materializing values;
         // all runtime calls receive private, nonaliasing input/output Variants.
         unsafe {
-            let a = read(context, a, ak)?;
-            let b = read(context, b, bk)?;
+            let (a, b) = operands(
+                context,
+                read(context, a, ak)?,
+                read(context, b, bk)?,
+                family == 0,
+            )?;
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
             let state = calcvba_rt_abi::exec_state_as_raw(&mut *state);
@@ -399,7 +467,7 @@ pub unsafe extern "C" fn cvb_value_unary(
         // SAFETY: inputs are materialized before calling shared runtime helpers;
         // output is private and cannot alias the owned input Variant.
         unsafe {
-            let input = read(context, input, from)?;
+            let input = super::members::own_value(context, read(context, input, from)?)?;
             let mut result = Variant::empty();
             let state = &raw mut *(*runtime(context)).exec;
             let state = calcvba_rt_abi::exec_state_as_raw(&mut *state);

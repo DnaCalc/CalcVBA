@@ -704,6 +704,9 @@ fn format_vba_float(v: f64, digits: usize) -> String {
     let exact = format!("{:.*e}", 60, v.abs());
     let (mantissa, exponent) = exact.split_once('e').unwrap_or((&exact, "0"));
     let mut exp10: i32 = exponent.parse().unwrap_or(0);
+    // Digits or exponent follows the value's own integer digits, before rounding: Excel prints
+    // 999999999999999.5 (fifteen) as 1000000000000000.
+    let unrounded_int_digits = exp10 + 1;
     let mut kept: Vec<u8> = mantissa
         .bytes()
         .filter(u8::is_ascii_digit)
@@ -740,7 +743,7 @@ fn format_vba_float(v: f64, digits: usize) -> String {
     } else {
         -exp10 - 1 + n_sig
     };
-    if (exp10 < 0 || int_digits <= max) && decimals <= max {
+    if (exp10 < 0 || unrounded_int_digits <= max) && decimals <= max {
         if exp10 >= 0 {
             let int_len = int_digits as usize;
             if sig.len() <= int_len {
@@ -995,6 +998,23 @@ mod tests {
         assert_eq!(text(0x7FF0_0000_0000_0000), "inf");
         assert_eq!(text(0xFFF0_0000_0000_0000), "-inf");
         assert_eq!(text(0xFFF8_0000_0000_0000), "-nan(ind)");
+    }
+
+    /// Excel VBA (vra1's atlas run, conv-edges.67/.255/.443): CStr, Str and Format of
+    /// 999999999999999.5 are "1000000000000000": the value has fifteen integer digits, so it
+    /// prints as digits even though rounding to fifteen significant digits carries into a
+    /// sixteenth. 1E+15 itself has sixteen and prints with an exponent (dc-759hh.4).
+    #[test]
+    fn a_double_rounding_up_to_sixteen_integer_digits_prints_as_digits() {
+        let text = |x: f64| {
+            variant_to_vba_string(&Variant::from_f64(x))
+                .unwrap()
+                .as_str()
+        };
+        assert_eq!(text(999_999_999_999_999.5), "1000000000000000");
+        assert_eq!(text(-999_999_999_999_999.5), "-1000000000000000");
+        assert_eq!(text(1e15), "1E+15");
+        assert_eq!(text(999_999_999_999_999.0), "999999999999999");
     }
 
     #[test]

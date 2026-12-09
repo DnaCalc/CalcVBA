@@ -387,12 +387,13 @@ exports none of them. The image exports:
 - `HRESULT DllGetClassObject(REFCLSID, REFIID, void **)`: generated code stores
   the address of each entry in a writable entry table and calls the helper
   `cvb_com_class_object(state, table, count, metadata, len, clsid, iid, out)`
-  (helper version 2). `metadata` is the `NativeComLibrary` JSON in the image:
+  (helper version 3). `metadata` is the `NativeComLibrary` JSON in the image:
   per class its CLSID, default interface IID and constructor entry (none for a
-  PublicNotCreatable class), and per member its DISPID, invoke kind, entry,
-  parameter `VARTYPE`s (`VT_BYREF` for ByRef) and result type. Member and
-  parameter names and Optional flags are in the class metadata every native
-  image has.
+  PublicNotCreatable class), per member its DISPID, invoke kind, entry,
+  parameter `VARTYPE`s (`VT_BYREF` for ByRef) and result type, and per
+  implemented public class that class's name, default interface IID and the
+  same member records. Member and parameter names and Optional flags are in
+  the class metadata every native image has.
 - `HRESULT DllCanUnloadNow(void)`: calls `cvb_com_can_unload(state)`, S_OK when
   no project object and no `LockServer` lock is alive.
 - `CalcVbaGetLastError`, `CalcVbaGetLastErrorHelp`, `CalcVbaShutdown` (and
@@ -418,6 +419,22 @@ member. For a class in the COM table the template
   (`set_class_compiled_slots`), when the class metadata gives that member the
   same slot;
 - runs a member for `IDispatch::Invoke` as the image's `MemberInvoker`.
+
+A public class that an exposed class `Implements` is a further interface of
+that class's instances. The compiler generates one more entry for each of the
+interface's members, which reaches the class's Private `Interface_Member`
+procedure as VBA does, through a variable of the interface's type; its first
+argument is the interface pointer, whose second word is the object. The
+template gives the class's interface descriptor the implemented class's
+default interface IID and puts the entries in that interface's vtable
+(`set_interface_compiled_slots`). `QueryInterface` by that IID then returns a
+second vtable of the same object: one reference count, one `IUnknown`
+identity, and `IDispatch` asked of it is the class's own. Its member slots are
+that class's compiled procedures, and the `IDispatch` entries of the interface
+pointer itself resolve and invoke the interface's members, which the invoker
+runs through the same entries. The generated IDL lists the interface in the
+coclass. An implemented class that is not exposed is no COM interface of the
+server, and a type library's interface (`IDTExtensibility2`) is still refused.
 
 `IDispatch` is the runtime's, from the class metadata, with no type library:
 `GetIDsOfNames` resolves the member (case-insensitively) and gives a parameter
@@ -449,7 +466,7 @@ alone does not look at the queue). `DllCanUnloadNow` counts every live project o
 one only the image's own variables hold. Call `CalcVbaShutdown` on the owning
 thread after `DllCanUnloadNow` answers S_OK and before unloading. The parameter
 and result types and their refusals are ComExe's (events, implemented
-interfaces, Optional parameters that are not Variants). An instance of a class
+type-library interfaces, Optional parameters that are not Variants). An instance of a class
 that is not exposed answers `IDispatch` names, but its members fail with error
 438: it has no compiled entries. An early-bound caller gets a member's VBA
 error as its HRESULT and reads its text with `CalcVbaGetLastError`; the server

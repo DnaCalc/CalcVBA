@@ -62,6 +62,21 @@ pub struct NativeComLibraryClass {
     pub constructor: Option<u32>,
     /// In dual-interface order: member `n` is vtable slot `7 + n`.
     pub members: Vec<NativeComMember>,
+    /// The public classes this class `Implements`, each a further interface of its instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<NativeComInterface>,
+}
+/// An interface a class `Implements`: the default interface of another public class, with
+/// this class's compiled `Interface_Member` procedures behind it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NativeComInterface {
+    /// The implemented class.
+    pub name: String,
+    /// That class's default interface.
+    pub iid: String,
+    /// In the interface's order: member `n` is vtable slot `7 + n`. An entry's first
+    /// argument is the interface pointer, whose second word is the object.
+    pub members: Vec<NativeComMember>,
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NativeComMember {

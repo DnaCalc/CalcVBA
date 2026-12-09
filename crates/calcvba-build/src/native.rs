@@ -506,7 +506,7 @@ fn build_native_artifact(
     };
     let template = NativeTemplate::parse(&template_bytes, executable)?;
     if com_library
-        && !(template.has_helper("cvb_com_class_object", 2)
+        && !(template.has_helper("cvb_com_class_object", 3)
             && template.has_helper("cvb_com_can_unload", 1))
     {
         return Err(native_error(
@@ -695,7 +695,7 @@ fn build_native_artifact(
         signature.params = vec![AbiParam::new(ptr); 8];
         signature.returns.push(AbiParam::new(types::I32));
         let class_object = module
-            .declare_helper("cvb_com_class_object", 2, &signature)
+            .declare_helper("cvb_com_class_object", 3, &signature)
             .map_err(native_error)?;
         let mut signature = module.make_signature();
         signature.params = vec![AbiParam::new(ptr)];

@@ -2,8 +2,8 @@
 //! project objects themselves: each is one COM object with the runtime's dual vtable,
 //! `IDispatch` answered from the class's own metadata, one reference count, and
 //! `Class_Terminate` at the last `Release`. This module gives each public class its COM
-//! identity and its compiled member entries, runs a member for `IDispatch::Invoke`, and
-//! serves the class objects. It needs no registry, no type library and no oleaut32, so the
+//! identity and its compiled member entries, the same for each public class it implements
+//! as an interface, runs a member for `IDispatch::Invoke`, and serves the class objects. It needs no registry, no type library and no oleaut32, so the
 //! same server loads where there is no system COM. Every VBA body runs on the image's
 //! owning thread.
 use calcvba_automation::{
@@ -18,7 +18,9 @@ use calcvba_runtime::{
     RuntimeMemberDescriptor, RuntimeMemberInvokeKind, Variant,
     events::{MemberFault, MemberInvoker, MemberInvokerScope},
     object_owner::RuntimeObjectOwner,
-    object_ref::{ObjectRefExt, RuntimeClassDescriptor},
+    object_ref::{
+        ObjectRefExt, RuntimeClassDescriptor, RuntimeInterfaceDescriptor, RuntimeInterfaceId,
+    },
 };
 use std::{
     cell::{Cell as Flag, RefCell},
@@ -57,8 +59,8 @@ const INTERNAL: i32 = 51;
 
 type Construct = unsafe extern "C" fn(*mut *mut c_void) -> i32;
 
-/// One member of a class's dual interface: its compiled entry
-/// `HRESULT member(this, parameters..., [out, retval] result*)`.
+/// One member of a class's dual interface, or of an interface the class implements: its
+/// compiled entry `HRESULT member(this, parameters..., [out, retval] result*)`.
 struct Member {
     dispid: i32,
     /// `DISPATCH_METHOD` 1, `PROPERTYGET` 2, `PROPERTYPUT` 4 or `PROPERTYPUTREF` 8.
@@ -81,13 +83,33 @@ pub(super) struct Class {
     /// The compiled `New`; none for a class that is public but not creatable.
     constructor: Option<Construct>,
     members: Vec<Member>,
+    interfaces: Vec<Interface>,
+}
+
+/// A public class another one `Implements`: a further interface of that one's instances,
+/// with its compiled `Interface_Member` procedures as the entries.
+struct Interface {
+    /// The implemented class, lower-case.
+    name: String,
+    /// That class's default interface.
+    iid: Guid,
+    members: Vec<Member>,
+}
+
+/// The compiled entry of one member descriptor of a bound class.
+#[derive(Clone, Copy)]
+struct Bound {
+    member: &'static Member,
+    /// The interface whose pointer the entry takes as `this`; none for the class's own
+    /// interface, whose entries take the object.
+    interface: Option<Guid>,
 }
 
 struct Server {
     context: *mut Context,
     classes: Vec<Class>,
-    /// Each bound class's descriptor address and its position in `classes`.
-    bound: Mutex<HashMap<usize, usize>>,
+    /// Each bound member's entry, by the address of its descriptor.
+    bound: Mutex<HashMap<usize, Bound>>,
     /// What every project object of the image calls its members through.
     invoker: Rc<RefCell<dyn MemberInvoker>>,
 }
@@ -207,10 +229,9 @@ unsafe fn build(
             Err(format!("COM entry {index} is outside the image's table"))
         }
     };
-    let mut classes = Vec::new();
-    for class in library.classes {
+    let prepare = |table: Vec<calcvba_rt_abi::native_export::NativeComMember>| {
         let mut members = Vec::new();
-        for (position, member) in class.members.into_iter().enumerate() {
+        for (position, member) in table.into_iter().enumerate() {
             let address = entry(member.entry)?;
             // this, the parameters, then the result's address.
             let mut signature = vec![FfiParamType::Scalar(FfiReturnType::LongPtr)];
@@ -239,6 +260,19 @@ unsafe fn build(
                 call: PreparedNativeCall::new_with_params(address, &signature, FfiReturnType::Long),
             });
         }
+        Ok::<_, String>(members)
+    };
+    let mut classes = Vec::new();
+    for class in library.classes {
+        let members = prepare(class.members)?;
+        let mut interfaces = Vec::new();
+        for interface in class.interfaces {
+            interfaces.push(Interface {
+                name: interface.name.to_lowercase(),
+                iid: guid(&interface.iid)?,
+                members: prepare(interface.members)?,
+            });
+        }
         let constructor = match class.constructor {
             // SAFETY: the entry is the compiled wrapper of `Function CvbComNew() As Class`.
             Some(index) => Some(unsafe { std::mem::transmute::<usize, Construct>(entry(index)?) }),
@@ -250,6 +284,7 @@ unsafe fn build(
             iid: guid(&class.iid)?,
             constructor,
             members,
+            interfaces,
         });
     }
     Ok(Server {
@@ -311,41 +346,73 @@ impl Class {
         self.iid
     }
 
-    /// Give the class's dual vtable its compiled entries. `descriptor` is the class's own,
-    /// with [`Class::iid`] as its default interface, before its first instance exists.
+    /// The COM identity of the interface this class has for `name`, a class it implements.
+    pub(super) fn implemented(&self, name: &str) -> Option<Guid> {
+        let name = name.to_lowercase();
+        self.interfaces
+            .iter()
+            .find(|interface| interface.name == name)
+            .map(|interface| interface.iid)
+    }
+
+    /// Give the class's dual vtable, and the vtable of each interface it implements, their
+    /// compiled entries. `descriptor` is the class's own, with [`Class::iid`] as its default
+    /// interface and [`Class::implemented`] as each implemented one, before its first
+    /// instance exists.
     pub(super) fn bind(&'static self, descriptor: &'static RuntimeClassDescriptor) {
         let Some(server) = server() else {
             return;
         };
-        let dispatch = descriptor.dispatch_interface();
-        let mut entries = Vec::new();
-        for member in &self.members {
-            // The class metadata and the COM table name one member by DISPID and kind; an
-            // entry goes only into the slot both give it.
-            let agreed = dispatch.is_some_and(|dispatch| {
-                dispatch.members.iter().any(|known| {
-                    known.dispatch_id == member.dispid
-                        && kind(known.invoke_kind) == member.kind
-                        && known.vtable_slot == Some(member.slot)
-                })
-            });
-            if agreed {
-                entries.push((member.slot, member.address as *const c_void));
-            } else {
-                eprintln!(
-                    "CalcVBA COM library: {} member {:#x} has no slot {} in its class",
-                    self.name, member.dispid, member.slot
-                );
+        let mut bound = Vec::new();
+        // The class metadata and the COM table name one member by DISPID and kind; an entry
+        // goes only into the slot both give it.
+        let mut agree = |known: Option<&'static RuntimeInterfaceDescriptor>,
+                         members: &'static [Member],
+                         interface: Option<Guid>| {
+            let mut entries = Vec::new();
+            for member in members {
+                let agreed = known.and_then(|known| {
+                    known.members.iter().find(|known| {
+                        known.dispatch_id == member.dispid
+                            && kind(known.invoke_kind) == member.kind
+                            && known.vtable_slot == Some(member.slot)
+                    })
+                });
+                match agreed {
+                    Some(known) => {
+                        entries.push((member.slot, member.address as *const c_void));
+                        bound.push((ptr::from_ref(known) as usize, Bound { member, interface }));
+                    }
+                    None => eprintln!(
+                        "CalcVBA COM library: {} member {:#x} has no slot {} in its class",
+                        self.name, member.dispid, member.slot
+                    ),
+                }
             }
-        }
+            entries
+        };
+        let entries = agree(descriptor.dispatch_interface(), &self.members, None);
         // SAFETY: each entry is this image's compiled member with the dual-interface
         // signature of its slot; the image stays loaded while its objects live.
         unsafe {
             calcvba_runtime::class_dispatch::set_class_compiled_slots(descriptor, &entries);
         }
-        let position = server.classes.iter().position(|class| ptr::eq(class, self));
-        if let (Some(position), Ok(mut bound)) = (position, server.bound.lock()) {
-            bound.insert(ptr::from_ref(descriptor) as usize, position);
+        for interface in &self.interfaces {
+            let known = descriptor.interfaces.iter().find(|known| {
+                known.id == RuntimeInterfaceId::Unsupported && known.identity.guid == interface.iid
+            });
+            let entries = agree(known, &interface.members, Some(interface.iid));
+            // SAFETY: as above; these entries take the interface pointer.
+            unsafe {
+                calcvba_runtime::class_dispatch::set_interface_compiled_slots(
+                    descriptor,
+                    &interface.iid,
+                    &entries,
+                );
+            }
+        }
+        if let Ok(mut all) = server.bound.lock() {
+            all.extend(bound);
         }
     }
 }
@@ -531,22 +598,32 @@ unsafe fn run(
     let Some(server) = server() else {
         return Err(fault(NO_SUCH_MEMBER));
     };
-    let descriptor = ptr::from_ref(object.class_descriptor()) as usize;
-    let class = server
+    let Some(bound) = server
         .bound
         .lock()
         .ok()
-        .and_then(|bound| bound.get(&descriptor).copied())
-        .and_then(|position| server.classes.get(position));
-    let wanted = kind(member.invoke_kind);
-    let Some(entry) = class.and_then(|class| {
-        class
-            .members
-            .iter()
-            .find(|entry| entry.dispid == member.dispatch_id && entry.kind == wanted)
-    }) else {
+        .and_then(|bound| bound.get(&(ptr::from_ref(member) as usize)).copied())
+    else {
         return Err(fault(NO_SUCH_MEMBER));
     };
+    let entry = bound.member;
+    // An interface's entry takes that interface's pointer of the object, held for the call.
+    let interface = match bound.interface {
+        None => None,
+        Some(iid) => {
+            let mut pointer = ptr::null_mut();
+            // SAFETY: a live object; QueryInterface is its first slot.
+            let status = unsafe {
+                ((*object.vtbl()).query_interface)(object.raw_iunknown().cast(), &iid, &mut pointer)
+            };
+            if status < 0 || pointer.is_null() {
+                return Err(fault(NO_SUCH_MEMBER));
+            }
+            // SAFETY: the reference QueryInterface added, released when the call is over.
+            unsafe { ObjectRef::from_raw_iunknown_owned(pointer.cast()) }
+        }
+    };
+    let this = interface.as_ref().unwrap_or(object).raw_iunknown();
     let count = entry.parameters.len();
     if arguments.len() != count {
         return Err(fault(WRONG_ARGUMENTS));
@@ -560,7 +637,7 @@ unsafe fn run(
     let mut references: Vec<Option<(Cell, u16)>> = vec![None; count];
     // By-value Strings, Objects and Variants the call borrows.
     let mut borrowed: Vec<(Cell, u16)> = Vec::new();
-    cells[0] = Cell::pointer(object.raw_iunknown().cast());
+    cells[0] = Cell::pointer(this.cast());
     let mut prepared = Ok(());
     for parameter in 0..count {
         let declared = entry.parameters[parameter];

@@ -142,6 +142,7 @@ fn dispatch_descriptor() -> ComServerDescriptor {
             source_interface_name: Some("_CalculatorEvents".to_string()),
             source_interface_iid: Some("11111111-2222-3333-4444-555555555558".to_string()),
             implemented_interfaces: Vec::new(),
+            implemented_classes: Vec::new(),
             members: vec![
                 ComMemberDescriptor {
                     name: "Add".to_string(),
@@ -209,6 +210,7 @@ fn dual_and_imported_interface_descriptor() -> ComServerDescriptor {
                 source_interface_name: None,
                 source_interface_iid: None,
                 implemented_interfaces: Vec::new(),
+                implemented_classes: Vec::new(),
                 members: vec![
                     ComMemberDescriptor {
                         name: "Ping".to_string(),
@@ -248,6 +250,7 @@ fn dual_and_imported_interface_descriptor() -> ComServerDescriptor {
                 default_interface_iid: "21111111-2222-3333-4444-555555555559".to_string(),
                 source_interface_name: None,
                 source_interface_iid: None,
+                implemented_classes: Vec::new(),
                 implemented_interfaces: vec![
                     ComImplementedInterfaceDescriptor {
                         name: "IRibbonExtensibility".to_string(),

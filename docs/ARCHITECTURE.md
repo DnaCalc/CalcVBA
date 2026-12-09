@@ -269,9 +269,10 @@ the template the image's entry table and class table (JSON in the image).
 An instance is the project object itself, as on VM3 and the JIT (one COM
 object, `calcvba-runtime` `class_dispatch.rs`): the template's
 `com_library.rs` gives a public class's descriptor the COM table's interface
-identity and puts the compiled entries in the dual vtable's member slots, and
-it is the image's `MemberInvoker`, which runs a member for the runtime's
-`IDispatch::Invoke` through libffi. It also serves the class factories. So the
+identities (its own and those of the public classes it implements) and puts
+the compiled entries in the member slots of the dual vtable and of each
+implemented interface's vtable, and it is the image's `MemberInvoker`, which
+runs a member for the runtime's `IDispatch::Invoke` through libffi. It also serves the class factories. So the
 server uses no type library, registry or oleaut32 and runs on GNU/Linux, where
 there is no system COM. The Windows templates do not carry it yet. Broader
 language coverage remains unfinished. No XLL target,

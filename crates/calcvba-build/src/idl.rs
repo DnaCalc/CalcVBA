@@ -43,15 +43,56 @@ library {library_name}
         idl.push_str(&generate_implemented_interface_idl(interface));
     }
 
+    // A coclass may name the interface of a class the library defines after it.
+    let mut declared: Vec<&str> = Vec::new();
     for class in &descriptor.classes {
-        idl.push_str(&generate_class_idl(class, native_dual));
+        for name in &class.implemented_classes {
+            if !declared.contains(&name.as_str())
+                && let Some(reference) = implemented_class_reference(descriptor, name, native_dual)
+            {
+                declared.push(name);
+                idl.push_str(&format!("    {reference};\n"));
+            }
+        }
+    }
+    if !declared.is_empty() {
+        idl.push('\n');
+    }
+
+    for class in &descriptor.classes {
+        idl.push_str(&generate_class_idl(descriptor, class, native_dual));
     }
 
     idl.push_str("};\n");
     idl
 }
 
-fn generate_class_idl(class: &ComClassDescriptor, native_dual: bool) -> String {
+/// How a coclass of a compiled server names the default interface of `name`, a class of the
+/// library that it implements. Only a compiled in-process server has its compiled procedures
+/// behind such an interface; the other servers' libraries do not list it.
+fn implemented_class_reference(
+    descriptor: &ComServerDescriptor,
+    name: &str,
+    native_dual: bool,
+) -> Option<String> {
+    if !native_dual {
+        return None;
+    }
+    let class = descriptor
+        .classes
+        .iter()
+        .find(|class| class.class_name == name)?;
+    Some(format!(
+        "interface {}",
+        sanitize_ident(&class.default_interface_name)
+    ))
+}
+
+fn generate_class_idl(
+    descriptor: &ComServerDescriptor,
+    class: &ComClassDescriptor,
+    native_dual: bool,
+) -> String {
     let mut idl = String::new();
     let interface_name = sanitize_ident(&class.default_interface_name);
     let class_name = sanitize_ident(&class.class_name);
@@ -158,6 +199,11 @@ fn generate_class_idl(class: &ComClassDescriptor, native_dual: bool) -> String {
             "        interface {};\n",
             sanitize_ident(&interface.name)
         ));
+    }
+    for name in &class.implemented_classes {
+        if let Some(reference) = implemented_class_reference(descriptor, name, native_dual) {
+            idl.push_str(&format!("        {reference};\n"));
+        }
     }
     idl.push_str("    };\n\n");
     idl

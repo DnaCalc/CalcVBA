@@ -1294,6 +1294,55 @@ fn a_module_wide_break_watch_stops_the_run() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// cvr1 09:09 finding 7: an IDE sends the break watches its Watch window holds while it
+/// configures the launch, before `configurationDone`, as DNA Kode's Run Sub does, with no stop
+/// on entry. A watch with the (All Procedures) context, `true:Counting:counter >= 3`, and one
+/// with (All Modules), `changes::counter`, arm before the run starts and stop it.
+#[test]
+fn module_and_project_break_watches_set_before_the_run_stop_it() {
+    let path = demo_file("module-watch-launch");
+    std::fs::write(&path, COUNTING).unwrap();
+    for (data_id, value) in [
+        ("true:Counting:counter >= 3", "3"),
+        ("changes::counter", "1"),
+    ] {
+        let mut client = Client::start();
+        client.request("initialize", json!({"adapterID": "calcvba"}));
+        client.send("launch", json!({"program": path.to_str().unwrap()}));
+        client.event("initialized");
+        let set = client.request(
+            "setDataBreakpoints",
+            json!({"breakpoints": [{"dataId": data_id}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{data_id}: {set}");
+        client.request("configurationDone", json!({}));
+        let stopped = client.event("stopped");
+        assert_eq!(stopped["reason"], "data breakpoint", "{data_id}: {stopped}");
+        assert_eq!(
+            stopped["hitBreakpointIds"],
+            json!([set["breakpoints"][0]["id"]]),
+            "{data_id}"
+        );
+        let stack = client.request("stackTrace", json!({"threadId": 1}));
+        let top = &stack["stackFrames"][0];
+        assert!(
+            top["name"].as_str().unwrap_or_default().contains("Bump"),
+            "{data_id}: {top}"
+        );
+        let counter = client.request(
+            "evaluate",
+            json!({"expression": "counter", "frameId": top["id"], "context": "watch"}),
+        );
+        assert_eq!(counter["result"], value, "{data_id}");
+        client.request("setDataBreakpoints", json!({"breakpoints": []}));
+        client.request("continue", json!({"threadId": 1}));
+        assert_eq!(client.event("exited")["exitCode"], 0, "{data_id}");
+        client.event("terminated");
+        client.finish();
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// cvr1 06:00 finding 12: a watch on a name its context does not define is the VBE's
 /// `<Expression not defined in context>`, which the Watch window shows as the value. The
 /// adapter answers it as an evaluation failure whose error says so in its own code

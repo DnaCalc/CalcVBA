@@ -1069,6 +1069,76 @@ fn an_edit_while_stopped_runs_from_the_next_call() {
     );
 }
 
+const APP_STOPS: &str =
+    "Sub Main()\r\n    Dim r As Long\r\n    Stop\r\n    r = Twice(21)\r\n    Stop\r\nEnd Sub\r\n";
+const LIB_TIMES_3: &str =
+    "Function Twice(v As Long) As Long\r\n    Twice = v * 3\r\nEnd Function\r\n";
+
+/// cvr1 finding 6: an edit of several projects goes on with all of them or none. When one
+/// project's edit does not compile, or needs a reset, the others keep their code.
+#[test]
+fn an_edit_that_fails_in_one_project_changes_no_project() {
+    let projects: Projects = &[
+        (
+            "LibProj",
+            &[("Module1", ModuleKind::Procedural, LIB_MODULE1)],
+        ),
+        ("AppProj", &[("Module1", ModuleKind::Procedural, APP_STOPS)]),
+    ];
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        // The app's Main is on the stack (a reset), then a text that does not compile.
+        let on_stack = APP_STOPS.replace("Twice(21)", "Twice(20)");
+        for app in [on_stack.as_str(), "Sub Main(\r\n"] {
+            let result = adapter.call(Command::ApplyEdits {
+                edits: vec![
+                    ModuleEdit {
+                        module: 1,
+                        text: LIB_TIMES_3.into(),
+                    },
+                    ModuleEdit {
+                        module: 2,
+                        text: app.into(),
+                    },
+                ],
+            });
+            log.push(format!("{:?}", result.map_err(|error| error.code)));
+            let Ok(Reply::Source { text }) = adapter.call(Command::Source { module: 1 }) else {
+                panic!("source")
+            };
+            assert_eq!(text, LIB_MODULE1);
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "r".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!("r = {}", value.value));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Err(NeedsReset)",
+            "Err(Compile)",
+            // The library's old Twice.
+            "r = 42"
+        ]
+    );
+}
+
 const DIVIDE: &str = "Sub Main()\r\n    Dim x As Long\r\n    x = 1\r\n    x = x / 0\r\nEnd Sub\r\n";
 
 #[test]

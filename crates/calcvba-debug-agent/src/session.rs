@@ -1433,30 +1433,49 @@ impl<'p> Session<'p> {
                 None => by_unit.push((unit, vec![(index, &edit.text)])),
             }
         }
-        let mut changed = Vec::new();
-        for (unit, list) in by_unit {
+        // Compile every unit before the run takes any of them, so a failure anywhere leaves
+        // all the code as it was (cvr1 finding 6).
+        let mut compiled = Vec::with_capacity(by_unit.len());
+        for (unit, list) in &by_unit {
             let named: Vec<(&str, &str)> = list
                 .iter()
                 .map(|&(index, text)| (self.sources[index].name.as_str(), text))
                 .collect();
-            let linked = self.programs[unit].clone();
+            let linked = self.programs[*unit].clone();
             let compiler = self.compiler.as_mut().ok_or((
                 ErrorCode::Unsupported,
                 "this host compiles no edits".to_string(),
             ))?;
             let (program, map) = compiler
-                .compile_edit(unit, &named, &linked)
+                .compile_edit(*unit, &named, &linked)
                 .map_err(|message| (ErrorCode::Compile, message))?;
-            let funcs = vm
-                .debug_replace_program(unit, program.clone(), &map)
-                .map_err(|error| {
-                    let code = match error {
-                        EditError::NeedsReset(_) => ErrorCode::NeedsReset,
-                        EditError::Malformed(_) => ErrorCode::BadRequest,
-                    };
-                    (code, error.to_string())
-                })?;
-            compiler.edited(unit, &named);
+            compiled.push((program, map));
+        }
+        let funcs = vm
+            .debug_replace_programs(
+                by_unit
+                    .iter()
+                    .zip(&compiled)
+                    .map(|((unit, _), (program, map))| (*unit, program.clone(), map))
+                    .collect(),
+            )
+            .map_err(|error| {
+                let code = match error {
+                    EditError::NeedsReset(_) => ErrorCode::NeedsReset,
+                    EditError::Malformed(_) => ErrorCode::BadRequest,
+                };
+                (code, error.to_string())
+            })?;
+        let mut changed = Vec::new();
+        for (((unit, list), (program, map)), funcs) in by_unit.into_iter().zip(compiled).zip(funcs)
+        {
+            let named: Vec<(&str, &str)> = list
+                .iter()
+                .map(|&(index, text)| (self.sources[index].name.as_str(), text))
+                .collect();
+            if let Some(compiler) = self.compiler.as_mut() {
+                compiler.edited(unit, &named);
+            }
             self.programs[unit] = Shared::Edited(Rc::new(program));
             if let Some(slot) = self.maps.get_mut(unit) {
                 *slot = Some(Shared::Edited(Rc::new(map)));

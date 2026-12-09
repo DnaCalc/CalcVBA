@@ -1570,10 +1570,51 @@ impl<'h> Vm3<'h> {
         program: CalcProgram,
         map: &SourceMap,
     ) -> Result<Vec<FuncId>, EditError> {
+        let mut changed = self.debug_replace_programs(vec![(unit, program, map)])?;
+        Ok(changed.pop().unwrap_or_default())
+    }
+
+    /// [`Vm3::debug_replace_program`] for several units at once: every edit is checked before
+    /// any is applied, so the run goes on with all of them or, on an error, with none (cvr1
+    /// finding 6). Returns each unit's changed functions, in the order given.
+    pub fn debug_replace_programs(
+        &mut self,
+        edits: Vec<(usize, CalcProgram, &SourceMap)>,
+    ) -> Result<Vec<Vec<FuncId>>, EditError> {
         if self.debugger.is_none() {
             return Err(EditError::Malformed("debugging is not enabled".into()));
         }
-        if !map.describes(&program) {
+        let mut plans = Vec::with_capacity(edits.len());
+        for (index, (unit, program, map)) in edits.iter().enumerate() {
+            if edits[..index].iter().any(|(other, _, _)| other == unit) {
+                return Err(EditError::Malformed(format!("unit {unit} is edited twice")));
+            }
+            plans.push(self.edit_plan(*unit, program, map)?);
+        }
+        let mut all = Vec::with_capacity(edits.len());
+        for ((unit, program, map), changed) in edits.into_iter().zip(plans) {
+            let sites = unit_sites(&program, Some(map));
+            self.swap_program(unit, Arc::new(program), &changed);
+            let debugger = self.debugger.as_mut().expect("checked above");
+            debugger.funcs[unit] = sites;
+            debugger
+                .breakpoints
+                .retain(|at| at.unit != unit || !changed.contains(&at.func));
+            // A watch's code holds a copy of the old program: add it again from the new one.
+            debugger.watches.retain(|watch| watch.unit != unit);
+            all.push(changed);
+        }
+        Ok(all)
+    }
+
+    /// Whether the run can go on with `program` for unit `unit`: the functions it changes.
+    fn edit_plan(
+        &self,
+        unit: usize,
+        program: &CalcProgram,
+        map: &SourceMap,
+    ) -> Result<Vec<FuncId>, EditError> {
+        if !map.describes(program) {
             return Err(EditError::Malformed(
                 "the source map belongs to another compilation".into(),
             ));
@@ -1589,7 +1630,7 @@ impl<'h> Vm3<'h> {
                 "procedures were added or removed".into(),
             ));
         }
-        if let Some(what) = changed_table(old, &program) {
+        if let Some(what) = changed_table(old, program) {
             return Err(EditError::NeedsReset(format!("the edit changes {what}")));
         }
         if let Some(import) = program.imports[old.imports.len()..].iter().find(|import| {
@@ -1615,15 +1656,6 @@ impl<'h> Vm3<'h> {
                 old.funcs[frame.func.0].name
             )));
         }
-        let sites = unit_sites(&program, Some(map));
-        self.swap_program(unit, Arc::new(program), &changed);
-        let debugger = self.debugger.as_mut().expect("checked above");
-        debugger.funcs[unit] = sites;
-        debugger
-            .breakpoints
-            .retain(|at| at.unit != unit || !changed.contains(&at.func));
-        // A watch's code holds a copy of the old program: add it again from the new one.
-        debugger.watches.retain(|watch| watch.unit != unit);
         Ok(changed)
     }
 

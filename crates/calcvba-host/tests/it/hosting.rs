@@ -727,3 +727,122 @@ fn explicit_project_codepage_applies_and_host_policy_still_overrides_it() {
         }
     }
 }
+
+/// `End` ends the whole run and resets the project (dc-gp951). Excel (ww23, 16.0.20625):
+/// `End` raises 0x800A9C68 to the calling `Application.Run`, and a module variable set before
+/// `End`, here or before an `End` in a called procedure, reads 0 afterwards. The End statement
+/// page: `End` "resets all module-level variables and all static local variables in all
+/// modules".
+#[test]
+fn end_ends_the_run_and_resets_module_and_static_state() {
+    let source = r#"
+Private v As Long
+Public Function Bump() As Long
+    v = v + 1
+    Bump = v
+End Function
+Public Function ReadV() As Long
+    ReadV = v
+End Function
+Public Function CountStatic() As Long
+    Static n As Long
+    n = n + 1
+    CountStatic = n
+End Function
+Public Function SetAndEnd() As Long
+    v = 5
+    SetAndEnd = 1
+    End
+End Function
+Public Function EndInCallee() As Long
+    v = 7
+    CountStatic
+    Inner
+    EndInCallee = 2
+End Function
+Private Sub Inner()
+    End
+End Sub
+"#;
+    let module = Module::load("Ender", source).unwrap();
+    for backend in backends() {
+        let session = module.prepare(backend).unwrap();
+        let call = |name: &str| {
+            let handle = session
+                .bind("Ender", name, ProcedureKind::Function)
+                .unwrap();
+            session.call_bound(&handle, &[], 10_000)
+        };
+        let long = |name: &str| call(name).unwrap().as_i32();
+        assert_eq!(long("Bump"), Some(1), "{backend:?}");
+        assert_eq!(long("Bump"), Some(2), "{backend:?}");
+        assert_eq!(long("CountStatic"), Some(1), "{backend:?}");
+        assert!(
+            matches!(call("SetAndEnd"), Err(Error::Ended)),
+            "{backend:?}"
+        );
+        assert_eq!(long("ReadV"), Some(0), "{backend:?}");
+        assert_eq!(long("CountStatic"), Some(1), "{backend:?}");
+        assert_eq!(long("CountStatic"), Some(2), "{backend:?}");
+        assert!(
+            matches!(call("EndInCallee"), Err(Error::Ended)),
+            "{backend:?}"
+        );
+        assert_eq!(long("ReadV"), Some(0), "{backend:?}");
+        assert_eq!(long("CountStatic"), Some(1), "{backend:?}");
+        assert_eq!(long("Bump"), Some(1), "{backend:?}");
+        // The typed entries have no End: they refuse a project that has one, and the
+        // Variant entry above runs it.
+        assert!(
+            matches!(
+                session.bind_typed::<(), i32>("Ender", "Bump"),
+                Err(Error::UnsupportedSignature(reason)) if reason.contains("End")
+            ),
+            "{backend:?}"
+        );
+    }
+}
+
+/// `End` closes the files `Open` opened (the End statement page: "files opened by using the
+/// Open statement are closed"): after it, `FreeFile` gives the file number the ended run held.
+#[test]
+fn end_closes_the_files_open_opened() {
+    let directory = std::env::temp_dir().join(format!("calcvba-end-files-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("ended.txt");
+    let source = format!(
+        "Public Function OpenAndEnd() As Long\n    Open \"{}\" For Output As #1\n    Print #1, \"kept\"\n    End\nEnd Function\nPublic Function Free() As Long\n    Free = FreeFile\nEnd Function\n",
+        path.display()
+    );
+    let host = calcvba_hal::adapters::builder::HostBuilder::new()
+        .profile(calcvba_hal::model::HalProfileId::Linux)
+        .policy(calcvba_hal::HostPolicy::native())
+        .build();
+    for backend in backends() {
+        let session = Module::load("Files", &source)
+            .unwrap()
+            .with_host(host.clone())
+            .into_session(backend)
+            .unwrap();
+        let call = |name: &str| {
+            let handle = session
+                .bind("Files", name, ProcedureKind::Function)
+                .unwrap();
+            session.call_bound(&handle, &[], 10_000)
+        };
+        assert_eq!(call("Free").unwrap().as_i32(), Some(1), "{backend:?}");
+        assert!(
+            matches!(call("OpenAndEnd"), Err(Error::Ended)),
+            "{backend:?}"
+        );
+        assert_eq!(call("Free").unwrap().as_i32(), Some(1), "{backend:?}");
+        // Closing flushed what the ended run printed.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "kept\r\n",
+            "{backend:?}"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}

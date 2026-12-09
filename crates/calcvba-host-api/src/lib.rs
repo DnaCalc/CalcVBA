@@ -144,6 +144,11 @@ pub enum Error {
         description: String,
         vba_source: String,
     },
+    /// `End` (or the debugger's Reset) ended the run before the procedure returned, and the
+    /// project's module-level and Static variables were reset: the procedure gives no value.
+    /// Excel's `Application.Run` raises 0x800A9C68 for a procedure that ran `End`.
+    #[error("the run ended with End")]
+    Ended,
 }
 
 /// Opaque provider payload, with no exposed code pointer. Providers must validate

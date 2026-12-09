@@ -94,10 +94,11 @@ pub enum Error {
         description: String,
         vba_source: String,
     },
-    /// The debugger ended the run before it returned (the VBE's Reset at a stop), as `End`
-    /// ends it: the procedure gives no value. A worksheet function ended so shows `#VALUE!` in
-    /// Excel.
-    #[error("the run was ended by the debugger's Reset")]
+    /// `End`, or the debugger's Reset at a stop, ended the run before it returned: the
+    /// procedure gives no value. After `End` the session has reset the project's module-level
+    /// and Static variables (Excel's `Application.Run` raises 0x800A9C68 for it); after a Reset
+    /// the debugging host resets it. A worksheet function ended so shows `#VALUE!` in Excel.
+    #[error("the run ended with End or the debugger's Reset")]
     Ended,
 }
 
@@ -262,15 +263,6 @@ impl Module {
                 at.join("; ")
             ))
         })?;
-        if program.funcs.iter().any(|f| {
-            f.blocks
-                .iter()
-                .any(|b| matches!(b.terminator, calcvba_ir::CalcTerminator::Halt))
-        }) {
-            return Err(Error::UnsupportedSignature(
-                "End requires whole-project reset semantics".into(),
-            ));
-        }
         let procedures = catalogue
             .into_iter()
             .filter(|p| {
@@ -494,6 +486,9 @@ impl Drop for TypedActivation<'_> {
     }
 }
 const INITIALIZATION_BUDGET: u64 = 1_000_000;
+/// Why a project with `End` has no typed entries: `End` ends the run and resets the project,
+/// which the Variant entry ([`Session::call_bound`]) does and the typed entries do not.
+const END_TYPED: &str = "the project uses End, which runs through the Variant entry";
 impl<'a> Session<'a> {
     fn new(module: &'a Module, backend: Backend) -> Result<Self, Error> {
         PreparedCode::compile(module, backend, None)?.start(&*module.host)
@@ -533,6 +528,13 @@ impl<'a> Session<'a> {
             }
         };
         let debug = module.debuggable();
+        let ends = module.programs().iter().any(|program| {
+            program.funcs.iter().any(|func| {
+                func.blocks
+                    .iter()
+                    .any(|block| matches!(block.terminator, calcvba_ir::CalcTerminator::Halt))
+            })
+        });
         let typed = module
             .program
             .funcs
@@ -540,6 +542,8 @@ impl<'a> Session<'a> {
             .map(|func| {
                 if debug {
                     Err(debug::DEBUG_TYPED.into())
+                } else if ends {
+                    Err(END_TYPED.into())
                 } else if module.programs().iter().any(|p| !p.classes.is_empty()) {
                     Err("source class sessions require owning activations".into())
                 } else {
@@ -560,6 +564,9 @@ impl<'a> Session<'a> {
                     .map(|func| {
                         if debug {
                             return Err(debug::DEBUG_TYPED.into());
+                        }
+                        if ends {
+                            return Err(END_TYPED.into());
                         }
                         calcvba_vm3::typed::TypedInterpreter::bind_with_programs(
                             func, program, &programs,
@@ -1315,36 +1322,54 @@ impl<'a> Session<'a> {
             .try_borrow_mut()
             .map_err(|_| Error::Reentry)?;
         self.check_dynamic_arguments(handle, args)?;
-        match &self.executable {
+        let (value, ended) = match &self.executable {
             Executable::Interpreter(state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
                 state.set_execution_budget(max_steps);
                 // An earlier run the debugger ended (an event handler's) is not this call's.
                 state.debug_take_terminated();
+                state.take_ended();
                 let value = state
                     .invoke_function_values(handle.id, args.to_vec())
                     .map_err(vm_error);
+                let ended = state.take_ended();
+                // The debugger's Reset: the debugging host resets the project.
                 if state.debug_take_terminated() {
                     return Err(Error::Ended);
                 }
-                value
+                (value, ended)
             }
             #[cfg(feature = "jit")]
             Executable::Jit(image, state) => {
                 let mut state = state.try_borrow_mut().map_err(|_| Error::Reentry)?;
-                let mut result = image
+                state.take_ended();
+                let value = image
                     .invoke_in_session(&mut state, handle.id, args, max_steps)
-                    .map_err(jit_error)?;
-                if result.raised {
-                    return Err(Error::Runtime {
-                        number: result.err.number,
-                        description: result.err.description,
-                        vba_source: result.err.source,
+                    .map_err(jit_error)
+                    .and_then(|mut result| {
+                        if result.raised {
+                            return Err(Error::Runtime {
+                                number: result.err.number,
+                                description: result.err.description,
+                                vba_source: result.err.source,
+                            });
+                        }
+                        Ok(result.values.pop().unwrap_or_else(Variant::empty))
                     });
-                }
-                Ok(result.values.pop().unwrap_or_else(Variant::empty))
+                (value, state.take_ended())
             }
+        };
+        if !ended {
+            return value;
         }
+        // `End` ended the run: it resets the project's module-level and Static variables and
+        // closes the files `Open` opened (the End statement page; Excel ww23), and the caller
+        // gets no value.
+        drop(_executing);
+        self.reset()?;
+        // `Reset`'s close of every file; a host without file I/O has none open.
+        let _ = self.host.fs().close_variant(Variant::from_i32(0));
+        Err(Error::Ended)
     }
 }
 

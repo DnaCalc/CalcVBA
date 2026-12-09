@@ -897,6 +897,18 @@ struct LoopCtx {
     brk: BlockId,
 }
 
+/// The step of a `For Each` loop (see [`Lowerer::lower_for_each_step`]).
+struct ForEachStep<'a> {
+    iter: TempId,
+    /// Temporaries for the item and for whether there is one.
+    item_t: TempId,
+    has_t: TempId,
+    item: &'a coreir::CorePlace,
+    /// The class the item must be.
+    item_class: Option<&'a str>,
+    exhausted: BlockId,
+}
+
 /// What a place is declared as (see [`Lowerer::place_shape`]): a variable's type, or the
 /// declared type of the array element or UDT field it reaches.
 enum PlaceShape {
@@ -1795,7 +1807,13 @@ impl<'a> Lowerer<'a> {
                 }
                 Ok(())
             }
-            CoreStmt::ForEach { item, source, body } => {
+            CoreStmt::ForEach {
+                item,
+                item_class,
+                source,
+                body,
+            } => {
+                let start = self.cur;
                 let for_pad = self.cur_fault;
                 // A dynamic-array field is iterated through a reference to it, so the loop
                 // walks and locks the field's own array (VBA's loop over the live array).
@@ -1814,28 +1832,28 @@ impl<'a> Lowerer<'a> {
                 });
                 let head = self.reserve();
                 let body_blk = self.reserve();
-                self.finish_to(CalcTerminator::Jump(head), head);
-                // head: advance the iterator, branch on whether a value was produced.
-                self.cur_fault = for_pad;
+                let exhausted_blk = self.reserve();
                 let item_t = self.new_temp(CalcTy::Variant);
                 let has_t = self.new_temp(CalcTy::Bool);
-                let exhausted_blk = self.reserve();
-                self.emit(CalcInst::ForEachNext {
-                    iter: CalcPlace::Temp(iter),
-                    item: CalcPlace::Temp(item_t),
-                    has_value: CalcPlace::Temp(has_t),
-                });
-                self.finish_to(
-                    CalcTerminator::Branch {
-                        cond: CalcOperand::temp(has_t),
-                        then_blk: body_blk,
-                        else_blk: exhausted_blk,
-                    },
-                    body_blk,
-                );
-                // body: bind the current item, then run the loop body.
-                self.cur_fault = for_pad;
-                self.store_to_place(item, CalcOperand::temp(item_t))?;
+                let next = ForEachStep {
+                    iter,
+                    item_t,
+                    has_t,
+                    item,
+                    item_class: item_class.as_deref(),
+                    exhausted: exhausted_blk,
+                };
+                // The first item is bound by the `For Each` statement, and after an error there
+                // `Resume Next` goes on in the body; each later one is bound by `Next`, and
+                // goes on after the loop (Excel, portable-host-cpa1 c7b-xml).
+                let first_pad = item_class.is_some().then(|| self.reserve());
+                let (first, pad) = match first_pad {
+                    Some(pad) => (self.reserve(), pad),
+                    None => (head, for_pad),
+                };
+                self.finish_to(CalcTerminator::Jump(first), first);
+                self.lower_for_each_step(&next, pad)?;
+                self.finish_to(CalcTerminator::Jump(body_blk), body_blk);
                 // `Exit For` and running out both end at `exit_blk`, which releases the loop's
                 // lock; a `GoTo` out of the body does not pass it.
                 let exit_blk = self.reserve();
@@ -1845,7 +1863,14 @@ impl<'a> Lowerer<'a> {
                 });
                 self.lower_block(body)?;
                 self.loops.pop();
-                self.finish_to(CalcTerminator::Jump(head), exhausted_blk);
+                if let Some(first_pad) = first_pad {
+                    self.finish_to(CalcTerminator::Jump(head), head);
+                    self.lower_for_each_step(&next, for_pad)?;
+                    self.finish_to(CalcTerminator::Jump(body_blk), exhausted_blk);
+                    self.build_pad(first_pad, start, body_blk);
+                } else {
+                    self.finish_to(CalcTerminator::Jump(head), exhausted_blk);
+                }
                 self.cur_fault = for_pad;
                 let exhausted = if matches!(self.place_static_ty(item), Some(CalcTy::Object(_))) {
                     CalcConst::Nothing
@@ -1878,6 +1903,46 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// In the current block: take the loop's next item and bind it to the control variable,
+    /// leaving for `step.exhausted` when there is none. A failure faults to `pad`.
+    fn lower_for_each_step(&mut self, step: &ForEachStep<'_>, pad: BlockId) -> Result<()> {
+        self.cur_fault = pad;
+        self.emit(CalcInst::ForEachNext {
+            iter: CalcPlace::Temp(step.iter),
+            item: CalcPlace::Temp(step.item_t),
+            has_value: CalcPlace::Temp(step.has_t),
+        });
+        let bind = self.reserve();
+        self.finish_to(
+            CalcTerminator::Branch {
+                cond: CalcOperand::temp(step.has_t),
+                then_blk: bind,
+                else_blk: step.exhausted,
+            },
+            bind,
+        );
+        self.cur_fault = pad;
+        let value = match step.item_class {
+            None => CalcOperand::temp(step.item_t),
+            Some(class) => {
+                let object_t = self.new_temp(CalcTy::Object(ObjClass::Untyped));
+                self.emit(CalcInst::Assign {
+                    dst: CalcPlace::Temp(object_t),
+                    value: CalcOperand::temp(step.item_t),
+                });
+                self.emit(CalcInst::ValidateAssignment {
+                    src: CalcOperand::temp(object_t),
+                    intent: AssignmentIntent::Set,
+                    target_kind: AssignmentTargetKind::Object,
+                    target_name: String::new(),
+                    target_type_name: class.to_string(),
+                });
+                CalcOperand::temp(object_t)
+            }
+        };
+        self.store_to_place(step.item, value)
     }
 
     fn lower_error(&mut self, op: &ErrorOp, s_next: BlockId) -> Result<()> {
@@ -5500,6 +5565,7 @@ mod tests {
             },
             CoreStmt::ForEach {
                 item: CorePlace::Local(CoreLocalId(3)),
+                item_class: None,
                 source: CoreValue::Load(CorePlace::Local(CoreLocalId(2))),
                 body: vec![assign(
                     x(),

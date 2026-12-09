@@ -956,9 +956,11 @@ pub enum CoreStmt {
         step: Option<CoreValue>,
         body: Vec<CoreStmt>,
     },
-    /// `For Each item In source`.
+    /// `For Each item In source`. `item_class` is the declared type of an object control
+    /// variable, which each element must be (error 13).
     ForEach {
         item: CorePlace,
+        item_class: Option<String>,
         source: CoreValue,
         body: Vec<CoreStmt>,
     },

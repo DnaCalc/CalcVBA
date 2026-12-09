@@ -175,12 +175,21 @@ fn xml_parse_errors_match_excel() {
 /// Runs the probe `case` of `portable-host-cpa1` off Windows on both engines and compares every
 /// line with Excel's. `own` names the lines that read the PC rather than the class.
 fn assert_lines_match_excel(case: &str, own: &[&str]) {
-    assert_edited_lines_match_excel(case, &[], own);
+    assert_probe_matches_excel(case, &[], own, None);
 }
 
-/// As [`assert_lines_match_excel`], with each of `edits` (from, to) made to the source first: a
-/// probe that also uses Excel's objects does not compile without them.
-fn assert_edited_lines_match_excel(case: &str, edits: &[(&str, &str)], own: &[&str]) {
+/// A type library a probe's project refers to: its name, LIBID and major version.
+type Reference = (&'static str, &'static str, u32);
+
+/// As [`assert_lines_match_excel`], with each of `edits` (from, to) made to the source first (a
+/// probe that also uses Excel's objects does not compile without them), in a project with
+/// `reference` when there is one.
+fn assert_probe_matches_excel(
+    case: &str,
+    edits: &[(&str, &str)],
+    own: &[&str],
+    reference: Option<Reference>,
+) {
     let folder = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../conformance/excel-measurements/portable-host-cpa1"
@@ -205,11 +214,27 @@ fn assert_edited_lines_match_excel(case: &str, edits: &[(&str, &str)], own: &[&s
         ));
         fs::create_dir_all(root.join("Scratch")).unwrap();
         let path = root.join("Probe.bas");
-        fs::write(&path, &source).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
-            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+        let mut command = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"));
+        if let Some((name, libid, major)) = reference {
+            fs::write(&path, format!("Attribute VB_Name = \"Probe\"\n{source}")).unwrap();
+            let project = format!(
+                "<Project><PropertyGroup><OutputType>Exe</OutputType>\
+                 <ProjectName>VBAProject</ProjectName></PropertyGroup><ItemGroup>\
+                 <Module Include=\"Probe.bas\"/><COMReference Include=\"{name}\">\
+                 <Guid>{{{libid}}}</Guid><VersionMajor>{major}</VersionMajor>\
+                 <VersionMinor>0</VersionMinor><Lcid>0</Lcid></COMReference></ItemGroup></Project>"
+            );
+            fs::write(root.join("Probe.basproj"), project).unwrap();
+            command
+                .args(["run-project", "--entry", "Probe.Main"])
+                .arg(root.join("Probe.basproj"));
+        } else {
+            fs::write(&path, &source).unwrap();
+            command.arg("run").arg(&path);
+        }
+        let output = command
+            .args(["--backend", backend, "--profile", "linux-stdio"])
             .args(["--portability-mode", "windows-faithful"])
-            .arg(&path)
             .current_dir(&root)
             .output()
             .unwrap();
@@ -252,13 +277,14 @@ fn text_stream_edges_match_excel() {
 
 #[test]
 fn file_system_edges_match_excel() {
-    assert_edited_lines_match_excel(
+    assert_probe_matches_excel(
         "c2",
         &[
             (" As Range", " As Object"),
             ("ThisWorkbook.Worksheets(1)", "c"),
         ],
         &["fso.FileExists(Range)", "fso.FileExists(two-cell Range)"],
+        None,
     );
 }
 
@@ -296,4 +322,27 @@ fn dotnet_results_match_excel() {
 fn data_object_and_shell_match_excel() {
     // No program runs off Windows, missing or not.
     assert_lines_match_excel("d9", &["Run nosuchprogram_calcvba.exe"]);
+}
+
+#[test]
+fn early_bound_classes_match_excel() {
+    const MSXML: &str = "F5078F18-C551-11D3-89B9-0000F81FE221";
+    const ADODB: Reference = ("ADODB", "B691E011-1797-432E-907A-4D8C69339129", 6);
+    for (case, reference) in [
+        ("c7b-xml", ("MSXML2", MSXML, 6)),
+        ("c7b-xml-noresume", ("MSXML2", MSXML, 6)),
+        ("c7b-xml30", ("MSXML2", MSXML, 3)),
+        (
+            "c7b-scr",
+            ("Scripting", "420B2830-E718-11CF-893D-00A0C9054228", 1),
+        ),
+        ("c7c-ado-nonsense", ADODB),
+        ("c7c-ado-ok", ADODB),
+        (
+            "d7e1",
+            ("mscorlib", "BED7F4EA-1A96-11D2-8F08-00A0C9A6186D", 2),
+        ),
+    ] {
+        assert_probe_matches_excel(case, &[], &[], Some(reference));
+    }
 }

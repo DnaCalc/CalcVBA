@@ -12008,6 +12008,7 @@ mod tests {
                 CoreStmt::Error(ErrorOp::OnErrorResumeNext),
                 CoreStmt::ForEach {
                     item: item(),
+                    item_class: None,
                     source: CoreValue::Load(obj()),
                     body: vec![assign(touched(), CoreValue::Const(CoreConst::I32(1)))],
                 },

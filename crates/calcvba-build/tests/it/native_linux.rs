@@ -512,6 +512,76 @@ End Sub\n",
             ),
         ],
     );
+    executable_matches_the_engines(&options);
+}
+
+/// dc-8svfs.8: an item of another class than `For Each`'s variable is error 13; after it `Resume
+/// Next` goes on in the body for the first item, after the loop for a later one
+/// (portable-host-cpa1 c7b-xml).
+#[test]
+fn linux_native_for_each_with_a_class_variable_matches_vm3_and_jit() {
+    let directory = Directory::new("for-each-class");
+    let options = directory.project_modules(
+        "Exe",
+        "",
+        &[
+            (
+                "Code.bas",
+                "Attribute VB_Name = \"Code\"\n\
+Public Sub Main()\n\
+    Visit Array(New A, New A)\n\
+    Visit Array(New B, New A, New B, New A)\n\
+    Visit Array()\n\
+    Dim x As A\n\
+    On Error GoTo Handler\n\
+    For Each x In Items(Array(New A, New B))\n\
+        Debug.Print \"item\"\n\
+    Next\n\
+Handler:\n\
+    Debug.Print Err.Number; Err.Description\n\
+End Sub\n\
+Private Function Items(list As Variant) As Collection\n\
+    Dim one As Variant\n\
+    Set Items = New Collection\n\
+    For Each one In list\n\
+        Items.Add one\n\
+    Next\n\
+End Function\n\
+Private Sub Visit(list As Variant)\n\
+    Dim x As A\n\
+    On Error Resume Next\n\
+    For Each x In Items(list)\n\
+        Debug.Print \"inside\"; Err.Number; TypeName(x)\n\
+        Err.Clear\n\
+    Next\n\
+    Debug.Print \"after\"; Err.Number\n\
+End Sub\n",
+            ),
+            ("A.cls", FOR_EACH_A),
+            ("B.cls", FOR_EACH_B),
+        ],
+    );
+    assert_eq!(
+        executable_matches_the_engines(&options),
+        [
+            "inside 0 A",
+            "inside 0 A",
+            "after 0",
+            "inside 13 Nothing",
+            "inside 0 A",
+            "after 13",
+            "after 0",
+            "item",
+            "13 Type mismatch",
+        ]
+    );
+}
+
+const FOR_EACH_A: &str = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"A\"\nPublic X As Long\n";
+const FOR_EACH_B: &str = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"B\"\nPublic X As Long\n";
+
+/// The lines the project prints on VM3, the JIT and as a native executable, all the same.
+fn executable_matches_the_engines(options: &NativeLibraryBuildOptions) -> Vec<String> {
     let closure = calcvba_project::load_project_closure(&options.project_path).unwrap();
     let mut expected = None;
     for config in [
@@ -523,10 +593,17 @@ End Sub\n",
         engine.set_host_callbacks(Some(printed.clone()));
         let _ = engine.execute_project_closure_with_variant_snapshot(&closure);
         drop(engine);
-        let lines = printed.0.lock().unwrap().clone();
+        let lines: Vec<String> = printed
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| line.trim().to_string())
+            .collect();
         assert_eq!(*expected.get_or_insert_with(|| lines.clone()), lines);
     }
-    let output = build_native_executable(&options).unwrap();
+    let expected = expected.unwrap();
+    let output = build_native_executable(options).unwrap();
     let result = run_written::output(&mut Command::new(output.exe_path));
     assert!(result.status.success(), "{result:?}");
     assert_eq!(
@@ -534,8 +611,9 @@ End Sub\n",
             .lines()
             .map(str::trim)
             .collect::<Vec<_>>(),
-        expected.unwrap()
+        expected
     );
+    expected
 }
 
 /// dc-p55vb: End in a native export ends the call and resets the project, as `Session::call_bound`

@@ -3237,6 +3237,7 @@ pub(super) fn dir_listing(
     if wildcard
         && attrs & VB_DIRECTORY != 0
         && let Some(last) = pattern.file_name()
+        && pattern.parent().is_some_and(|folder| files.is_dir(folder))
     {
         let last = last.to_string_lossy();
         for dots in [".", ".."] {
@@ -3765,5 +3766,19 @@ mod vba_file_tests {
         assert_eq!(dir_all(&host, folder, 0), ["a.txt"]);
         // A bare `Dir()` after the listing ended has no pattern to continue (error 5).
         assert_eq!(code(host.dir_variant(Variant::empty(), int(0))), Some(5));
+    }
+
+    #[test]
+    fn dir_with_vb_directory_finds_nothing_in_a_missing_folder() {
+        // The VBA reference: "Dir returns a zero-length string if pathname is not found";
+        // a missing folder has no `.` or `..` to list.
+        let dir = Scratch::new("dirmissing");
+        let host = host();
+        let missing = |suffix: &str| {
+            Variant::from_string(format!("{}/no/{suffix}", dir.0.display()).as_str())
+        };
+        assert_eq!(dir_all(&host, missing("*"), 16), Vec::<String>::new());
+        assert_eq!(dir_all(&host, missing(""), 16), Vec::<String>::new());
+        assert_eq!(dir_all(&host, missing("*.*"), 16), Vec::<String>::new());
     }
 }

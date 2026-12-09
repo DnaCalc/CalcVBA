@@ -89,14 +89,28 @@ impl ParseError {
 
 /// The logical line of `source` holding `offset`: physical lines joined by a
 /// trailing ` _` count as one, and the span ends before the last one's line
-/// break.
+/// break. Lines break at CRLF, CR or LF, as the lexer reads them.
 pub fn logical_line_span(source: &str, offset: u32) -> (u32, u32) {
-    let offset = (offset as usize).min(source.len());
-    let line_start = |at: usize| source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut offset = (offset as usize).min(source.len());
+    if source[..offset].ends_with('\r') && source[offset..].starts_with('\n') {
+        // Inside a CRLF: the line it ends.
+        offset -= 1;
+    }
+    let line_start = |at: usize| source[..at].rfind(['\r', '\n']).map_or(0, |i| i + 1);
     let line_end = |at: usize| {
         source[at..]
             .find(['\r', '\n'])
             .map_or(source.len(), |i| at + i)
+    };
+    // The start of the line before the one starting at `start` (> 0), past its
+    // whole line break.
+    let previous_start = |start: usize| {
+        let at = if source[..start].ends_with("\r\n") {
+            start - 2
+        } else {
+            start - 1
+        };
+        line_start(at)
     };
     let continued = |start: usize| {
         let line = &source[start..line_end(start)];
@@ -105,7 +119,7 @@ pub fn logical_line_span(source: &str, offset: u32) -> (u32, u32) {
     };
     let mut start = line_start(offset);
     while start > 0 {
-        let previous = line_start(start - 1);
+        let previous = previous_start(start);
         if !continued(previous) {
             break;
         }
@@ -114,9 +128,12 @@ pub fn logical_line_span(source: &str, offset: u32) -> (u32, u32) {
     let mut last = line_start(offset);
     let mut end = line_end(last);
     while continued(last) && end < source.len() {
-        let next = source[end..]
-            .find('\n')
-            .map_or(source.len(), |i| end + i + 1);
+        let break_len = if source[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let next = end + break_len;
         if next >= source.len() {
             break;
         }
@@ -3565,6 +3582,53 @@ End Property
         assert_eq!(source.line, Some(2));
         assert_eq!(source.column, Some(1));
         assert_eq!(diagnostic.help.as_deref(), Some("expected Identifier"));
+    }
+
+    /// The whole line the VBE selects for a line that does not parse is found
+    /// with every line break the lexer reads (CR, LF, CRLF), on a single
+    /// physical line and across a ` _` continuation (cvr1 12:19 finding 10).
+    #[test]
+    fn whole_line_span_follows_cr_lf_and_crlf_line_breaks() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let cases = [
+                (
+                    ["Sub Main()", "    x = (2 + 3", "End Sub", ""].join(eol),
+                    "    x = (2 + 3".to_string(),
+                ),
+                (
+                    ["Sub Main()", "    x = (2 + _", "        3", "End Sub", ""].join(eol),
+                    format!("    x = (2 + _{eol}        3"),
+                ),
+                (
+                    [
+                        "Sub Main()",
+                        "    x = 1 + _",
+                        "        (2 + _",
+                        "        3",
+                        "End Sub",
+                        "",
+                    ]
+                    .join(eol),
+                    format!("    x = 1 + _{eol}        (2 + _{eol}        3"),
+                ),
+            ];
+            for (source, line) in cases {
+                let errors: Vec<_> = parse(&source)
+                    .errors()
+                    .iter()
+                    .filter(|e| e.kind == ParseErrorKind::Line)
+                    .map(|e| {
+                        let (start, end) = e.vbe_span(&source);
+                        source[start as usize..end as usize].to_string()
+                    })
+                    .collect();
+                assert!(!errors.is_empty(), "{source:?}");
+                assert!(
+                    errors.iter().all(|text| *text == line),
+                    "{source:?}: {errors:?}"
+                );
+            }
+        }
     }
 
     #[test]

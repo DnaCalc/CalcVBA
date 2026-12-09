@@ -87,6 +87,29 @@ fn a_line_that_does_not_parse_is_a_syntax_error_on_the_whole_line() {
     );
 }
 
+/// A module whose lines end in CR alone selects the same whole line, continued
+/// or not: not the line before it (cvr1 12:19 finding 10).
+#[test]
+fn a_cr_only_module_selects_the_line_that_does_not_parse() {
+    for (source, line) in [
+        (
+            "Option Explicit\rPublic Sub CheckBoundary()\r    Dim result As Long\r    result = (2 + 3\rEnd Sub\r",
+            "    result = (2 + 3",
+        ),
+        (
+            "Option Explicit\rPublic Sub CheckBoundary()\r    Dim result As Long\r    result = (2 + _\r        3\rEnd Sub\r",
+            "    result = (2 + _\r        3",
+        ),
+    ] {
+        let (ws, project) = one_module("Broken", ModuleKind::Procedural, source);
+        let found = ws.compile_diagnostics(project);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let module = found[0].module.unwrap();
+        assert_eq!(found[0].diagnostic.message, "Syntax error");
+        assert_eq!(text_of(&ws, module, found[0].range.unwrap()), line);
+    }
+}
+
 /// Without ` _` the first physical line is a logical line of its own: the
 /// compile stops there, at the whole of line 4, and does not reach line 5.
 #[test]

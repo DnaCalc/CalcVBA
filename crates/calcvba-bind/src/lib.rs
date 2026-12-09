@@ -23,8 +23,8 @@ mod types;
 pub use call::com_member_return_type;
 pub use error::{BindError, BindErrorSite, LocatedBindError};
 pub use semantic::{
-    ExpressionType, SemanticComCall, SemanticModel, SemanticSymbol, SemanticSymbolKind,
-    SourceLocation, SymbolKey, SymbolReference, analyze_program,
+    ExpressionType, SemanticComCall, SemanticDefaultDispatch, SemanticModel, SemanticSymbol,
+    SemanticSymbolKind, SourceLocation, SymbolKey, SymbolReference, analyze_program,
 };
 
 use std::cell::RefCell;

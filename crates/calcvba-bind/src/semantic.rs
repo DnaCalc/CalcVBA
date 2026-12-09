@@ -180,6 +180,15 @@ pub struct SemanticComCall {
     pub implicit_default: bool,
 }
 
+/// An implicit default member reached through object dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticDefaultDispatch {
+    pub location: SourceLocation,
+    pub kind: ProjectMemberKind,
+    /// The bound member, or `None` if the object selects it at run time.
+    pub member: Option<SymbolKey>,
+}
+
 /// One project's semantic model.
 #[derive(Debug, Default)]
 pub struct SemanticModel {
@@ -200,6 +209,8 @@ pub struct SemanticModel {
     /// Resolved early-bound Automation calls in module and text order. An
     /// implicit default access may share its token with another bound call.
     pub com_calls: Vec<SemanticComCall>,
+    /// Default accesses through object dispatch, in module and text order.
+    pub default_dispatches: Vec<SemanticDefaultDispatch>,
     by_key: HashMap<SymbolKey, usize>,
 }
 
@@ -530,6 +541,12 @@ struct ComCallRecord {
     implicit_default: bool,
 }
 
+struct DefaultDispatchRecord {
+    address: usize,
+    kind: ProjectMemberKind,
+    member: Option<LinkTarget>,
+}
+
 /// What an analysis has collected so far.
 #[derive(Default)]
 pub(crate) struct Collector {
@@ -537,6 +554,7 @@ pub(crate) struct Collector {
     links: RefCell<Vec<Link>>,
     types: RefCell<Vec<TypeRecord>>,
     com_calls: RefCell<Vec<ComCallRecord>>,
+    default_dispatches: RefCell<Vec<DefaultDispatchRecord>>,
 }
 
 impl Collector {
@@ -607,14 +625,30 @@ impl Collector {
         });
     }
 
+    pub(crate) fn default_dispatch(
+        &self,
+        source: &str,
+        kind: ProjectMemberKind,
+        member: Option<LinkTarget>,
+    ) {
+        self.default_dispatches
+            .borrow_mut()
+            .push(DefaultDispatchRecord {
+                address: source.as_ptr() as usize,
+                kind,
+                member,
+            });
+    }
+
     fn finish(self, env: &ResolutionEnvironment) -> SemanticModel {
         let index = TokenIndex::build(env);
+        let keys = KeyMaker { env };
         let mut model = SemanticModel {
             errors: self.errors.take(),
             com_calls: com_calls(&index, self.com_calls.take()),
+            default_dispatches: default_dispatches(&index, &keys, self.default_dispatches.take()),
             ..SemanticModel::default()
         };
-        let keys = KeyMaker { env };
 
         // Declared symbols: everything the scanner recorded with a source
         // place, in the module whose scope holds it.
@@ -894,6 +928,33 @@ fn com_calls(index: &TokenIndex<'_>, records: Vec<ComCallRecord>) -> Vec<Semanti
             dispid: record.dispid,
             kind: record.kind,
             implicit_default: record.implicit_default,
+        };
+        let at_token = by_token.entry((module, offset)).or_default();
+        if !at_token.contains(&call) {
+            at_token.push(call);
+        }
+    }
+    by_token.into_values().flatten().collect()
+}
+
+fn default_dispatches(
+    index: &TokenIndex<'_>,
+    keys: &KeyMaker<'_>,
+    records: Vec<DefaultDispatchRecord>,
+) -> Vec<SemanticDefaultDispatch> {
+    let mut by_token = std::collections::BTreeMap::<_, Vec<SemanticDefaultDispatch>>::new();
+    for record in records {
+        let Some((module, offset, len)) = index.locate(record.address) else {
+            continue;
+        };
+        let call = SemanticDefaultDispatch {
+            location: SourceLocation {
+                project: index.modules[module].0.clone(),
+                module: index.modules[module].1.clone(),
+                span: SourceSpan::new(offset, offset + len),
+            },
+            kind: record.kind,
+            member: record.member.as_ref().map(|member| keys.target(member)),
         };
         let at_token = by_token.entry((module, offset)).or_default();
         if !at_token.contains(&call) {
@@ -1583,6 +1644,18 @@ impl SemanticModel {
                 .nth(1)
                 .is_some_and(|module| added.iter().any(|m| m == module))
         };
+        for dispatch in &mut self.default_dispatches {
+            if dispatch
+                .location
+                .project
+                .eq_ignore_ascii_case(&original.project_name)
+                && let Some(key) = &mut dispatch.member
+                && in_added(key)
+                && let Some(member) = key.as_str().split('.').nth(2)
+            {
+                *key = SymbolKey(format!("scripting.dictionary.{member}"));
+            }
+        }
         let create_object = env
             .symbols
             .symbols()
@@ -1713,6 +1786,8 @@ impl SemanticModel {
         self.expression_types
             .retain_mut(|record| map_location(project, maps, &mut record.location));
         self.com_calls
+            .retain_mut(|call| map_location(project, maps, &mut call.location));
+        self.default_dispatches
             .retain_mut(|call| map_location(project, maps, &mut call.location));
     }
 }

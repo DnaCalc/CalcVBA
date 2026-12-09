@@ -4,7 +4,7 @@
 
 use calcvba_bind::{SemanticModel, SemanticSymbolKind, SymbolKey, analyze_program};
 use calcvba_symbol::manifest::{
-    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
+    ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, ProjectReference, SymbolProjectManifest,
 };
 use calcvba_symbol::model::SymbolKind;
 use calcvba_symbol::portability::Mode;
@@ -19,6 +19,69 @@ impl TypeLibResolver for NullTypeLibs {
     ) -> Option<calcvba_com::TypeLibMetadataBlob> {
         None
     }
+
+    fn dictionary_source(&self) -> calcvba_symbol::DictionarySource {
+        calcvba_symbol::DictionarySource::Engine
+    }
+}
+
+#[test]
+fn default_dispatches_keep_library_members_and_untyped_sites() {
+    use calcvba_bundle::ProjectMemberKind::{Method, PropertyGet, PropertyLet};
+
+    let source = r#"Sub Main()
+    Dim c As Collection
+    Dim d As Scripting.Dictionary
+    Dim o As Object
+    Dim items(2) As Long
+    Dim n As Long
+    n = c(1)
+    n = d("key")
+    n = o(1)
+    o(2) = n
+    n = items(1)
+End Sub
+"#;
+    let manifest = SymbolProjectManifest {
+        project_name: "VBAProject".into(),
+        project_kind: ProjectKind::Source,
+        modules: vec![module("Mod1", ModuleKind::Procedural, source)],
+        references: vec![ProjectReference::TypeLibrary {
+            name: "Scripting".into(),
+            guid: Some("420B2830-E718-11CF-893D-00A0C9054228".into()),
+            version_major: None,
+            version_minor: None,
+            lcid: None,
+            import_lib: None,
+        }],
+        reference_projects: Vec::new(),
+        conditional_constants: Default::default(),
+        conditional_compilation_target: Default::default(),
+        codepage: None,
+    };
+    let model = analyze_program(&manifest, &NullTypeLibs, Mode::Native);
+    assert!(model.errors.is_empty(), "{:?}", model.errors);
+    let calls: Vec<_> = model
+        .default_dispatches
+        .iter()
+        .map(|call| {
+            let span = call.location.span;
+            (
+                &source[span.start as usize..span.end as usize],
+                call.kind,
+                call.member.as_ref().map(SymbolKey::as_str),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("c", Method, Some("vba.collection.item")),
+            ("d", PropertyGet, Some("scripting.dictionary.item")),
+            ("o", PropertyGet, None),
+            ("o", PropertyLet, None),
+        ]
+    );
 }
 
 const MODULE1: &str = "Option Explicit\r\n\

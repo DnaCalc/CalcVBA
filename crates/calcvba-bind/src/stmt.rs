@@ -394,6 +394,7 @@ impl<'a> ProcLower<'a> {
             _ => ProjectMemberKind::PropertyLet,
         };
         Ok(Some(vec![CoreStmt::Eval(self.late_default_member_call(
+            token.text,
             kind,
             object.value,
             vec![CoreArg::ByVal(val.value.clone())],

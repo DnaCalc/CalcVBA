@@ -794,7 +794,7 @@ impl<'a> ProcLower<'a> {
         let signature = self.proc_signature_for(sym, kind);
         if let Some(indices) = zero_param_index(signature.as_ref(), arglist) {
             let result = self.bind_project_call(name, binding, kind, None)?;
-            return self.index_call_result(result, indices);
+            return self.index_call_result(name, result, indices);
         }
         let mut args = match &signature {
             Some(sig) => self.bind_proc_args(arglist, sig, sym)?,
@@ -831,6 +831,7 @@ impl<'a> ProcLower<'a> {
     /// Variant decides between the two at run time).
     fn index_call_result(
         &mut self,
+        name: &str,
         result: Bound,
         indices: SyntaxNode<'_>,
     ) -> Result<Bound, BindError> {
@@ -841,6 +842,7 @@ impl<'a> ProcLower<'a> {
         ) {
             return Ok(value_bound(
                 self.late_default_member_call(
+                    name,
                     ProjectMemberKind::PropertyGet,
                     result.value,
                     indices.into_iter().map(CoreArg::ByVal).collect(),
@@ -951,7 +953,7 @@ impl<'a> ProcLower<'a> {
             && matches!(self.g.resolve_udt_type(p.ty.clone()), VarTypeRef::Object(_))
             && !self.g.is_project_udt(&p.ty)
         {
-            bound = self.object_operand_value(bound);
+            bound = self.object_operand_value(bound, expr);
         }
         self.reject_udt_variant_arg(param, &bound.ty, udt_ok)?;
         if param.is_some_and(|param| {
@@ -1892,7 +1894,7 @@ impl<'a> ProcLower<'a> {
             args.push(CoreArg::ByVal(rhs.clone()));
             let recv = CoreValue::Load(self.place_by_name(name)?);
             return Ok(Some(vec![CoreStmt::Eval(
-                self.late_default_member_call(kind, recv, args),
+                self.late_default_member_call(name, kind, recv, args),
             )]));
         }
         // A global library function (`Range("B2") = 50`, `Cells(1, 1) = x`): the call
@@ -2169,18 +2171,19 @@ impl<'a> ProcLower<'a> {
         if !matches!(call.ty, VarTypeRef::Object(_) | VarTypeRef::Variant) {
             return Ok(None);
         }
+        let receiver = target
+            .index_base()
+            .and_then(|base| base.member_name_token().or_else(|| base.ident_name_token()))
+            .map_or("", |token| token.text);
         if let Some(binding) = self.resolve_default_member_kind(&call.ty, Some(kind))
             && matches!(binding.route, DispatchRoute::ComMember { .. })
         {
-            let receiver = target
-                .index_base()
-                .and_then(|base| base.member_name_token().or_else(|| base.ident_name_token()))
-                .map_or("", |token| token.text);
             return self.bind_default_member_indexed_property_let_on(
                 call.value, receiver, &call.ty, binding, None, kind, rhs,
             );
         }
         Ok(Some(vec![CoreStmt::Eval(self.late_default_member_call(
+            receiver,
             kind,
             call.value,
             vec![CoreArg::ByVal(rhs.clone())],
@@ -2234,6 +2237,7 @@ impl<'a> ProcLower<'a> {
         let mut object_args = self.bind_late_dispatch_args(Some(arglist))?;
         object_args.push(CoreArg::ByVal(rhs.clone()));
         let object_branch = CoreStmt::Eval(self.late_default_member_call(
+            target_name,
             kind,
             CoreValue::Load(place.clone()),
             object_args,
@@ -2314,6 +2318,7 @@ impl<'a> ProcLower<'a> {
                     None => args.push(CoreArg::ByVal(rhs.clone())),
                 }
                 let dispatch = self.interface_dispatch_name(receiver_ty, &member);
+                self.note_default_dispatch(receiver_name, kind, &default_binding);
                 Ok(Some(vec![CoreStmt::Eval(
                     self.late_member_call(&dispatch, kind, recv, args),
                 )]))
@@ -2366,6 +2371,7 @@ impl<'a> ProcLower<'a> {
                         &param_optional_defaults,
                     )?;
                     args.push(CoreArg::ByVal(rhs.clone()));
+                    self.note_default_dispatch(receiver_name, kind, &default_binding);
                     Ok(Some(vec![CoreStmt::Eval(
                         self.late_member_call(&member, kind, recv, args),
                     )]))
@@ -2427,6 +2433,7 @@ impl<'a> ProcLower<'a> {
                     .g
                     .resolve_udt_type(signature.return_type.unwrap_or(VarTypeRef::Variant));
                 let dispatch = self.interface_dispatch_name(receiver_ty, &member);
+                self.note_default_dispatch(receiver_source, kind, &default_binding);
                 Ok(Some(value_bound(
                     self.g.coerce_store(
                         self.late_member_call(&dispatch, kind, receiver_value, Vec::new()),
@@ -2466,6 +2473,7 @@ impl<'a> ProcLower<'a> {
                     ProjectMemberKind::Method => ProjectMemberKind::Method,
                     _ => ProjectMemberKind::PropertyGet,
                 };
+                self.note_default_dispatch(receiver_source, kind, &default_binding);
                 Ok(Some(value_bound(
                     self.late_member_call(member, kind, receiver_value, Vec::new()),
                     VarTypeRef::Variant,
@@ -2505,6 +2513,11 @@ impl<'a> ProcLower<'a> {
                     None => args.push(CoreArg::ByVal(rhs.clone())),
                 }
                 let dispatch = self.interface_dispatch_name(receiver_ty, &member);
+                self.note_default_dispatch(
+                    receiver_name,
+                    ProjectMemberKind::PropertyLet,
+                    &default_binding,
+                );
                 Ok(Some(vec![CoreStmt::Eval(self.late_member_call(
                     &dispatch,
                     ProjectMemberKind::PropertyLet,
@@ -2555,6 +2568,11 @@ impl<'a> ProcLower<'a> {
                 {
                     let mut args = self.bind_extern_args(None, &param_types)?;
                     args.push(CoreArg::ByVal(rhs.clone()));
+                    self.note_default_dispatch(
+                        receiver_name,
+                        ProjectMemberKind::PropertyLet,
+                        &default_binding,
+                    );
                     Ok(Some(vec![CoreStmt::Eval(self.late_member_call(
                         &member,
                         ProjectMemberKind::PropertyLet,
@@ -3020,6 +3038,7 @@ impl<'a> ProcLower<'a> {
                 .g
                 .resolve_udt_type(signature.return_type.unwrap_or(VarTypeRef::Variant));
             let dispatch = self.interface_dispatch_name(&recv.ty, &name);
+            self.note_default_dispatch(key, kind, &default);
             return Ok(value_bound(
                 self.g.coerce_store(
                     self.late_member_call(&dispatch, kind, recv.value, args),
@@ -3029,7 +3048,7 @@ impl<'a> ProcLower<'a> {
             ));
         }
         Ok(value_bound(
-            self.late_default_member_call(ProjectMemberKind::PropertyGet, recv.value, args),
+            self.late_default_member_call(key, ProjectMemberKind::PropertyGet, recv.value, args),
             VarTypeRef::Variant,
         ))
     }
@@ -3626,7 +3645,7 @@ impl<'a> ProcLower<'a> {
                     if let Some(indices) = zero_param_index(signature.as_ref(), arglist) {
                         let result =
                             self.bind_member_call_on(recv, member, None, allow_statement_only_sub)?;
-                        return self.index_call_result(result, indices);
+                        return self.index_call_result(member, result, indices);
                     }
                     let method_args = match (&signature, member_sym) {
                         (Some(sig), Some(s)) => self.bind_proc_args(arglist, sig, s)?,
@@ -3685,6 +3704,7 @@ impl<'a> ProcLower<'a> {
                             .resolve_udt_type(signature.return_type.unwrap_or(VarTypeRef::Variant));
                         let dispatch = self.interface_dispatch_name(&ty, &name);
                         let object = CoreValue::Load(field_place);
+                        self.note_default_dispatch(member, kind, &default);
                         return Ok(value_bound(
                             self.g.coerce_store(
                                 self.late_member_call(&dispatch, kind, object, args),
@@ -3954,13 +3974,30 @@ impl<'a> ProcLower<'a> {
         }
     }
 
+    pub(crate) fn note_default_dispatch(
+        &self,
+        source: &str,
+        kind: ProjectMemberKind,
+        binding: &Binding,
+    ) {
+        if let Some(collector) = self.g.collector
+            && let Some(member) = crate::semantic::LinkTarget::of_binding(binding, source)
+        {
+            collector.default_dispatch(source, kind, Some(member));
+        }
+    }
+
     /// Build a default-member dispatch (`recv(args)`), receiver as `args[0]`.
     pub(crate) fn late_default_member_call(
         &self,
+        source: &str,
         kind: ProjectMemberKind,
         recv: CoreValue,
         mut method_args: Vec<CoreArg>,
     ) -> CoreValue {
+        if let Some(collector) = self.g.collector {
+            collector.default_dispatch(source, kind, None);
+        }
         let mut args = vec![CoreArg::ByVal(recv)];
         args.append(&mut method_args);
         CoreValue::Call {

@@ -293,7 +293,7 @@ impl<'a> ProcLower<'a> {
         let operand = self.bind_expr(operand_node)?;
         let operand = if matches!(op.kind, SyntaxKind::Minus | SyntaxKind::KwNot) {
             let operand = self.bind_default_member_value_context(operand, operand_node)?;
-            self.object_operand_value(operand)
+            self.object_operand_value(operand, operand_node)
         } else {
             operand
         };
@@ -349,12 +349,14 @@ impl<'a> ProcLower<'a> {
     /// An operand statically typed `Object` (or an interface with no known default member)
     /// is converted as VBA compiles it: a late get of its default member, called before the
     /// operator (`o + 1` with `o As Object` is 43; probe temp/variant-layout-probe/ops13).
-    pub(crate) fn object_operand_value(&self, operand: Bound) -> Bound {
+    pub(crate) fn object_operand_value(&self, operand: Bound, node: SyntaxNode<'_>) -> Bound {
         if !self.is_object_operand(&operand) {
             return operand;
         }
         value_bound(
             self.late_default_member_call(
+                node.first_significant_token()
+                    .map_or("", |token| token.text),
                 ProjectMemberKind::PropertyGet,
                 operand.value,
                 Vec::new(),
@@ -428,8 +430,8 @@ impl<'a> ProcLower<'a> {
             rhs = self.bind_default_member_value_context(rhs, rhs_node)?;
             let lhs_converted = self.is_object_operand(&lhs);
             let rhs_converted = self.is_object_operand(&rhs);
-            lhs = self.object_operand_value(lhs);
-            rhs = self.object_operand_value(rhs);
+            lhs = self.object_operand_value(lhs, lhs_node);
+            rhs = self.object_operand_value(rhs, rhs_node);
             // VBE7 answers a binary operator over a VBA class object held in a Variant with an
             // object's default member, the operation dropped, unless the right operand is a
             // call result (a procedure or member call, or a static Object converted by a late
@@ -537,6 +539,7 @@ impl<'a> ProcLower<'a> {
                         let ret = signature.return_type.unwrap_or(VarTypeRef::Variant);
                         let dispatch = self.interface_dispatch_name(&ty, &member);
                         let recv = CoreValue::Load(self.place_by_name(tok.text)?);
+                        self.note_default_dispatch(tok.text, kind, &binding);
                         return Ok(value_bound(
                             self.late_member_call(&dispatch, kind, recv, args),
                             ret,
@@ -586,6 +589,7 @@ impl<'a> ProcLower<'a> {
                         };
                         let recv = CoreValue::Load(self.place_by_name(tok.text)?);
                         let args = self.bind_extern_args(node.index_arg_list(), param_types)?;
+                        self.note_default_dispatch(tok.text, kind, &binding);
                         return Ok(value_bound(
                             self.late_member_call(member, kind, recv, args),
                             VarTypeRef::Variant,
@@ -599,6 +603,7 @@ impl<'a> ProcLower<'a> {
                 let args = self.bind_extern_args(node.index_arg_list(), &[])?;
                 return Ok(value_bound(
                     self.late_default_member_call(
+                        tok.text,
                         calcvba_bundle::ProjectMemberKind::PropertyGet,
                         recv,
                         args,
@@ -638,6 +643,8 @@ impl<'a> ProcLower<'a> {
             }
             return Ok(value_bound(
                 self.late_default_member_call(
+                    base.first_significant_token()
+                        .map_or("", |token| token.text),
                     calcvba_bundle::ProjectMemberKind::PropertyGet,
                     recv.value,
                     args.into_iter().map(CoreArg::ByVal).collect(),

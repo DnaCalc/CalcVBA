@@ -46,6 +46,16 @@ pub(super) fn commit(
             .filter(|d| d.severity == DiagnosticSeverity::Error)
             .count()
     };
+    if apply && let Some(module) = new_texts.keys().find(|m| session.is_unsaved(**m)) {
+        return Err(CommandError::new(
+            code::UNSAVED_CHANGES,
+            format!(
+                "module {} has changes an editor has not saved; save them, then edit it",
+                session.qualified_module(*module)
+            ),
+        )
+        .with_details(json!({"module": session.qualified_module(*module), "file": session.file_display(*module)})));
+    }
     let office = office_with(session, &new_texts)?;
     let errors_before = include_diagnostics.then(|| errors(session));
     let all_before = include_diagnostics.then(|| diag::collect_all(session));

@@ -940,6 +940,8 @@ fn cmp_order(
     }
     match (left_num, right_num) {
         (Ok(a), Ok(b)) => a.partial_cmp(&b).ok_or_else(ArithError::overflow),
+        // An array has no order (MS-VBAL 5.6.9.5), but for a Byte array, which is its text.
+        _ if holds_other_array(l) || holds_other_array(r) => Err(ArithError::type_mismatch()),
         // A non-numeric operand falls back to a string comparison.
         _ => Ok(calcvba_runtime::string_compare::compare_utf16(
             &as_string(l).encode_utf16().collect::<Vec<_>>(),
@@ -947,6 +949,12 @@ fn cmp_order(
             mode == StringCompareMode::Text,
         )),
     }
+}
+
+/// An array of any element type but Byte.
+fn holds_other_array(v: &Variant) -> bool {
+    v.as_safearray()
+        .is_some_and(|array| array.element_vartype() != calcvba_runtime::safe_array::VT_UI1_VALUE)
 }
 
 /// An exact ordering for the numeric carriers that lose precision through f64.

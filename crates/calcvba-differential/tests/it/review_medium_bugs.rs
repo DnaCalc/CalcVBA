@@ -305,3 +305,26 @@ fn row23_missing_required_argument_is_refused_in_a_value_context() {
         );
     }
 }
+
+/// MS-VBAL 5.6.9.5: a comparison with an array is error 13, whatever the other operand. A Byte
+/// array is the text of its bytes.
+#[test]
+fn comparing_an_array_is_a_type_mismatch() {
+    expect(
+        "Public r As Variant\n\
+Sub Main()\n\
+    Dim v As Variant, w As Variant, b() As Byte, out As String, x As Variant\n\
+    v = Array(1, 2): b = \"ab\": w = b\n\
+    On Error Resume Next\n\
+    x = (v = 1): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (v < 1): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (1 >= v): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (v = v): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (v <> Empty): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (v = \"\"): out = out & Err.Number & \" \": Err.Clear\n\
+    x = (w = \"ab\"): out = out & Err.Number & x\n\
+    r = out\n\
+End Sub\n",
+        "13 13 13 13 13 13 0True",
+    );
+}

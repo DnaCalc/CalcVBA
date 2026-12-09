@@ -89,3 +89,36 @@ fn a_typed_string_operand_reads_as_a_long_as_excel_vba() {
         assert_eq!(run_typed(body), [want.clone(), want], "{body}");
     }
 }
+
+/// `If s1 Then` on a String variable reads it as CBool does (typed-shape If:S beside CBool:S):
+/// "True" is True, "2.5" True, "-0" False, "x" 13 and vbNullString 5.
+#[test]
+fn if_on_a_typed_string_reads_it_as_cbool_as_excel_vba() {
+    for (text, want) in [
+        ("\"True\"", Ok(true)),
+        ("\"2.5\"", Ok(true)),
+        ("\"-0\"", Ok(false)),
+        ("\"x\"", Err(13)),
+        ("vbNullString", Err(5)),
+    ] {
+        for form in [
+            "    If s1 Then r = True Else r = False\n",
+            "    If False Then\n        r = 0\n    ElseIf s1 Then\n        r = True\n    Else\n        r = False\n    End If\n",
+        ] {
+            let source = format!(
+                "Public r As Variant\nSub Main()\n    Dim s1 As String\n    s1 = {text}\n{form}End Sub\n"
+            );
+            for exec in [Executor::Vm3, Executor::Jit] {
+                let outcome = run(exec, &source);
+                assert!(outcome.unsupported.is_none(), "{exec:?} declined\n{source}");
+                let got = if outcome.raised {
+                    Err(outcome.err.number)
+                } else {
+                    Ok(outcome.result.expect("completed run")[0].clone())
+                };
+                let want = want.map(|b| canon(&Variant::from_bool(b)));
+                assert_eq!(got, want, "{exec:?}\n{source}");
+            }
+        }
+    }
+}

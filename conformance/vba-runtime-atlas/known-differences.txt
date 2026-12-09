@@ -270,9 +270,8 @@ jit typed-shape typed-shape.13236
 # dc-759hh.4: Conversion and Format: hex text past Long (&H100000000, &HFFFFFFFFFFFFFFFF), number text
 # rounding (2.4703282292062328e-324, 9007199254740993.0000001), Format of NaN dates, ww with
 # vbTuesday and vbFirstFourDays, Let of a Variant number past the Date range (13, not 6), Date
-# and String subtraction, CVDate of NaN, "1:30 a", CVar of infinities, and If on a String
-# (Excel reads it as CBool: "True" is True, vbNullString is 5).
-# conv-edges 52/52; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 21/9
+# and String subtraction, CVDate of NaN, "1:30 a", CVar of infinities.
+# conv-edges 52/52; date-edges 5/5; format-shape 1/1; probe-cells 3/1; typed-shape 19/7
 vm3 conv-edges conv-edges.7
 vm3 conv-edges conv-edges.195
 vm3 conv-edges conv-edges.383
@@ -419,10 +418,6 @@ jit typed-shape typed-shape.7551
 jit typed-shape typed-shape.7552
 jit typed-shape typed-shape.7553
 jit typed-shape typed-shape.7581
-vm3 typed-shape typed-shape.15818
-vm3 typed-shape typed-shape.15827
-jit typed-shape typed-shape.15818
-jit typed-shape typed-shape.15827
 
 # dc-759hh.5: Text: Like, StrConv, case mapping, Split/Join/Filter, the trim family and the length
 # edges of Left Right Mid Space String.

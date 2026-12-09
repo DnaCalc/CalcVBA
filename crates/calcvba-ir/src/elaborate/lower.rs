@@ -1946,7 +1946,20 @@ impl<'a> Lowerer<'a> {
         let if_pad = self.cur_fault;
         for arm in arms {
             self.cur_fault = if_pad;
-            let (cond, _) = self.lower_value(&arm.condition)?;
+            let (cond, cond_ty) = self.lower_value(&arm.condition)?;
+            // A String condition reads as CBool does (Excel: with s1 As String, `If s1` is
+            // True for "True" and 5 for vbNullString, as CBool(s1) is).
+            let cond = if matches!(cond_ty, CalcTy::Str | CalcTy::FixedStr(_)) {
+                let t = self.new_temp(CalcTy::Bool);
+                self.emit(CalcInst::Coerce {
+                    dst: CalcPlace::Temp(t),
+                    src: cond,
+                    target: CalcCoerceTarget::Numeric(calcvba_bundle::NumericCoerceTarget::Boolean),
+                });
+                CalcOperand::temp(t)
+            } else {
+                cond
+            };
             let cond = self.truthy_cond(cond);
             let then_blk = self.reserve();
             let next_blk = self.reserve();

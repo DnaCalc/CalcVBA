@@ -1153,7 +1153,9 @@ fn data_breakpoints_are_the_vbe_break_watches() {
         "dataBreakpointInfo",
         json!({"variablesReference": scopes["scopes"][0]["variablesReference"], "name": "total"}),
     );
-    assert_eq!(info["dataId"], "changes:Watches.Main:total");
+    // The frame's project names the procedure (cvr1 12:19 finding 5); a context without it,
+    // as `changes:Watches.Other:k` below, binds while one linked project has the procedure.
+    assert_eq!(info["dataId"], "changes:VBAProject.Watches.Main:total");
     assert_eq!(info["accessTypes"], json!(["write"]));
     let set = client.request(
         "setDataBreakpoints",

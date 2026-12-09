@@ -431,3 +431,67 @@ fn a_file_two_linked_projects_include_is_debugged_in_the_project_its_source_name
     // The run went on in the edited line: 7 * 3 + 100 + 4 - 4.
     assert_eq!(result.unwrap().as_f64(), Some(121.0));
 }
+
+/// cvr1 12:19 finding 5: Root and Lib both have `Tools.Scale`, Lib's first in link order. A
+/// break watch on Root's local `factor`, made from Root's frame, names Root's procedure, binds
+/// there and stops the run when line 6 changes `factor`; the context `Tools.Scale` alone names
+/// two procedures and is refused, as is `Tools` (All Procedures). Before, the watch bound to
+/// Lib's procedure and the run went on without stopping.
+#[test]
+fn a_break_watch_from_a_frame_binds_in_that_frames_project() {
+    let (result, (info, older, set, stopped, line)) =
+        debug_linked_call("watch", move |_, mut ide, ready| {
+            ide.request("initialize", json!({"adapterID": "calcvba"}));
+            ide.request("attach", json!({"processId": std::process::id()}));
+            ide.event("initialized");
+            let root = loaded_source(&mut ide, "Root");
+            ide.request(
+                "setBreakpoints",
+                json!({"source": root, "breakpoints": [{"line": 5}]}),
+            );
+            ide.request("configurationDone", json!({}));
+            ready.send(()).unwrap();
+            ide.event("stopped");
+            let stack = ide.request("stackTrace", json!({"threadId": 1}));
+            let frame = stack["stackFrames"][0]["id"].clone();
+            let scopes = ide.request("scopes", json!({"frameId": frame}));
+            let locals = scopes["scopes"][0]["variablesReference"].clone();
+            let info = ide.request(
+                "dataBreakpointInfo",
+                json!({"variablesReference": locals, "name": "factor", "frameId": frame}),
+            );
+            let older = ide.request(
+                "setDataBreakpoints",
+                json!({"breakpoints": [
+                    {"dataId": "changes:Tools.Scale:factor"},
+                    {"dataId": "changes:Tools:factor"},
+                ]}),
+            );
+            let set = ide.request(
+                "setDataBreakpoints",
+                json!({"breakpoints": [{"dataId": info["dataId"]}]}),
+            );
+            ide.request("continue", json!({"threadId": 1}));
+            let stopped = ide.event("stopped");
+            let stack = ide.request("stackTrace", json!({"threadId": 1}));
+            let line = stack["stackFrames"][0]["line"].clone();
+            ide.request("setDataBreakpoints", json!({"breakpoints": []}));
+            ide.request("continue", json!({"threadId": 1}));
+            ide.request("disconnect", json!({}));
+            (info, older, set, stopped, line)
+        });
+    assert_eq!(info["dataId"], "changes:Root.Tools.Scale:factor", "{info}");
+    for refused in older["breakpoints"].as_array().unwrap() {
+        assert_eq!(refused["verified"], false, "{older}");
+        let message = refused["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("Lib") && message.contains("Root"),
+            "{older}"
+        );
+    }
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    assert_eq!(stopped["reason"], "data breakpoint", "{stopped}");
+    // Line 6 changed factor: the run stops at the next statement.
+    assert_eq!(line, 7);
+    assert_eq!(result.unwrap().as_f64(), Some(21.0));
+}

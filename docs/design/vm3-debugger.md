@@ -490,7 +490,7 @@ control.
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |
 | `setExceptionBreakpoints {filters}` | `setErrorTrapping`: `all` is Break on All Errors, `classModule` is Break in Class Module, `unhandled` is Break on Unhandled Errors, none is off; with several, the widest |
 | `exceptionInfo` | The adapter's copy of the stop's error: number, description, the VBE dialog's message |
-| `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches. dataId `changes:<context>:expression` (Break When Value Changes) or `true:<context>:expression` (Break When Value Is True); the context is the Watch dialog's: `Module.Procedure`, `Module` for (All Procedures), empty for (All Modules) (`true::x > 3`) |
+| `dataBreakpointInfo`, `setDataBreakpoints` | `watchTarget`, `setBreakWatches`: the VBE's break watches. dataId `changes:<context>:expression` (Break When Value Changes) or `true:<context>:expression` (Break When Value Is True); the context is the Watch dialog's: `Module.Procedure`, `Module` for (All Procedures), empty for (All Modules) (`true::x > 3`), each optionally after its project (`Project.Module.Procedure`, `Project.Module`, as `dataBreakpointInfo` gives it from a frame); a context without its project that more than one linked project has is refused |
 | `configurationDone` | `configurationDone`; the host's run starts |
 | `threads` | One thread, `VBA`, answered by the adapter |
 | `stackTrace`, `scopes`, `variables {start, count}` | Raw frame reads; ids remapped to small integers per stop. Arrays page by storage index |

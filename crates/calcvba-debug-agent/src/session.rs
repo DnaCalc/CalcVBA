@@ -83,6 +83,13 @@ struct Watched {
     vm: Option<u64>,
 }
 
+/// What a break watch's context names: a module of a linked unit (the Watch dialog's All
+/// Procedures) or one of its procedures.
+enum WatchContext {
+    Module(usize, String),
+    Procedure(usize, FuncId),
+}
+
 /// One step from a stored value to one of its children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -2200,23 +2207,12 @@ impl<'p> Session<'p> {
             }
             return Err(first_error.unwrap_or_else(|| "no module to evaluate a watch in".into()));
         }
-        if let Some(module) = self
-            .sources
-            .iter()
-            .find(|source| source.name.eq_ignore_ascii_case(watch.procedure.trim()))
-        {
-            let (unit, name) = (module.unit, module.name.clone());
-            return self.add_module_watch(vm, unit, &name, watch);
-        }
-        let (unit, func) = (0..self.programs.len())
-            .flat_map(|unit| (0..self.programs[unit].funcs.len()).map(move |f| (unit, FuncId(f))))
-            .find(|&(unit, func)| {
-                self.map(unit).is_some_and(|map| map.func(func).is_some())
-                    && self
-                        .function_name(unit, func)
-                        .eq_ignore_ascii_case(watch.procedure.trim())
-            })
-            .ok_or_else(|| format!("no procedure {}", watch.procedure))?;
+        let (unit, func) = match self.watch_context(watch.procedure.trim())? {
+            WatchContext::Module(unit, name) => {
+                return self.add_module_watch(vm, unit, &name, watch);
+            }
+            WatchContext::Procedure(unit, func) => (unit, func),
+        };
         let program = self.programs[unit].clone();
         let map = self.map(unit).ok_or("the procedure has no source")?;
         let compiler = self
@@ -2241,6 +2237,65 @@ impl<'p> Session<'p> {
         };
         vm.add_break_watch(unit, func, code, kind)
             .map_err(|error| error.to_string())
+    }
+
+    /// The module or procedure a break watch's context names: `Project.Module.Procedure` (as
+    /// [`Self::watch_target`] gives it), `Module.Procedure`, `Project.Module` or `Module`
+    /// (All Procedures). Linked projects can have modules and procedures of the same name: one
+    /// named without its project binds only when one project has it (cvr1 12:19 finding 5).
+    fn watch_context(&self, context: &str) -> Result<WatchContext, String> {
+        let parts: Vec<&str> = context.split('.').map(str::trim).collect();
+        let mut found = Vec::new();
+        for source in &self.sources {
+            let project = self.programs[source.unit].unit_name.as_str();
+            let named = match parts.as_slice() {
+                [module] => source.name.eq_ignore_ascii_case(module),
+                [owner, module] => {
+                    project.eq_ignore_ascii_case(owner) && source.name.eq_ignore_ascii_case(module)
+                }
+                _ => false,
+            };
+            if named {
+                found.push((
+                    source.unit,
+                    WatchContext::Module(source.unit, source.name.clone()),
+                ));
+            }
+        }
+        if parts.len() > 1 {
+            for unit in 0..self.programs.len() {
+                let Some(map) = self.map(unit) else {
+                    continue;
+                };
+                let project = self.programs[unit].unit_name.as_str();
+                for func in (0..self.programs[unit].funcs.len()).map(FuncId) {
+                    if map.func(func).is_none() {
+                        continue;
+                    }
+                    let name = self.function_name(unit, func);
+                    if name.eq_ignore_ascii_case(context)
+                        || format!("{project}.{name}").eq_ignore_ascii_case(context)
+                    {
+                        found.push((unit, WatchContext::Procedure(unit, func)));
+                    }
+                }
+            }
+        }
+        match found.len() {
+            0 => Err(format!("no procedure {context}")),
+            1 => Ok(found.remove(0).1),
+            _ => {
+                let projects: Vec<&str> = found
+                    .iter()
+                    .map(|(unit, _)| self.programs[*unit].unit_name.as_str())
+                    .collect();
+                Err(format!(
+                    "{context} is in more than one linked project ({}): name its project ({}.{context})",
+                    projects.join(", "),
+                    projects.last().copied().unwrap_or_default()
+                ))
+            }
+        }
     }
 
     /// A break watch with the Watch dialog's Module context (RUN-ON-WINDOWS Q7f): compiled in a
@@ -2341,8 +2396,13 @@ impl<'p> Session<'p> {
                 }
             },
         };
+        // The frame's project too: a linked project can have a procedure of the same name.
+        let project = &self.programs[frame.at.unit].unit_name;
         Ok(Reply::WatchTarget {
-            procedure: self.function_name(frame.at.unit, frame.at.func),
+            procedure: format!(
+                "{project}.{}",
+                self.function_name(frame.at.unit, frame.at.func)
+            ),
             expression,
         })
     }

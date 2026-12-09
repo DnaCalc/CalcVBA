@@ -472,3 +472,50 @@ fn faithful_file_system_object_matches_excel_ww33_fso1() {
         assert_eq!(stderr.trim_end(), expected, "{backend}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn native_dom_load_reads_an_absolute_file_url() {
+    // RFC 8089 file URLs: "file:///tmp/x.xml" and "file://localhost/tmp/x.xml" name the
+    // absolute path /tmp/x.xml, with %20 an escaped space. A same-named file below the current
+    // directory is not the one named (cvr1 review finding 11, dc-bkkka).
+    let root = std::env::temp_dir().join(format!("calcvba-xml-url-{}", std::process::id()));
+    let cwd = root.join("cwd");
+    let decoy = cwd.join(root.strip_prefix("/").unwrap());
+    fs::create_dir_all(&decoy).unwrap();
+    for (folder, element) in [(&root, "real"), (&decoy, "decoy")] {
+        fs::write(folder.join("data.xml"), format!("<{element}/>")).unwrap();
+        fs::write(folder.join("a b.xml"), format!("<{element}2/>")).unwrap();
+    }
+    let folder = root.to_str().unwrap();
+    let source = format!(
+        "Public Sub Main()\r\n\
+         Dim d As Object\r\n\
+         Set d = CreateObject(\"MSXML2.DOMDocument.6.0\")\r\n\
+         d.async = False\r\n\
+         Debug.Print d.Load(\"file://{folder}/data.xml\") & \" \" & d.documentElement.nodeName\r\n\
+         Debug.Print d.Load(\"file://localhost{folder}/data.xml\") & \" \" & d.documentElement.nodeName\r\n\
+         Debug.Print d.Load(\"file://{folder}/a%20b.xml\") & \" \" & d.documentElement.nodeName\r\n\
+         End Sub\r\n"
+    );
+    let path = root.join("Probe.bas");
+    fs::write(&path, source).unwrap();
+    let outputs = ["vm3", "jit"].map(|backend| {
+        Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args(["run", "--backend", backend, "--profile", "linux-stdio"])
+            .arg(&path)
+            .current_dir(&cwd)
+            .output()
+            .unwrap()
+    });
+    fs::remove_dir_all(&root).unwrap();
+    for (backend, output) in ["vm3", "jit"].into_iter().zip(outputs) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim_end(),
+            "True real\nTrue real\nTrue real2",
+            "{backend}"
+        );
+    }
+}

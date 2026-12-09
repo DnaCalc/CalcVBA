@@ -549,13 +549,62 @@ pub(super) fn read_file(
     {
         return Err(host.unsupported(CapabilityId::ComActivationDispatch, OPERATION));
     }
-    let path = if lower.starts_with("file:///") {
-        &text["file:///".len()..]
+    let path = if lower.starts_with("file://") {
+        file_url_path(host, &text["file://".len()..])
+            .ok_or_else(|| host.unsupported(CapabilityId::FileSystemIo, OPERATION))?
     } else {
-        text.as_str()
+        text.to_owned()
     };
-    let path = super::com_file_path(host, Some(&Variant::from_string(path)), OPERATION, false)?;
+    let path = super::com_file_path(
+        host,
+        Some(&Variant::from_string(path.as_str())),
+        OPERATION,
+        false,
+    )?;
     Ok(std::fs::read(path).ok().and_then(|bytes| decode(&bytes)))
+}
+
+/// The path a "file://" URL names (RFC 8089), given what follows "file://": an empty or
+/// "localhost" authority is the local machine, with "/C:/..." a drive path in the Windows
+/// persona and "/tmp/..." an absolute path natively; another authority is a UNC server in the
+/// Windows persona. `None` for what this mapping does not settle: a native UNC authority, a
+/// Windows-persona path without a drive, or an escape that is not an ASCII character.
+fn file_url_path(host: &StandardHostServices, rest: &str) -> Option<String> {
+    let split = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(split);
+    let path = percent_decoded(path)?;
+    let windows = host.uses_windows_paths();
+    if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
+        let valid = authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+        return (windows && valid).then(|| format!("\\\\{authority}{path}"));
+    }
+    if !windows {
+        return Some(path);
+    }
+    let drive = path.strip_prefix('/')?;
+    let bytes = drive.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        .then(|| drive.to_owned())
+}
+
+/// `text` with each "%XX" escape of an ASCII character decoded; `None` for a malformed escape
+/// or one of a non-ASCII byte, whose character encoding the URL does not state.
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('%') {
+        decoded.push_str(&rest[..index]);
+        let byte = u8::from_str_radix(rest.get(index + 1..index + 3)?, 16).ok()?;
+        if !byte.is_ascii() || rest.as_bytes()[index + 1] == b'+' {
+            return None;
+        }
+        decoded.push(char::from(byte));
+        rest = &rest[index + 3..];
+    }
+    decoded.push_str(rest);
+    Some(decoded)
 }
 
 /// An XML file's text: a byte order mark (UTF-8, UTF-16) or the declared encoding (UTF-8 when

@@ -37,9 +37,12 @@ export function runVba(source, { onDialog, onPrint, locale, timeZone, settingsKe
                     case "result":
                         finish(resolve, data.text);
                         break;
-                    case "error":
-                        finish(reject, new Error(data.text));
+                    case "error": {
+                        const error = new Error(data.text);
+                        if (data.stage) error.stage = data.stage;
+                        finish(reject, error);
                         break;
+                    }
                     case "print":
                         onPrint?.(data.text);
                         break;

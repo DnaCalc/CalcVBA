@@ -7,6 +7,9 @@ use calcvba_hal::{
 use calcvba_runtime::{date, print_display_text, regional};
 use std::sync::Arc;
 
+const COMPILE_ERROR: u32 = 5;
+const EXECUTION_ERROR: u32 = 6;
+
 #[link(wasm_import_module = "calcvba_browser")]
 unsafe extern "C" {
     fn report(kind: u32, text: *const u8, len: usize);
@@ -159,10 +162,11 @@ pub unsafe extern "C" fn calcvba_run_source(
             4,
             &host.files_snapshot().map_err(|error| error.to_string())?,
         );
-        result
+        Ok::<_, String>(result)
     })();
     match result {
-        Ok(text) => emit(1, &text),
+        Ok(Ok(text)) => emit(1, &text),
+        Ok(Err((stage, error))) => emit(stage, &error),
         Err(error) => emit(2, &error),
     }
 }
@@ -172,7 +176,7 @@ fn execute(
     additional: Vec<(String, String, bool)>,
     services: portability::BrowserServices,
     host: &BrowserWorkerHost,
-) -> Result<String, String> {
+) -> Result<String, (u32, String)> {
     let entry_module = source
         .trim_start_matches('\u{feff}')
         .lines()
@@ -228,13 +232,14 @@ fn execute(
             portability::Host::Browser,
             services,
         )
-        .map_err(|error| error.render_human())?;
+        .map_err(|error| (COMPILE_ERROR, error.render_human()))?;
     let (core, procedures) = calcvba_bind::bind_program_with_procedures(
         &manifest,
         &calcvba_symbol::CatalogTypeLibResolver,
     )
-    .map_err(|error| error.to_string())?;
-    let program = calcvba_ir::elaborate::elaborate(&core).map_err(|error| error.to_string())?;
+    .map_err(|error| (COMPILE_ERROR, error.to_string()))?;
+    let program = calcvba_ir::elaborate::elaborate(&core)
+        .map_err(|error| (COMPILE_ERROR, error.to_string()))?;
     let entry = procedures
         .iter()
         .find(|proc| {
@@ -243,11 +248,16 @@ fn execute(
                 && proc.visibility == Visibility::Public
                 && program.funcs[proc.index].param_count == 0
         })
-        .ok_or_else(|| "A parameterless public Main is required".to_string())?;
-    let mut vm =
-        calcvba_vm3::Vm3::activate(&program, host.services()).map_err(|error| error.to_string())?;
+        .ok_or_else(|| {
+            (
+                EXECUTION_ERROR,
+                "A parameterless public Main is required".to_string(),
+            )
+        })?;
+    let mut vm = calcvba_vm3::Vm3::activate(&program, host.services())
+        .map_err(|error| (EXECUTION_ERROR, error.to_string()))?;
     let result = vm
         .invoke_function_values(calcvba_ir::FuncId(entry.index), Vec::new())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (EXECUTION_ERROR, error.to_string()))?;
     Ok(print_display_text(&result))
 }

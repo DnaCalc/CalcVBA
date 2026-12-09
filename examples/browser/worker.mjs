@@ -64,7 +64,11 @@ self.onmessage = async ({ data }) => {
                         files = Object.fromEntries(Object.entries(JSON.parse(text))
                             .map(([path, data]) => [path, data === null ? null : Uint8Array.from(data)]));
                     } else {
-                        message = { kind: kind === 1 ? "result" : "error", text };
+                        message = {
+                            kind: kind === 1 ? "result" : "error",
+                            stage: kind === 5 ? "compile" : kind === 6 ? "execution" : undefined,
+                            text,
+                        };
                     }
                 },
                 message(ptr, len, style) {

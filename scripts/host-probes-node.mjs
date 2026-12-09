@@ -43,8 +43,9 @@ async function worker([site, job]) {
     try {
         process.stdout.write(await runVba(source, options));
     } catch (error) {
-        process.stderr.write(String(error?.message ?? error));
-        process.exitCode = 1;
+        const stage = error?.stage;
+        process.stderr.write(`node worker: ${stage ?? "setup"}: ${error?.message ?? error}`);
+        process.exitCode = stage === "compile" ? 2 : stage === "execution" ? 3 : 1;
     }
 }
 

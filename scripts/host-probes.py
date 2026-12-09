@@ -121,6 +121,20 @@ def case_number(line):
     return int(tail) if tail.isdigit() else None
 
 
+def process_outcome(done, runner):
+    """Return one of completed, compile, execution or infrastructure, with its text."""
+    if done.returncode == 0:
+        return "completed", done.stdout.decode("utf-8", "replace")
+    text = done.stderr.decode("utf-8", "replace")
+    # Older calcvba-run-modules used exit 1 for every failure. Its typed compile
+    # error already had this prefix. A signal or an unrelated exit cannot match it.
+    if done.returncode in (1, 2) and text.startswith(f"{runner}: compile: "):
+        return "compile", text
+    if done.returncode == 3 and text.startswith(f"{runner}: execution: "):
+        return "execution", text
+    return "infrastructure", f"exit status {done.returncode}: {text}"
+
+
 class Runner:
     """Runs calcvba-run-modules once per project, each run in a fresh folder that is its C:
     drive, current directory and HOME, with TEMP (TMPDIR) and the settings store inside it."""
@@ -143,38 +157,40 @@ class Runner:
             self.command += ["--env=TMPDIR=/c/Temp", "--env=HOME=/c", str(compiled)]
 
     def run(self, name, modules, flags):
-        """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
+        """Run the first module's Run; return (stage, text)."""
         root = pathlib.Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.work))
         (root / "Temp").mkdir()
         names = []
         for module, suffix, source in modules:
             (root / f"{module}{suffix}").write_text(source, encoding="utf-8")
             names.append(f"{module}{suffix}")
+        entry = modules[0][0] + ".Run"
         if self.host == "wasmtime":
             command = self.command[:2] + [f"--dir={root}::/c"] + self.command[2:]
-            command += ["--drive", "C=/c"] + flags + ["Main.Run"] + [f"/c/{n}" for n in names]
+            command += ["--drive", "C=/c"] + flags + [entry] + [f"/c/{n}" for n in names]
             env = None
         elif self.host == "node":
-            command = self.command + [str(root), "--drive", "C=/c"] + flags + ["Main.Run"]
+            command = self.command + [str(root), "--drive", "C=/c"] + flags + [entry]
             command += [f"/c/{n}" for n in names]
             env = None
         else:
             drive = [] if os.name == "nt" else ["--drive", f"C={root}"]
-            command = self.command + ["--backend", self.backend] + drive + flags + ["Main.Run"]
+            command = self.command + ["--backend", self.backend] + drive + flags + [entry]
             command += [str(root / n) for n in names]
             env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
             temp = str(root / "Temp")
             env.update(TMPDIR=temp, TEMP=temp, TMP=temp, HOME=str(root))
         try:
             done = subprocess.run(command, capture_output=True, timeout=600, cwd=root, env=env)
-            ok = done.returncode == 0
-            text = (done.stdout if ok else done.stderr).decode("utf-8", "replace")
+            stage, text = process_outcome(done, "calcvba-run-modules")
         except subprocess.TimeoutExpired:
-            ok, text = False, "timeout"
+            stage, text = "infrastructure", "timeout"
+        except OSError as error:
+            stage, text = "infrastructure", str(error)
         shutil.rmtree(root, ignore_errors=True)
-        if ok and text.endswith("\n"):
+        if stage == "completed" and text.endswith("\n"):
             text = text[:-1]
-        return ok, text
+        return stage, text
 
 
 class NodeWorkerRunner:
@@ -187,18 +203,19 @@ class NodeWorkerRunner:
         self.zone = os.environ.get("TZ") or local_zone()
 
     def run(self, name, modules, flags):
-        """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
+        """Run the first module's Run; return (stage, text)."""
         job = pathlib.Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.work)) / "job.json"
         job.write_text(json.dumps(browser_job(name, modules, flags, self.zone)), encoding="utf-8")
         command = [self.node, "--no-warnings", NODE_HOSTS, "worker", str(self.site), str(job)]
         try:
             done = subprocess.run(command, capture_output=True, timeout=600)
-            ok = done.returncode == 0
-            text = (done.stdout if ok else done.stderr).decode("utf-8", "replace")
+            stage, text = process_outcome(done, "node worker")
         except subprocess.TimeoutExpired:
-            ok, text = False, "timeout"
+            stage, text = "infrastructure", "timeout"
+        except OSError as error:
+            stage, text = "infrastructure", str(error)
         shutil.rmtree(job.parent, ignore_errors=True)
-        return ok, text
+        return stage, text
 
     def close(self):
         pass
@@ -215,11 +232,12 @@ def browser_site(work):
 
 
 def browser_job(name, modules, flags, zone):
-    """The runVba call that runs Main.Run over `modules` [(name, suffix, source)]."""
+    """The runVba call that runs the first module's Run."""
     (main, _, entry), others = modules[0], modules[1:]
-    assert main == "Main"
+    if main == "Main":
+        entry += "\nPublic Function Main() As String\n    Main = Run()\nEnd Function\n"
     return {
-        "source": entry + "\nPublic Function Main() As String\n    Main = Run()\nEnd Function\n",
+        "source": entry,
         "options": {
             "locale": flags[flags.index("--locale") + 1] if "--locale" in flags else "en-US",
             "timeZone": zone,
@@ -241,14 +259,14 @@ async function loop() {
         const next = await fetch("/next", { method: "POST" });
         if (next.status !== 200) return;
         const job = await next.json();
-        let ok = true, text;
+        let stage = "completed", text;
         try {
             text = await runVba(job.source, job.options);
         } catch (error) {
-            ok = false;
+            stage = error?.stage ?? "infrastructure";
             text = String(error?.message ?? error);
         }
-        await fetch("/done", { method: "POST", body: JSON.stringify({ id: job.id, ok, text }) });
+        await fetch("/done", { method: "POST", body: JSON.stringify({ id: job.id, stage, text }) });
     }
 }
 await Promise.all(Array.from({ length: jobs }, loop));
@@ -299,7 +317,7 @@ class ChromiumRunner:
                     result = json.loads(body)
                     with runner.lock:
                         done = runner.results[result["id"]]
-                    done["result"] = (result["ok"], result["text"])
+                    done["result"] = (result["stage"], result["text"])
                     done["event"].set()
                     self.send_response(204)
                     self.end_headers()
@@ -318,7 +336,7 @@ class ChromiumRunner:
         )
 
     def run(self, name, modules, flags):
-        """Run Main.Run over `modules` [(name, suffix, source)]; (ok, text)."""
+        """Run the first module's Run; return (stage, text)."""
         id = next(self.serial)
         job = browser_job(f"{name}-{id}", modules, flags, self.zone)
         done = {"event": threading.Event()}
@@ -329,8 +347,8 @@ class ChromiumRunner:
             if done["event"].wait(1):
                 return done["result"]
             if self.browser.poll() is not None:
-                return False, f"chromium exited with {self.browser.returncode}"
-        return False, "timeout"
+                return "infrastructure", f"chromium exited with {self.browser.returncode}"
+        return "infrastructure", "timeout"
 
     def close(self):
         self.jobs.put(None)
@@ -368,22 +386,27 @@ def spec(runner, pool, locale):
 
     def one(module):
         source = (SPEC / f"{module}.bas").read_text(encoding="utf-8")
-        mods = [main_module(module), (module, ".bas", source)]
+        expected = (SPEC / f"{module}.excel.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+        # A refusal has just the measured module as compiler input. In particular,
+        # a failure to build the forwarding entry must not count as its refusal.
+        mods = [(module, ".bas", source)]
+        if not expected.startswith("compile error:"):
+            mods.insert(0, main_module(module))
         if module == "SpecExpr":
             mods.append(("SpecK", ".cls", speck))
-        return module, runner.run(module, mods, flags)
+        return module, expected, runner.run(module, mods, flags)
 
     rows = matched = refusals = refused = file_rows = file_matched = 0
     differences = []
-    for module, (ok, text) in pool.map(one, modules):
-        expected = (SPEC / f"{module}.excel.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+    for module, expected, (stage, text) in pool.map(one, modules):
         if expected.startswith("compile error:"):
             refusals += 1
-            if ok:
-                differences.append(("spec", module, expected.splitlines()[0], "ran: " + text[:200]))
-            else:
+            if stage == "compile":
                 refused += 1
+            else:
+                differences.append(("spec", module, expected.splitlines()[0], f"{stage}: {text[:200]}"))
             continue
+        ok = stage == "completed"
         got = text.split("\n") if ok else []
         for i, want in enumerate(expected.splitlines()):
             file_key = module == "SpecStmt" and want.split("=", 1)[0] in file_keys
@@ -430,8 +453,8 @@ def library(runner, pool, locale, with_heavy):
         def mods(src):
             return [main_module(module), ("ProbeFmt", ".bas", fmt), (module, ".bas", src)]
 
-        ok, text = runner.run(module, mods(source), flags)
-        if ok:
+        stage, text = runner.run(module, mods(source), flags)
+        if stage == "completed":
             if numbers == list(range(1, len(numbers) + 1)):
                 lines = text.split("\n")
             else:
@@ -443,8 +466,8 @@ def library(runner, pool, locale, with_heavy):
                 if k in drop:
                     lines.append("")
                     continue
-                ok_k, text_k = runner.run(f"{module}-{k}", mods(isolate(source, k, numbers)), flags)
-                if ok_k:
+                stage_k, text_k = runner.run(f"{module}-{k}", mods(isolate(source, k, numbers)), flags)
+                if stage_k == "completed":
                     lines.append(next((l for l in text_k.split("\n") if case_number(l) == k), "<missing>"))
                 else:
                     lines.append(f"<{text_k.strip()[:160]}>")

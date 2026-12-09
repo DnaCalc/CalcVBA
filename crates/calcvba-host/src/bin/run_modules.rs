@@ -20,7 +20,8 @@ use calcvba_hal::{
 };
 use calcvba_host::{portability::Mode, provider::Provider};
 use calcvba_host_api::{
-    Backend, HOST_API_ABI, ProcedureKind, Project, RuntimeProvider, SourceModule,
+    Backend, Error as HostError, HOST_API_ABI, ProcedureKind, Project, RuntimeProvider,
+    SourceModule,
 };
 use calcvba_runtime::regional::{self, RegionalSettings};
 use std::path::Path;
@@ -29,13 +30,36 @@ fn main() {
     match run(std::env::args().skip(1).collect()) {
         Ok(text) => println!("{text}"),
         Err(error) => {
-            eprintln!("calcvba-run-modules: {error}");
-            std::process::exit(1);
+            let (code, stage, message) = match error {
+                Failure::Setup(message) => (1, "setup", message),
+                Failure::Compile(message) => (2, "compile", message),
+                Failure::Execute(message) => (3, "execution", message),
+            };
+            eprintln!("calcvba-run-modules: {stage}: {message}");
+            std::process::exit(code);
         }
     }
 }
 
-fn run(mut args: Vec<String>) -> Result<String, String> {
+enum Failure {
+    Setup(String),
+    Compile(String),
+    Execute(String),
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::Setup(message.into())
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Setup(message)
+    }
+}
+
+fn run(mut args: Vec<String>) -> Result<String, Failure> {
     const USAGE: &str = "usage: calcvba-run-modules [--backend vm3|jit] [--drive C=<dir>] [--locale en-ZA|en-US] \
                          [--two-digit-year-max <year>] <Module.Function> <file.bas|file.cls>...";
     let mut policy = HostPolicy::native();
@@ -110,15 +134,22 @@ fn run(mut args: Vec<String>) -> Result<String, String> {
         references: Vec::new(),
     };
     regional::with_settings(settings, || {
-        let session = provider
-            .load(&project, backend, HOST_API_ABI)
-            .map_err(|error| error.to_string())?;
+        let session =
+            provider
+                .load(&project, backend, HOST_API_ABI)
+                .map_err(|error| match error {
+                    HostError::Compile(message) => Failure::Compile(message),
+                    HostError::Runtime { .. } | HostError::Ended => {
+                        Failure::Execute(error.to_string())
+                    }
+                    _ => Failure::Setup(error.to_string()),
+                })?;
         let handle = session
             .bind(module, function, ProcedureKind::Function)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| Failure::Execute(error.to_string()))?;
         let result = session
             .call_bound(&handle, &[], u64::MAX)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| Failure::Execute(error.to_string()))?;
         Ok(calcvba_runtime::print_display_text(&result))
     })
 }

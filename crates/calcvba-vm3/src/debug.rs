@@ -387,6 +387,10 @@ pub(crate) struct Debugger<'h> {
     /// Immediate lines that may break are running ([`Vm3::debug_execute_nested`]): their
     /// units link a copy of the program with the line appended.
     immediate: usize,
+    /// Each running dispatch loop's base frame, outermost first, since the debugger was
+    /// attached. The frame below a nested loop's base goes on in the loop outside it, from
+    /// that loop's copy of its code.
+    pub(crate) loop_bases: Vec<usize>,
     /// The run ended at a stop inside a `Class_Terminate` that a drain ran. The drain cannot
     /// return the end, so the dispatch loop ends the run at its next check.
     drain_ended: bool,
@@ -764,6 +768,7 @@ impl<'h> Vm3<'h> {
             ended: false,
             uncreated: Vec::new(),
             immediate: 0,
+            loop_bases: Vec::new(),
             drain_ended: false,
             back_edge_armed: false,
             trapping: ErrorTrapping::Off,
@@ -2295,7 +2300,8 @@ impl<'h> Vm3<'h> {
         program: &CalcProgram,
     ) -> Option<CallerRemap> {
         let frame = &self.frames[index];
-        if self.loop_bases.contains(&(index + 1)) {
+        let loops = &self.debugger.as_ref()?.loop_bases;
+        if loops.len() != self.run_depth || loops.contains(&(index + 1)) {
             return None;
         }
         let (before, after) = (&old.funcs[frame.func.0], &program.funcs[frame.func.0]);

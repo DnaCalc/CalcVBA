@@ -413,6 +413,79 @@ fn the_immediate_window_and_watches_run_before_the_run_starts() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A design-mode host for the Immediate window (dk3; jzs2 J12): launched with `designMode`, the
+/// host runs nothing at `configurationDone` and stays in the VBE's design mode: Immediate lines
+/// and watches run in the project (its Public names), module variables keep their values from
+/// line to line, a line stops at a breakpoint in what it calls, a run-time error fails only its
+/// line, and the VBE's Reset (`terminate`) ends the host.
+#[test]
+fn a_design_mode_host_runs_immediate_lines_until_the_reset() {
+    let path = module_file(
+        "design-host",
+        "Attribute VB_Name = \"Demo\"\r\nPublic counter As Long\r\n\r\nFunction Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Bump()\r\n    counter = counter + 1\r\nEnd Sub\r\n",
+    );
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send(
+        "launch",
+        json!({"program": path.to_str().unwrap(), "designMode": true}),
+    );
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    let watch = |client: &mut Client, expression: &str| {
+        client.request(
+            "evaluate",
+            json!({"expression": expression, "context": "watch"}),
+        )["result"]
+            .clone()
+    };
+    client.request("evaluate", json!({"expression": "Bump", "context": "repl"}));
+    client.request("evaluate", json!({"expression": "Bump", "context": "repl"}));
+    assert_eq!(watch(&mut client, "counter"), "2");
+    assert_eq!(watch(&mut client, "Twice(21)"), "42");
+
+    let set = client.request(
+        "setBreakpoints",
+        json!({"source": {"path": path.to_str().unwrap()}, "breakpoints": [{"line": 5}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true);
+    let line = client.send(
+        "evaluate",
+        json!({"expression": "Call Bump: counter = Twice(counter)", "context": "repl"}),
+    );
+    assert_eq!(client.event("stopped")["reason"], "breakpoint");
+    client.request("continue", json!({"threadId": 1}));
+    loop {
+        let message = client.next();
+        if message["type"] == "response" && message["request_seq"] == line {
+            assert_eq!(message["success"], true, "{message}");
+            break;
+        }
+        client.events.push(message);
+    }
+    assert_eq!(watch(&mut client, "counter"), "6");
+
+    let failed = client.response(
+        "evaluate",
+        json!({"expression": "? 1 / 0", "context": "repl"}),
+    );
+    assert_eq!(failed["success"], false, "{failed}");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Division by zero"),
+        "{failed}"
+    );
+    assert_eq!(watch(&mut client, "counter"), "6");
+
+    client.request("terminate", json!({}));
+    assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 /// Edit and continue through the adapter (dc-jz14k.4): the file changes on disk while VBA is
 /// stopped, and `applyEdits` puts the new code into the run.
 #[test]

@@ -1252,7 +1252,14 @@ impl<W: Write> Adapter<W> {
         if let Some(modules) = arguments.get("modules").and_then(Value::as_array) {
             process.args(modules.iter().filter_map(Value::as_str));
         }
-        if let Some(entry) = str_arg(arguments, "entry") {
+        if arguments
+            .get("designMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            // The VBE's design mode: the host runs nothing, for the Immediate window (dk3).
+            process.arg("--design");
+        } else if let Some(entry) = str_arg(arguments, "entry") {
             process.args(["--entry", entry]);
         }
         if arguments

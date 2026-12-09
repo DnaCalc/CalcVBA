@@ -14,11 +14,13 @@ use calcvba_symbol::manifest::{
     ModuleAttributes, ModuleKind, ModuleUnit, ProjectKind, SymbolProjectManifest,
 };
 
-const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure] [--stop-on-entry] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli dap";
+const USAGE: &str = "usage: calcvba-cli debug <module.bas|module.cls>... [--entry [Module.]Procedure | --design] [--stop-on-entry] (--listen [127.0.0.1:port] [--no-wait] | --connect 127.0.0.1:port)\n       calcvba-cli dap";
 
 struct Args {
     files: Vec<String>,
     entry: Option<String>,
+    /// No run: the VBE's design mode, for the Immediate window and watches.
+    design: bool,
     stop_on_entry: bool,
     listen: Option<String>,
     no_wait: bool,
@@ -29,6 +31,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         files: Vec::new(),
         entry: None,
+        design: false,
         stop_on_entry: false,
         listen: None,
         no_wait: false,
@@ -39,6 +42,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--entry" => parsed.entry = Some(iter.next().ok_or(USAGE)?.clone()),
             "--stop-on-entry" => parsed.stop_on_entry = true,
+            "--design" => parsed.design = true,
             "--no-wait" => parsed.no_wait = true,
             "--connect" => parsed.connect = Some(iter.next().ok_or(USAGE)?.clone()),
             "--listen" => {
@@ -53,7 +57,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             file => parsed.files.push(file.to_string()),
         }
     }
-    if parsed.files.is_empty() || parsed.listen.is_some() == parsed.connect.is_some() {
+    if parsed.files.is_empty()
+        || parsed.listen.is_some() == parsed.connect.is_some()
+        || (parsed.design && parsed.entry.is_some())
+    {
         return Err(USAGE.into());
     }
     Ok(parsed)
@@ -191,6 +198,7 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
         .compile_with_source_map(&manifest)
         .map_err(|diagnostic| diagnostic.diagnostic().render_human())?;
     let entry = match &args.entry {
+        None if args.design => None,
         None => {
             if program.entry.is_none() {
                 return Err("no Sub Main: pass --entry [Module.]Procedure".into());
@@ -244,6 +252,7 @@ fn run(args: &[String]) -> Result<RunOutcome, String> {
             map: &map,
             sources,
             entry,
+            design: args.design,
             stop_on_entry: args.stop_on_entry,
             name,
             compiler: Some(Box::new(Compiler {

@@ -615,6 +615,18 @@ impl<'p> Session<'p> {
         }
     }
 
+    /// A host with no run (the VBE's design mode; dk3, jzs2 J12): once configured, answer
+    /// requests until the adapter asks for the VBE's Reset (`terminate`) or goes away.
+    /// Immediate lines and watches run in the project while no VBA runs (`evaluate_idle`), and
+    /// a line stops in what it calls; module variables keep their values from line to line.
+    pub fn serve_design(&mut self, vm: &mut Vm3<'_>) {
+        self.configure(vm);
+        while self.link.is_some() && !std::mem::take(&mut self.reset) {
+            let inbound = self.recv();
+            self.dispatch(vm, inbound);
+        }
+    }
+
     /// A host between calls (no VBA running on this session) adopts a newly attached adapter
     /// and answers what it sent. Call it when the waker wakes the owning thread.
     pub fn attention(&mut self, vm: &mut Vm3<'_>) -> bool {

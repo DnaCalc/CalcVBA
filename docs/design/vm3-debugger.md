@@ -487,7 +487,7 @@ control.
 | DAP | Wire / agent |
 | --- | --- |
 | `initialize` | Adapter capabilities (see Capabilities) |
-| `launch {program, modules, entry, stopOnEntry, cwd, hostPath}` | Start the host, accept its connect-back hello |
+| `launch {program, modules, entry, stopOnEntry, cwd, hostPath, designMode}` | Start the host, accept its connect-back hello. With `designMode: true` (dk3, jzs2 J12) the host (`calcvba-cli debug --design`) runs nothing at `configurationDone` and stays in the VBE's design mode for the Immediate window and watches (`evaluate` with no frame, as below; module variables keep their values from line to line, a line stops in what it calls, a failed line fails alone) until `terminate`, the VBE's Reset, ends it (`exited`, `terminated`) |
 | `attach {processId}` or `{port, token}` | `attach` message, then the agent's hello; the rendezvous file names the port and token |
 | `setBreakpoints {source}` | `setBreakpoints {module id, revision, lines}`, resolved by the source map; a bare name binds only when one module has it. DAP breakpoint ids are the adapter's. A source names its module by its `adapterData` (`{project, module}`, as the adapter's sources carry it), else by its path, `origin` naming the project when several linked projects include the file (a path they share names no module without it), else by its reference or name. Breakpoints are kept per module |
 | `breakpointLocations {source, line, endLine}` | `breakpointLocations`: per line, the statement a line breakpoint there binds to when it starts on the line |

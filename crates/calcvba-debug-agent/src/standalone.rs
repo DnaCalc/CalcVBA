@@ -43,6 +43,10 @@ pub struct DebugProgram<'p> {
     pub sources: Vec<ModuleSource>,
     /// The procedure to run; `None` runs the program's `Sub Main`.
     pub entry: Option<FuncId>,
+    /// Run nothing: after configuration the host stays in the VBE's design mode, where the
+    /// Immediate window and watches run in the project, until the adapter's Reset
+    /// (`terminate`) or disconnect ([`Session::serve_design`]). `entry` is not used.
+    pub design: bool,
     pub stop_on_entry: bool,
     /// What the handshake names as the debuggee.
     pub name: String,
@@ -136,6 +140,20 @@ pub fn run(
     }
     // What VBA prints goes to the IDE, Immediate lines run before the run included.
     let tap = install_thread_output_tap(session.borrow().output_tap());
+    if debug.design {
+        session.borrow_mut().serve_design(&mut vm);
+        drop(tap);
+        let mut session = Rc::try_unwrap(session)
+            .map_err(|_| io::Error::other("the VM still holds the agent"))?
+            .into_inner();
+        drop(vm);
+        session.exited(RunOutcome::Completed);
+        if let Some(link) = session.into_link() {
+            link.finish();
+        }
+        drop(attach_point);
+        return Ok(RunOutcome::Completed);
+    }
     session.borrow_mut().configure(&mut vm);
     vm.set_debug_host(Some(Box::new(AgentHost(Rc::clone(&session)))))
         .map_err(|error| io::Error::other(format!("debug host: {error}")))?;

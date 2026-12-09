@@ -25,6 +25,8 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetEnvironmentVariableWide
             | Win32Declare::SysReAllocString
             | Win32Declare::GuidFromString
+            | Win32Declare::DeleteFileAnsi
+            | Win32Declare::DeleteFileWide
     )
 }
 
@@ -68,6 +70,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::SysStringLen => sys_string_len as *const (),
         Win32Declare::SysReAllocString => sys_re_alloc_string as *const (),
         Win32Declare::GuidFromString => guid_from_string as *const (),
+        Win32Declare::DeleteFileAnsi => delete_file_ansi as *const (),
+        Win32Declare::DeleteFileWide => delete_file_wide as *const (),
     };
     address.expose_provenance()
 }
@@ -340,20 +344,38 @@ unsafe extern "C" fn get_environment_variable_wide(
     length
 }
 
+/// The text of a ByVal String argument: VBA passes a NUL-terminated copy in the active code
+/// page; `None` for a NULL pointer.
+///
+/// # Safety
+/// `path` is NULL or a readable, NUL-terminated byte string.
+unsafe fn ansi_argument(path: *const std::ffi::c_char) -> Option<String> {
+    (!path.is_null()).then(|| {
+        // SAFETY: the caller guarantees a NUL-terminated string.
+        let bytes = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+        let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
+        decode_codepage(bytes, codepage, false)
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+    })
+}
+
+/// The text at a wide-string address; `None` for a NULL pointer.
+///
+/// # Safety
+/// `path` is NULL or a readable, NUL-terminated UTF-16 string.
+unsafe fn wide_argument(path: *const u16) -> Option<String> {
+    // SAFETY: the caller guarantees a NUL-terminated UTF-16 string.
+    (!path.is_null()).then(|| String::from_utf16_lossy(&unsafe { wide_units(path) }))
+}
+
 unsafe extern "C" fn set_current_directory_ansi(
     host: *const StandardHostServices,
     path: *const std::ffi::c_char,
 ) -> i32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    let text = (!path.is_null()).then(|| {
-        // SAFETY: VBA passes a ByVal String as a NUL-terminated copy in the active code page.
-        let bytes = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
-        let codepage = active_codepage().unwrap_or(DEFAULT_CODEPAGE);
-        decode_codepage(bytes, codepage, false)
-            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
-    });
-    set_current_directory(host, text)
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    set_current_directory(host, unsafe { ansi_argument(path) })
 }
 
 unsafe extern "C" fn set_current_directory_wide(
@@ -362,11 +384,43 @@ unsafe extern "C" fn set_current_directory_wide(
 ) -> i32 {
     // SAFETY: the caller supplies the owning host for the duration of this call.
     let host = unsafe { &*host };
-    let text = (!path.is_null()).then(|| {
-        // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
-        String::from_utf16_lossy(&unsafe { wide_units(path) })
-    });
-    set_current_directory(host, text)
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    set_current_directory(host, unsafe { wide_argument(path) })
+}
+
+unsafe extern "C" fn delete_file_ansi(
+    host: *const StandardHostServices,
+    path: *const std::ffi::c_char,
+) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
+    delete_file(host, unsafe { ansi_argument(path) })
+}
+
+unsafe extern "C" fn delete_file_wide(host: *const StandardHostServices, path: *const u16) -> i32 {
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies a readable, NUL-terminated UTF-16 string.
+    delete_file(host, unsafe { wide_argument(path) })
+}
+
+/// DeleteFile: nonzero on success; 0 with the error the Win32 reference names for a missing
+/// (ERROR_FILE_NOT_FOUND) or read-only (ERROR_ACCESS_DENIED) file. Other failures are refused:
+/// the reference does not give their error. A success leaves LastDllError as it was, which
+/// Excel may not (RUN-ON-WINDOWS asks).
+fn delete_file(host: &StandardHostServices, text: Option<String>) -> i32 {
+    match host.declare_delete_file(text.as_deref()) {
+        Ok(Ok(())) => 1,
+        Ok(Err(code)) => {
+            host.last_dll_error.set(code);
+            0
+        }
+        Err(error) => {
+            host.refuse_declare(error);
+            0
+        }
+    }
 }
 
 /// SetCurrentDirectory: nonzero on success (the Win32 reference). A call that would fail is

@@ -28,6 +28,8 @@ pub enum Win32Declare {
     CoCreateGuid,
     SetCurrentDirectoryAnsi,
     SetCurrentDirectoryWide,
+    DeleteFileAnsi,
+    DeleteFileWide,
     StringCopyAnsi,
     StringCopyWide,
     GetEnvironmentVariableWide,
@@ -261,6 +263,8 @@ impl Win32Declare {
             ("SetCurrentDirectoryA", [("String", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryAnsi)
             }
+            ("DeleteFileA", [("String", false)], Some("Long")) => Some(Self::DeleteFileAnsi),
+            ("DeleteFileW", [("LongPtr", false)], Some("Long")) => Some(Self::DeleteFileWide),
             ("SetCurrentDirectoryW", [("LongPtr", false)], Some("Long")) => {
                 Some(Self::SetCurrentDirectoryWide)
             }

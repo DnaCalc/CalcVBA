@@ -101,3 +101,11 @@ Folder.Delete of a read-only folder (plain, through a wildcard, with Force) and 
 holding a read-only subfolder with a file. Creates and removes %TEMP%\shm1fsoargs. CalcVBA's
 portable_com faithful_file_system_object_takes_documented_argument_names and
 faithful_delete_folder_keeps_a_read_only_folder_without_force assert the documented cases.
+
+decl3 -> dc-8svfs.7: DeleteFileW and DeleteFileA where the Win32 reference leaves the answer open
+(a missing folder, a folder, a wildcard, an empty name, a file open for Input, LastDllError after
+a success) beside its documented cases (a missing file, a read-only file), and IIDFromString and
+CLSIDFromString on lower case, unbraced, malformed and empty text and on ProgIDs (a registry read,
+no writes). SetLastError 5 precedes each call. Creates and removes %TEMP%\shm1decl3. CalcVBA's
+windows_paths faithful_declare_delete_file_removes_a_mapped_file and portability_modes
+faithful_declare_guid_strings_parse_to_guid_records assert the documented cases.

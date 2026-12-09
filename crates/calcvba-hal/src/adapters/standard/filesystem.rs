@@ -893,6 +893,60 @@ impl StandardHostServices {
         .with_host_error_code(number))
     }
 
+    /// DeleteFile (a Declare) through the Windows path map: `Ok(Ok(()))` once removed,
+    /// `Ok(Err(code))` for the failures the Win32 reference names (2 for a missing file in an
+    /// existing folder, 5 for a read-only file), `Err` for every other case.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn declare_delete_file(&self, text: Option<&str>) -> HalResult<Result<(), i32>> {
+        const OPERATION: &str = "declare_delete_file";
+        let capability = CapabilityId::FileSystemIo;
+        if !self.supports(capability) || !self.uses_windows_paths() {
+            return Err(self.unsupported(capability, OPERATION));
+        }
+        if !self.policy.allow_filesystem_mutation {
+            return Err(self.denied(capability, OPERATION));
+        }
+        let refused = || self.unsupported(capability, OPERATION);
+        let text = text
+            .filter(|text| {
+                !text.is_empty() && !text.contains(['*', '?']) && !text.ends_with(['\\', '/'])
+            })
+            .ok_or_else(refused)?;
+        let path = self
+            .map_path(text, capability, OPERATION, true)
+            .map_err(|_| refused())?;
+        if !self.files.entry_exists(&path) {
+            let folder = path
+                .parent()
+                .is_some_and(|parent| self.files.is_dir(parent));
+            return if folder { Ok(Err(2)) } else { Err(refused()) };
+        }
+        if !self.files.is_file(&path) {
+            return Err(refused());
+        }
+        if self
+            .file_attributes(&path)
+            .is_ok_and(|bits| bits & VB_READONLY != 0)
+        {
+            return Ok(Err(5));
+        }
+        let open = self
+            .borrow_fs(capability, OPERATION)?
+            .handles
+            .values()
+            .any(|entry| {
+                entry
+                    .host_path
+                    .as_deref()
+                    .is_some_and(|open| same_host_path(&self.files, open, &path))
+            });
+        if open {
+            return Err(refused());
+        }
+        self.files.remove_file(&path).map_err(|_| refused())?;
+        Ok(Ok(()))
+    }
+
     fn kill_host_file(&self, path: &Path) -> HalResult<()> {
         let capability = CapabilityId::FileSystemIo;
         let fault = |code| {

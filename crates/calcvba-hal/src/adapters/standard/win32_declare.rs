@@ -39,6 +39,7 @@ pub(super) fn takes_host(entry: Win32Declare) -> bool {
             | Win32Declare::GetFileAttributesWide
             | Win32Declare::GetShortPathNameWide
             | Win32Declare::GetTempPathAnsi
+            | Win32Declare::WNetGetConnectionWide
             | Win32Declare::MakeSureDirectoryPathExists
             | Win32Declare::FindFirstFileAnsi
             | Win32Declare::FindFirstFileWide
@@ -113,6 +114,7 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         Win32Declare::GetFileAttributesWide => get_file_attributes_wide as *const (),
         Win32Declare::GetShortPathNameWide => get_short_path_name_wide as *const (),
         Win32Declare::GetTempPathAnsi => get_temp_path_ansi as *const (),
+        Win32Declare::WNetGetConnectionWide => wnet_get_connection_wide as *const (),
         Win32Declare::MakeSureDirectoryPathExists => make_sure_directory_path_exists as *const (),
         Win32Declare::FindFirstFileAnsi => find_first_file_ansi as *const (),
         Win32Declare::FindFirstFileWide => find_first_file_wide as *const (),
@@ -1029,6 +1031,34 @@ unsafe extern "C" fn make_sure_directory_path_exists(
             0
         }
     }
+}
+
+/// WNetGetConnectionW (Win32 reference): a drive letter and colon naming a mapped drive is "not
+/// a redirected device" (ERROR_NOT_CONNECTED): the path map's drives are host folders. The
+/// buffer and its length are not touched. Any other name is refused until Excel answers it.
+unsafe extern "C" fn wnet_get_connection_wide(
+    host: *const StandardHostServices,
+    local: *const u16,
+    _remote: *mut u16,
+    _length: *mut u32,
+) -> u32 {
+    const ERROR_NOT_CONNECTED: u32 = 2250;
+    // SAFETY: the caller supplies the owning host for the duration of this call.
+    let host = unsafe { &*host };
+    // SAFETY: the Declare caller supplies NULL or a NUL-terminated UTF-16 string.
+    let name = unsafe { wide_argument(local) };
+    let letter = match name.as_deref().map(str::as_bytes) {
+        Some([letter, b':']) if letter.is_ascii_alphabetic() => Some(char::from(*letter)),
+        _ => None,
+    };
+    if letter.is_some_and(|letter| host.declare_drive_is_mapped(letter)) {
+        return ERROR_NOT_CONNECTED;
+    }
+    host.refuse_declare(host.unsupported(
+        crate::model::CapabilityId::FileSystemIo,
+        "declare_wnet_connection",
+    ));
+    0
 }
 
 /// A search handle as the Declare passed it: a Long's upper half is not defined, and the

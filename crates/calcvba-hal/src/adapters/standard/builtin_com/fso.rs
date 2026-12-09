@@ -374,23 +374,13 @@ pub(super) fn file_operation(
                     if path.is_dir() {
                         continue;
                     }
-                    // "force: True if files with the read-only attribute set are to be
-                    // deleted; False (default) if they are not" (VBA reference). The error's
-                    // number is not yet observed (shm1 fso3 probe).
-                    if !force
-                        && host
-                            .file_attributes(&path)
-                            .is_ok_and(|bits| bits & VB_READONLY != 0)
-                    {
-                        return Err(com_file_error(
-                            host,
-                            op,
-                            &path,
-                            io::ErrorKind::PermissionDenied.into(),
-                        ));
-                    }
+                    refuse_read_only(host, op, &path, force)?;
                     fs::remove_file(&path)
                 } else if path.is_dir() {
+                    refuse_read_only(host, op, &path, force)?;
+                    if force {
+                        unlock_folders(&path);
+                    }
                     fs::remove_dir_all(&path)
                 } else {
                     return Err(com_file_error(
@@ -406,6 +396,59 @@ pub(super) fn file_operation(
         _ => return Ok(None),
     }
     Ok(Some(Variant::empty()))
+}
+
+/// DeleteFile and DeleteFolder: "force: True if files [folders] with the read-only attribute
+/// set are to be deleted; False (default) if they are not" (VBA reference). The error's number
+/// is not yet observed (shm1 fso3 and fsoargs probes).
+fn refuse_read_only(
+    host: &StandardHostServices,
+    op: &'static str,
+    path: &Path,
+    force: bool,
+) -> HalResult<()> {
+    if !force
+        && host
+            .file_attributes(path)
+            .is_ok_and(|bits| bits & VB_READONLY != 0)
+    {
+        return Err(com_file_error(
+            host,
+            op,
+            path,
+            io::ErrorKind::PermissionDenied.into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Makes every folder of the tree at `folder` writable by its owner, so a forced DeleteFolder
+/// can remove what read-only subfolders hold: Windows keeps a folder's read-only attribute
+/// apart from the right to delete its files, while the Unix mapping of that attribute removes
+/// the folder's write permission. Linked folders are not followed; failures are left for the
+/// deletion to report.
+fn unlock_folders(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = fs::symlink_metadata(folder) else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700));
+        }
+        if let Ok(listing) = fs::read_dir(folder) {
+            for item in listing.flatten() {
+                unlock_folders(&item.path());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
 }
 
 /// CopyFile or MoveFile of one file `from` as `to`.

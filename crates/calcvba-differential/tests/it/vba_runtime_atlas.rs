@@ -283,9 +283,7 @@ fn with_excel_locale<T>(run: impl FnOnce() -> T) -> T {
     if std::env::var("VBA_ATLAS_USE_HOST_LOCALE").as_deref() == Ok("1") {
         return run();
     }
-    let mut profile = RegionalSettings::en_za();
-    profile.two_digit_year_max = 2030;
-    with_settings(profile, run)
+    with_settings(RegionalSettings::en_za(), run)
 }
 
 /// CalcVBA's answers for a whole set on one backend.

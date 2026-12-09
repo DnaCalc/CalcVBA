@@ -436,10 +436,7 @@ fn compare(executor: Executor) -> (Vec<String>, Vec<String>, Vec<String>) {
 fn check(executor: Executor) {
     // The recorded Excel answers use the South African regional profile.
     use calcvba_runtime::regional::{RegionalSettings, with_settings};
-    let mut profile = RegionalSettings::en_za();
-    // DateSerial.9 and .10 put years 29 and 30 in the 2000s. The capture
-    // establishes 2030 as the earliest cutoff consistent with these rows.
-    profile.two_digit_year_max = 2030;
+    let profile = RegionalSettings::en_za();
     let (wrong, fixed, report) =
         if std::env::var("VBA_LIBRARY_USE_HOST_LOCALE").as_deref() == Ok("1") {
             compare(executor)

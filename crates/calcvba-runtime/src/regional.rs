@@ -28,6 +28,8 @@ pub struct RegionalSettings {
     pub decimal_separator: String,
     pub group_separator: String,
     pub currency_symbol: String,
+    /// The last year of the hundred a two-digit year falls in. Windows' own setting is 2049
+    /// (Excel 16.0.20625, P_TwoDigitYear, with no override in the Region dialog).
     pub two_digit_year_max: i64,
 }
 
@@ -71,7 +73,7 @@ impl RegionalSettings {
             decimal_separator: ".".into(),
             group_separator: ",".into(),
             currency_symbol: "$".into(),
-            two_digit_year_max: 2029,
+            two_digit_year_max: 2049,
         }
     }
 

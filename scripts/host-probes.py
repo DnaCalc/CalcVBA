@@ -5,7 +5,8 @@ usage:
   python3 -I scripts/host-probes.py --host native|wasmtime|node|chromium|node-worker
                                     [--backend vm3|jit] [--runner <calcvba-run-modules>]
                                     [--wasmtime <path>] [--node <path>] [--chromium <path>]
-                                    [--jobs N] [--suite spec|library|all] [--heavy] --out <dir>
+                                    [--jobs N] [--suite spec|library|all] [--heavy]
+                                    [--host-settings] --out <dir>
 
   native       calcvba-run-modules on this machine (Linux, macOS or Windows), VM3 or the JIT
   wasmtime     its wasm32-wasip1 build under Wasmtime, VM3
@@ -27,14 +28,15 @@ Build the runner first:
             C: drive and its own settings store)
 
 The comparison follows the workspace tests that run the same probes: spec_pass_excel.rs (en-ZA;
-a module Excel refused to compile must be refused) and vba_library_excel.rs (en-ZA with two-digit
-years up to 2030; the HEAVY cases are left out unless --heavy is given; a module that fails as a
-whole is rerun one case at a time). Each run gets a fresh folder as its C: drive, current
-directory and HOME, with TEMP and the settings store inside it, so SpecStmt's file keys and the
-library's file-system modules run too; their rows are also counted apart (file_rows), as the
-Linux tests leave them to other tests. On Windows the drive is the real one and the settings are
-the registry's, so run one job at a time there (--jobs 1). Unlike the tests,
-known-differences.txt is not applied: every line that differs from Excel counts.
+a module Excel refused to compile must be refused) and vba_library_excel.rs (en-ZA; the HEAVY
+cases are left out unless --heavy is given; a module that fails as a whole is rerun one case at
+a time). Each run gets a fresh folder as its C: drive, current directory and HOME, with TEMP and
+the settings store inside it, so SpecStmt's file keys and the library's file-system modules run
+too; their rows are also counted apart (file_rows), as the Linux tests leave them to other
+tests. On Windows the drive is the real one and the settings are the registry's, so run one job
+at a time there (--jobs 1). Unlike the tests, known-differences.txt is not applied: every line
+that differs from Excel counts. With --host-settings the native runs read this machine's own
+regional settings, which on an en-ZA Windows machine must give the same answers.
 
 Writes <dir>/summary.json (rows and matches per suite) and <dir>/differences.tsv
 (suite, module, Excel's line, the host's line). Two hosts' differences.tsv files compared with
@@ -357,12 +359,12 @@ def main_module(module):
     return ("Main", ".bas", f"Public Function Run() As String\n    Run = {module}.Run()\nEnd Function\n")
 
 
-def spec(runner, pool):
+def spec(runner, pool, locale):
     test = (TESTS / "it/spec_pass_excel.rs").read_text(encoding="utf-8")
     modules = rust_list(test, "const CASES: &[(&str, &str, &str)] = cases!(", ");")
     file_keys = set(rust_list(test, "const FILE_KEYS: &[&str] = &["))
     speck = (SPEC / "SpecK.cls").read_text(encoding="utf-8")
-    flags = ["--locale", "en-ZA"]
+    flags = list(locale)
 
     def one(module):
         source = (SPEC / f"{module}.bas").read_text(encoding="utf-8")
@@ -403,7 +405,7 @@ def spec(runner, pool):
     }, differences
 
 
-def library(runner, pool, with_heavy):
+def library(runner, pool, locale, with_heavy):
     test = (TESTS / "vba_library_excel.rs").read_text(encoding="utf-8")
     windows_only = set(rust_list(test, "const WINDOWS_ONLY_PREFIX: &[&str] = &["))
     heavy = {}
@@ -411,7 +413,7 @@ def library(runner, pool, with_heavy):
         if not with_heavy:
             heavy.setdefault(module, []).append(int(case))
     fmt = (LIBRARY / "ProbeFmt.bas").read_text(encoding="utf-8")
-    flags = ["--locale", "en-ZA", "--two-digit-year-max", "2030"]
+    flags = list(locale)
     modules = []
     for bas in sorted(LIBRARY.glob("P_*.bas")):
         if (LIBRARY / f"{bas.stem}.excel.txt").exists():
@@ -484,11 +486,16 @@ def main():
     parser.add_argument("--chromium", default=None)
     parser.add_argument("--suite", choices=["spec", "library", "all"], default="all")
     parser.add_argument("--heavy", action="store_true", help="run the HEAVY library cases too")
+    parser.add_argument("--host-settings", action="store_true",
+                        help="native: this machine's regional settings in place of en-ZA")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     if args.backend == "jit" and args.host != "native":
         parser.error("the JIT runs on native hosts only")
+    if args.host_settings and args.host != "native":
+        parser.error("--host-settings is for native hosts")
+    locale = [] if args.host_settings else ["--locale", "en-ZA"]
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix="host-probes-"))
@@ -502,10 +509,10 @@ def main():
     differences = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         if args.suite in ("spec", "all"):
-            summary["spec"], diffs = spec(runner, pool)
+            summary["spec"], diffs = spec(runner, pool, locale)
             differences += diffs
         if args.suite in ("library", "all"):
-            summary["library"], diffs = library(runner, pool, args.heavy)
+            summary["library"], diffs = library(runner, pool, locale, args.heavy)
             differences += diffs
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     with open(out / "differences.tsv", "w", encoding="utf-8") as tsv:

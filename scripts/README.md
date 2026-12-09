@@ -13,11 +13,14 @@ specific Excel/VBA comparisons. The current hosting comparisons accept a
 matching `-RuntimeTestExecutable` built with `cargo test --no-run`.
 `run-xlsm-suite.ps1` runs the saved-workbook corpus.
 
-`host-probes.py` runs the Excel-answered spec-pass and vba-library probes on
-VM3 in windows-faithful mode on one host, natively or under Wasmtime (through
-the `calcvba-run-modules` binary of calcvba-host) or in a headless Chromium
-(through the examples/browser worker), and counts the lines that match Excel. Comparing two hosts' `differences.tsv` gives the lines that
-differ between hosts.
+`host-probes.py` runs the Excel-answered spec-pass and vba-library probes in
+windows-faithful mode on one host, and counts the lines that match Excel:
+natively on VM3 or the JIT and under a WASI runtime (through the
+`calcvba-run-modules` binary of calcvba-host), or as the examples/browser
+worker in a headless Chromium or a Node worker thread. Its header has the
+build command for each. Comparing two hosts' `differences.tsv` gives the lines
+that differ between hosts. On Linux `cargo test -p calcvba-host --test it
+excel_probes::` runs it natively.
 
 The Excel helper scripts retain process ownership, UIA modal handling and
 explicit VBE compilation. `test-excel-vba-oracle.ps1` checks that handling

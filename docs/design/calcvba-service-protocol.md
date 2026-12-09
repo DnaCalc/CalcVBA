@@ -55,7 +55,8 @@ section "Not yet implemented" lists what it does not serve yet.
   after every earlier response and exits; the service goes on for the
   other clients and exits after its idle time with none connected. With no
   shared service to reach (`CALCVBA_SERVICE=off`), `--shared` serves its
-  client alone, as `--stdio`, and says why on stderr.
+  client alone, as `--stdio`, says why on stderr, and its `initialize`
+  answers `workspace: private` with the reason.
 - Each connection's responses and events wait in a queue of its own (1024
   lines) that a thread of its own writes, so a client that stops reading
   never holds up the others. A client that lets its queue fill has stopped
@@ -92,7 +93,7 @@ snake_case keys):
   "id": 7,
   "ok": true,
   "command": "symbol.at",
-  "protocol": "1.3",
+  "protocol": "1.4",
   "snapshot": 12,
   "data": { },
   "errors": [],
@@ -125,7 +126,7 @@ diagnostics are not the ones it last sent, and an empty list for a project
 that closed:
 
 ```json
-{"event": "diagnostics", "protocol": "1.3", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
+{"event": "diagnostics", "protocol": "1.4", "snapshot": 13, "data": {"project": "VBAProject", "diagnostics": [ ]}}
 ```
 
 `diagnostics` is what the `diagnostics` command returns for the project at
@@ -147,7 +148,7 @@ carry) make no `module_text` event for it. An IDE on the shared service
 uses it to replace the text of a document another client changed:
 
 ```json
-{"event": "module_text", "protocol": "1.3", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
+{"event": "module_text", "protocol": "1.4", "snapshot": 21, "data": {"project": "Shared", "module": "Module2", "text": "Attribute VB_Name = ...", "version": 3}}
 ```
 
 ### Error codes
@@ -180,30 +181,39 @@ uses it to replace the text of a document another client changed:
 The first request on a session is `initialize`:
 
 ```json
-{"id": 1, "command": "initialize", "args": {"protocol": "1.3", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
+{"id": 1, "command": "initialize", "args": {"protocol": "1.4", "client": {"name": "dnakode", "version": "0.1"}, "position_encoding": "utf-16", "events": ["diagnostics"]}}
 ```
 
 The response data:
 
 ```json
 {
-  "protocol": "1.3",
+  "protocol": "1.4",
   "server": {"name": "calcvba-service", "version": "0.1.0"},
   "position_encoding": "utf-16",
   "commands": ["initialize", "shutdown", "ping", "workspace.open", "..."],
-  "events": ["diagnostics"]
+  "events": ["diagnostics"],
+  "workspace": "shared"
 }
 ```
 
 - `protocol` is `major.minor`. A client asking for another major version
   gets `protocol_mismatch`; minor versions only add commands and fields
   (1.1 added `skills.call`, 1.2 `edit.pretty_list` and `pretty_list` on
-  the module commands, 1.3 the `module_text` event and `module.save`).
+  the module commands, 1.3 the `module_text` event and `module.save`, 1.4
+  `workspace`).
 - `position_encoding` is `utf-16` (the default: C# strings, Roslyn offsets)
   or `utf-8` (byte offsets). It sets what `column` and `offset` count.
 - `events` lists the events the client wants (`diagnostics`,
   `module_text`, see Events); none by default. An unknown event is
   `invalid_args`.
+- `workspace` (1.4, cvr1 06:00 finding 8) says whose workspace the client
+  works in: `shared` on a `--listen` service, the one `--shared` and
+  vbacli reach, where vbacli reads the client's unsaved text; `private` on
+  `--stdio`, where no other client sees it. When `--shared` could not reach
+  the service it serves its client alone: `private`, and `workspace_note`
+  says why. An IDE shows that, so it never takes its private workspace for
+  the shared one.
 
 ## Positions and names
 

@@ -3,7 +3,7 @@ Option Explicit
 Option Compare Binary
 ' The compare argument of InStr, Replace, Split and Filter beyond P_CompareLcid (dc-q6brh.6): which
 ' locales find sharp s as "ss" and the ligatures as two letters, matches that end inside a sharp
-' s, and compare values that name no locale. Not yet measured.
+' s, and compare values that name no locale.
 Private Const N As Long = 68
 
 Private Function S5() As String

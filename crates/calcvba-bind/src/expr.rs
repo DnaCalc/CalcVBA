@@ -552,8 +552,9 @@ impl<'a> ProcLower<'a> {
         // run time) are NOT objects here and fall through to the array-index path.
         //   * a typed COM receiver whose default member resolves to a ComMember →
         //     early-bound dispatch by the default member's dispid;
-        //   * any other late-bound Object → late dispatch of the dispid-0 default
-        //     member, named "Item" (Collection/Dictionary's default).
+        //   * any other late-bound Object, or an extensible interface that declares no default
+        //     member → late dispatch of the dispid-0 default member, named "Item"
+        //     (Collection/Dictionary's default).
         if base.kind() == SyntaxKind::IdentExpr
             && let Some(tok) = base.ident_name_token()
             && let Some(sym) = self.resolve(tok.text).and_then(|b| b.symbol)
@@ -637,7 +638,7 @@ impl<'a> ProcLower<'a> {
                     _ => {}
                 }
             }
-            if self.is_late_bound_receiver(&ty) {
+            if self.binds_unknown_member_late(&ty) {
                 let recv = CoreValue::Load(self.place_by_name(tok.text)?);
                 let args = self.bind_extern_args(node.index_arg_list(), &[])?;
                 return Ok(value_bound(

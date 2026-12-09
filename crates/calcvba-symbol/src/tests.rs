@@ -2856,6 +2856,58 @@ fn optional_defaults_fold_referenced_project_consts() {
 }
 
 #[test]
+fn constants_and_optional_defaults_fold_imported_excel_enums() {
+    struct Offline;
+    impl TypeLibResolver for Offline {
+        fn resolve(&self, _: &calcvba_com::TypeLibResolveRequest) -> Option<TypeLibMetadataBlob> {
+            None
+        }
+
+        fn dictionary_source(&self) -> crate::DictionarySource {
+            crate::DictionarySource::Engine
+        }
+    }
+
+    // VBE 16.0.20625.20174 accepted xlNext as an Optional default in smc5 CheckNames.
+    let mut m = manifest(
+        "Probe",
+        vec![module(
+            "Names",
+            "Private Const MissingCell As Long = Excel.XlCVError.xlErrNA\n\
+             Public Sub ReadCell(Optional ByVal Direction As Long = xlNext, _\n\
+                 Optional ByVal Code As Long = MissingCell, _\n\
+                 Optional ByVal Previous As Excel.XlSearchDirection = Excel.xlPrevious)\n\
+             End Sub\n",
+        )],
+    );
+    m.references.push(ProjectReference::TypeLibrary {
+        name: "Excel".into(),
+        guid: Some("{00020813-0000-0000-C000-000000000046}".into()),
+        version_major: Some(1),
+        version_minor: Some(9),
+        lcid: None,
+        import_lib: None,
+    });
+    let env = build_resolution_environment(&m, &Offline).unwrap();
+    let module = env.module_scope("Names").unwrap();
+    let proc = env
+        .resolve(&ResolutionContext::at(module), "ReadCell")
+        .unwrap()
+        .symbol
+        .unwrap();
+    assert_eq!(env.optional_default(proc, 0), Some(&CoreConst::I32(1)));
+    assert_eq!(env.optional_default(proc, 1), Some(&CoreConst::I32(2042)));
+    assert_eq!(env.optional_default(proc, 2), Some(&CoreConst::I32(2)));
+    assert!(env.has_unavailable_type_libraries());
+    assert!(!env.is_library_name("Excel"));
+    assert!(matches!(
+        env.resolve_qualified(&["Excel", "XlSearchDirection", "xlNext"])
+            .map(|b| b.route),
+        Some(DispatchRoute::ConstValue(CoreConst::I32(1)))
+    ));
+}
+
+#[test]
 fn export_surface_publishes_folded_method_optional_defaults() {
     let m = manifest(
         "Lib",

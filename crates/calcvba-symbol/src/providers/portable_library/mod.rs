@@ -1,9 +1,10 @@
 //! The COM libraries whose classes the engine serves itself where no type library is registered
 //! (`PORTABLE_EXECUTION.md` 5.2): the Scripting runtime's file-system classes, MSXML's document
-//! classes, ADODB's Stream, the Windows Script Host and MSForms's DataObject. Early-bound code names them through the
-//! reference (`Scripting.FileSystemObject`, `Dim n As IXMLDOMNode`); `New FileSystemObject`
-//! creates the portable class, as `CreateObject("Scripting.FileSystemObject")` does, and members
-//! are called on it by name.
+//! classes, ADODB's Stream, the Windows Script Host, MSForms's DataObject and mscorlib's
+//! collection, text and hash classes. Early-bound code names them through the reference
+//! (`Scripting.FileSystemObject`, `Dim n As IXMLDOMNode`); `New FileSystemObject` creates the
+//! portable class, as `CreateObject("Scripting.FileSystemObject")` does, and members are called
+//! on it by name.
 //!
 //! Members, property access and default members are the type libraries', exported on Windows
 //! (dc-8svfs.8). Where the VBA language reference differs from them, the library is what Excel
@@ -11,6 +12,8 @@
 //! others that it does not have.
 
 mod adodb;
+mod excel;
+mod mscorlib;
 mod msforms;
 mod msxml;
 mod scripting;
@@ -34,6 +37,8 @@ const LIBRARIES: &[Library] = &[
     adodb::ADODB,
     wsh::WSH,
     msforms::MSFORMS,
+    mscorlib::MSCORLIB,
+    excel::EXCEL,
 ];
 
 /// A library and the part of it the engine serves.
@@ -275,7 +280,9 @@ impl PortableLibraryProvider {
 
 impl Provider for PortableLibraryProvider {
     fn is_library_name(&self, name: &str) -> bool {
-        name.eq_ignore_ascii_case(&self.qualifier)
+        // An enum-only descriptor resolves individual qualified constants.
+        // Unresolved object members still depend on the host's type library.
+        !self.library.classes.is_empty() && name.eq_ignore_ascii_case(&self.qualifier)
     }
 
     fn resolve(&self, name: &str) -> Option<Binding> {

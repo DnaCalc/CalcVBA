@@ -46,6 +46,44 @@ End Function
     }
 }
 
+/// Excel (vbe2, 16.0.20625): `Calendar = 1` in one project leaves another's 0, and a Reset puts
+/// the project's own back to 0.
+#[test]
+fn the_calendar_property_is_the_projects_own_until_it_resets() {
+    let source = r#"
+Public Sub SetHijri()
+    Calendar = 1
+End Sub
+Public Function Shown() As String
+    Shown = Calendar & " " & Year(#7/19/2023#) & " " & CStr(Year(CDate(CStr(#7/19/2023#))))
+End Function
+"#;
+    let (gregorian, hijri) = ("0 2023 2023", "1 1445 1445");
+    let module = Module::load("Dates", source).unwrap();
+    for backend in backends() {
+        let first = module.prepare(backend).unwrap();
+        let second = module.prepare(backend).unwrap();
+        let shown = |session: &calcvba_host::Session<'_>| {
+            let shown = session
+                .bind("Dates", "Shown", ProcedureKind::Function)
+                .unwrap();
+            let value = session.call_bound(&shown, &[], 1000).unwrap();
+            value.as_bstr().unwrap().to_string()
+        };
+        let set = first.bind("Dates", "SetHijri", ProcedureKind::Sub).unwrap();
+        first.call_bound(&set, &[], 1000).unwrap();
+        assert_eq!(shown(&first), hijri, "{backend:?}");
+        assert_eq!(shown(&second), gregorian, "{backend:?}");
+        assert_eq!(shown(&first), hijri, "{backend:?}");
+        assert_eq!(
+            calcvba_runtime::calendar::current(),
+            calcvba_runtime::calendar::Calendar::Gregorian
+        );
+        first.reset().unwrap();
+        assert_eq!(shown(&first), gregorian, "{backend:?}");
+    }
+}
+
 #[test]
 fn typed_module_values_keep_observations_through_value_copies() {
     let tag = std::num::NonZeroU32::new(53).unwrap();

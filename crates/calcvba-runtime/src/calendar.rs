@@ -10,15 +10,14 @@ pub enum Calendar {
     Hijri,
 }
 
-/// The Hijri months' names, full and abbreviated alike, in Windows' Arabic, whatever the region:
-/// Excel 16.0.20625 under en-ZA has answered the first and the last (P_CalendarHijri.11, .14 and
-/// .15), and P_HijriMonths asks for the others.
+/// The Hijri months' names, full and abbreviated alike, in Windows' Arabic, whatever the region
+/// (Excel 16.0.20625 under en-ZA, P_HijriMonths.1 to .24).
 const HIJRI_MONTHS: [&str; 12] = [
     "\u{645}\u{62d}\u{631}\u{645}",
     "\u{635}\u{641}\u{631}",
-    "\u{631}\u{628}\u{64a}\u{639} \u{627}\u{644}\u{623}\u{648}\u{644}",
+    "\u{631}\u{628}\u{64a}\u{639} \u{627}\u{644}\u{627}\u{648}\u{644}",
     "\u{631}\u{628}\u{64a}\u{639} \u{627}\u{644}\u{62b}\u{627}\u{646}\u{64a}",
-    "\u{62c}\u{645}\u{627}\u{62f}\u{649} \u{627}\u{644}\u{623}\u{648}\u{644}\u{649}",
+    "\u{62c}\u{645}\u{627}\u{62f}\u{649} \u{627}\u{644}\u{627}\u{648}\u{644}\u{649}",
     "\u{62c}\u{645}\u{627}\u{62f}\u{649} \u{627}\u{644}\u{62b}\u{627}\u{646}\u{64a}\u{629}",
     "\u{631}\u{62c}\u{628}",
     "\u{634}\u{639}\u{628}\u{627}\u{646}",
@@ -32,13 +31,29 @@ thread_local! {
     static CURRENT: Cell<Calendar> = const { Cell::new(Calendar::Gregorian) };
 }
 
-/// The VBA thread's calendar, the `Calendar` property: the one its dates are read and shown in.
+/// The calendar dates are read and shown in: the `Calendar` property of the project running on
+/// this thread, whose [`crate::object_owner::RuntimeObjectOwner`] keeps it between calls.
 pub fn current() -> Calendar {
     CURRENT.get()
 }
 
+/// Set the running project's calendar. Code run under no owner has the thread's own, which
+/// [`reset_thread`] puts back.
 pub fn set_current(calendar: Calendar) {
+    crate::object_owner::RuntimeObjectOwner::current().set_calendar(calendar);
     CURRENT.set(calendar);
+}
+
+/// The thread's own calendar, which code under no owner set, is Gregorian again.
+pub fn reset_thread() {
+    if crate::object_owner::RuntimeObjectOwner::current().id() == 0 {
+        CURRENT.set(Calendar::Gregorian);
+    }
+}
+
+/// Run under another owner's calendar; the one before.
+pub(crate) fn replace_current(calendar: Calendar) -> Calendar {
+    CURRENT.replace(calendar)
 }
 
 impl Calendar {
@@ -91,6 +106,13 @@ impl Calendar {
             Self::Hijri => self.days(year, month + 1, 1) - self.days(year, month, 1),
         }
     }
+}
+
+/// The Hijri month named in date text, and the text without its name.
+pub(crate) fn hijri_month_in(text: &str) -> Option<(i64, String)> {
+    let index = HIJRI_MONTHS.iter().position(|name| text.contains(name))?;
+    let rest = text.replacen(HIJRI_MONTHS[index], " ", 1);
+    Some((index as i64 + 1, rest))
 }
 
 /// The name of a Hijri month, 1 to 12.

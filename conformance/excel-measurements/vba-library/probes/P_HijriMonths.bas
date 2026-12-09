@@ -1,8 +1,7 @@
 Attribute VB_Name = "P_HijriMonths"
 Option Explicit
 ' Calendar = vbCalHijri beyond P_CalendarHijri (dc-q6brh.3): the month names, which Windows gives
-' in Arabic, and dates before the calendar's first. Every case resets Calendar to 0. Not yet
-' measured.
+' in Arabic, and dates before the calendar's first. Every case resets Calendar to 0.
 Private Const N As Long = 52
 
 Private Function T(ByVal k As Long) As String

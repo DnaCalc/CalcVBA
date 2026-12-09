@@ -60,13 +60,13 @@ fn text_compare(args: &[Variant], index: usize) -> LibResult<bool> {
     }
 }
 
-/// The compare argument of `Replace`, `Split` and `Filter`, which take an LCID as `InStr` does
-/// (P_CompareLcid.49 to .62).
-fn compare_matching(args: &[Variant], index: usize) -> LibResult<Matching> {
-    Ok(match arg_present(args, index) {
-        Some(v) => Matching::of(as_i32(v)?),
-        None => Matching::Binary,
-    })
+/// The compare argument of `Replace` and `Split`, which take what `InStrRev` does, and `Filter`,
+/// which takes what `InStr` does (P_CompareLcid.49 to .62, P_SearchLcid.56 to .66).
+fn compare_matching(args: &[Variant], index: usize, rev: bool) -> LibResult<Matching> {
+    match arg_present(args, index) {
+        Some(v) => search_matching(as_i32(v)?, rev),
+        None => Ok(Matching::Binary),
+    }
 }
 
 /// True for the `Missing` optional-argument sentinel the VM passes for an omitted
@@ -418,7 +418,7 @@ pub fn instr(args: &[Variant], rev: bool) -> LibResult<Variant> {
     if needle.is_empty() {
         return Ok(vi32(start));
     }
-    let matching = instr_matching(mode, false)?;
+    let matching = search_matching(mode, false)?;
     // A nonempty search uses a signed byte offset into the UTF-16 string.
     if !(1..=i32::MAX / 2 + 1).contains(&start) {
         return Err(LibError::invalid_call("invalid InStr start position"));
@@ -442,7 +442,7 @@ enum Matching {
     Binary,
     /// Case-insensitive, character by character.
     Text,
-    /// Case-insensitive, with the letters an LCID's search finds as two.
+    /// Case-insensitive, with the characters an LCID's search finds as two letters.
     Letters(TwoLetters),
 }
 
@@ -465,21 +465,14 @@ impl Matching {
     }
 }
 
-/// The case-folded units of a search under an LCID, sharp s as `ss` and, where the locale has
-/// them, the ligatures ae and oe as two letters; and for each the index of its character.
-/// Capital sharp s stays itself (P_CompareLcid.28 to .30).
+/// The case-folded units of a search under an LCID, its two-letter characters as two, and for
+/// each the index of its character. Capital sharp s stays itself (P_CompareLcid.28 to .30).
 fn letter_units(units: &[u16], letters: TwoLetters) -> (Vec<u16>, Vec<usize>) {
     let folded = compare_fold_units(units, true);
     let mut out = Vec::with_capacity(folded.len());
     let mut origin = Vec::with_capacity(folded.len());
     for (i, &unit) in folded.iter().enumerate() {
-        let pair = match unit {
-            0xDF => Some("ss"),
-            0xE6 if letters.ligatures => Some("ae"),
-            0x153 if letters.ligatures => Some("oe"),
-            _ => None,
-        };
-        match pair {
+        match letters.pair(unit) {
             Some(pair) => {
                 out.extend(pair.encode_utf16());
                 origin.extend([i, i]);
@@ -567,9 +560,9 @@ fn instr_compare_mode(args: &[Variant], index: usize) -> LibResult<i32> {
         .unwrap_or_default())
 }
 
-fn instr_matching(mode: i32, rev: bool) -> LibResult<Matching> {
+/// The compare argument of a search; 2 (`vbDatabaseCompare`) is refused unless `rev`.
+fn search_matching(mode: i32, rev: bool) -> LibResult<Matching> {
     match mode {
-        // Excel accepts compare 2 for InStrRev.
         2 if !rev => Err(LibError::invalid_call("invalid string search comparison")),
         0..=4 => Ok(Matching::of(mode)),
         locale if calcvba_runtime::regional::locale_id_supported(locale) => {
@@ -586,7 +579,7 @@ fn instr_matching(mode: i32, rev: bool) -> LibResult<Matching> {
 /// arg 2 as the compare mode).
 fn instr_rev(args: &[Variant]) -> LibResult<Variant> {
     let mode = instr_compare_mode(args, 3)?;
-    let matching = instr_matching(mode, true)?;
+    let matching = search_matching(mode, true)?;
     let hay_raw = units_arg(need(args, 0)?)?;
     let needle_raw = units_arg(need(args, 1)?)?;
     let hay = compare_fold_units(&hay_raw, matching.text());
@@ -659,13 +652,18 @@ fn map_case_units(units: &[u16], map: impl Fn(char) -> char) -> Vec<u16> {
     })
 }
 
-/// The units a text comparison matches on: each code unit case-folded on its own. Capital sharp
-/// s is not sharp s (P_CompareLcid.31).
+/// The units a text comparison matches on: each code unit case-folded on its own, where its
+/// lower case has it as upper case. Capital sharp s is not sharp s (P_CompareLcid.31), nor the
+/// ohm sign omega (P_SearchLcid.43).
 fn compare_fold_units(units: &[u16], text: bool) -> std::borrow::Cow<'_, [u16]> {
     if text {
-        std::borrow::Cow::Owned(map_case_units(units, |c| match c {
-            '\u{1e9e}' => c,
-            _ => simple_case(c, c.to_lowercase()),
+        std::borrow::Cow::Owned(map_case_units(units, |c| {
+            let lower = simple_case(c, c.to_lowercase());
+            if c.is_ascii() || simple_case(lower, lower.to_uppercase()) == c {
+                lower
+            } else {
+                c
+            }
         }))
     } else {
         std::borrow::Cow::Borrowed(units)
@@ -779,7 +777,7 @@ pub fn split(args: &[Variant]) -> LibResult<Variant> {
     if limit < -1 {
         return Err(LibError::invalid_call("Split limit must be -1 or greater"));
     }
-    let matching = compare_matching(args, 3)?;
+    let matching = compare_matching(args, 3, true)?;
     let parts: Vec<Variant> = if s.is_empty() || limit == 0 {
         // An empty string, or a zero limit, gives an empty (`LBound 0, UBound -1`) array.
         Vec::new()
@@ -832,7 +830,7 @@ pub fn filter(args: &[Variant]) -> LibResult<Variant> {
         Some(v) => as_f64(&cbool(std::slice::from_ref(v))?)? != 0.0,
         None => true,
     };
-    let matching = compare_matching(args, 3)?;
+    let matching = compare_matching(args, 3, false)?;
     let Some(array) = source.as_safearray() else {
         return Ok(Variant::unallocated_array(VT_BSTR_VALUE));
     };
@@ -927,7 +925,7 @@ pub fn replace(args: &[Variant]) -> LibResult<Variant> {
         Some(v) => as_i32(v)?,
         None => -1,
     };
-    let matching = compare_matching(args, 5)?;
+    let matching = compare_matching(args, 5, true)?;
     if matching == Matching::Binary {
         return replace_binary_units(&s, &find, &with, start, count);
     }
@@ -2222,6 +2220,10 @@ pub fn date_add(args: &[Variant], calendar: Calendar) -> LibResult<Variant> {
             // P_CalendarHijri.25).
             let clamped_day = match calendar {
                 Calendar::Gregorian => d.min(calendar.month_days(ny, nm)),
+                // As DateSerial's, the year is from 100 (P_HijriMonths.41 and .42).
+                Calendar::Hijri if ny < 100 => {
+                    return Err(LibError::invalid_call("DateAdd year out of range"));
+                }
                 Calendar::Hijri => d,
             };
             let (h, mi, s) = serial_to_hms(serial);
@@ -5591,16 +5593,11 @@ mod tests {
         );
     }
 
-    /// Excel 16.0.20625 (P_InStr57) on an en-ZA host: with an LCID of a Latin-script language,
-    /// sharp s searches as `ss` and a match may start or end inside it; Japanese and
-    /// `vbTextCompare` keep sharp s as one character.
+    /// Excel 16.0.20625 (P_InStr57): with the LCIDs of a fixed list, sharp s searches as `ss` and
+    /// a match may start or end inside it; Japanese and `vbTextCompare` keep sharp s as one
+    /// character.
     #[test]
     fn instr_lcid_sharp_s_matches_inside_ss() {
-        use calcvba_runtime::regional::{RegionalSettings, with_settings};
-        with_settings(RegionalSettings::en_za(), instr_lcid_sharp_s_rows);
-    }
-
-    fn instr_lcid_sharp_s_rows() {
         const COMPARE: [i32; 6] = [1031, 2055, 1033, 1041, 1055, 1];
         const FOUND: fn(i32) -> [i32; 6] = |at| [at, at, at, 0, at, 0];
         let rows: &[(&str, &str, [i32; 6], [i32; 6])] = &[

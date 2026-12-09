@@ -1,6 +1,3 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-
 use calcvba_com::DynamicCallArg;
 use calcvba_runtime::ansi::{ansi_decode_units, ansi_encode_units};
 use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string};
@@ -8,6 +5,7 @@ use calcvba_runtime::{VarType, Variant, coerce::coerce_to, variant_to_vba_string
 use super::{BuiltinObject, com_file_error, com_file_path, fault, ordered_arguments};
 use crate::HalResult;
 use crate::adapters::standard::StandardHostServices;
+use crate::adapters::standard::local_fs::{Opening, WriteStream};
 
 pub(in crate::adapters::standard) enum TextStream {
     Input {
@@ -15,7 +13,7 @@ pub(in crate::adapters::standard) enum TextStream {
         offset: usize,
     },
     Output {
-        file: File,
+        file: WriteStream,
         unicode: bool,
         /// Line and Column after what has been written.
         position: Position,
@@ -85,18 +83,17 @@ impl TextStream {
         let file_path = com_file_path(host, filename, "fso_create_text_file", true)?;
         let overwrite = bool_arg(host, overwrite, true)?;
         let unicode = bool_arg(host, unicode, false)?;
-        let mut options = OpenOptions::new();
-        options.write(true);
-        if overwrite {
-            options.create(true).truncate(true);
+        let opening = if overwrite {
+            Opening::Start { create: true }
         } else {
-            options.create_new(true);
-        }
-        let mut file = options
-            .open(&file_path)
+            Opening::New
+        };
+        let mut file = host
+            .files
+            .open_stream(&file_path, opening, host.file_time())
             .map_err(|error| com_file_error(host, "fso_create_text_file", &file_path, error))?;
         if unicode {
-            file.write_all(&[0xFF, 0xFE])
+            file.write(&[0xFF, 0xFE], host.file_time())
                 .map_err(|error| com_file_error(host, "fso_create_text_file", &file_path, error))?;
         }
         BuiltinObject::TextStream(
@@ -120,12 +117,14 @@ impl TextStream {
         let unicode = format == -1;
         let stream = match mode {
             1 => {
-                let mut data = match fs::read(&path) {
+                let mut data = match host.files.read(&path) {
                     Ok(bytes) => bytes,
                     Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
-                        File::create_new(&path).map_err(|error| {
-                            com_file_error(host, "fso_open_text_file", &path, error)
-                        })?;
+                        host.files
+                            .open_stream(&path, Opening::New, host.file_time())
+                            .map_err(|error| {
+                                com_file_error(host, "fso_open_text_file", &path, error)
+                            })?;
                         Vec::new()
                     }
                     Err(error) => {
@@ -148,19 +147,19 @@ impl TextStream {
                 Self::Input { units, offset: 0 }
             }
             2 | 8 => {
-                let mut options = OpenOptions::new();
-                options
-                    .create(create)
-                    .write(true)
-                    .truncate(mode == 2)
-                    .append(mode == 8);
-                let mut file = options
-                    .open(&path)
-                    .map_err(|error| com_file_error(host, "fso_open_text_file", &path, error))?;
-                if unicode && file.metadata().map(|meta| meta.len()).unwrap_or(0) == 0 {
-                    file.write_all(&[0xFF, 0xFE]).map_err(|error| {
-                        com_file_error(host, "fso_open_text_file", &path, error)
-                    })?;
+                let opening = if mode == 2 {
+                    Opening::Start { create }
+                } else {
+                    Opening::End { create }
+                };
+                let failed = |error| com_file_error(host, "fso_open_text_file", &path, error);
+                let mut file = host
+                    .files
+                    .open_stream(&path, opening, host.file_time())
+                    .map_err(failed)?;
+                if unicode && file.is_empty().unwrap_or(true) {
+                    file.write(&[0xFF, 0xFE], host.file_time())
+                        .map_err(failed)?;
                 }
                 Self::Output {
                     file,
@@ -294,7 +293,7 @@ impl TextStream {
                 } else {
                     ansi_encode_units(&units)
                 };
-                file.write_all(&bytes).map_err(|error| {
+                file.write(&bytes, host.file_time()).map_err(|error| {
                     com_file_error(
                         host,
                         "fso_text_stream_write",

@@ -3,5 +3,5 @@ pub mod null;
 pub(crate) mod standard;
 pub mod wasm;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(not(windows))]
 pub use standard::BrowserWorkerHost;

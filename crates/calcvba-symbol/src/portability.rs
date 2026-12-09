@@ -292,11 +292,12 @@ pub fn com_activation_support(
     prog_id: Option<&str>,
     can_activate: bool,
     host: Host,
+    browser: BrowserServices,
 ) -> Support {
     if host == Host::Windows {
         return Support::Native;
     }
-    let portable = prog_id.is_some_and(|id| is_portable_prog_id(id, is_get_object, host));
+    let portable = prog_id.is_some_and(|id| is_portable_prog_id(id, is_get_object, host, browser));
     if can_activate && portable {
         Support::Replace
     } else {
@@ -312,21 +313,28 @@ pub fn is_class_moniker(path: &str) -> bool {
 }
 
 /// Whether `host`, which is not Windows, makes a portable object for `prog_id`.
-fn is_portable_prog_id(prog_id: &str, is_get_object: bool, host: Host) -> bool {
+fn is_portable_prog_id(
+    prog_id: &str,
+    is_get_object: bool,
+    host: Host,
+    browser: BrowserServices,
+) -> bool {
     match BuiltinProgId::resolve(prog_id) {
         Some(BuiltinProgId::Dictionary) => true,
         Some(BuiltinProgId::RegExp) => !is_get_object,
         Some(
-            BuiltinProgId::FileSystemObject
-            | BuiltinProgId::AdoStream
-            | BuiltinProgId::WshShell
-            | BuiltinProgId::WshNetwork
+            BuiltinProgId::WshShell
             | BuiltinProgId::ScriptletTypeLib
             | BuiltinProgId::XmlDocument
             | BuiltinProgId::XmlDocument60
             | BuiltinProgId::DotNet(_)
             | BuiltinProgId::DataObject,
-        ) => host != Host::Browser,
+        ) => true,
+        Some(BuiltinProgId::FileSystemObject | BuiltinProgId::AdoStream) => {
+            host != Host::Browser || browser.files
+        }
+        // A browser names no user or computer.
+        Some(BuiltinProgId::WshNetwork) => host != Host::Browser,
         None => false,
     }
 }
@@ -625,7 +633,7 @@ fn check_project_inner(
                             || reference_uses_portable_classes(
                                 library,
                                 name,
-                                scanner.report.host,
+                                scanner.report.host != Host::Browser || browser.files,
                                 &prepared,
                                 &project_names,
                             );
@@ -1092,7 +1100,12 @@ impl<'a> Scanner<'a> {
                 string_argument(&args, 0, "PathName", consts).as_deref() == Some("")
             };
             let portable = prog_id.as_deref().is_some_and(|id| {
-                is_portable_prog_id(id, get_object && !is_moniker, self.report.host)
+                is_portable_prog_id(
+                    id,
+                    get_object && !is_moniker,
+                    self.report.host,
+                    self.browser,
+                )
             });
             if support == Support::Replace && !(can_activate && portable) {
                 support = Support::Reject;
@@ -1419,16 +1432,16 @@ fn collect_locals(
 }
 
 /// Whether every class of `library` a project names through its reference `qualifier` is one the
-/// engine serves on `host` (`providers::portable_library`). The provider still declares the
-/// members the engine refuses, for the editor.
+/// engine serves on a host that has the portable classes when `host_serves_classes`
+/// (`providers::portable_library`). The provider still declares the members the engine refuses,
+/// for the editor.
 fn reference_uses_portable_classes(
     library: &Library,
     qualifier: &str,
-    host: Host,
+    host_serves_classes: bool,
     prepared: &[(&ModuleUnit, calcvba_syntax::Parse)],
     project_names: &HashSet<String>,
 ) -> bool {
-    let host_serves_classes = host != Host::Browser;
     let serves_type = |raw: &str| {
         let name = raw.trim();
         let name = match name.split_once(char::is_whitespace) {

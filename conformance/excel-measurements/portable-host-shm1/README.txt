@@ -66,3 +66,13 @@ xmlerr -> dc-8svfs.8: MSXML parseError after failed loads, once per ProgID as xm
 error, undefined entity, bare "<"); identity of parseError across reads; an object held across a
 later good load; a missing file. In memory only, plus one load of a missing file. CalcVBA's
 portable_com portable_dom_parse_error_is_clear_after_a_good_load asserts the clear state.
+
+adocopy -> dc-8svfs.8: ADODB.Stream edges the ADO reference leaves open: Mode before Open,
+Mode 1/2/12/99 and while open, Flush when empty and closed, LineSeparator 0/32 and while closed,
+writing with Mode 1, CopyTo text into binary (source Position after, a character count, UTF-16),
+into the middle of a destination, text into text (same and another charset), binary into text,
+into a closed stream, into itself, NumChars -2; ReadText(adReadLine) with each separator,
+SkipLine with CR, CRLF after CR and past the end, SkipLine on a binary stream, ReadText and
+ReadText(0) at the end, an empty and a BOM-only text stream. In memory only. CalcVBA's
+portable_com faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines asserts the
+documented cases.

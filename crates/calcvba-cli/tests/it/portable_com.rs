@@ -318,6 +318,21 @@ fn faithful_mode_adodb_stream_saves_utf8_and_reads_binary() {
 }
 
 #[test]
+fn faithful_mode_adodb_stream_copies_text_to_binary_and_skips_lines() {
+    // ADO API reference: Mode is adModeUnknown (0) for an in-memory stream and read/write while
+    // closed; CopyTo copies from the source's position, and a text stream can be copied into a
+    // binary one, leaving the destination's Position after the last byte copied (the
+    // UTF-8-without-BOM idiom); Flush has nothing to flush for an in-memory stream;
+    // LineSeparator defaults to adCRLF (-1); SkipLine skips up to and including the next
+    // separator and stays at EOS; ReadText with nothing left returns Null (dc-8svfs.8).
+    assert_probe(
+        "ado-stream-copy",
+        include_str!("../fixtures/portable-adodb-stream-copy.bas"),
+        "0\n3|-1\n5|5\n5|99|195|169\n10|two\nTrue|True",
+    );
+}
+
+#[test]
 fn faithful_mode_wscript_shell_uses_session_directory_and_environment() {
     assert_probe(
         "wscript-environment",

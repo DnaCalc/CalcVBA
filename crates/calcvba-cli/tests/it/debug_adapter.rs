@@ -16,6 +16,10 @@ const CLI: &str = env!("CARGO_BIN_EXE_calcvba-cli");
 const DEMO: &str = "Attribute VB_Name = \"Demo\"\r\nFunction Twice(v As Long) As Long\r\n    Twice = v * 2\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 20\r\n    r = Twice(r) + 2\r\n    Debug.Print \"r is \" & r\r\nEnd Sub\r\n";
 
 fn demo_file(tag: &str) -> PathBuf {
+    module_file(tag, DEMO)
+}
+
+fn module_file(tag: &str, text: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!(
         "calcvba-dap-{tag}-{}-{:?}",
         std::process::id(),
@@ -23,7 +27,7 @@ fn demo_file(tag: &str) -> PathBuf {
     ));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("Demo.bas");
-    std::fs::write(&path, DEMO).unwrap();
+    std::fs::write(&path, text).unwrap();
     path
 }
 
@@ -1107,6 +1111,61 @@ fn data_breakpoints_are_the_vbe_break_watches() {
     client.request("setDataBreakpoints", json!({"breakpoints": []}));
     client.request("continue", json!({"threadId": 1}));
     assert_eq!(client.event("exited")["exitCode"], 0);
+    client.event("terminated");
+    client.finish();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// A print list reaches the IDE as the host prints it (cvr1 0249 finding 13): every item in
+/// order, with the separators of the host's own Immediate output (`calcvba-cli run` writes
+/// Debug.Print to stderr), whether the items are joined by `;` or `,`, strings or numbers.
+#[test]
+fn a_print_list_reaches_the_ide_as_the_host_prints_it() {
+    let path = module_file(
+        "print-list",
+        "Attribute VB_Name = \"Demo\"\r\nSub Main()\r\n    Dim r As Long\r\n    r = 42\r\n    Debug.Print \"r\"; \" is \"; CStr(r)\r\n    Debug.Print \"a\", \"b\"; r; -3\r\n    Debug.Print \"last\"\r\nEnd Sub\r\n",
+    );
+    let host = Command::new(CLI)
+        .args(["run", path.to_str().unwrap()])
+        .output()
+        .expect("run the module without a debugger");
+    assert!(host.status.success(), "{host:?}");
+    let printed = String::from_utf8(host.stderr).unwrap();
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines.len(), 3, "{printed:?}");
+    // Each item appears once, in order, on its statement's line.
+    for (line, items) in lines.iter().zip([
+        &["r", " is ", "42"][..],
+        &["a", "b", "42", "-3"][..],
+        &["last"][..],
+    ]) {
+        let mut rest = *line;
+        for item in items {
+            let at = rest
+                .find(item)
+                .unwrap_or_else(|| panic!("{item:?} in {line:?}"));
+            rest = &rest[at + item.len()..];
+        }
+    }
+
+    let mut client = Client::start();
+    client.request("initialize", json!({"adapterID": "calcvba"}));
+    client.send("launch", json!({"program": path.to_str().unwrap()}));
+    client.event("initialized");
+    client.request("configurationDone", json!({}));
+    let mut forwarded = String::new();
+    loop {
+        let message = client.next();
+        if message["event"] == "exited" {
+            assert_eq!(message["body"]["exitCode"], 0);
+            break;
+        }
+        if message["event"] == "output" {
+            assert_eq!(message["body"]["category"], "console", "{message}");
+            forwarded.push_str(message["body"]["output"].as_str().unwrap());
+        }
+    }
+    assert_eq!(forwarded, printed);
     client.event("terminated");
     client.finish();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

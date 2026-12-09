@@ -27,6 +27,9 @@ use crate::server::{Client, Server};
 type Reader = Box<dyn Read + Send>;
 type Writer = Box<dyn Write + Send>;
 
+#[cfg(windows)]
+pub(crate) use platform::client;
+
 /// The lines a connection's output queue holds. A client that lets this
 /// many responses and events wait unread has stopped reading, and the
 /// service closes its connection.
@@ -536,6 +539,43 @@ mod platform {
             };
             Ok((Box::new(Pipe(pipe)), Box::new(Pipe(writer)), closer))
         }
+    }
+
+    /// A client's connection to the pipe `endpoint`, served by a process of
+    /// this user (`calcvba-service --shared`). It is opened for overlapped
+    /// I/O, as the service's own end is, so a read waiting for the service's
+    /// next line does not hold up the client's next write.
+    pub(crate) fn client(endpoint: &str) -> io::Result<(Reader, Writer)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::IntoRawHandle;
+        use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+        let mut tries = 0;
+        let pipe = loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(endpoint)
+            {
+                Ok(pipe) => break pipe,
+                // Every instance is connected; the service makes a new one as
+                // it accepts.
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        if !calcvba_skills::service::served_by_this_user(&pipe)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{endpoint} is served by a process of another user"),
+            ));
+        }
+        let pipe = Handle(pipe.into_raw_handle() as HANDLE);
+        let writer = Arc::new(duplicate(&pipe)?);
+        Ok((Box::new(Pipe(Arc::new(pipe))), Box::new(Pipe(writer))))
     }
 
     /// A second handle to `pipe`, so the reader and the writer each own

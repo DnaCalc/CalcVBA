@@ -36,6 +36,20 @@ section "Not yet implemented" lists what it does not serve yet.
   `initialize` settings (position encoding, events); each must `initialize`
   first. An edit on one connection is an event on every connection that
   asked for events.
+- `calcvba-service --shared` is an IDE's way into the service vbacli uses
+  (cvr1 0249 finding 8): started on stdio as `--stdio` is, it finds this
+  user's service the way vbacli does (the endpoint named after this
+  calcvba-service executable, or `CALCVBA_SERVICE_ENDPOINT`), starts it
+  there when none answers (`--listen <endpoint> --idle-exit
+  <CALCVBA_SERVICE_IDLE_SECONDS, default 900>`), and moves lines between
+  its stdio and that connection. So DNA Kode and vbacli (and `vbacli mcp`)
+  from one installation folder, or with `CALCVBA_SERVICE` naming the same
+  executable, work on one workspace: vbacli reads the IDE's unsaved text.
+  The IDE's `shutdown` ends only its own connection: the bridge answers it
+  after every earlier response and exits; the service goes on for the
+  other clients and exits after its idle time with none connected. With no
+  shared service to reach (`CALCVBA_SERVICE=off`), `--shared` serves its
+  client alone, as `--stdio`, and says why on stderr.
 - Each connection's responses and events wait in a queue of its own (1024
   lines) that a thread of its own writes, so a client that stops reading
   never holds up the others. A client that lets its queue fill has stopped

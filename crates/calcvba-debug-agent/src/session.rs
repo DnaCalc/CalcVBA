@@ -17,10 +17,11 @@ use calcvba_debug_wire::{
 };
 use calcvba_hal::{HostOutputChannel, HostOutputTap};
 use calcvba_ir::source_map::{
-    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable, UnboundReason,
+    FrameCode, SourceMap, SourceResolution, SourceSlot, SourceSpan, SourceVariable,
+    SourceVariableKind, UnboundReason,
 };
 use calcvba_ir::{CalcProgram, FuncId};
-use calcvba_runtime::{VarType, Variant};
+use calcvba_runtime::{ObjectRefExt, VarType, Variant};
 use calcvba_vm3::debug::{
     CodeLocation, DebugFrame, DebugPauseHandle, DebugResume as Resume, DebugStep, DebugStop,
     EditError, ErrorTrapping, ObjectFields, StopReason, WatchBreak, object_fields, record_fields,
@@ -77,6 +78,8 @@ enum Step {
     Field(usize),
     /// An array element by its storage index.
     Element(usize),
+    /// A `Collection`'s item by its position from 0.
+    Item(usize),
 }
 
 /// Where a value with children is read from.
@@ -161,6 +164,8 @@ struct Opened {
     root: Root,
     path: Vec<Step>,
     declared: String,
+    /// The value's row name, which names its elements (`arr` gives `arr(0)`).
+    label: String,
     /// The expression naming the value, which names its children.
     name: Option<String>,
 }
@@ -195,7 +200,14 @@ fn step(value: &Variant, step: Step, maps: Maps<'_, '_>) -> Option<Variant> {
             .nth(index)
             .map(|(_, value)| value),
         Step::Element(index) => value.safearray_element(index)?.ok(),
+        Step::Item(index) => collection_items(value)?.into_iter().nth(index),
     }
+}
+
+/// The items of the `Collection` `value` holds, read without running VBA. `None` for any
+/// other value, and for a `Collection` nothing was ever added to.
+fn collection_items(value: &Variant) -> Option<Vec<Variant>> {
+    value.as_object_ref()?.native_collection_snapshot()
 }
 
 /// The subscripts of storage index `flat` (the first dimension varies fastest).
@@ -225,17 +237,21 @@ impl Page {
     }
 }
 
-/// The children of `value`: name, step, stored value and declared type ("" when unknown).
+/// The children of `value`, whose row is named `label`: name, step, stored value and declared
+/// type ("" when unknown). Elements are named as the VBE's Locals window names them: `arr(0)`
+/// under `arr`, `Item 1` under a `Collection`.
 fn children(
     value: &Variant,
+    label: &str,
     declared: &str,
     maps: Maps<'_, '_>,
     page: Page,
 ) -> Vec<(String, Step, Variant, String)> {
     if value.vtype() == VarType::ByRef {
-        return children(&value.clone(), declared, maps, page);
+        return children(&value.clone(), label, declared, maps, page);
     }
-    if let Some(fields) = fields(value, maps) {
+    // A `Collection` is an object without fields.
+    if let Some(fields) = fields(value, maps).filter(|fields| !fields.fields.is_empty()) {
         return fields
             .fields
             .into_iter()
@@ -252,11 +268,29 @@ fn children(
             .filter_map(|flat| {
                 let item = value.safearray_element(flat)?.ok()?;
                 Some((
-                    subscripts(&bounds, flat),
+                    format!("{label}{}", subscripts(&bounds, flat)),
                     Step::Element(flat),
                     item,
                     element.clone(),
                 ))
+            })
+            .collect();
+    }
+    if let Some(items) = collection_items(value) {
+        let end = page.start.saturating_add(page.count).min(items.len());
+        let start = page.start.min(end);
+        return items
+            .into_iter()
+            .enumerate()
+            .skip(start)
+            .take(end - start)
+            .map(|(index, item)| {
+                (
+                    format!("Item {}", index + 1),
+                    Step::Item(index),
+                    item,
+                    "Variant".to_string(),
+                )
             })
             .collect();
     }
@@ -281,6 +315,7 @@ fn has_children(value: &Variant, maps: Maps<'_, '_>) -> bool {
     }
     fields(value, maps).is_some_and(|fields| !fields.fields.is_empty())
         || (value.holds_array() && value.safearray_bounds_len().is_some_and(|(_, len)| len > 0))
+        || collection_items(value).is_some_and(|items| !items.is_empty())
 }
 
 /// The agent on the owning VBA thread.
@@ -307,6 +342,8 @@ pub struct Session<'p> {
     terminate_requested: bool,
     /// The adapter asked for the VBE's Reset since the host last looked ([`Self::take_reset`]).
     reset: bool,
+    /// An Immediate line ran `End` at this stop.
+    ended: bool,
     /// Requests are being answered from inside a run (the VM's attention or a stop).
     running: bool,
     /// The VM's break watches the adapter set.
@@ -384,6 +421,7 @@ impl<'p> Session<'p> {
             pause_requested: false,
             terminate_requested: false,
             reset: false,
+            ended: false,
             running: false,
             watches: Vec::new(),
             stopped: None,
@@ -597,19 +635,7 @@ impl<'p> Session<'p> {
         } else {
             Vec::new()
         };
-        let location = self.map(stop.at.unit).and_then(|map| {
-            // A pause in a loop with no statement in its body stops in the loop's statement
-            // at a block that does not start it.
-            let statement = map
-                .statement_entered_at(stop.at.func, stop.at.block)
-                .or_else(|| map.statement_of_block(stop.at.func, stop.at.block))?;
-            location_of(
-                &self.sources,
-                stop.at.unit,
-                &map,
-                map.statement(statement)?.span,
-            )
-        });
+        let location = self.stop_location(stop.at);
         self.event(Event::Stopped(Stopped {
             reason,
             pause: stop.pause,
@@ -632,6 +658,75 @@ impl<'p> Session<'p> {
         self.stopped = None;
         self.handles.clear();
         resume
+    }
+
+    /// The source range of the statement a stop at `at` is in.
+    fn stop_location(&self, at: CodeLocation) -> Option<Range> {
+        let map = self.map(at.unit)?;
+        // A pause in a loop with no statement in its body stops in the loop's statement at a
+        // block that does not start it.
+        let statement = map
+            .statement_entered_at(at.func, at.block)
+            .or_else(|| map.statement_of_block(at.func, at.block))?;
+        location_of(&self.sources, at.unit, &map, map.statement(statement)?.span)
+    }
+
+    /// Set Next Statement (RUN-ON-WINDOWS Q8m): the statement on `line` (at `column`) of
+    /// module `module`, in the procedure the stop is in.
+    fn set_next_statement(
+        &mut self,
+        vm: &mut Vm3<'_>,
+        module: u64,
+        line: u32,
+        column: Option<u32>,
+    ) -> Result<Reply, (ErrorCode, String)> {
+        let refused = || {
+            (
+                ErrorCode::BadRequest,
+                "Set Next Statement can only apply to executable lines within current procedure."
+                    .to_string(),
+            )
+        };
+        let source = self
+            .source(module)
+            .ok_or((ErrorCode::UnknownModule, format!("no module {module}")))?;
+        let unit = source.unit;
+        let map = self.map(unit).ok_or_else(refused)?;
+        let index = map.module_index(&source.name).ok_or_else(refused)?;
+        let compiled = &map.modules[index as usize];
+        let resolution = match column {
+            Some(column) if column > 1 => {
+                let start = compiled
+                    .line_starts
+                    .get(line.saturating_sub(1) as usize)
+                    .copied()
+                    .ok_or_else(refused)?;
+                map.resolve_offset(
+                    &compiled.name,
+                    compiled.revision,
+                    start.saturating_add(column - 1),
+                )
+            }
+            _ => map.resolve_line(&compiled.name, compiled.revision, line),
+        };
+        let SourceResolution::Bound(bound) = resolution else {
+            return Err(refused());
+        };
+        // `resolve_line` also gives the statement a continued line belongs to: only a
+        // statement that starts on the line is one to go to.
+        if compiled.line_of(bound.span.start) != line {
+            return Err(refused());
+        }
+        let at = CodeLocation {
+            unit,
+            func: bound.at.func,
+            block: bound.entry,
+        };
+        if vm.debug_set_next(at) {
+            Ok(Reply::Done)
+        } else {
+            Err(refused())
+        }
     }
 
     /// The VBA run ended.
@@ -707,6 +802,33 @@ impl<'p> Session<'p> {
                 (self.apply_edits(vm, &edits), Flow::Stay)
             }
             Command::ApplyEdits { .. } => (not_paused(), Flow::Stay),
+            Command::SetNextStatement {
+                module,
+                line,
+                column,
+            } if paused => {
+                let result = self.set_next_statement(vm, module, line, column);
+                if result.is_ok() {
+                    self.respond(id, Ok(Reply::Done));
+                    self.stopped = vm.debug_stopped();
+                    if let Some(stop) = self.stopped {
+                        self.event(Event::Stopped(Stopped {
+                            reason: WireStopReason::Goto,
+                            pause: stop.pause,
+                            breakpoints: Vec::new(),
+                            location: self.stop_location(stop.at),
+                            error: vm.debug_error().map(|fault| ErrorInfo {
+                                number: fault.code,
+                                description: fault.message.to_string(),
+                            }),
+                            watch: None,
+                        }));
+                    }
+                    return Flow::Stay;
+                }
+                (result, Flow::Stay)
+            }
+            Command::SetNextStatement { .. } => (not_paused(), Flow::Stay),
             Command::SetBreakWatches { watches } => (
                 Ok(Reply::Breakpoints {
                     breakpoints: self.set_break_watches(vm, &watches),
@@ -772,7 +894,17 @@ impl<'p> Session<'p> {
                 expression,
                 frame,
                 context,
-            } if paused => (self.evaluate(vm, &expression, frame, context), Flow::Stay),
+            } if paused => {
+                let result = self.evaluate(vm, &expression, frame, context);
+                if std::mem::take(&mut self.ended) {
+                    // `End` in the Immediate window ends the run at once and resets the
+                    // project, as the VBE's Reset does (RUN-ON-WINDOWS Q7b).
+                    self.reset = true;
+                    (result, Flow::Resume(Resume::Terminate))
+                } else {
+                    (result, Flow::Stay)
+                }
+            }
             Command::SetVariable {
                 reference,
                 variable,
@@ -1063,9 +1195,17 @@ impl<'p> Session<'p> {
                     map.statement(statement)?.span,
                 )
             });
-            let name = self.frame_name(frame);
+            let project = &self.programs[frame.at.unit].unit_name;
+            let name = format!("{project}.{}", self.frame_name(frame));
             let id = self.handle(Handle::Frame(*frame));
             out.push(Frame { id, name, range });
+            // The VBE's Call Stack has this row below each VBA procedure's (RUN-ON-WINDOWS Q5b,
+            // Q6a), the procedure's caller being VBA or not.
+            out.push(Frame {
+                id: 0,
+                name: "[<Non-Basic Code>]".into(),
+                range: None,
+            });
         }
         Reply::StackTrace { frames: out }
     }
@@ -1074,19 +1214,13 @@ impl<'p> Session<'p> {
         let Handle::Frame(frame) = self.lookup(frame)? else {
             return Err((ErrorCode::BadRequest, "not a frame id".into()));
         };
+        // The VBE's Locals window: a standard module's variables are a row in it.
         let locals = self.handle(Handle::Locals(frame));
-        let module = self.handle(Handle::Module(frame));
         Ok(Reply::Scopes {
-            scopes: vec![
-                Scope {
-                    name: "Locals".into(),
-                    reference: locals,
-                },
-                Scope {
-                    name: "Module".into(),
-                    reference: module,
-                },
-            ],
+            scopes: vec![Scope {
+                name: "Locals".into(),
+                reference: locals,
+            }],
         })
     }
 
@@ -1108,9 +1242,12 @@ impl<'p> Session<'p> {
             .collect()
     }
 
-    fn declared(&self, frame: &DebugFrame, slot: SourceSlot) -> String {
+    fn declared(&self, frame: &DebugFrame, variable: &SourceVariable) -> String {
+        if let Some(object_type) = &variable.object_type {
+            return object_type.clone();
+        }
         let program = &*self.programs[frame.at.unit];
-        let declared = match slot {
+        let declared = match variable.slot {
             SourceSlot::Local(local) => program
                 .funcs
                 .get(frame.at.func.0)
@@ -1132,8 +1269,13 @@ impl<'p> Session<'p> {
     }
 
     /// Show `value`; a value with children gets a reference that walks `path` from `root`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a row's label, value and type, and where its children are read"
+    )]
     fn show(
         &mut self,
+        vm: &Vm3<'_>,
         label: Label,
         value: Option<&Variant>,
         declared: String,
@@ -1152,13 +1294,14 @@ impl<'p> Session<'p> {
                 indexed: None,
             };
         };
-        let (mut text, mut type_name) = values::describe(value, &declared);
-        if let Some(fields) = fields(value, &self.maps) {
-            // Without a declaration (an evaluated value) the instance's class names the type.
-            if declared.is_empty() {
-                type_name.clone_from(&fields.type_name);
-            }
-            text = fields.type_name;
+        let class = vm.debug_object_type_name(&deref(value.clone()));
+        let (text, mut type_name) = values::describe(value, &declared, class.as_deref());
+        // Without a declaration (an evaluated value) a record's type names the type.
+        if declared.is_empty()
+            && class.is_none()
+            && let Some(fields) = fields(value, &self.maps)
+        {
+            type_name = fields.type_name;
         }
         let reference = if has_children(value, &self.maps) {
             self.handle(Handle::Children(Opened {
@@ -1166,11 +1309,14 @@ impl<'p> Session<'p> {
                 root: root.clone(),
                 path,
                 declared: declared.clone(),
+                label: name.clone(),
                 name: expression.clone(),
             }))
         } else {
             0
         };
+        // A row that opens shows no value (RUN-ON-WINDOWS Q6b-c: arrays, objects).
+        let text = if reference == 0 { text } else { String::new() };
         Variable {
             name,
             value: text,
@@ -1189,9 +1335,10 @@ impl<'p> Session<'p> {
         variable: &SourceVariable,
         expression: Option<String>,
     ) -> Variable {
-        let declared = self.declared(frame, variable.slot);
+        let declared = self.declared(frame, variable);
         let value = Self::stored(vm, frame, variable.slot);
         self.show(
+            vm,
             Label {
                 name: variable.name.clone(),
                 expression,
@@ -1210,23 +1357,24 @@ impl<'p> Session<'p> {
         reference: u64,
         page: Page,
     ) -> Result<Reply, (ErrorCode, String)> {
-        let (frame, list, module) = match self.lookup(reference)? {
-            Handle::Locals(frame) => (frame, self.frame_variables(&frame), false),
-            Handle::Module(frame) => (frame, self.module_variables(&frame), true),
+        let (frame, list) = match self.lookup(reference)? {
+            Handle::Locals(frame) => {
+                return Ok(Reply::Variables {
+                    variables: self.locals(vm, frame),
+                });
+            }
+            Handle::Module(frame) => (frame, self.module_variables(&frame)),
             Handle::Children(opened) => return Ok(self.children(vm, &opened, page)),
             Handle::Frame(_) => {
                 return Err((ErrorCode::BadRequest, "not a variables reference".into()));
             }
         };
         // A module variable that a local of the same name hides has no name in the frame.
-        let hidden: Vec<String> = if module {
-            self.frame_variables(&frame)
-                .into_iter()
-                .map(|variable| variable.name)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let hidden: Vec<String> = self
+            .frame_variables(&frame)
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect();
         Ok(Reply::Variables {
             variables: list
                 .iter()
@@ -1241,12 +1389,60 @@ impl<'p> Session<'p> {
         })
     }
 
+    /// The VBE's Locals window for `frame` (RUN-ON-WINDOWS Q6b-c): the Statics, a standard
+    /// module's row, then the parameters and variables in declaration order, the function
+    /// result last.
+    fn locals(&mut self, vm: &Vm3<'_>, frame: DebugFrame) -> Vec<Variable> {
+        let (statics, rest): (Vec<_>, Vec<_>) = self
+            .frame_variables(&frame)
+            .into_iter()
+            .partition(|variable| variable.kind == SourceVariableKind::Static);
+        let mut rows: Vec<Variable> = statics
+            .iter()
+            .map(|variable| self.read(vm, &frame, variable, Some(variable.name.clone())))
+            .collect();
+        rows.extend(self.module_row(&frame));
+        for variable in &rest {
+            rows.push(self.read(vm, &frame, variable, Some(variable.name.clone())));
+        }
+        rows
+    }
+
+    /// The Locals window's row for the variables of `frame`'s module when it is a standard
+    /// module: `DbgLocals | | DbgLocals/DbgLocals`.
+    fn module_row(&mut self, frame: &DebugFrame) -> Option<Variable> {
+        let name = {
+            let map = self.map(frame.at.unit)?;
+            let module = map
+                .modules
+                .get(map.func(frame.at.func)?.module() as usize)?;
+            if module.class_module {
+                return None;
+            }
+            module.name.clone()
+        };
+        let reference = if self.module_variables(frame).is_empty() {
+            0
+        } else {
+            self.handle(Handle::Module(*frame))
+        };
+        Some(Variable {
+            type_name: format!("{name}/{name}"),
+            name,
+            value: String::new(),
+            reference,
+            evaluate_name: None,
+            indexed: None,
+        })
+    }
+
     fn children(&mut self, vm: &Vm3<'_>, opened: &Opened, page: Page) -> Reply {
         let Opened {
             frame,
             root: from,
             path,
             declared,
+            label,
             name,
         } = opened;
         let root = match from {
@@ -1270,20 +1466,29 @@ impl<'p> Session<'p> {
             }
         }
         let value = owned.as_ref().unwrap_or(root);
-        let variables = children(value, declared, &self.maps, page)
+        let variables = children(value, label, declared, &self.maps, page)
             .into_iter()
             .map(|(child, next, item, item_declared)| {
                 let mut item_path = path.clone();
                 item_path.push(next);
                 let expression = name.as_ref().map(|parent| match next {
                     Step::Field(_) => format!("{parent}.{child}"),
-                    Step::Element(_) => format!("{parent}{child}"),
+                    Step::Element(_) => format!("{parent}{}", &child[label.len()..]),
+                    Step::Item(index) => format!("{parent}.Item({})", index + 1),
                 });
                 let label = Label {
                     name: child,
                     expression,
                 };
-                self.show(label, Some(&item), item_declared, frame, from, item_path)
+                self.show(
+                    vm,
+                    label,
+                    Some(&item),
+                    item_declared,
+                    frame,
+                    from,
+                    item_path,
+                )
             })
             .collect();
         Reply::Variables { variables }
@@ -1312,30 +1517,51 @@ impl<'p> Session<'p> {
                 None => by_unit.push((unit, vec![(index, &edit.text)])),
             }
         }
-        let mut changed = Vec::new();
-        for (unit, list) in by_unit {
+        // Compile every unit before the run takes any of them, so a failure anywhere leaves
+        // all the code as it was (cvr1 finding 6).
+        let mut compiled = Vec::with_capacity(by_unit.len());
+        for (unit, list) in &by_unit {
             let named: Vec<(&str, &str)> = list
                 .iter()
                 .map(|&(index, text)| (self.sources[index].name.as_str(), text))
                 .collect();
-            let linked = self.programs[unit].clone();
+            let linked = self.programs[*unit].clone();
             let compiler = self.compiler.as_mut().ok_or((
                 ErrorCode::Unsupported,
                 "this host compiles no edits".to_string(),
             ))?;
             let (program, map) = compiler
-                .compile_edit(unit, &named, &linked)
+                .compile_edit(*unit, &named, &linked)
                 .map_err(|message| (ErrorCode::Compile, message))?;
-            let funcs = vm
-                .debug_replace_program(unit, program.clone(), &map)
-                .map_err(|error| {
-                    let code = match error {
-                        EditError::NeedsReset(_) => ErrorCode::NeedsReset,
-                        EditError::Malformed(_) => ErrorCode::BadRequest,
-                    };
-                    (code, error.to_string())
-                })?;
-            compiler.edited(unit, &named);
+            compiled.push((program, map));
+        }
+        let stop_at = self.stop_after_edit(vm, &by_unit, &compiled);
+        let funcs = vm
+            .debug_replace_programs(
+                by_unit
+                    .iter()
+                    .zip(&compiled)
+                    .map(|((unit, _), (program, map))| (*unit, program.clone(), map))
+                    .collect(),
+                stop_at,
+            )
+            .map_err(|error| {
+                let code = match error {
+                    EditError::NeedsReset(_) => ErrorCode::NeedsReset,
+                    EditError::Malformed(_) => ErrorCode::BadRequest,
+                };
+                (code, error.to_string())
+            })?;
+        let mut changed = Vec::new();
+        for (((unit, list), (program, map)), funcs) in by_unit.into_iter().zip(compiled).zip(funcs)
+        {
+            let named: Vec<(&str, &str)> = list
+                .iter()
+                .map(|&(index, text)| (self.sources[index].name.as_str(), text))
+                .collect();
+            if let Some(compiler) = self.compiler.as_mut() {
+                compiler.edited(unit, &named);
+            }
             self.programs[unit] = Shared::Edited(Rc::new(program));
             if let Some(slot) = self.maps.get_mut(unit) {
                 *slot = Some(Shared::Edited(Rc::new(map)));
@@ -1351,6 +1577,56 @@ impl<'p> Session<'p> {
             changed,
             modules: self.module_infos(),
         })
+    }
+
+    /// Where the stop goes in edited code: the statement on the line it was on, that line
+    /// followed through the edit of its module's text (RUN-ON-WINDOWS Q8a-d, j). On an
+    /// unchanged line it keeps its column (a line with several statements); on an edited line
+    /// it is the line's first statement.
+    fn stop_after_edit(
+        &self,
+        vm: &Vm3<'_>,
+        by_unit: &[(usize, Vec<(usize, &str)>)],
+        compiled: &[(CalcProgram, SourceMap)],
+    ) -> Option<calcvba_ir::BlockId> {
+        let at = vm.debug_stopped()?.at;
+        let position = by_unit.iter().position(|(owner, _)| *owner == at.unit)?;
+        let old_map = self.map(at.unit)?;
+        let statement = old_map
+            .statement_entered_at(at.func, at.block)
+            .or_else(|| old_map.statement_of_block(at.func, at.block))?;
+        let span = old_map.statement(statement)?.span;
+        let old_module = old_map.modules.get(span.module as usize)?;
+        let index = self.sources.iter().position(|source| {
+            source.unit == at.unit && source.name.eq_ignore_ascii_case(&old_module.name)
+        })?;
+        let old_text = self.sources[index].text.as_str();
+        let new_text = by_unit[position]
+            .1
+            .iter()
+            .find(|(edited, _)| *edited == index)
+            .map_or(old_text, |(_, text)| *text);
+        let line = old_module.line_of(span.start);
+        let new_line = follow_line(old_text, new_text, line)?;
+        let (_, new_map) = &compiled[position];
+        let new_module = new_map
+            .modules
+            .iter()
+            .find(|module| module.name.eq_ignore_ascii_case(&old_module.name))?;
+        let resolution = if old_text.lines().nth(line as usize - 1)
+            == new_text.lines().nth(new_line as usize - 1)
+        {
+            // An unchanged line keeps the column: the same statement of a line with several.
+            let column = span.start - old_module.line_starts.get(line as usize - 1)?;
+            let new_start = new_module.line_starts.get(new_line as usize - 1)?;
+            new_map.resolve_offset(&new_module.name, new_module.revision, new_start + column)
+        } else {
+            new_map.resolve_line(&new_module.name, new_module.revision, new_line)
+        };
+        match resolution {
+            SourceResolution::Bound(bound) if bound.at.func == at.func => Some(bound.entry),
+            _ => None,
+        }
     }
 
     /// Evaluate `expression` in a frame. A variable name in scope reads its storage; other text
@@ -1409,20 +1685,26 @@ impl<'p> Session<'p> {
     }
 
     /// Run compiled input in `frame`: a watch's value, or `None` for a statement.
+    /// Run compiled input in `frame`. Input that ran `End` gives no value and ends the run
+    /// when the request is answered.
     fn execute(
+        &mut self,
         vm: &mut Vm3<'_>,
         frame: &DebugFrame,
         code: FrameCode,
     ) -> Result<Option<Variant>, (ErrorCode, String)> {
-        vm.debug_execute(frame, code).map_err(|error| {
-            let message = match error {
-                Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault) => {
-                    format!("Run-time error '{}': {}", fault.code, fault.message)
-                }
-                other => other.to_string(),
-            };
-            (ErrorCode::Evaluation, message)
-        })
+        match vm.debug_execute(frame, code) {
+            Ok(value) => Ok(value),
+            Err(Vm3Error::Halted) => {
+                self.ended = true;
+                Ok(None)
+            }
+            Err(Vm3Error::Fault(fault) | Vm3Error::EventAbort(fault)) => Err((
+                ErrorCode::Evaluation,
+                format!("Run-time error '{}': {}", fault.code, fault.message),
+            )),
+            Err(other) => Err((ErrorCode::Evaluation, other.to_string())),
+        }
     }
 
     /// Evaluate `text` in `frame`. A variable name in scope reads its storage; other text goes
@@ -1460,7 +1742,7 @@ impl<'p> Session<'p> {
             self.compile_input(&frame, FrameInput::Watch(text))
         }
         .map_err(compile_error)?;
-        let value = match Self::execute(vm, &frame, code)? {
+        let value = match self.execute(vm, &frame, code)? {
             Some(value) => {
                 let value = Rc::new(value);
                 let root = Root::Value(Rc::clone(&value));
@@ -1469,6 +1751,7 @@ impl<'p> Session<'p> {
                     expression: Some(text.to_string()),
                 };
                 self.show(
+                    vm,
                     label,
                     Some(&value),
                     String::new(),
@@ -1541,6 +1824,7 @@ impl<'p> Session<'p> {
             expression: Some(text.to_string()),
         };
         Some(self.show(
+            vm,
             label,
             Some(&value),
             String::new(),
@@ -1743,7 +2027,7 @@ impl<'p> Session<'p> {
         let code = self
             .compile_input(&frame, FrameInput::Immediate(&statement))
             .map_err(compile_error)?;
-        Self::execute(vm, &frame, code)?;
+        self.execute(vm, &frame, code)?;
         let mut shown = self.evaluate_in(vm, frame, target, EvaluateContext::Watch)?;
         shown.name = name.to_string();
         Ok(Reply::Evaluate { value: shown })
@@ -1901,4 +2185,86 @@ fn prints(line: &str) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next()
             .is_some_and(|word| word.eq_ignore_ascii_case("print"))
+}
+
+/// Where line `line` (1-based) of `old` is in `new`: the same line where the texts agree
+/// around it, the same place in a run of lines replaced by as many lines, else an unchanged
+/// line the longest common subsequence pairs it with. `None` when the edit removed the line.
+fn follow_line(old: &str, new: &str, line: u32) -> Option<u32> {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let at = (line as usize)
+        .checked_sub(1)
+        .filter(|&at| at < old.len())?;
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+    let found = if at < prefix {
+        at
+    } else if at >= old_end {
+        at - old_end + new_end
+    } else if old_end - prefix == new_end - prefix {
+        at
+    } else {
+        // The changed region: pair its lines by their longest common subsequence.
+        let (a, b) = (&old[prefix..old_end], &new[prefix..new_end]);
+        if a.len().saturating_mul(b.len()) > 4_000_000 {
+            return None;
+        }
+        let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                table[i][j] = if a[i] == b[j] {
+                    table[i + 1][j + 1] + 1
+                } else {
+                    table[i + 1][j].max(table[i][j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        let target = at - prefix;
+        loop {
+            if i >= a.len() || j >= b.len() {
+                return None;
+            }
+            if a[i] == b[j] {
+                if i == target {
+                    break prefix + j;
+                }
+                i += 1;
+                j += 1;
+            } else if table[i + 1][j] >= table[i][j + 1] {
+                if i == target {
+                    return None;
+                }
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    };
+    u32::try_from(found + 1).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::follow_line;
+
+    #[test]
+    fn a_line_is_followed_through_an_edit() {
+        let old = "a\nb\nc\nd\n";
+        // Unchanged, after an inserted line, on an edited line, after a deleted line.
+        assert_eq!(follow_line(old, "a\nb\nc\nd\n", 3), Some(3));
+        assert_eq!(follow_line(old, "a\nx\nb\nc\nd\n", 3), Some(4));
+        assert_eq!(follow_line(old, "a\nb\nC\nd\n", 3), Some(3));
+        assert_eq!(follow_line(old, "b\nc\nd\n", 3), Some(2));
+        // A removed line has no place; lines either side of two edits are paired.
+        assert_eq!(follow_line(old, "a\nb\nd\n", 3), None);
+        assert_eq!(follow_line(old, "x\na\nc\nd\ny\n", 3), Some(3));
+    }
 }

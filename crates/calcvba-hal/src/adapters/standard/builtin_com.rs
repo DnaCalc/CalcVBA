@@ -38,6 +38,11 @@ pub(super) enum BuiltinObject {
     WshShell,
     Document(RefCell<Document>),
     Element(XmlElement),
+    /// `selectNodes`' result: the nodes, and `nextNode`'s position.
+    NodeList {
+        items: Vec<Variant>,
+        cursor: RefCell<usize>,
+    },
 }
 
 pub(super) struct Document {
@@ -57,7 +62,9 @@ impl BuiltinObject {
             Self::AdoStream(_) => "Stream",
             Self::WshShell => "WshShell",
             Self::Document(_) => "DOMDocument",
+            Self::Element(node) if node.is_attribute() => "IXMLDOMAttribute",
             Self::Element(_) => "IXMLDOMElement",
+            Self::NodeList { .. } => "IXMLDOMNodeList",
         }
     }
 
@@ -116,6 +123,7 @@ impl BuiltinObject {
     ) -> HalResult<Option<Vec<Variant>>> {
         match object.local_state::<Self>().as_deref() {
             Some(Self::Entries { folders, path }) => fso::entries(host, *folders, path).map(Some),
+            Some(Self::NodeList { items, .. }) => Ok(Some(items.clone())),
             _ => Ok(None),
         }
     }
@@ -230,12 +238,15 @@ impl BuiltinObject {
             Self::Document(doc) if member == "async" && !put && args.is_empty() => {
                 Ok(Variant::from_bool(doc.borrow().asynchronous))
             }
-            Self::Document(doc) if member == "loadxml" && !put => {
-                let xml = variant_to_vba_string(argument(host, args, "bstrXML")?)
-                    .map_err(|_| fault(host, 13))?;
-                let element = String::from_utf16(xml.payload_units())
-                    .ok()
-                    .and_then(|text| XmlElement::parse(&text).map(Self::Element));
+            Self::Document(doc) if matches!(member, "loadxml" | "load") && !put => {
+                let text = if member == "load" {
+                    xml::read_file(host, argument(host, args, "xmlSource")?)?
+                } else {
+                    let xml = variant_to_vba_string(argument(host, args, "bstrXML")?)
+                        .map_err(|_| fault(host, 13))?;
+                    String::from_utf16(xml.payload_units()).ok()
+                };
+                let element = text.and_then(|text| XmlElement::parse(&text).map(Self::Element));
                 let loaded = element.is_some();
                 doc.borrow_mut().root = match element {
                     Some(root) => root.retain(host)?,
@@ -246,19 +257,49 @@ impl BuiltinObject {
             Self::Document(doc) if member == "documentelement" && !put && args.is_empty() => {
                 Ok(doc.borrow().root.clone())
             }
-            Self::Document(doc) if member == "selectsinglenode" && !put => {
+            Self::Document(doc) if matches!(member, "selectsinglenode" | "selectnodes") && !put => {
+                let all = member == "selectnodes";
                 let root = doc
                     .borrow()
                     .root
                     .as_object_ref()
                     .and_then(|object| object.local_state::<Self>());
                 match root.as_deref() {
-                    Some(Self::Element(node)) => node.select(host, args, true),
+                    Some(Self::Element(node)) => node.select(host, args, true, all),
+                    _ if all => Self::NodeList {
+                        items: Vec::new(),
+                        cursor: RefCell::default(),
+                    }
+                    .retain(host),
                     _ => Ok(Variant::nothing()),
                 }
             }
-            Self::Element(node) if member == "selectsinglenode" && !put => {
-                node.select(host, args, false)
+            Self::Element(node) if matches!(member, "selectsinglenode" | "selectnodes") && !put => {
+                node.select(host, args, false, member == "selectnodes")
+            }
+            Self::Element(node) if member == "getattribute" && !put => {
+                node.get_attribute(host, args)
+            }
+            Self::NodeList { items, .. } if member == "length" && !put && args.is_empty() => Ok(
+                Variant::from_i32(i32::try_from(items.len()).map_err(|_| fault(host, 6))?),
+            ),
+            // "The first item is zero"; "returns Null if the index is out of range".
+            Self::NodeList { items, .. } if member == "item" && !put => {
+                let index = text_stream::long_arg(host, Some(argument(host, args, "index")?), 0)?;
+                Ok(usize::try_from(index)
+                    .ok()
+                    .and_then(|index| items.get(index).cloned())
+                    .unwrap_or_else(Variant::nothing))
+            }
+            Self::NodeList { items, cursor } if member == "nextnode" && !put && args.is_empty() => {
+                let mut cursor = cursor.borrow_mut();
+                let next = items.get(*cursor).cloned().unwrap_or_else(Variant::nothing);
+                *cursor = (*cursor + 1).min(items.len());
+                Ok(next)
+            }
+            Self::NodeList { cursor, .. } if member == "reset" && !put && args.is_empty() => {
+                *cursor.borrow_mut() = 0;
+                Ok(Variant::empty())
             }
             Self::Element(node) if member == "nodename" && !put && args.is_empty() => {
                 Ok(Variant::from_string(node.name.as_str()))

@@ -778,3 +778,121 @@ fn debug_assert_takes_its_argument_as_the_vbe_does() {
             .unwrap_err();
     assert_eq!(error.to_string(), "Invalid use of object");
 }
+
+/// RUN-ON-WINDOWS Q6 (jzs1): the VBE's DbgLocals probe, and a module with a Private variable.
+const DBG_LOCALS: &str = "Option Explicit\r\nPrivate modArr(1 To 2) As Variant\r\nPublic modObj As Collection\r\n\r\nSub LocalsProbe()\r\n    Dim v As Variant, s As String, d As Double, arr(0 To 2) As Long, c As Collection, e As Variant\r\n    Dim dt As Date, cur As Currency, b As Boolean, o As Object, nc As New Collection\r\n    v = 1.5: s = \"abc\": d = 2.25: arr(1) = 7\r\n    Set c = New Collection: c.Add 1: c.Add \"two\"\r\n    e = Empty\r\n    dt = #1/2/2003#\r\n    cur = 1.2345\r\n    b = True\r\n    modArr(1) = \"m\"\r\n    Set modObj = c\r\n    Debug.Print LocalsInner(5, s); s\r\nEnd Sub\r\n\r\nFunction LocalsInner(ByVal n As Long, ByRef t As String) As Long\r\n    Static hits As Long\r\n    hits = hits + 1\r\n    t = t & \"!\"\r\n    LocalsInner = n + hits\r\n    Debug.Print \"err:\"; Err.Number; \" n:\"; n\r\nEnd Function\r\n";
+const DBG_OTHER: &str = "Option Explicit\r\nPrivate counter As Long\r\n\r\nSub SetCounter()\r\n    counter = 7\r\nEnd Sub\r\n";
+
+/// The Q6 break: a breakpoint on L23 `LocalsInner = n + hits`, LocalsProbe run.
+fn locals_break<'h>(
+    compiled: &'h Compiled,
+    services: &'h dyn calcvba_hal::HostServices,
+) -> (Vm3<'h>, calcvba_vm3::debug::DebugFrame) {
+    let mut vm = Vm3::link(&[&compiled.program], services).unwrap();
+    vm.enable_debugging(&[Some(&compiled.map)]).unwrap();
+    let at = match compiled
+        .map
+        .resolve_line("DbgLocals", SourceRevision::of(DBG_LOCALS), 23)
+    {
+        SourceResolution::Bound(bound) => CodeLocation {
+            unit: 0,
+            func: bound.at.func,
+            block: bound.entry,
+        },
+        other => panic!("{other:?}"),
+    };
+    assert!(vm.set_breakpoint(at));
+    vm.debug_call(
+        0,
+        compiled.func("SetCounter"),
+        Vec::new(),
+        DebugStep::Continue,
+    )
+    .unwrap();
+    let stop = stopped(
+        vm.debug_call(
+            0,
+            compiled.func("LocalsProbe"),
+            Vec::new(),
+            DebugStep::Continue,
+        )
+        .unwrap(),
+    );
+    assert_eq!(compiled.stop_text(&stop), "LocalsInner = n + hits");
+    let frame = vm.debug_frames()[0];
+    (vm, frame)
+}
+
+fn dbg_locals() -> Compiled {
+    compile(&[
+        ("DbgLocals", ModuleKind::Procedural, DBG_LOCALS),
+        ("DbgOther", ModuleKind::Procedural, DBG_OTHER),
+    ])
+}
+
+/// Q7a-b: what the Immediate window takes at a break, and what it leaves behind.
+#[test]
+fn the_immediate_window_follows_the_vbe_rules() {
+    use calcvba_bind::frame_code::{FrameCompileError, FrameInput};
+    let compiled = dbg_locals();
+    let (services, printed) = printing_host();
+    let (mut vm, frame) = locals_break(&compiled, &*services);
+    let run = |vm: &mut Vm3<'_>, line: &str| -> Vec<String> {
+        compiled.immediate(vm, &frame, line).unwrap();
+        printed.take()
+    };
+    assert_eq!(run(&mut vm, "? n + 1"), ["6"]);
+    assert_eq!(run(&mut vm, "? t"), ["abc!"]);
+    assert_eq!(run(&mut vm, "? hits"), ["1"]);
+    // Option Explicit is not applied to Immediate input: a name not in scope (a local of
+    // another procedure, another module's Private) is an implicit Empty.
+    assert_eq!(run(&mut vm, "? s"), [""]);
+    assert_eq!(run(&mut vm, "? counter"), [""]);
+    assert_eq!(run(&mut vm, "? modArr(1)"), ["m"]);
+    assert_eq!(run(&mut vm, "? n: ? n + 1"), ["5", "6"]);
+    assert_eq!(run(&mut vm, "n = 10"), Vec::<String>::new());
+    assert_eq!(run(&mut vm, "? n"), ["10"]);
+    // Declarations and Debug.Assert are refused.
+    for line in [
+        "Dim q As Long",
+        "Debug.Assert n = 0",
+        "n = 1: Dim q As Long",
+    ] {
+        match compiled.in_frame(&frame, FrameInput::Immediate(line)) {
+            Err(FrameCompileError::Compile(error)) => {
+                assert_eq!(error.message, "Invalid in Immediate pane", "{line}");
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    // A failed line prints nothing and leaves its error in Err, for the procedure too.
+    let failed = compiled.immediate(&mut vm, &frame, "? 1 / 0").unwrap_err();
+    assert!(failed.to_string().contains("11"), "{failed}");
+    assert_eq!(printed.take(), Vec::<String>::new());
+    assert_eq!(run(&mut vm, "? Err.Number"), ["11"]);
+    finished(vm.debug_resume(DebugStep::Continue).unwrap());
+    assert_eq!(printed.take(), ["err:\t11\t n:\t10", "11\tabc!"]);
+}
+
+/// Q7b: `End` in the Immediate window ends the run at once. (The VBE resets the project too:
+/// the host's reset, as for Terminate; dc-gp951 owns `End`'s reset in the VM.)
+#[test]
+fn end_in_the_immediate_window_ends_the_run() {
+    let compiled = dbg_locals();
+    let (services, printed) = printing_host();
+    let (mut vm, frame) = locals_break(&compiled, &*services);
+    let ended = compiled.immediate(&mut vm, &frame, "End").unwrap_err();
+    assert!(matches!(ended, calcvba_vm3::Vm3Error::Halted), "{ended}");
+    assert!(vm.debug_stopped().is_none());
+    assert!(vm.debug_take_terminated());
+    // Nothing after the stop ran.
+    assert_eq!(printed.take(), Vec::<String>::new());
+    let (vm2, frame) = locals_break(&compiled, &*services);
+    let mut vm = vm2;
+    // A called procedure's `End` ends it too.
+    compiled
+        .immediate(&mut vm, &frame, "SetCounter: End: ? 1")
+        .unwrap_err();
+    assert!(vm.debug_stopped().is_none());
+    assert_eq!(printed.take(), Vec::<String>::new());
+}

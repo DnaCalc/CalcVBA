@@ -188,6 +188,16 @@ pub enum Command {
     ApplyEdits {
         edits: Vec<ModuleEdit>,
     },
+    /// The VBE's Set Next Statement: the stopped procedure goes on at the statement on `line`
+    /// (1-based) of `module`, at `column` for a line with several. Only a line of the
+    /// procedure the stop is in; the next step or continue runs that statement, again if it
+    /// had run. A `Stopped` event with reason `Goto` follows the reply.
+    SetNextStatement {
+        module: u64,
+        line: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u32>,
+    },
     /// End the VBA run (the VBE's Reset).
     Terminate,
     /// Clear breakpoints and let the host run on without a debugger.
@@ -401,8 +411,9 @@ pub struct Range {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Frame {
+    /// 0 for a row of the VBE's Call Stack that is no VBA frame (`[<Non-Basic Code>]`).
     pub id: u64,
-    /// `Module.Procedure`.
+    /// `Project.Module.Procedure`, as the VBE's Call Stack names it.
     pub name: String,
     /// The paused statement (top frame) or the call site (callers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -489,6 +500,8 @@ pub enum StopReason {
     Assert,
     /// An untrapped VBA run-time error.
     Error,
+    /// Set Next Statement moved the stop.
+    Goto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

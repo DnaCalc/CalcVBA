@@ -388,13 +388,16 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
             "stopped at line {}",
             stopped.location.as_ref().unwrap().line
         ));
-        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+        let Ok(Reply::StackTrace { mut frames }) = adapter.call(Command::StackTrace) else {
             panic!("stack")
         };
         for frame in &frames {
-            let range = frame.range.as_ref().unwrap();
-            log.push(format!("frame {} line {}", frame.name, range.line));
+            match frame.range.as_ref() {
+                Some(range) => log.push(format!("frame {} line {}", frame.name, range.line)),
+                None => log.push(format!("row {} id {}", frame.name, frame.id)),
+            }
         }
+        frames.retain(|frame| frame.id != 0);
         for (name, value, ty) in variables(adapter, frames[0].id) {
             log.push(format!("Twice: {name} = {value} As {ty}"));
         }
@@ -442,10 +445,14 @@ fn a_breakpoint_stops_and_the_adapter_reads_the_stack_and_locals() {
             "bp false Some(\"Breakpoint not allowed on this line\")",
             "bp false Some(\"the module has 14 lines\")",
             "stopped at line 2",
-            "frame Mod1.Twice line 2",
-            "frame Mod1.Main line 11",
+            "frame Proj.Mod1.Twice line 2",
+            "row [<Non-Basic Code>] id 0",
+            "frame Proj.Mod1.Main line 11",
+            "row [<Non-Basic Code>] id 0",
+            "Twice: Mod1 =  As Mod1/Mod1",
             "Twice: v = 3 As Long",
             "Twice: Twice = 0 As Long",
+            "Main: Mod1 =  As Mod1/Mod1",
             "Main: r = 3 As Long",
             "Main: s = \"a\"\"b\" As String",
             "Main: x = 1.5 As Variant/Double",
@@ -541,9 +548,9 @@ fn a_breakpoint_binds_in_the_project_its_module_id_names() {
             };
             let frames: Vec<String> = frames
                 .iter()
-                .map(|frame| {
-                    let range = frame.range.as_ref().unwrap();
-                    format!("{} {}:{}", frame.name, range.module, range.line)
+                .map(|frame| match frame.range.as_ref() {
+                    Some(range) => format!("{} {}:{}", frame.name, range.module, range.line),
+                    None => frame.name.clone(),
                 })
                 .collect();
             let at = stopped.location.unwrap();
@@ -574,9 +581,9 @@ fn a_breakpoint_binds_in_the_project_its_module_id_names() {
             "bp 1:2 Some(\"the module was compiled from different text; recompile to bind\")",
             "bp 1:2 -> 1:2",
             "bp 2:3 -> 2:3",
-            "stopped 2:3 [Module1.Main 2:3]",
+            "stopped 2:3 [AppProj.Module1.Main 2:3, [<Non-Basic Code>]]",
             "source r = Twice(21)",
-            "stopped 1:2 [Module1.Twice 1:2, Module1.Main 2:3]",
+            "stopped 1:2 [LibProj.Module1.Twice 1:2, [<Non-Basic Code>], AppProj.Module1.Main 2:3, [<Non-Basic Code>]]",
             "source Twice = v * 2",
         ]
     );
@@ -685,6 +692,144 @@ const SHAPES: Modules = &[
     ),
 ];
 
+/// The variables under `reference`, each with its children indented below it: the rows of the
+/// VBE's Locals window with every "+" opened (`Expression | Value | Type`).
+fn tree(adapter: &mut Adapter, reference: u64, depth: usize, out: &mut Vec<String>) {
+    let Ok(Reply::Variables { variables }) = adapter.call(Command::Variables {
+        reference,
+        start: None,
+        count: None,
+    }) else {
+        panic!("variables")
+    };
+    for variable in variables {
+        out.push(format!(
+            "{}{} | {} | {}{}",
+            "  ".repeat(depth),
+            variable.name,
+            variable.value,
+            variable.type_name,
+            if variable.reference == 0 { "" } else { " +" }
+        ));
+        if variable.reference != 0 {
+            tree(adapter, variable.reference, depth + 1, out);
+        }
+    }
+}
+
+/// RUN-ON-WINDOWS Q6 (jzs1): the VBE's DbgLocals probe, with `Main` for `LocalsProbe`.
+const DBG_LOCALS: &str = "Option Explicit\r\nPrivate modArr(1 To 2) As Variant\r\nPublic modObj As Collection\r\n\r\nSub Main()\r\n    Dim v As Variant, s As String, d As Double, arr(0 To 2) As Long, c As Collection, e As Variant\r\n    Dim dt As Date, cur As Currency, b As Boolean, o As Object, nc As New Collection\r\n    v = 1.5: s = \"abc\": d = 2.25: arr(1) = 7\r\n    Set c = New Collection: c.Add 1: c.Add \"two\"\r\n    e = Empty\r\n    dt = #1/2/2003#\r\n    cur = 1.2345\r\n    b = True\r\n    modArr(1) = \"m\"\r\n    Set modObj = c\r\n    Debug.Print LocalsInner(5, s); s\r\nEnd Sub\r\n\r\nFunction LocalsInner(ByVal n As Long, ByRef t As String) As Long\r\n    Static hits As Long\r\n    hits = hits + 1\r\n    t = t & \"!\"\r\n    LocalsInner = n + hits\r\n    Debug.Print \"err:\"; Err.Number; \" n:\"; n\r\nEnd Function\r\n";
+
+/// Q6a-c: the Call Stack and Locals rows at a breakpoint on `LocalsInner = n + hits`.
+#[test]
+fn the_call_stack_and_locals_show_the_rows_the_vbe_shows() {
+    let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let Ok(Reply::Breakpoints {
+            breakpoints: placed,
+        }) = adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert!(placed[0].verified);
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        assert_eq!(stopped.reason, StopReason::Breakpoint);
+        let Ok(Reply::StackTrace { frames }) = adapter.call(Command::StackTrace) else {
+            panic!("stack")
+        };
+        let mut log: Vec<String> = frames.iter().map(|frame| frame.name.clone()).collect();
+        for frame in [&frames[0], &frames[2]] {
+            let Ok(Reply::Scopes { scopes }) = adapter.call(Command::Scopes { frame: frame.id })
+            else {
+                panic!("scopes")
+            };
+            log.push(format!(
+                "{}: {:?}",
+                frame.name,
+                scopes.iter().map(|scope| &scope.name).collect::<Vec<_>>()
+            ));
+            tree(adapter, scopes[0].reference, 0, &mut log);
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let module = [
+        "DbgLocals |  | DbgLocals/DbgLocals +",
+        "  modArr |  | Variant(1 to 2) +",
+        "    modArr(1) | \"m\" | Variant/String",
+        "    modArr(2) | Empty | Variant/Empty",
+        "  modObj |  | Collection/Collection +",
+        "    Item 1 | 1 | Variant/Integer",
+        "    Item 2 | \"two\" | Variant/String",
+    ];
+    let mut expected = vec![
+        "VBAProject.DbgLocals.LocalsInner",
+        "[<Non-Basic Code>]",
+        "VBAProject.DbgLocals.Main",
+        "[<Non-Basic Code>]",
+        "VBAProject.DbgLocals.LocalsInner: [\"Locals\"]",
+        // The Static comes first, above the module.
+        "hits | 1 | Long",
+    ];
+    expected.extend(module);
+    expected.extend([
+        "n | 5 | Long",
+        "t | \"abc!\" | String",
+        "LocalsInner | 0 | Long",
+        "VBAProject.DbgLocals.Main: [\"Locals\"]",
+    ]);
+    expected.extend(module);
+    expected.extend([
+        "v | 1.5 | Variant/Double",
+        "s | \"abc!\" | String",
+        "d | 2.25 | Double",
+        "arr |  | Long(0 to 2) +",
+        "  arr(0) | 0 | Long",
+        "  arr(1) | 7 | Long",
+        "  arr(2) | 0 | Long",
+        "c |  | Collection/Collection +",
+        "  Item 1 | 1 | Variant/Integer",
+        "  Item 2 | \"two\" | Variant/String",
+        "e | Empty | Variant/Empty",
+        // The VBE writes a date in the PC's short-date order, as `Debug.Print` does.
+        "dt | #1/2/2003# | Date",
+        "cur | 1.2345 | Currency",
+        "b | True | Boolean",
+        "o | Nothing | Object",
+        // `As New`, never used: the Locals window does not create it.
+        "nc | Nothing | Collection",
+    ]);
+    assert_eq!(log, expected);
+}
+
+/// Q7b: `End` typed in the Immediate window ends the run at once.
+#[test]
+fn end_in_the_immediate_window_ends_the_run() {
+    let (_, outcome) = debug(CALLS, |adapter| {
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[2], revision_text(CALLS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let ended = adapter.call(Command::Evaluate {
+            expression: "End".into(),
+            frame: None,
+            context: EvaluateContext::Repl,
+        });
+        assert!(matches!(ended, Ok(Reply::Evaluate { .. })), "{ended:?}");
+    });
+    assert_eq!(outcome, RunOutcome::Terminated);
+}
+
 #[test]
 fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     let (log, outcome) = debug_project(SHAPES, |adapter| {
@@ -727,19 +872,20 @@ fn arrays_class_instances_and_records_expand_into_elements_and_fields() {
     assert_eq!(
         log,
         [
-            "a = Long(1 to 3) As Long(1 to 3)",
-            "  (1) = 0 As Long",
-            "  (2) = 7 As Long",
-            "  (3) = 0 As Long",
-            "m = Variant(0 to 1, 1 to 2) As Variant(0 to 1, 1 to 2)",
-            "  (0, 1) = 5 As Variant/Integer",
-            "  (1, 1) = Empty As Variant/Empty",
-            "  (0, 2) = Empty As Variant/Empty",
-            "  (1, 2) = \"x\" As Variant/String",
-            "c = Class1 As Class1",
+            "Mod1 =  As Mod1/Mod1",
+            "a =  As Long(1 to 3)",
+            "  a(1) = 0 As Long",
+            "  a(2) = 7 As Long",
+            "  a(3) = 0 As Long",
+            "m =  As Variant(0 to 1, 1 to 2)",
+            "  m(0, 1) = 5 As Variant/Integer",
+            "  m(1, 1) = Empty As Variant/Empty",
+            "  m(0, 2) = Empty As Variant/Empty",
+            "  m(1, 2) = \"x\" As Variant/String",
+            "c =  As Class1/Class1",
             "  n = 4 As Long",
             "  s = \"\" As String",
-            "p = Pt As Pt",
+            "p =  As Pt",
             "  x = 3 As Long",
             "  tag = \"q\" As String",
         ]
@@ -820,7 +966,7 @@ fn watches_and_immediate_lines_run_in_the_stopped_frame() {
             "Hover s & r -> Evaluation: no data tip",
             // No statement: the repl shows the expression's value.
             "Repl r + 1 -> 11 As Long",
-            "Watch Make(r + 1) -> Class1 As Class1 [\"n = 11 As Long\"]",
+            "Watch Make(r + 1) ->  As Class1/Class1 [\"n = 11 As Long\"]",
             "Watch r + -> Evaluation: Compile error",
             "Watch r / 0 -> Evaluation: Run-time error '11'",
         ]
@@ -835,7 +981,7 @@ const MAIN_EDITED: &str = "Function Twice(v As Long) As Long\r\n    Twice = v * 
 const BROKEN: &str = "Function Twice(v As Long) As Long\r\n    Twice = v *\r\nEnd Function\r\n\r\nSub Main()\r\n    Dim r As Long\r\n    r = 3\r\n    Stop\r\n    r = Twice(r)\r\n    Stop\r\nEnd Sub\r\n";
 
 /// Edit and continue (dc-jz14k.4): while stopped, an edit to a procedure that is not on the
-/// stack runs from its next call; one to a procedure on the stack needs a reset.
+/// stack runs from its next call; the stopped procedure goes on with its edit (Q8a).
 #[test]
 fn an_edit_while_stopped_runs_from_the_next_call() {
     let (log, outcome) = debug(BEFORE_EDIT, |adapter| {
@@ -911,14 +1057,365 @@ fn an_edit_while_stopped_runs_from_the_next_call() {
         log,
         [
             "Stop at line 8",
-            "NeedsReset",
+            // `r = 4` had already run: r stays 3.
+            "edited [\"Mod1.Main\"]",
             "Compile",
-            "edited [\"Mod1.Twice\"]",
+            "edited [\"Mod1.Twice\", \"Mod1.Main\"]",
             "bp verified false",
             "bp verified true",
             "Breakpoint at line 2",
             // 3 * 3 + Len("ABC")
             "Stop at line 10: r = 12",
+        ]
+    );
+}
+
+/// `DBG_LOCALS` with its 1-based line `line` replaced by `with` (`None` removes it).
+fn edit_line(line: usize, with: Option<&str>) -> String {
+    let mut lines: Vec<&str> = DBG_LOCALS.split("\r\n").collect();
+    match with {
+        Some(text) => lines[line - 1] = text,
+        None => {
+            lines.remove(line - 1);
+        }
+    }
+    lines.join("\r\n")
+}
+
+/// `DBG_LOCALS` with `text` inserted as line `line`.
+fn insert_line(line: usize, text: &str) -> String {
+    let mut lines: Vec<&str> = DBG_LOCALS.split("\r\n").collect();
+    lines.insert(line - 1, text);
+    lines.join("\r\n")
+}
+
+/// Q8: edits typed while stopped at `LocalsInner = n + hits` (line 23), then F8. The VBE goes
+/// on silently with an edit to a line already run, to the current line, a line inserted after
+/// it, a new `Dim` and a deleted line, running the current line as edited; it asks to reset
+/// for new parameters, a Static's new type and an edit to a caller's line on the stack.
+#[test]
+fn edits_to_the_stopped_procedure_go_on_as_the_vbe_does() {
+    let cases: [(&str, String, usize); 8] = [
+        // a) an already-run line.
+        ("a", edit_line(22, Some("    t = t & \"?\"")), 1),
+        // b) the current line.
+        (
+            "b",
+            edit_line(23, Some("    LocalsInner = n + hits + 100")),
+            1,
+        ),
+        // c) a line inserted after the current one.
+        ("c", insert_line(24, "    Debug.Print \"added\""), 2),
+        // d) a new variable at the top of the procedure.
+        ("d", insert_line(20, "    Dim extra As Long"), 1),
+        // f) a new parameter.
+        (
+            "f",
+            edit_line(
+                19,
+                Some(
+                    "Function LocalsInner(ByVal n As Long, ByRef t As String, Optional k As Long) As Long",
+                ),
+            ),
+            1,
+        ),
+        // j) an already-run line deleted.
+        ("j", edit_line(21, None), 1),
+        // k) a Static's type.
+        ("k", edit_line(20, Some("    Static hits As Integer")), 1),
+        // l) the caller's line, on the stack.
+        (
+            "l",
+            edit_line(16, Some("    Debug.Print LocalsInner(6, s); s")),
+            1,
+        ),
+    ];
+    let mut log = Vec::new();
+    for (name, text, steps) in cases {
+        let modules: Modules = Box::leak(Box::new([(
+            "DbgLocals",
+            ModuleKind::Procedural,
+            DBG_LOCALS,
+        )]));
+        let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+        let (lines, outcome) = debug_closure(projects, move |adapter| {
+            let mut log = vec![name.to_string()];
+            let Ok(Reply::Breakpoints { .. }) =
+                adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+            else {
+                panic!("breakpoints")
+            };
+            assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+            let Event::Stopped(_) = adapter.event() else {
+                panic!("stopped")
+            };
+            log.push(
+                match adapter.call(Command::ApplyEdits {
+                    edits: vec![ModuleEdit { module: 1, text }],
+                }) {
+                    Ok(Reply::Edited { changed, .. }) => format!("edited {changed:?}"),
+                    Err(error) => format!("{:?}", error.code),
+                    Ok(other) => panic!("unexpected {other:?}"),
+                },
+            );
+            for _ in 0..steps {
+                assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+                let Event::Stopped(stopped) = adapter.event() else {
+                    panic!("stopped")
+                };
+                log.push(format!("line {}", stopped.location.unwrap().line));
+            }
+            for expression in ["LocalsInner", "t", "hits"] {
+                let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                    expression: expression.into(),
+                    frame: None,
+                    context: EvaluateContext::Watch,
+                }) else {
+                    panic!("evaluate")
+                };
+                log.push(format!("{expression} = {}", value.value));
+            }
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+            log.join("; ")
+        });
+        assert_eq!(outcome, RunOutcome::Completed, "{lines}");
+        log.push(lines);
+    }
+    let edited = "edited [\"DbgLocals.LocalsInner\"]";
+    assert_eq!(
+        log,
+        [
+            format!("a; {edited}; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            format!("b; {edited}; line 24; LocalsInner = 106; t = \"abc!\"; hits = 1"),
+            format!("c; {edited}; line 24; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            format!("d; {edited}; line 25; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            "f; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+            format!("j; {edited}; line 23; LocalsInner = 6; t = \"abc!\"; hits = 1"),
+            "k; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+            "l; NeedsReset; line 24; LocalsInner = 6; t = \"abc!\"; hits = 1".to_string(),
+        ]
+    );
+}
+
+/// Q8m: Set Next Statement moves the stop to a line of the stopped procedure and the next F8
+/// runs that line, again if it had run; a line of another procedure gets the VBE's message and
+/// the stop stays.
+#[test]
+fn set_next_statement_moves_the_stop_within_its_procedure() {
+    let modules: Modules = &[("DbgLocals", ModuleKind::Procedural, DBG_LOCALS)];
+    let projects: Projects = Box::leak(Box::new([("VBAProject", modules)]));
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[23], revision_text(DBG_LOCALS)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        for line in [16, 18, 22] {
+            match adapter.call(Command::SetNextStatement {
+                module: 1,
+                line,
+                column: None,
+            }) {
+                Ok(Reply::Done) => {
+                    let Event::Stopped(stopped) = adapter.event() else {
+                        panic!("stopped")
+                    };
+                    log.push(format!(
+                        "{line}: {:?} at line {}",
+                        stopped.reason,
+                        stopped.location.unwrap().line
+                    ));
+                }
+                Err(error) => log.push(format!("{line}: {}", error.message)),
+                Ok(other) => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+        let Event::Stopped(stopped) = adapter.event() else {
+            panic!("stopped")
+        };
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "t".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!(
+            "{:?} at line {}: t = {}",
+            stopped.reason,
+            stopped.location.unwrap().line,
+            value.value
+        ));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let refused = "Set Next Statement can only apply to executable lines within current procedure.";
+    assert_eq!(
+        log,
+        [
+            format!("16: {refused}"),
+            format!("18: {refused}"),
+            "22: Goto at line 22".to_string(),
+            // The step lands on the breakpoint.
+            "Breakpoint at line 23: t = \"abc!!\"".to_string(),
+        ]
+    );
+}
+
+const HELD: &str = "Sub Main()\r\n    Dim i As Long, s As String\r\n    s = \"a\"\r\n    For i = 1 To 3\r\n        s = s & i\r\n    Next\r\n    Do While Len(s) < 5\r\n        s = s & \"x\"\r\n    Loop\r\n    With New Collection\r\n        .Add s\r\n    End With\r\nEnd Sub\r\n";
+
+/// A stop inside a `For`, `For Each` or `With` holds the loop's or receiver's state where only
+/// the old code finds it: an edit of the procedure there needs a reset (the VBE's answer is
+/// RUN-ON-WINDOWS J10). Inside a `Do` loop the edit goes on.
+#[test]
+fn an_edit_inside_a_for_or_with_needs_a_reset() {
+    let (log, outcome) = debug(HELD, |adapter| {
+        let mut log = Vec::new();
+        let Ok(Reply::Breakpoints { .. }) =
+            adapter.call(breakpoints(1, &[5, 6, 8], revision_text(HELD)))
+        else {
+            panic!("breakpoints")
+        };
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let edited = HELD.replace("s = \"a\"", "s = \"b\"");
+        let mut text = edited.clone();
+        loop {
+            let Event::Stopped(stopped) = adapter.event() else {
+                panic!("stopped")
+            };
+            let line = stopped.location.unwrap().line;
+            let reply = adapter.call(Command::ApplyEdits {
+                edits: vec![ModuleEdit {
+                    module: 1,
+                    text: text.clone(),
+                }],
+            });
+            match reply {
+                Ok(Reply::Edited { changed, .. }) => {
+                    log.push(format!("line {line}: edited {changed:?}"));
+                    assert_eq!(adapter.call(Command::StepOver), Ok(Reply::Done));
+                    let Event::Stopped(stopped) = adapter.event() else {
+                        panic!("stopped")
+                    };
+                    let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+                        expression: "s".into(),
+                        frame: None,
+                        context: EvaluateContext::Watch,
+                    }) else {
+                        panic!("evaluate")
+                    };
+                    log.push(format!(
+                        "line {}: s = {}",
+                        stopped.location.unwrap().line,
+                        value.value
+                    ));
+                    // The edit dropped the procedure's breakpoints; one in the With.
+                    let Ok(Reply::Breakpoints { .. }) =
+                        adapter.call(breakpoints(1, &[11], revision_text(&edited)))
+                    else {
+                        panic!("breakpoints")
+                    };
+                    text = HELD.into();
+                }
+                Err(error) => {
+                    log.push(format!("line {line}: {:?}", error.code));
+                    if line == 11 {
+                        break;
+                    }
+                }
+                Ok(other) => panic!("unexpected {other:?}"),
+            }
+            assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    let mut expected = Vec::new();
+    for _ in 0..3 {
+        expected.extend(["line 5: NeedsReset", "line 6: NeedsReset"]);
+    }
+    expected.extend([
+        "line 8: edited [\"Mod1.Main\"]",
+        "line 9: s = \"a123x\"",
+        "line 11: NeedsReset",
+    ]);
+    assert_eq!(log, expected);
+}
+
+const APP_STOPS: &str =
+    "Sub Main()\r\n    Dim r As Long\r\n    Stop\r\n    r = Twice(21)\r\n    Stop\r\nEnd Sub\r\n";
+const LIB_TIMES_3: &str =
+    "Function Twice(v As Long) As Long\r\n    Twice = v * 3\r\nEnd Function\r\n";
+
+/// cvr1 finding 6: an edit of several projects goes on with all of them or none. When one
+/// project's edit does not compile, or needs a reset, the others keep their code.
+#[test]
+fn an_edit_that_fails_in_one_project_changes_no_project() {
+    let projects: Projects = &[
+        (
+            "LibProj",
+            &[("Module1", ModuleKind::Procedural, LIB_MODULE1)],
+        ),
+        ("AppProj", &[("Module1", ModuleKind::Procedural, APP_STOPS)]),
+    ];
+    let (log, outcome) = debug_closure(projects, |adapter| {
+        let mut log = Vec::new();
+        assert_eq!(adapter.call(Command::ConfigurationDone), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        // A new procedure in the app (a reset, Q8i), then a text that does not compile.
+        let added = format!("{APP_STOPS}Sub Extra()\r\nEnd Sub\r\n");
+        for app in [added.as_str(), "Sub Main(\r\n"] {
+            let result = adapter.call(Command::ApplyEdits {
+                edits: vec![
+                    ModuleEdit {
+                        module: 1,
+                        text: LIB_TIMES_3.into(),
+                    },
+                    ModuleEdit {
+                        module: 2,
+                        text: app.into(),
+                    },
+                ],
+            });
+            log.push(format!("{:?}", result.map_err(|error| error.code)));
+            let Ok(Reply::Source { text }) = adapter.call(Command::Source { module: 1 }) else {
+                panic!("source")
+            };
+            assert_eq!(text, LIB_MODULE1);
+        }
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        let Event::Stopped(_) = adapter.event() else {
+            panic!("stopped")
+        };
+        let Ok(Reply::Evaluate { value }) = adapter.call(Command::Evaluate {
+            expression: "r".into(),
+            frame: None,
+            context: EvaluateContext::Watch,
+        }) else {
+            panic!("evaluate")
+        };
+        log.push(format!("r = {}", value.value));
+        assert_eq!(adapter.call(Command::Continue), Ok(Reply::Done));
+        log
+    });
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        log,
+        [
+            "Err(NeedsReset)",
+            "Err(Compile)",
+            // The library's old Twice.
+            "r = 42"
         ]
     );
 }
@@ -1232,7 +1729,7 @@ fn an_ide_attaches_by_process_id_to_an_idle_host_and_a_later_call_stops() {
         assert_eq!(stopped["reason"], "breakpoint");
         let stack = ide.request("stackTrace", json!({"threadId": 1}));
         let top = &stack["stackFrames"][0];
-        assert_eq!(top["name"], "Mod1.Twice");
+        assert_eq!(top["name"], "Proj.Mod1.Twice");
         assert_eq!(top["line"], 2);
         assert_eq!(
             top["source"],

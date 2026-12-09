@@ -888,6 +888,8 @@ struct Lowerer<'a> {
     temps: Vec<CalcTy>,
     param_count: usize,
     next_temp: usize,
+    /// How many `For`, `For Each` and `With` statements enclose the code being lowered.
+    held_depth: usize,
     loops: Vec<LoopCtx>,
     /// Pre-assigned block per source label, so forward `GoTo` / `On Error GoTo` /
     /// `Resume <label>` / `GoSub` references resolve.
@@ -956,6 +958,7 @@ impl<'a> Lowerer<'a> {
             temps: Vec::new(),
             param_count: inputs.param_count,
             next_temp: 0,
+            held_depth: 0,
             loops: Vec::new(),
             labels: HashMap::new(),
             has_error_handler: false,
@@ -1351,6 +1354,7 @@ impl<'a> Lowerer<'a> {
                     span: mark.span,
                     entry: self.cur,
                     kind: mark.kind,
+                    held: self.held_depth > 0,
                 });
             }
             let stmt_temp_floor = self.next_temp;
@@ -1377,6 +1381,17 @@ impl<'a> Lowerer<'a> {
     /// Lower one statement so that control ends at `s_next` (the following statement's
     /// start block, or the enclosing continuation).
     fn lower_stmt(&mut self, stmt: &CoreStmt, s_next: BlockId) -> Result<()> {
+        let held = matches!(
+            stmt,
+            CoreStmt::ForRange { .. } | CoreStmt::ForEach { .. } | CoreStmt::With { .. }
+        );
+        self.held_depth += usize::from(held);
+        let lowered = self.lower_stmt_inner(stmt, s_next);
+        self.held_depth -= usize::from(held);
+        lowered
+    }
+
+    fn lower_stmt_inner(&mut self, stmt: &CoreStmt, s_next: BlockId) -> Result<()> {
         match stmt {
             CoreStmt::Source(_) => Err(ElaborateError::Malformed(
                 "a source marker outside a statement list".into(),

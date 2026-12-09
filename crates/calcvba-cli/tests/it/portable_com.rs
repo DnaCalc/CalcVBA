@@ -336,6 +336,31 @@ fn portable_dom_selects_the_first_matching_element() {
 }
 
 #[test]
+fn portable_dom_selects_node_lists_and_reads_attributes() {
+    // MSXML reference: selectNodes returns every match ("if no nodes are selected, returns an
+    // empty collection"); IXMLDOMNodeList.item is zero-based and "returns Null if the index is
+    // out of range"; getAttribute "returns Null if the named attribute does not have a
+    // specified value". Attribute steps and [@a], [@a='v'] predicates (dc-8svfs.8).
+    assert_probe(
+        "xml-select-nodes",
+        include_str!("../fixtures/portable-xml-select-nodes.bas"),
+        "3:first:c:True:a:b:c|True:String|2:second|a:2|0:3|4:2",
+    );
+}
+
+#[test]
+fn portable_dom_loads_a_file() {
+    // DOMDocument.load: "Returns True if the load succeeded; False if the load failed", and a
+    // failed load "sets the documentElement property of the DOMDocument to Null" (MSXML
+    // reference). The file's UTF-8 byte order mark and declaration are honoured (dc-8svfs.8).
+    assert_probe(
+        "xml-load",
+        include_str!("../fixtures/portable-xml-load.bas"),
+        "True:cfg:True|False:True",
+    );
+}
+
+#[test]
 fn faithful_file_system_object_matches_excel_ww33_fso1() {
     // Excel 16.0.20625 (ww33, portable-host-ww33/fso1.bas): BuildPath joins with one separator
     // and keeps a path alone for an empty name; GetBaseName and GetParentFolderName read past a

@@ -1,5 +1,6 @@
 //! Host regional settings for VBA date and number text.
 
+use crate::calendar::Calendar;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -144,6 +145,20 @@ impl RegionalSettings {
         }
     }
 
+    /// The name of a calendar's month, 1 to 12.
+    pub fn month_name(&self, month: i64, abbreviated: bool, calendar: Calendar) -> Option<&str> {
+        if calendar == Calendar::Hijri {
+            return crate::calendar::hijri_month_name(month);
+        }
+        let names = if abbreviated {
+            &self.abbreviated_months
+        } else {
+            &self.months
+        };
+        let index = usize::try_from(month).ok()?.checked_sub(1)?;
+        names.get(index).map(String::as_str)
+    }
+
     pub fn designator(&self, hour: i64) -> &str {
         if hour < 12 { &self.am } else { &self.pm }
     }
@@ -169,9 +184,13 @@ impl RegionalSettings {
     /// Render a Windows regional date or time pattern.
     pub fn format_date_pattern(&self, serial: f64, pattern: &str, pad_year: bool) -> String {
         let ((y, m, d), (h, minute, s)) = crate::vba_date::display_parts(serial);
-        let month = (m - 1) as usize;
         let day = (days_from_civil(y, m, d).rem_euclid(7) + 4) % 7;
         let day = day as usize;
+        let calendar = crate::calendar::current();
+        let (y, m, d) = match calendar {
+            Calendar::Gregorian => (y, m, d),
+            Calendar::Hijri => calendar.parts(crate::ymd_to_serial(y, m, d)),
+        };
         let hour12 = crate::vba_date::hour_of_12(h);
         let mut chars = pattern.chars().peekable();
         let mut output = String::new();
@@ -185,8 +204,8 @@ impl RegionalSettings {
                 width += 1;
             }
             let name = match (token, width) {
-                ('M', 3) => Some(self.abbreviated_months[month].as_str()),
-                ('M', 4..) => Some(self.months[month].as_str()),
+                ('M', 3) => self.month_name(m, true, calendar),
+                ('M', 4..) => self.month_name(m, false, calendar),
                 ('d', 3) => Some(self.abbreviated_weekdays[day].as_str()),
                 ('d', 4..) => Some(self.weekdays[day].as_str()),
                 ('t', 2..) => Some(self.designator(h)),

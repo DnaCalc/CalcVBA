@@ -1399,7 +1399,7 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
                 // number; a number outside the Date range is a type mismatch, one too large for
                 // a Double Overflow (Excel: `t = "1e308"` raises 13, `t = "1e309"` 6).
                 let text = as_string(v);
-                let calendar = calcvba_runtime::calendar::Calendar::Gregorian;
+                let calendar = calcvba_runtime::calendar::current();
                 if let Ok(serial) =
                     calcvba_runtime::date_text::date_time_text_serial(&text, calendar)
                 {

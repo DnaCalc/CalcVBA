@@ -3992,7 +3992,11 @@ impl<'h> Vm3<'h> {
                     }
                 }
             }
-            NativeImplId::DateAdd if call.args.len() == 3 && self.exec.lib.calendar == 0 => {
+            NativeImplId::DateAdd
+                if call.args.len() == 3
+                    && calcvba_runtime::calendar::current()
+                        == calcvba_runtime::calendar::Calendar::Gregorian =>
+            {
                 if let FastArg::ByVal(i_op) = call.args[0]
                     && let FastArg::ByVal(n_op) = call.args[1]
                     && let FastArg::ByVal(d_op) = call.args[2]

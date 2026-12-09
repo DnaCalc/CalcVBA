@@ -37,7 +37,7 @@ pub use pure::{
 
 use calcvba_bundle::NativeImplId;
 use calcvba_hal::{HalError, HostServices};
-use calcvba_runtime::calendar::Calendar as CalendarMode;
+use calcvba_runtime::calendar::{self, Calendar as CalendarMode};
 use calcvba_runtime::variant::VarType as Vt;
 use calcvba_runtime::{
     Utf16String, Variant, coerce::coerce_to, variant::VarType, variant_to_vba_string,
@@ -112,8 +112,8 @@ impl From<HalError> for LibError {
 pub struct LibContext {
     /// `Rnd`/`Randomize` LCG state.
     pub rng_state: u64,
-    /// VBA.DateTime.Calendar (Gregorian = 0, Hijri = 1).
-    pub calendar: i32,
+    /// Whether this execution set the thread's calendar, which ends with it.
+    calendar_set: bool,
     user_forms: Option<Variant>,
     err_object: Option<Variant>,
 }
@@ -124,9 +124,17 @@ impl Default for LibContext {
         // from this fixed default seed.
         Self {
             rng_state: 0x0005_0000,
-            calendar: 0,
+            calendar_set: false,
             user_forms: None,
             err_object: None,
+        }
+    }
+}
+
+impl Drop for LibContext {
+    fn drop(&mut self) {
+        if self.calendar_set {
+            calendar::set_current(CalendarMode::Gregorian);
         }
     }
 }
@@ -635,11 +643,7 @@ pub fn invoke_contextual(
     if is_contextual(id) && null_propagates(id, args) {
         return Ok(Variant::null());
     }
-    let calendar = if ctx.calendar == 1 {
-        CalendarMode::Hijri
-    } else {
-        CalendarMode::Gregorian
-    };
+    let calendar = calendar::current();
     match id {
         NativeImplId::Format => pure::format(args, calendar),
         NativeImplId::DateSerial => pure::date_serial(args, calendar),
@@ -662,13 +666,14 @@ pub fn invoke_contextual(
                 .get_or_insert_with(objects::new_user_forms)
                 .clone())
         }
-        NativeImplId::Calendar => Ok(vi32(ctx.calendar)),
+        NativeImplId::Calendar => Ok(vi32(i32::from(calendar == CalendarMode::Hijri))),
         NativeImplId::CalendarLet => {
-            let calendar = as_i32(need(args, 0)?)?;
-            if !(0..=1).contains(&calendar) {
-                return Err(LibError::invalid_call("Invalid Calendar value"));
-            }
-            ctx.calendar = calendar;
+            calendar::set_current(match as_i32(need(args, 0)?)? {
+                0 => CalendarMode::Gregorian,
+                1 => CalendarMode::Hijri,
+                _ => return Err(LibError::invalid_call("Invalid Calendar value")),
+            });
+            ctx.calendar_set = true;
             Ok(vunit())
         }
         NativeImplId::Rnd => pure::rnd(args, ctx),

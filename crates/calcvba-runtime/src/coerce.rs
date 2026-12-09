@@ -450,7 +450,8 @@ fn string_to_number(text: &str, target: VarType) -> Result<Variant, String> {
         return Ok(Variant::from_bool(b));
     }
     if target == VarType::Date
-        && let Some(serial) = crate::date::parse_date_text_serial(text)
+        && let Ok(serial) =
+            crate::date_text::date_time_text_serial(text, crate::calendar::Calendar::Gregorian)
     {
         return Ok(Variant::from_date_f64(serial));
     }

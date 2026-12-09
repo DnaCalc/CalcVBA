@@ -1,13 +1,16 @@
-use calcvba_runtime::{days_from_civil, days_in_month, serial_to_ymd, ymd_to_serial};
+//! The calendars VBA reads and writes dates in: Gregorian, and Hijri (tabular, the `Calendar =
+//! vbCalHijri` setting).
+
+use crate::{days_from_civil, days_in_month, serial_to_ymd, ymd_to_serial};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Calendar {
+pub enum Calendar {
     Gregorian,
     Hijri,
 }
 
 impl Calendar {
-    pub(crate) fn days(self, year: i64, month: i64, day: i64) -> i64 {
+    pub fn days(self, year: i64, month: i64, day: i64) -> i64 {
         if self == Self::Gregorian {
             return days_from_civil(year, month, day);
         }
@@ -21,7 +24,7 @@ impl Calendar {
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
-    pub(crate) fn serial(self, year: i64, month: i64, day: i64) -> f64 {
+    pub fn serial(self, year: i64, month: i64, day: i64) -> f64 {
         match self {
             Self::Gregorian => ymd_to_serial(year, month, day),
             Self::Hijri => {
@@ -31,7 +34,7 @@ impl Calendar {
         }
     }
 
-    pub(crate) fn parts(self, serial: f64) -> (i64, i64, i64) {
+    pub fn parts(self, serial: f64) -> (i64, i64, i64) {
         let (year, month, day) = serial_to_ymd(serial);
         if self == Self::Gregorian {
             return (year, month, day);
@@ -46,7 +49,7 @@ impl Calendar {
         (year as i64, month as i64 + 1, day as i64)
     }
 
-    pub(crate) fn month_days(self, year: i64, month: i64) -> i64 {
+    pub fn month_days(self, year: i64, month: i64) -> i64 {
         match self {
             Self::Gregorian => days_in_month(year, month),
             Self::Hijri => self.days(year, month + 1, 1) - self.days(year, month, 1),

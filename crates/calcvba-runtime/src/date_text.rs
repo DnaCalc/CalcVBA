@@ -1,0 +1,250 @@
+//! Date and time text as VBA reads it. CDate, CVDate, IsDate, DateValue, TimeValue, Format and
+//! Let to a Date variable all read text this way: a time of day alone, a date with an optional
+//! trailing time, month names, and numeric dates in the regional date order.
+
+use crate::calendar::Calendar;
+
+/// Why text is not a Date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateTextError {
+    /// The text is not a date or a time.
+    NotADate,
+    /// The text is a date outside 1 January 100 to 31 December 9999.
+    OutOfRange,
+}
+
+/// The serial of date or time text in `calendar`. A bare number is not date text (CDate's
+/// numeric fallback is the caller's).
+pub fn date_time_text_serial(s: &str, calendar: Calendar) -> Result<f64, DateTextError> {
+    let s = s.trim();
+    if let Some(time) = parse_time_only(s) {
+        return Ok(time);
+    }
+    if let Some((date_part, time_part)) = split_trailing_time(s) {
+        let (y, m, d) = parse_date(date_part.trim(), calendar).ok_or(DateTextError::NotADate)?;
+        let time = time_value_text(&time_part).ok_or(DateTextError::NotADate)?;
+        let day = calendar.serial(y, m, d);
+        return in_date_range(if day < 0.0 { day - time } else { day + time });
+    }
+    let (y, m, d) = parse_date(s, calendar).ok_or(DateTextError::NotADate)?;
+    in_date_range(calendar.serial(y, m, d))
+}
+
+fn in_date_range(serial: f64) -> Result<f64, DateTextError> {
+    if serial.is_finite() && (-657_434.0..2_958_466.0).contains(&serial.trunc()) {
+        Ok(serial)
+    } else {
+        Err(DateTextError::OutOfRange)
+    }
+}
+
+/// Validate a parsed date without applying DateSerial's month and day rollover.
+pub fn ymd_is_valid(y: i64, m: i64, d: i64, calendar: Calendar) -> bool {
+    (1..=12).contains(&m) && (1..=calendar.month_days(y, m)).contains(&d)
+}
+
+/// The year, month and day of date text in `calendar` (no time of day), each in range.
+pub fn parse_date(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
+    let (y, m, d) = parse_date_raw(s, calendar)?;
+    ymd_is_valid(y, m, d, calendar).then_some((y, m, d))
+}
+
+/// TimeValue's reading of text: a time alone, the time of a date and time, or 0 for a date.
+pub fn time_value_text(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((date_part, time_part)) = split_trailing_time(s) {
+        parse_date(date_part.trim(), Calendar::Gregorian)?;
+        return parse_time_only(&time_part);
+    }
+    if let Some(time) = parse_time_only(s) {
+        return Some(time);
+    }
+    // A date with no time of day has the time 0.
+    parse_date(s, Calendar::Gregorian).map(|_| 0.0)
+}
+
+/// Date text and its trailing time ("2020/01/02 13:30", "Jan 5 3 PM"), split.
+pub fn split_trailing_time(s: &str) -> Option<(&str, String)> {
+    let (before, last) = s.trim().rsplit_once(' ')?;
+    if last.eq_ignore_ascii_case("am") || last.eq_ignore_ascii_case("pm") {
+        let (date_part, time_part) = before.trim_end().rsplit_once(' ')?;
+        if time_part.contains([':', '.']) || time_part.bytes().all(|b| b.is_ascii_digit()) {
+            return Some((date_part.trim(), format!("{time_part} {last}")));
+        }
+    } else if last.contains(':') {
+        return Some((before.trim(), last.trim().to_string()));
+    }
+    None
+}
+
+/// A time of day alone ("13:30", "1.2.3", "3 PM") as a fraction of a day.
+pub fn parse_time_only(s: &str) -> Option<f64> {
+    let mut text = s.trim();
+    let mut meridian = None;
+    let lower = text.to_ascii_lowercase();
+    if lower.ends_with("am") || lower.ends_with("pm") {
+        meridian = Some(&lower[lower.len() - 2..]);
+        text = text[..text.len() - 2].trim_end();
+    }
+
+    let parts: Vec<&str> = text.split([':', '.']).collect();
+    // `3 PM` is a time; a bare number is not.
+    let one_part_with_meridian = parts.len() == 1 && meridian.is_some();
+    if !(2..=3).contains(&parts.len()) && !one_part_with_meridian {
+        return None;
+    }
+    if parts.iter().any(|part| {
+        let part = part.trim();
+        part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return None;
+    }
+    let mut h = parts[0].trim().parse::<i64>().ok()?;
+    let m = match parts.get(1) {
+        Some(value) => value.trim().parse::<i64>().ok()?,
+        None => 0,
+    };
+    let sec = match parts.get(2) {
+        Some(value) => value.trim().parse::<i64>().ok()?,
+        None => 0,
+    };
+    if !(0..=59).contains(&m) || !(0..=59).contains(&sec) {
+        return None;
+    }
+    match meridian {
+        Some("am") => {
+            if !(0..=23).contains(&h) {
+                return None;
+            }
+            if h == 12 {
+                h = 0;
+            }
+        }
+        Some("pm") => {
+            if !(0..=23).contains(&h) {
+                return None;
+            }
+            if h < 12 {
+                h += 12;
+            }
+        }
+        _ if !(0..=23).contains(&h) => return None,
+        _ => {}
+    }
+    Some((h as f64 * 3600.0 + m as f64 * 60.0 + sec as f64) / 86400.0)
+}
+
+fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
+    use crate::regional::DateOrder;
+    let region = crate::regional::current();
+    let window = |year| match (calendar, year) {
+        (Calendar::Hijri, 0..=99) => year + 1400,
+        (Calendar::Hijri, _) => year,
+        (Calendar::Gregorian, _) => region.expand_year(year),
+    };
+    let s = s.trim();
+    let mut month = None;
+    let mut nums: Vec<i64> = Vec::new();
+    let mut first_token_len = 0;
+    let mut last_token_len = 0;
+    for tok in s
+        .split([' ', ',', '\t', '/', '-'])
+        .filter(|t| !t.is_empty())
+    {
+        if calendar == Calendar::Gregorian
+            && let Some(m) = month_from_name(tok)
+        {
+            if month.replace(m).is_some() {
+                return None;
+            }
+        } else if tok.bytes().all(|b| b.is_ascii_digit()) {
+            if nums.is_empty() && month.is_none() {
+                first_token_len = tok.len();
+            }
+            last_token_len = tok.len();
+            nums.push(tok.parse::<i64>().ok()?);
+        } else {
+            return None;
+        }
+    }
+    match (month, nums.as_slice()) {
+        // Month name, day and year in either order: `31-Jan-95`, `Jan 5, 2000`, `5 January 2000`.
+        (Some(m), [a, b]) => {
+            let (day, year) = if *a > 31 { (*b, *a) } else { (*a, *b) };
+            Some((window(year), m, day))
+        }
+        // Month name and one number: a day of this year (`Dec 30`) or a year (`Jan 2000`).
+        (Some(m), [n]) if *n > 31 => Some((window(*n), m, 1)),
+        (Some(m), [n]) => Some((current_year(calendar), m, *n)),
+        // A full year at the front establishes the ISO order independently of locale.
+        (None, [a, b, c]) => {
+            if first_token_len >= 3 || (*a > 31 && region.date_order != DateOrder::YearMonthDay) {
+                return Some((*a, *b, *c));
+            }
+            if region.date_order == DateOrder::YearMonthDay && last_token_len <= 2 {
+                let year = window(*a);
+                if ymd_is_valid(year, *b, *c, calendar) {
+                    return Some((year, *b, *c));
+                }
+            }
+            let year = window(*c);
+            let (month, day) = match region.date_order {
+                DateOrder::DayMonthYear => (*b, *a),
+                _ => (*a, *b),
+            };
+            if ymd_is_valid(year, month, day, calendar)
+                || region.date_order == DateOrder::MonthDayYear
+            {
+                Some((year, month, day))
+            } else {
+                Some((year, day, month))
+            }
+        }
+        // A numeric month and day without a year use this calendar year.
+        (None, [a, b]) => match region.date_order {
+            DateOrder::DayMonthYear => Some((current_year(calendar), *b, *a)),
+            _ => Some((current_year(calendar), *a, *b)),
+        },
+        _ => None,
+    }
+}
+
+/// The current year in the selected calendar.
+pub fn current_year(calendar: Calendar) -> i64 {
+    calendar.parts(crate::date::current_date_serial()).0
+}
+
+/// The 1-based month number for a month name or its 3-letter prefix (`Jan`,
+/// `January`, `jan.`, …). Each English month's 3-letter prefix is unique.
+fn month_from_name(tok: &str) -> Option<i64> {
+    const ABBR: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let t = tok.trim().trim_end_matches('.').to_ascii_lowercase();
+    if t.len() < 3 {
+        return None;
+    }
+    ABBR.iter()
+        .position(|a| t.starts_with(a))
+        .map(|i| i as i64 + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Calendar, DateTextError, date_time_text_serial};
+
+    #[test]
+    fn times_dates_and_dates_with_times_read_as_serials() {
+        let read = |s| date_time_text_serial(s, Calendar::Gregorian);
+        assert_eq!(read("13:30"), Ok(0.5625));
+        assert_eq!(read("1.5"), Ok(65.0 / 1440.0));
+        assert_eq!(read(" 2026-02-28 "), Ok(46_081.0));
+        assert_eq!(read("February 28, 2026"), Ok(46_081.0));
+        assert_eq!(read("2026-02-28 12:00"), Ok(46_081.5));
+        assert_eq!(read("1.5e3"), Err(DateTextError::NotADate));
+        assert_eq!(read("10000-01-01"), Err(DateTextError::OutOfRange));
+    }
+}

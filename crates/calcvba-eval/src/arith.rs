@@ -1315,10 +1315,21 @@ pub fn coerce_numeric(v: &Variant, target: NumericCoerceTarget) -> R {
         }
         NumericCoerceTarget::Date => {
             if v.vtype() == VarType::String {
+                // Text reads as CDate reads it: a date or time first ("1.5" is 01:05), then a
+                // number; a number outside the Date range is a type mismatch, one too large for
+                // a Double Overflow (Excel: `t = "1e308"` raises 13, `t = "1e309"` 6).
                 let text = as_string(v);
-                if let Some(serial) = calcvba_runtime::date::parse_date_text_serial(&text) {
+                let calendar = calcvba_runtime::calendar::Calendar::Gregorian;
+                if let Ok(serial) =
+                    calcvba_runtime::date_text::date_time_text_serial(&text, calendar)
+                {
                     return Ok(Variant::from_date_f64(serial));
                 }
+                return match num(v) {
+                    Ok(serial) if is_date_serial(serial) => Ok(Variant::from_date_f64(serial)),
+                    Err(error) if error.code == 6 => Err(error),
+                    _ => Err(ArithError::type_mismatch()),
+                };
             }
             let serial = if v.vtype() == VarType::Date {
                 v.as_date_f64().unwrap_or(0.0)
@@ -1493,6 +1504,43 @@ mod tests {
         assert_eq!(ty(sub(&one, &d, w)), VarType::Date);
         assert_eq!(ty(sub(&d, &d, w)), VarType::Double);
         assert_eq!(ty(mul(&d, &Variant::from_i32(2), w)), VarType::Double);
+    }
+
+    /// Let to a Date reads text as CDate does (Excel, vra1's conv-edges LetDate rows): a time
+    /// first ("1.5" is 01:05, "1.2.3" 01:02:03), a date without a year in this year, and text
+    /// outside the Date range is a type mismatch; a number outside it stays Overflow (Excel:
+    /// `dt = 3000000` raises 6).
+    #[test]
+    fn let_to_a_date_reads_text_as_cdate() {
+        let date = |text: &str| {
+            coerce_numeric(&Variant::from_string(text), NumericCoerceTarget::Date)
+                .map(|v| (v.vtype(), v.as_date_f64().unwrap_or(f64::NAN)))
+                .map_err(|e| e.code)
+        };
+        let serial = |h: f64, m: f64, s: f64| (h * 3600.0 + m * 60.0 + s) / 86400.0;
+        assert_eq!(date("1.5"), Ok((VarType::Date, serial(1.0, 5.0, 0.0))));
+        assert_eq!(date("0.1"), Ok((VarType::Date, serial(0.0, 1.0, 0.0))));
+        assert_eq!(date("1.2.3"), Ok((VarType::Date, serial(1.0, 2.0, 3.0))));
+        assert_eq!(date("13:30"), Ok((VarType::Date, 0.5625)));
+        assert_eq!(date("12:00 PM"), Ok((VarType::Date, 0.5)));
+        assert_eq!(date("2020/01/02"), Ok((VarType::Date, 43832.0)));
+        let jan_2 = calcvba_runtime::date::with_date_clock(
+            || 46_000.0, // 2025-12-09
+            || date("1/2"),
+        );
+        assert_eq!(jan_2, Ok((VarType::Date, 45659.0)));
+        for text in ["1e308", "2147483648", "&H7FFFFFFF", "x"] {
+            assert_eq!(date(text), Err(13), "{text}");
+        }
+        for text in ["1e309", "-1e309", "1.7976931348623159e308"] {
+            assert_eq!(date(text), Err(6), "{text}");
+        }
+        assert_eq!(
+            coerce_numeric(&Variant::from_i32(3_000_000), NumericCoerceTarget::Date)
+                .map_err(|e| e.code)
+                .map(|_| ()),
+            Err(6)
+        );
     }
 
     #[test]

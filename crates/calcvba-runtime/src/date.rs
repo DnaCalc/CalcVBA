@@ -252,11 +252,15 @@ fn literal_date_serial(toks: &[LitTok]) -> Option<f64> {
     packed_date_to_ole_serial(year * 10_000 + month.checked_mul(100)? + day)
 }
 
+/// Date text read the same on every machine, for constants folded at compile time (a compiled
+/// constant must not depend on the regional settings where it was compiled). Text whose numeric
+/// order depends on the region (`2/3/2026`) is `None`. At run time VBA reads date text through
+/// [`crate::date_text`].
 pub fn parse_date_text_serial_bits(text: &str) -> Option<u64> {
     Some(parse_date_text_serial(text)?.to_bits())
 }
 
-pub fn parse_date_text_serial(text: &str) -> Option<f64> {
+fn parse_date_text_serial(text: &str) -> Option<f64> {
     let packed = parse_date_text_to_packed(text)?;
     packed_date_to_ole_serial(packed)
 }

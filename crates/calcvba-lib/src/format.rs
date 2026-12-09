@@ -19,8 +19,8 @@ use calcvba_runtime::regional;
 use calcvba_runtime::variant::VarType;
 use calcvba_runtime::{Decimal96, Variant, variant_to_vba_string};
 
-use crate::calendar::Calendar;
 use crate::pure::{day_of_week, serial_to_ymd, week_of_year};
+use calcvba_runtime::calendar::Calendar;
 
 #[cfg(test)]
 fn apply(value: &Variant, mask: &str) -> String {

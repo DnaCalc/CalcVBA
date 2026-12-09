@@ -5,13 +5,14 @@
 //! implemented (see `calcvba-runtime`/`calcvba-eval` `collection`); the remaining
 //! `FIDELITY:` marker is `StrConv`'s CJK/encoding modes.
 
-use crate::calendar::Calendar;
 use crate::math::ln;
 use crate::{
     LibContext, LibError, LibResult, alloc_count, as_f64, as_i16, as_i32, as_i64, as_str, as_usize,
     need, opt, vbool, vf64, vi32, vstr, vunit,
 };
 use calcvba_runtime::ObjectRefExt;
+use calcvba_runtime::calendar::Calendar;
+use calcvba_runtime::date_text::{self, DateTextError};
 use calcvba_runtime::{
     Decimal96, Variant, default_error_message,
     safe_array::{SafeArray, VT_BSTR_VALUE, VT_UI1_VALUE, VT_VARIANT_VALUE},
@@ -2043,201 +2044,10 @@ pub fn time_value(args: &[Variant]) -> LibResult<Variant> {
     Ok(Variant::from_date_f64(parse_time_value_string(&text)?))
 }
 
-/// Validate a parsed date without applying DateSerial's month and day rollover.
-fn ymd_is_valid(y: i64, m: i64, d: i64, calendar: Calendar) -> bool {
-    (1..=12).contains(&m) && (1..=calendar.month_days(y, m)).contains(&d)
-}
-
-fn parse_date(s: &str, calendar: Calendar) -> LibResult<(i64, i64, i64)> {
-    let err = || LibError::type_mismatch(format!("cannot parse date `{s}`"));
-    let (y, m, d) = parse_date_raw(s, calendar).ok_or_else(err)?;
-    if !ymd_is_valid(y, m, d, calendar) {
-        return Err(err());
-    }
-    Ok((y, m, d))
-}
-
+/// TimeValue's reading of text: a time, the time of a date and time, or 0 for a date.
 fn parse_time_value_string(s: &str) -> LibResult<f64> {
-    let s = s.trim();
-    let err = || LibError::type_mismatch(format!("cannot parse time `{s}`"));
-    if s.is_empty() {
-        return Err(err());
-    }
-    if let Some((date_part, time_part)) = split_trailing_time(s) {
-        parse_date(date_part.trim(), Calendar::Gregorian)?;
-        return parse_time_only(&time_part).ok_or_else(err);
-    }
-    if let Some(time) = parse_time_only(s) {
-        return Ok(time);
-    }
-    // A date with no time of day has the time 0.
-    parse_date(s, Calendar::Gregorian).map(|_| 0.0)
-}
-
-fn split_trailing_time(s: &str) -> Option<(&str, String)> {
-    let (before, last) = s.trim().rsplit_once(' ')?;
-    if last.eq_ignore_ascii_case("am") || last.eq_ignore_ascii_case("pm") {
-        let (date_part, time_part) = before.trim_end().rsplit_once(' ')?;
-        if time_part.contains([':', '.']) || time_part.bytes().all(|b| b.is_ascii_digit()) {
-            return Some((date_part.trim(), format!("{time_part} {last}")));
-        }
-    } else if last.contains(':') {
-        return Some((before.trim(), last.trim().to_string()));
-    }
-    None
-}
-
-fn parse_time_only(s: &str) -> Option<f64> {
-    let mut text = s.trim();
-    let mut meridian = None;
-    let lower = text.to_ascii_lowercase();
-    if lower.ends_with("am") || lower.ends_with("pm") {
-        meridian = Some(&lower[lower.len() - 2..]);
-        text = text[..text.len() - 2].trim_end();
-    }
-
-    let parts: Vec<&str> = text.split([':', '.']).collect();
-    // `3 PM` is a time; a bare number is not.
-    let one_part_with_meridian = parts.len() == 1 && meridian.is_some();
-    if !(2..=3).contains(&parts.len()) && !one_part_with_meridian {
-        return None;
-    }
-    if parts.iter().any(|part| {
-        let part = part.trim();
-        part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())
-    }) {
-        return None;
-    }
-    let mut h = parts[0].trim().parse::<i64>().ok()?;
-    let m = match parts.get(1) {
-        Some(value) => value.trim().parse::<i64>().ok()?,
-        None => 0,
-    };
-    let sec = match parts.get(2) {
-        Some(value) => value.trim().parse::<i64>().ok()?,
-        None => 0,
-    };
-    if !(0..=59).contains(&m) || !(0..=59).contains(&sec) {
-        return None;
-    }
-    match meridian {
-        Some("am") => {
-            if !(0..=23).contains(&h) {
-                return None;
-            }
-            if h == 12 {
-                h = 0;
-            }
-        }
-        Some("pm") => {
-            if !(0..=23).contains(&h) {
-                return None;
-            }
-            if h < 12 {
-                h += 12;
-            }
-        }
-        _ if !(0..=23).contains(&h) => return None,
-        _ => {}
-    }
-    Some((h as f64 * 3600.0 + m as f64 * 60.0 + sec as f64) / 86400.0)
-}
-
-fn parse_date_raw(s: &str, calendar: Calendar) -> Option<(i64, i64, i64)> {
-    use calcvba_runtime::regional::DateOrder;
-    let region = calcvba_runtime::regional::current();
-    let window = |year| match (calendar, year) {
-        (Calendar::Hijri, 0..=99) => year + 1400,
-        (Calendar::Hijri, _) => year,
-        (Calendar::Gregorian, _) => region.expand_year(year),
-    };
-    let s = s.trim();
-    let mut month = None;
-    let mut nums: Vec<i64> = Vec::new();
-    let mut first_token_len = 0;
-    let mut last_token_len = 0;
-    for tok in s
-        .split([' ', ',', '\t', '/', '-'])
-        .filter(|t| !t.is_empty())
-    {
-        if calendar == Calendar::Gregorian
-            && let Some(m) = month_from_name(tok)
-        {
-            if month.replace(m).is_some() {
-                return None;
-            }
-        } else if tok.bytes().all(|b| b.is_ascii_digit()) {
-            if nums.is_empty() && month.is_none() {
-                first_token_len = tok.len();
-            }
-            last_token_len = tok.len();
-            nums.push(tok.parse::<i64>().ok()?);
-        } else {
-            return None;
-        }
-    }
-    match (month, nums.as_slice()) {
-        // Month name, day and year in either order: `31-Jan-95`, `Jan 5, 2000`, `5 January 2000`.
-        (Some(m), [a, b]) => {
-            let (day, year) = if *a > 31 { (*b, *a) } else { (*a, *b) };
-            Some((window(year), m, day))
-        }
-        // Month name and one number: a day of this year (`Dec 30`) or a year (`Jan 2000`).
-        (Some(m), [n]) if *n > 31 => Some((window(*n), m, 1)),
-        (Some(m), [n]) => Some((current_year(calendar), m, *n)),
-        // A full year at the front establishes the ISO order independently of locale.
-        (None, [a, b, c]) => {
-            if first_token_len >= 3 || (*a > 31 && region.date_order != DateOrder::YearMonthDay) {
-                return Some((*a, *b, *c));
-            }
-            if region.date_order == DateOrder::YearMonthDay && last_token_len <= 2 {
-                let year = window(*a);
-                if ymd_is_valid(year, *b, *c, calendar) {
-                    return Some((year, *b, *c));
-                }
-            }
-            let year = window(*c);
-            let (month, day) = match region.date_order {
-                DateOrder::DayMonthYear => (*b, *a),
-                _ => (*a, *b),
-            };
-            if ymd_is_valid(year, month, day, calendar)
-                || region.date_order == DateOrder::MonthDayYear
-            {
-                Some((year, month, day))
-            } else {
-                Some((year, day, month))
-            }
-        }
-        // A numeric month and day without a year use this calendar year.
-        (None, [a, b]) => match region.date_order {
-            DateOrder::DayMonthYear => Some((current_year(calendar), *b, *a)),
-            _ => Some((current_year(calendar), *a, *b)),
-        },
-        _ => None,
-    }
-}
-
-/// The current year in the selected calendar.
-fn current_year(calendar: Calendar) -> i64 {
-    calendar
-        .parts(calcvba_runtime::date::current_date_serial())
-        .0
-}
-
-/// The 1-based month number for a month name or its 3-letter prefix (`Jan`,
-/// `January`, `jan.`, …). Each English month's 3-letter prefix is unique.
-fn month_from_name(tok: &str) -> Option<i64> {
-    const ABBR: [&str; 12] = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-    ];
-    let t = tok.trim().trim_end_matches('.').to_ascii_lowercase();
-    if t.len() < 3 {
-        return None;
-    }
-    ABBR.iter()
-        .position(|a| t.starts_with(a))
-        .map(|i| i as i64 + 1)
+    date_text::time_value_text(s)
+        .ok_or_else(|| LibError::type_mismatch(format!("cannot parse time `{}`", s.trim())))
 }
 
 pub fn date_add_gregorian_units(
@@ -2899,12 +2709,15 @@ fn cdate_from_string(s: &str) -> LibResult<Variant> {
     if let Ok(serial) = date_time_text_serial(s) {
         return Ok(Variant::from_date_f64(serial));
     }
-    if let Ok(serial) = conv_f64(&vstr(s))
-        && calcvba_runtime::coerce::is_date_serial(serial)
-    {
-        return Ok(Variant::from_date_f64(serial));
+    // A number too large for a Double is Overflow; one outside the Date range a type mismatch
+    // (Excel: CDate("1e309") raises 6, CDate("1e308") 13).
+    match conv_f64(&vstr(s)) {
+        Ok(serial) if calcvba_runtime::coerce::is_date_serial(serial) => {
+            Ok(Variant::from_date_f64(serial))
+        }
+        Err(error) if error.code == 6 => Err(error),
+        _ => Err(LibError::type_mismatch(format!("cannot parse date `{s}`"))),
     }
-    Err(LibError::type_mismatch(format!("cannot parse date `{s}`")))
 }
 
 /// Date/time recognition does not include CDate's numeric-string fallback (IsDate).
@@ -2913,18 +2726,10 @@ pub(crate) fn date_time_text_serial(s: &str) -> LibResult<f64> {
 }
 
 pub(crate) fn date_time_text_serial_in(s: &str, calendar: Calendar) -> LibResult<f64> {
-    let s = s.trim();
-    if let Some(time) = parse_time_only(s) {
-        return Ok(time);
-    }
-    if let Some((date_part, time_part)) = split_trailing_time(s) {
-        let (y, m, d) = parse_date(date_part.trim(), calendar)?;
-        let time = parse_time_value_string(&time_part)?;
-        let day = calendar.serial(y, m, d);
-        return validate_vba_date_serial(if day < 0.0 { day - time } else { day + time });
-    }
-    let (y, m, d) = parse_date(s, calendar)?;
-    validate_vba_date_serial(calendar.serial(y, m, d))
+    date_text::date_time_text_serial(s, calendar).map_err(|error| match error {
+        DateTextError::NotADate => LibError::type_mismatch(format!("cannot parse date `{s}`")),
+        DateTextError::OutOfRange => LibError::invalid_call("date out of range"),
+    })
 }
 pub fn cverr(args: &[Variant]) -> LibResult<Variant> {
     let value = need(args, 0)?;
@@ -4877,6 +4682,23 @@ mod tests {
                 assert_eq!(shown(format_percent(&nan)), Ok("na\u{a0}n00.00%".into()));
             },
         );
+    }
+
+    /// CDate of number text: too large for a Double is Overflow, outside the Date range a type
+    /// mismatch (Excel, conv-edges.1562/.1563/.1573).
+    #[test]
+    fn cdate_of_number_text_overflows_only_past_a_double() {
+        let code = |text: &str| {
+            cdate(&[Variant::from_string(text)])
+                .map_err(|e| e.code)
+                .map(|_| ())
+        };
+        for text in ["1e309", "-1e309", "1.7976931348623159e308"] {
+            assert_eq!(code(text), Err(6), "{text}");
+        }
+        for text in ["1e308", "1.7976931348623157e308", "9007199254740993"] {
+            assert_eq!(code(text), Err(13), "{text}");
+        }
     }
 
     /// Int and Fix of a NaN give the same bits on every host: the signalling NaN comes back quiet,

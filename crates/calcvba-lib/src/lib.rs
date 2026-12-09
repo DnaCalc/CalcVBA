@@ -13,7 +13,6 @@
 //! host/locale and Excel evidence is governed by system clause `LIB-VBA-001`.
 
 use calcvba_runtime::ObjectRefExt;
-mod calendar;
 mod format;
 pub mod triage;
 pub use triage::{
@@ -36,9 +35,9 @@ pub use pure::{
     round_f64_digits, trim_units, ucase_units,
 };
 
-use crate::calendar::Calendar as CalendarMode;
 use calcvba_bundle::NativeImplId;
 use calcvba_hal::{HalError, HostServices};
+use calcvba_runtime::calendar::Calendar as CalendarMode;
 use calcvba_runtime::variant::VarType as Vt;
 use calcvba_runtime::{
     Utf16String, Variant, coerce::coerce_to, variant::VarType, variant_to_vba_string,

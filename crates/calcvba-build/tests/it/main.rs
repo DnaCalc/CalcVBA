@@ -10,6 +10,7 @@ mod comhost_inproc;
 mod native_breadth;
 mod native_classes;
 mod native_com_executable;
+mod native_end;
 mod native_executable;
 mod native_exports;
 mod native_linux;

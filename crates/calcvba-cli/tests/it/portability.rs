@@ -159,3 +159,81 @@ fn a_userform_workbook_needs_the_form_host_not_windows() {
         assert_eq!(reference["verdict"], msforms, "{host}: {report}");
     }
 }
+
+/// A Mac project has no Windows libraries and no COM classes on any host, as source or compiled.
+#[test]
+fn check_finds_no_windows_services_for_a_mac_project() {
+    let root = std::env::temp_dir().join(format!("calcvba-mac-portability-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("Entry.bas"),
+        "Private Declare PtrSafe Function GetTickCount Lib \"kernel32\" () As Long\n\
+         Private Declare PtrSafe Function getpid Lib \"libc.dylib\" () As Long\n\
+         Public Sub Main()\n\
+         Debug.Print GetTickCount(), getpid()\n\
+         CreateObject \"Scripting.Dictionary\"\n\
+         End Sub\n",
+    )
+    .unwrap();
+    let project = root.join("Probe.basproj");
+    fs::write(
+        &project,
+        r#"<Project><PropertyGroup><OutputType>Exe</OutputType><ProjectName>Probe</ProjectName><Dialect>mac</Dialect></PropertyGroup><ItemGroup><Module Include="Entry.bas"/></ItemGroup></Project>"#,
+    )
+    .unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+        .arg("build")
+        .arg(&project)
+        .args(["--target", "OxImage", "--out-dir"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    for file in ["Probe.basproj", "Probe.oxi"] {
+        for (host, dylib) in [
+            ("linux", "reject"),
+            ("macos", "native"),
+            ("windows", "reject"),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+                .args(["check", "--portability", "--host", host])
+                .arg(root.join(file))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            for (feature, detail, verdict) in [
+                ("Declare", "kernel32!GetTickCount", "reject"),
+                ("Declare", "libc.dylib!getpid", dylib),
+                ("CreateObject", "Scripting.Dictionary", "reject"),
+            ] {
+                let found: Vec<_> = report["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|finding| finding["feature"] == feature && finding["detail"] == detail)
+                    .map(|finding| finding["verdict"].as_str().unwrap())
+                    .collect();
+                assert_eq!(found, [verdict], "{file} on {host}: {detail}: {report}");
+                // The calling procedure is reported to need the same.
+                let effects = report["procedures"][0]["must"].as_array().unwrap();
+                assert!(
+                    effects.iter().any(|effect| {
+                        effect["detail"] == detail && effect["verdict"] == verdict
+                    }),
+                    "{file} on {host}: {detail}: {report}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

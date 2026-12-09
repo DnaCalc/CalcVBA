@@ -2397,7 +2397,7 @@ fn build_environment(
         providers.push(Box::new(SurfaceProvider::new(surface.clone())));
     }
     providers.push(Box::new(VbaLibraryProvider));
-    if manifest.conditional_compilation_target.host == cond_comp::ConditionalCompilationHost::Mac {
+    if crate::portability::is_mac_dialect(manifest) {
         providers.push(Box::new(MacLibraryProvider));
     }
     providers.extend(libraries.providers);

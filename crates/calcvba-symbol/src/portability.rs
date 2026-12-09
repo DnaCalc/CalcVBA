@@ -239,6 +239,7 @@ fn host_support(row: &Feature, host: Host, browser: BrowserServices) -> Support 
 }
 
 /// Classify a `Declare` or native library entry against the host and built-in Win32 shims.
+/// A project in VBA for Mac has no Windows libraries on any host.
 pub fn declare_support(
     library: &str,
     entry: Option<&str>,
@@ -246,6 +247,7 @@ pub fn declare_support(
     result: Option<&str>,
     ordinal_alias: bool,
     host: Host,
+    mac_dialect: bool,
 ) -> (FeatureClass, Support) {
     let lib = library.to_ascii_lowercase();
     if lib.ends_with(".dylib") {
@@ -267,7 +269,9 @@ pub fn declare_support(
             },
         )
     } else {
-        let support = if host == Host::Windows {
+        let support = if mac_dialect {
+            Support::Reject
+        } else if host == Host::Windows {
             Support::Native
         } else if !ordinal_alias
             && matches!(host, Host::Linux | Host::MacOs)
@@ -287,13 +291,18 @@ pub fn declare_support(
 }
 
 /// Classify a `CreateObject` / `GetObject` / `As New` COM ProgID activation on `host`.
+/// A project in VBA for Mac makes none of these objects on any host.
 pub fn com_activation_support(
     is_get_object: bool,
     prog_id: Option<&str>,
     can_activate: bool,
     host: Host,
     browser: BrowserServices,
+    mac_dialect: bool,
 ) -> Support {
+    if mac_dialect {
+        return Support::Reject;
+    }
     if host == Host::Windows {
         return Support::Native;
     }
@@ -625,6 +634,13 @@ fn check_project_inner(
                             TypeLibraryState::Implemented
                         };
                         (FeatureClass::Host, support, state)
+                    } else if scanner.mac_dialect {
+                        // A Mac has no COM classes for a library to describe.
+                        (
+                            FeatureClass::Windows,
+                            Support::Reject,
+                            TypeLibraryState::Unknown,
+                        )
                     } else if let Some(library) =
                         portable_library::find(name, guid.as_deref(), *version_major)
                     {
@@ -737,12 +753,18 @@ pub fn source_manifest(name: &str, source: &str) -> SymbolProjectManifest {
     }
 }
 
+/// Whether `project` is written in VBA for Mac.
+pub fn is_mac_dialect(project: &SymbolProjectManifest) -> bool {
+    project.conditional_compilation_target.host == crate::cond_comp::ConditionalCompilationHost::Mac
+}
+
 struct Scanner<'a> {
     report: &'a mut Report,
     project: &'a str,
     module: Option<&'a str>,
     line_starts: Vec<usize>,
     browser: BrowserServices,
+    mac_dialect: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -768,6 +790,7 @@ impl<'a> Scanner<'a> {
             module: module.map(|m| m.module_name.as_str()),
             line_starts,
             browser,
+            mac_dialect: is_mac_dialect(project),
         }
     }
 
@@ -820,7 +843,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn windows_native(&self) -> Support {
-        if self.report.host == Host::Windows {
+        if self.report.host == Host::Windows && !self.mac_dialect {
             Support::Native
         } else {
             Support::Reject
@@ -857,6 +880,7 @@ impl<'a> Scanner<'a> {
             (
                 FeatureClass::Windows,
                 if matches!(self.report.host, Host::Linux | Host::MacOs)
+                    && !self.mac_dialect
                     && entry
                         .zip(node)
                         .is_some_and(|(entry, node)| has_win32_shim(library, entry, node))
@@ -1107,7 +1131,7 @@ impl<'a> Scanner<'a> {
                     self.browser,
                 )
             });
-            if support == Support::Replace && !(can_activate && portable) {
+            if self.mac_dialect || (support == Support::Replace && !(can_activate && portable)) {
                 support = Support::Reject;
             }
             detail = Some(prog_id.unwrap_or_else(|| "dynamic or omitted ProgID".into()));

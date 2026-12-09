@@ -1,5 +1,15 @@
 //! VBA run-time error message helpers shared by vm3 and library functions.
 
+/// The `Err.Description` of a run-time error VBA itself raises: the text of its number, whatever
+/// went wrong inside. `detail` describes a number VBA has no text for.
+pub fn error_description(code: i32, detail: &str) -> &str {
+    match default_error_message(code) {
+        _ if code < 0 => detail,
+        "Application-defined or object-defined error" => detail,
+        text => text,
+    }
+}
+
 /// The default VBA message for a run-time error code, used by `Err.Raise`,
 /// `Error n`, and the `Error(n)` function when no explicit description is
 /// supplied. Host-defined and unmapped custom codes keep VBA's generic fallback.

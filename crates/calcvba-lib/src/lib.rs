@@ -41,6 +41,7 @@ use calcvba_runtime::calendar::{self, Calendar as CalendarMode};
 use calcvba_runtime::variant::VarType as Vt;
 use calcvba_runtime::{
     Utf16String, Variant, coerce::coerce_to, variant::VarType, variant_to_vba_string,
+    vba_error::error_description,
 };
 
 /// A VBA run-time error raised by a library body (number + message).
@@ -53,27 +54,28 @@ pub struct LibError {
 pub type LibResult<T> = Result<T, LibError>;
 
 impl LibError {
-    pub fn new(code: i32, message: impl Into<Utf16String>) -> Self {
+    /// `detail` says what went wrong; `Err.Description` is VBA's text for `code` when it has one.
+    pub fn new(code: i32, detail: impl AsRef<str>) -> Self {
         Self {
             code,
-            message: message.into(),
+            message: error_description(code, detail.as_ref()).into(),
         }
     }
     /// Run-time error 13 — Type mismatch.
-    pub fn type_mismatch(message: impl Into<Utf16String>) -> Self {
-        Self::new(13, message)
+    pub fn type_mismatch(detail: impl AsRef<str>) -> Self {
+        Self::new(13, detail)
     }
     /// Run-time error 6 — Overflow.
-    pub fn overflow(_detail: impl Into<Utf16String>) -> Self {
-        Self::new(6, "Overflow")
+    pub fn overflow(detail: impl AsRef<str>) -> Self {
+        Self::new(6, detail)
     }
     /// Run-time error 5 — Invalid procedure call or argument.
-    pub fn invalid_call(message: impl Into<Utf16String>) -> Self {
-        Self::new(5, message)
+    pub fn invalid_call(detail: impl AsRef<str>) -> Self {
+        Self::new(5, detail)
     }
     /// Run-time error 94 — Invalid use of Null.
     pub fn invalid_use_of_null() -> Self {
-        Self::new(94, "invalid use of Null")
+        Self::new(94, "")
     }
 }
 
@@ -92,15 +94,14 @@ impl From<HalError> for LibError {
         // which already threads `host_error_code`.)
         // A description the host gave (or VBA's default text for its number) is the
         // `Err.Description`, as on the dispatch path.
-        match err.host_error_code {
-            Some(code) => LibError::new(
-                code,
-                err.host_error_info
-                    .and_then(|info| info.description)
-                    .unwrap_or_else(|| err.message.into()),
-            ),
-            None => LibError::invalid_call(format!("{err:?}")),
-        }
+        let (code, message) = match (err.host_error_code, err.host_error_info) {
+            (Some(code), Some(info)) if info.description.is_some() => {
+                (code, info.description.unwrap_or_default())
+            }
+            (Some(code), _) => (code, error_description(code, &err.message).into()),
+            (None, _) => (5, err.message.into()),
+        };
+        LibError { code, message }
     }
 }
 

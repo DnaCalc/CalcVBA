@@ -2017,7 +2017,7 @@ fn jit_variant_bound_non_array_raises_type_mismatch() {
     let outcome = compiled.run(&host).expect("run");
     assert!(outcome.raised);
     assert_eq!(outcome.err.number, 13);
-    assert_eq!(outcome.err.description, "expected an array");
+    assert_eq!(outcome.err.description, "Type mismatch");
 }
 
 #[test]
@@ -2030,7 +2030,7 @@ fn jit_dynamic_variant_array_bound_unallocated_raises_subscript_error() {
     let outcome = compiled.run(&host).expect("run");
     assert!(outcome.raised);
     assert_eq!(outcome.err.number, 9);
-    assert_eq!(outcome.err.description, "array has no bounds");
+    assert_eq!(outcome.err.description, "Subscript out of range");
 }
 
 #[test]
@@ -15389,7 +15389,7 @@ fn failing_local_and_extern_calls_restore_err_frames_and_real_paramarray_aliases
 
     for call_extern in [false, true] {
         exec.err_engine
-            .raise(Fault::new(7, "saved caller Err"), "AliasTest");
+            .raise(Fault::described(7, "saved caller Err"), "AliasTest");
         exec.err_engine.error_mode = calcvba_rt_abi::ErrorMode::Goto(BlockId(7));
         // SAFETY: run/state/descriptor storage remains live and uniquely owned.
         let status = unsafe {

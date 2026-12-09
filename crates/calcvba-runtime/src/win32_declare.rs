@@ -24,6 +24,8 @@ pub enum Win32Declare {
     TzSpecificLocalTimeToSystemTime,
     ZeroMemory,
     ZeroMemoryLongCount,
+    FillMemory,
+    FillMemoryLongCount,
     StringLengthAnsi,
     CoCreateGuid,
     SetCurrentDirectoryAnsi,
@@ -364,6 +366,21 @@ impl Win32Declare {
             ("RtlZeroMemory", [dest, ("Long", false)], None) if pointer(*dest) => {
                 Some(Self::ZeroMemoryLongCount)
             }
+            // The Fill byte may be declared Byte, Integer or Long; the low byte fills.
+            (
+                "RtlFillMemory",
+                [
+                    dest,
+                    ("LongPtr", false),
+                    ("Byte" | "Integer" | "Long", false),
+                ],
+                None,
+            ) if pointer(*dest) => Some(Self::FillMemory),
+            (
+                "RtlFillMemory",
+                [dest, ("Long", false), ("Byte" | "Integer" | "Long", false)],
+                None,
+            ) if pointer(*dest) => Some(Self::FillMemoryLongCount),
             ("lstrcpyA" | "lstrcpy", [dest, src], Some("Long" | "LongPtr"))
                 if ansi_buffer(*dest) && ansi_buffer(*src) =>
             {

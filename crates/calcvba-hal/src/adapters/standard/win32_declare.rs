@@ -74,6 +74,8 @@ pub(super) fn address(entry: Win32Declare) -> usize {
         }
         Win32Declare::ZeroMemory => zero_memory as *const (),
         Win32Declare::ZeroMemoryLongCount => zero_memory_long_count as *const (),
+        Win32Declare::FillMemory => fill_memory as *const (),
+        Win32Declare::FillMemoryLongCount => fill_memory_long_count as *const (),
         Win32Declare::StringLengthAnsi => string_length_ansi as *const (),
         Win32Declare::CoCreateGuid => co_create_guid as *const (),
         Win32Declare::SetCurrentDirectoryAnsi => set_current_directory_ansi as *const (),
@@ -1422,6 +1424,19 @@ unsafe extern "C" fn zero_memory(dest: *mut u8, bytes: usize) {
 unsafe extern "C" fn zero_memory_long_count(dest: *mut u8, bytes: u32) {
     // SAFETY: the Declare caller supplies a writable span of bytes.
     unsafe { zero_memory(dest, bytes as usize) };
+}
+
+/// RtlFillMemory: every byte of the span becomes the low byte of `fill`.
+unsafe extern "C" fn fill_memory(dest: *mut u8, bytes: usize, fill: u32) {
+    if bytes != 0 {
+        // SAFETY: the Declare caller supplies a writable span of bytes.
+        unsafe { std::ptr::write_bytes(dest, fill as u8, bytes) };
+    }
+}
+
+unsafe extern "C" fn fill_memory_long_count(dest: *mut u8, bytes: u32, fill: u32) {
+    // SAFETY: the Declare caller supplies a writable span of bytes.
+    unsafe { fill_memory(dest, bytes as usize, fill) };
 }
 
 /// `CoCreateGuid`: a random (version 4, RFC 4122 variant) GUID, `S_OK`.

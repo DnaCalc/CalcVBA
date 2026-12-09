@@ -966,6 +966,39 @@ fn faithful_declare_zero_memory_guid_and_ansi_length() {
     }
 }
 
+/// RtlFillMemory fills Length bytes at Destination with the Fill byte (Win32 reference,
+/// FillMemory); a zero length writes nothing (dc-8svfs.7).
+#[test]
+#[cfg(target_os = "linux")]
+fn faithful_declare_fill_memory_fills_bytes() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/portable-declare-fill-memory.bas"
+    );
+    for backend in ["vm3", "jit"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_calcvba-cli"))
+            .args([
+                "run",
+                "--backend",
+                backend,
+                "--profile",
+                "linux-stdio",
+                "--portability-mode",
+                "windows-faithful",
+                path,
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend}: {stderr}");
+        assert_eq!(
+            stderr.trim(),
+            "0|171|171|171|0|0|5A5A5A5A|5A5A5A5A|0",
+            "{backend}"
+        );
+    }
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn faithful_declare_lstrcpy_copies_terminated_strings() {

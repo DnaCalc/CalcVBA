@@ -178,3 +178,19 @@ Public Function Unset() As String
     n = Null + z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
     n = Null & z: Unset = Unset & ":" & CStr(Err.Number): Err.Clear
 End Function
+Public Function Parts() As Variant
+    Parts = Array(1, "two", 3.5)
+End Function
+Public Function Count(ByVal items As Variant) As Long
+    Count = UBound(items) - LBound(items) + 1
+End Function
+Public Function Relay(ByVal peer As Object, ByVal amount As Long) As String
+    Dim entry As Object, got As Variant, part As Variant, listed As String
+    peer.Value = amount
+    Set entry = peer.Post(amount)
+    got = peer.Parts()
+    For Each part In got
+        listed = listed & CStr(part) & ","
+    Next
+    Relay = peer.Echo("relay") & ":" & CStr(peer.Add(amount, 1)) & ":" & CStr(entry.Amount) & ":" & CStr(entry.Owner Is peer) & ":" & listed & CStr(peer.Count(got)) & ":" & CStr(peer.Count(Array(7, 8)))
+End Function

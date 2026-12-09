@@ -39,6 +39,8 @@ pub enum Win32Declare {
     SysReAllocString,
     GuidFromString,
     SetLastError,
+    CryptBinaryToStringWide,
+    CryptStringToBinaryWide,
 }
 
 /// A parameter a shim reads or writes as a fixed-size Win32 structure.
@@ -137,6 +139,41 @@ impl Win32Declare {
                     [("LongPtr" | "Any", true), ("LongPtr", false)],
                     Some("Long"),
                 ) => Some(Self::SysReAllocString),
+                _ => None,
+            };
+        }
+        if library.eq_ignore_ascii_case("crypt32") || library.eq_ignore_ascii_case("crypt32.dll") {
+            // A byte buffer: the first element of a Byte array or an address.
+            let bytes =
+                |param: (&str, bool)| matches!(param, ("Byte" | "Any", true) | ("LongPtr", false));
+            // A DWORD out-parameter: a Long variable or an address (ByVal 0 for NULL).
+            let dword = |param: (&str, bool)| matches!(param, ("Long", true) | ("LongPtr", false));
+            return match (entry, params, result) {
+                (
+                    "CryptBinaryToStringW",
+                    [binary, ("Long", false), ("Long", false), text, length],
+                    Some("Long"),
+                ) if bytes(*binary)
+                    && matches!(*text, ("LongPtr", false) | ("Integer" | "Any", true))
+                    && dword(*length) =>
+                {
+                    Some(Self::CryptBinaryToStringWide)
+                }
+                (
+                    "CryptStringToBinaryW",
+                    [
+                        ("LongPtr", false),
+                        ("Long", false),
+                        ("Long", false),
+                        binary,
+                        size,
+                        skip,
+                        used,
+                    ],
+                    Some("Long"),
+                ) if bytes(*binary) && dword(*size) && dword(*skip) && dword(*used) => {
+                    Some(Self::CryptStringToBinaryWide)
+                }
                 _ => None,
             };
         }

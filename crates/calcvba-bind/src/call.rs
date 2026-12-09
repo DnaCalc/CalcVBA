@@ -332,6 +332,9 @@ impl<'a> ProcLower<'a> {
                     ));
                 }
                 self.inject_option_compare(member, &mut args);
+                if unit.eq_ignore_ascii_case("VBA") {
+                    self.literal_radix_text_into_long_long(member, &mut args);
+                }
                 // CByte expressions use checked Byte arithmetic (P_TypeName.49).
                 let ty = if unit.eq_ignore_ascii_case("VBA")
                     && owner.eq_ignore_ascii_case("Conversion")
@@ -754,6 +757,19 @@ impl<'a> ProcLower<'a> {
         }
         args.extend(extra);
         Ok(args)
+    }
+
+    /// `CLngLng` and `CLngPtr` of a string literal read up to 32 bits of hex or octal text as
+    /// unsigned, unlike a Variant holding it (Excel 16.0.20625, P_CLngLng.17 and P_CLngPtr.10).
+    fn literal_radix_text_into_long_long(&self, member: &str, args: &mut [CoreArg]) {
+        if (member.eq_ignore_ascii_case("CLngLng") || member.eq_ignore_ascii_case("CLngPtr"))
+            && self.g.type_ctx.longptr_is_64()
+            && let [CoreArg::ByVal(CoreValue::Const(literal))] = args
+            && let CoreConst::Str(text) = literal
+            && let Some(number) = calcvba_runtime::coerce::unsigned_radix_text(text)
+        {
+            *literal = CoreConst::I64(number.into());
+        }
     }
 
     /// Inject the module's `Option Compare` as the trailing `compare` argument of

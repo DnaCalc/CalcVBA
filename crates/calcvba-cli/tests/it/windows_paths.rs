@@ -891,8 +891,9 @@ End Sub
 fn faithful_declare_make_sure_directory_path_exists_creates_each_folder() {
     // Win32 reference (MakeSureDirectoryPathExists, dbghelp; imagehlp exports it too): each
     // directory in DirPath is created if it does not already exist; the last component is a
-    // file name unless DirPath ends with a backslash; TRUE on success. A file in the way fails
-    // with an error the reference does not give, so it is refused (dc-8svfs.7).
+    // file name unless DirPath ends with a backslash; TRUE on success. Excel 16.0.20625 (vbe2,
+    // mkpath1.bas): a file in the way returns 0, with no error code and no run-time error
+    // (dc-8svfs.7).
     let root = std::env::temp_dir().join(format!("calcvba-makesure-{}", std::process::id()));
     let source = r#"
 Private Declare PtrSafe Function MakeSureDirectoryPathExists Lib "imagehlp.dll" (ByVal DirPath As String) As Long
@@ -908,7 +909,7 @@ Sub Main()
     Close #1
     On Error Resume Next
     r = MakeSurePath("C:\Data\Block\Inner\")
-    Debug.Print Err.Number
+    Debug.Print r; Err.Number; Err.LastDllError
 End Sub
 "#;
     let runs = ["vm3", "jit"].map(|backend| {
@@ -924,7 +925,7 @@ End Sub
         assert!(output.status.success(), "{backend}: {stderr}");
         assert_eq!(
             stderr.split_whitespace().collect::<Vec<_>>(),
-            ["1", "Two", "True", "1", "Three", "1", "1", "5"],
+            ["1", "Two", "True", "1", "Three", "1", "1", "0", "0", "0"],
             "{backend}"
         );
     }

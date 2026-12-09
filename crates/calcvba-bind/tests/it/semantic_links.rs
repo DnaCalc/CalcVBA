@@ -174,7 +174,8 @@ Sub Main()\r\n\
 Done:\r\n\
 End Sub\r\n";
 
-const MODULE2: &str = "Public Function Helper(x As Long) As Long\r\n\
+const MODULE2: &str = "Private class1 As Class1\r\n\
+Public Function Helper(x As Long) As Long\r\n\
     y = x + 1\r\n\
     Helper = y\r\n\
 End Function\r\n";
@@ -320,6 +321,16 @@ fn locals_constants_and_parameters_link_within_their_procedure() {
             ("Module1".to_string(), "factor".to_string())
         ]
     );
+}
+
+#[test]
+fn a_type_annotation_links_to_the_class_when_a_variable_has_the_same_name() {
+    let model = analyze();
+    assert_eq!(
+        key_at(&model, "Module2", "class1", 0),
+        "vbaproject.module2.class1"
+    );
+    assert_eq!(key_at(&model, "Module2", "Class1", 0), "vbaproject.class1");
 }
 
 #[test]

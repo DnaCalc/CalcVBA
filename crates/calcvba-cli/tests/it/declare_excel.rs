@@ -248,3 +248,13 @@ fn wnet1_network_connection_answers_as_excel() {
 fn time1_file_time_conversions_answer_as_excel() {
     assert_matches_excel("time1", &[], &[]);
 }
+
+/// MakeSureDirectoryPathExists: 1 with LastDllError 2 when it made a folder and 0 when all
+/// were there; what follows the last backslash is not made, and a forward slash is no
+/// separator; `..`, a doubled backslash, a trailing dot or space and a relative name are made
+/// as Windows names them; a file in the way returns 0 with no error code, an empty name 0 with
+/// 87; a drive alone is fine.
+#[test]
+fn mkpath1_make_sure_directory_path_answers_as_excel() {
+    assert_matches_excel("mkpath1", &[], &[]);
+}

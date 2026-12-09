@@ -1201,7 +1201,19 @@ unsafe extern "C" fn make_sure_directory_path_exists(
     // SAFETY: VBA passes a ByVal String as a NUL-terminated copy.
     let text = unsafe { ansi_argument(path) };
     match host.declare_make_sure_directory_path(text.as_deref()) {
-        Ok(()) => 1,
+        // Excel 16.0.20625 (vbe2, mkpath1.bas): LastDllError 2 after a call that made a folder.
+        Ok(Ok(made)) => {
+            if made {
+                host.last_dll_error.set(2);
+            }
+            1
+        }
+        Ok(Err(code)) => {
+            if let Some(code) = code {
+                host.last_dll_error.set(code);
+            }
+            0
+        }
         Err(error) => {
             host.refuse_declare(error);
             0

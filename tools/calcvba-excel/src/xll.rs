@@ -284,7 +284,8 @@ pub extern "system" fn xlAutoOpen() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn xlAutoClose() -> i32 {
     let loaded = LOADED.with(|loaded| std::mem::take(&mut *loaded.borrow_mut()));
-    unregister(&loaded.registered);
+    // Nothing is left to report a refusal to while Excel unloads the XLL.
+    let _ = unregister(&loaded.registered);
     if let Some(host) = &loaded.host {
         let _ = host.stop_debugging();
     }
@@ -293,32 +294,28 @@ pub extern "system" fn xlAutoClose() -> i32 {
 }
 
 /// Takes `registrations` back: `xlfUnregister` of each register id and `xlfSetName` deleting
-/// its name.
-fn unregister(registrations: &Registrations) {
-    registrations.unregister(|call| {
-        let result = match call {
-            Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
-            Unregister::Name(text) => {
-                let mut text = XlString::new(text);
-                excel(XLF_SET_NAME, &mut [&mut text.oper()])
-            }
-        };
-        if let Some(mut result) = result {
-            let _ = excel(XL_FREE, &mut [&mut result]);
-        }
-    });
+/// its name; the registrations Excel did not take back.
+fn unregister(registrations: &Registrations) -> Registrations {
+    registrations.unregister(unregister_call)
 }
 
-/// Whether Excel registers the probe export ([`PROBE`]) with type text `types`, as
-/// [`PROBE_NAME`]; a probe Excel registers is taken back at once.
-fn probe(dll: &mut Xloper12, types: &str) -> bool {
-    let Some(id) = register_function(dll, PROBE, types, PROBE_NAME, "") else {
+/// One `xlfUnregister` or `xlfSetName` deletion: whether Excel answered TRUE (each answers
+/// FALSE, or `#VALUE!` for an argument it rejects, when it does not take the registration back).
+fn unregister_call(call: Unregister<'_>) -> bool {
+    let result = match call {
+        Unregister::Id(id) => excel(XLF_UNREGISTER, &mut [&mut Xloper12::number(id)]),
+        Unregister::Name(text) => {
+            let mut text = XlString::new(text);
+            excel(XLF_SET_NAME, &mut [&mut text.oper()])
+        }
+    };
+    let Some(mut result) = result else {
         return false;
     };
-    let mut probe = Registrations::default();
-    probe.push(id, PROBE_NAME);
-    unregister(&probe);
-    true
+    // SAFETY: the result Excel just returned, live until it is freed below.
+    let taken = matches!(unsafe { XlValue::read(&result) }, XlValue::Bool(true));
+    let _ = excel(XL_FREE, &mut [&mut result]);
+    taken
 }
 
 /// Gives back a result the XLL made (`xlbitDLLFree`).
@@ -373,10 +370,16 @@ fn open_project(
     let slots = SLOTS.len();
     let mut count = 0;
     let mut skipped = Vec::new();
-    let mut registrar = if host.functions().is_empty() {
-        Registrar::default()
+    // The width probe ([`PROBE`] registered as [`PROBE_NAME`]) is taken back at once; one Excel
+    // did not take back is reported and tried again at unload.
+    let (mut registrar, probes_left) = if host.functions().is_empty() {
+        (Registrar::default(), Registrations::default())
     } else {
-        Registrar::negotiate(|types| probe(dll, types))
+        Registrar::negotiate_with_probe(
+            PROBE_NAME,
+            |types| register_function(dll, PROBE, types, PROBE_NAME, ""),
+            unregister_call,
+        )
     };
     for (index, function) in host.functions().iter().enumerate() {
         if index >= slots {
@@ -412,6 +415,13 @@ fn open_project(
     }
     if !skipped.is_empty() {
         status.push_str(&format!("; not registered: {}", skipped.join(", ")));
+    }
+    if !probes_left.is_empty() {
+        status.push_str(&format!(
+            "; Excel did not take back {} of the {PROBE_NAME} width probes (xlfUnregister or xlfSetName did not answer TRUE)",
+            probes_left.len()
+        ));
+        registered.extend(probes_left);
     }
     if run == Run::Debugging {
         match WakeWindow::create() {

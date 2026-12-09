@@ -235,6 +235,28 @@ impl Registrar {
         Self { arguments }
     }
 
+    /// [`Registrar::negotiate`] through a probe function registered as `name`: `register` is
+    /// its `xlfRegister` with a type text (the register id, or `None` when Excel refuses it), and
+    /// each probe Excel registered is taken back at once through `excel` (as
+    /// [`Registrations::unregister`]). With the registrar, the probes Excel did not take back.
+    pub fn negotiate_with_probe(
+        name: &str,
+        mut register: impl FnMut(&str) -> Option<f64>,
+        mut excel: impl FnMut(Unregister<'_>) -> bool,
+    ) -> (Self, Registrations) {
+        let mut left = Registrations::default();
+        let registrar = Self::negotiate(|types| {
+            let Some(id) = register(types) else {
+                return false;
+            };
+            let mut probe = Registrations::default();
+            probe.push(id, name);
+            left.extend(probe.unregister(&mut excel));
+            true
+        });
+        (registrar, left)
+    }
+
     /// The arguments every function is registered with: the negotiated width, [`MAX_ARGUMENTS`]
     /// before any.
     pub fn arguments(&self) -> usize {
@@ -284,16 +306,32 @@ impl Registrations {
         self.0.is_empty()
     }
 
+    /// The function texts registered, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(_, text)| text.as_str())
+    }
+
     /// Takes every registration back through `excel`, in the order they were made: `xlfUnregister`
     /// of its register id, then `xlfSetName` of its function text with no definition.
     /// `xlfRegister` also defines that text as a hidden name evaluating to the register id, and
     /// unregistering the id leaves the name defined (Microsoft, xlfUnregister (Form 1) and
-    /// xlfSetName remarks; cvr1 finding 17).
-    pub fn unregister(&self, mut excel: impl FnMut(Unregister<'_>)) {
+    /// xlfSetName remarks; cvr1 finding 17). `excel` says whether Excel took it back (each
+    /// answers TRUE when it did); the registrations it did not take back are returned.
+    pub fn unregister(&self, mut excel: impl FnMut(Unregister<'_>) -> bool) -> Registrations {
+        let mut left = Registrations::default();
         for (id, function_text) in &self.0 {
-            excel(Unregister::Id(*id));
-            excel(Unregister::Name(function_text));
+            let unregistered = excel(Unregister::Id(*id));
+            let deleted = excel(Unregister::Name(function_text));
+            if !(unregistered && deleted) {
+                left.push(*id, function_text);
+            }
         }
+        left
+    }
+
+    /// Adds `other`'s registrations after these.
+    pub fn extend(&mut self, other: Registrations) {
+        self.0.extend(other.0);
     }
 }
 

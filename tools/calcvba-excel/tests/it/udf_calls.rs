@@ -381,6 +381,7 @@ fn unloading_unregisters_each_function_and_deletes_its_name() {
             Unregister::Name(text) => names.retain(|name| !name.eq_ignore_ascii_case(text)),
         }
         calls.push(format!("{call:?}"));
+        true
     });
     assert!(ids.is_empty(), "still registered: {ids:?}");
     assert!(names.is_empty(), "names left defined: {names:?}");
@@ -394,6 +395,72 @@ fn unloading_unregisters_each_function_and_deletes_its_name() {
         ]
     );
     assert_eq!(calls[4..6], ["Id(3.0)", "Name(\"Twice\")"]);
+}
+
+/// cvr1 12:19 finding 14 (dc-5450l): `xlfUnregister` and `xlfSetName` answer TRUE when they
+/// take a registration back and FALSE (or `#VALUE!`) when they do not (Microsoft, xlfUnregister
+/// (Form 1) and xlfSetName return values). The registrations Excel did not take back are what
+/// the unload has left, to report and to try again.
+#[test]
+fn unloading_keeps_the_registrations_excel_did_not_take_back() {
+    let mut registrations = Registrations::default();
+    for (id, text) in [
+        (1.0, "CALCVBA.RUN"),
+        (2.0, "CALCVBA.STATUS"),
+        (3.0, "Twice"),
+    ] {
+        registrations.push(id, text);
+    }
+    let mut calls = Vec::new();
+    let left = registrations.unregister(|call| {
+        calls.push(format!("{call:?}"));
+        // Excel refuses to delete one name and to unregister another id.
+        !matches!(
+            call,
+            Unregister::Name("CALCVBA.STATUS") | Unregister::Id(3.0)
+        )
+    });
+    assert_eq!(calls.len(), 6, "every call is still made: {calls:?}");
+    assert_eq!(
+        left.names().collect::<Vec<_>>(),
+        ["CALCVBA.STATUS", "Twice"]
+    );
+    let all_taken = registrations.unregister(|_| true);
+    assert!(all_taken.is_empty());
+}
+
+/// cvr1 12:19 finding 14: the width probe Excel registered and did not take back is reported,
+/// not taken as a clean negotiation: the probes left over are returned with the width, for the
+/// status text and for the unload to try again. The width Excel took still counts.
+#[test]
+fn a_probe_excel_did_not_take_back_is_left_over_with_the_width() {
+    let mut next = 0.0;
+    let mut calls = Vec::new();
+    let (registrar, left) = Registrar::negotiate_with_probe(
+        "CALCVBA.PROBE",
+        |types| {
+            (types.len() <= 255).then(|| {
+                next += 1.0;
+                next
+            })
+        },
+        |call| {
+            calls.push(format!("{call:?}"));
+            // The first probe's name is not deleted.
+            call != Unregister::Name("CALCVBA.PROBE") || calls.len() > 2
+        },
+    );
+    assert_eq!(registrar.arguments(), 254);
+    assert_eq!(calls, ["Id(1.0)", "Name(\"CALCVBA.PROBE\")"]);
+    assert_eq!(left.names().collect::<Vec<_>>(), ["CALCVBA.PROBE"]);
+    assert_eq!(left.len(), 1);
+    let (registrar, left) = Registrar::negotiate_with_probe(
+        "CALCVBA.PROBE",
+        |types| (types.len() <= 17).then_some(7.0),
+        |_| true,
+    );
+    assert_eq!(registrar.arguments(), 16);
+    assert!(left.is_empty());
 }
 
 /// A function `xlfRegister` refuses at the negotiated width (not for its arguments: vbe2 X6's

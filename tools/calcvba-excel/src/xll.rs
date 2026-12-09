@@ -7,7 +7,7 @@
 //! `AccessibleObjectFromWindow(OBJID_NATIVEOM)` (the bd-p5bb identity rule), never the
 //! Running Object Table. No VBA project is involved, so this checks CalcVBA alone in Excel.
 
-use super::{Dispatch, Entry, failure, register, run};
+use crate::abi::{Dispatch, Entry, failure, register, run};
 use calcvba_engine::{Engine, HostConfig};
 use calcvba_hal::model::HostPolicy;
 use calcvba_symbol::manifest as sym;

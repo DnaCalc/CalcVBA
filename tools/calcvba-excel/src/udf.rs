@@ -1,0 +1,404 @@
+//! A CalcVBA project's worksheet functions, as the XLL hosts them in Excel: every public
+//! `Function` of the project's standard modules (not `Option Private Module`), called by
+//! Excel's recalculation on its calculation thread with worksheet values ([`XlValue`]).
+//!
+//! An argument reaches the function as VBA's worksheet call passes it: a number as a Double,
+//! an error value as `CVErr`, an empty cell as Empty, an array as a two-dimensional Variant
+//! array based at 1; a declared parameter type converts it as an assignment does, and a value
+//! it cannot take is `#VALUE!` without a call. An omitted optional argument takes its default
+//! (Missing for a Variant without one); an omitted required one, or one past the last
+//! parameter, is `#VALUE!`. A run-time error the function does not handle is `#VALUE!`.
+//!
+//! Under the debugger ([`UdfHost::listen`], docs/design/vm3-debugger.md, Hosts) the project
+//! runs on VM3 and a call stops in place at a breakpoint: the agent's command loop runs inside
+//! the XLL call, below Excel's recalculation, so the cell keeps its old value until the IDE
+//! continues (Excel, dba1 D1 a, c). The host's pump keeps Excel's window alive meanwhile; a call
+//! Excel makes into the stopped project from there (a conditional format repainting) runs no
+//! VBA and is `#VALUE!`. The VBE's Reset at a stop ends the call as `End` does: `#VALUE!`
+//! (dba1 D1 d).
+
+use std::cell::RefCell;
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use calcvba_bundle::coreir::CoreConst;
+use calcvba_debug_agent::SessionDebugger;
+use calcvba_debug_agent::hosted::Options;
+use calcvba_hal::HostServices;
+use calcvba_host::{
+    Backend, BoundProcedure, Error, Module, OwnedSession, Parameter, ProcedureKind, Visibility,
+    portability,
+};
+use calcvba_ir::CalcTy;
+use calcvba_runtime::coerce::coerce_to;
+use calcvba_runtime::safe_array::SafeArray;
+use calcvba_runtime::{VarType, Variant};
+use calcvba_symbol::TypeLibResolver;
+use calcvba_symbol::manifest as sym;
+
+use crate::xloper::{XLERR_VALUE, XlValue};
+
+/// What the handshake names as the host kind.
+pub const HOST: &str = "excel-xll";
+
+/// The most worksheet arguments a function takes here (a `ParamArray` takes what is left).
+pub const MAX_ARGUMENTS: usize = 16;
+
+/// `DISP_E_PARAMNOTFOUND`: the SCODE an omitted argument's Variant holds (`IsMissing`).
+const DISP_E_PARAMNOTFOUND: i32 = 0x8002_0004_u32 as i32;
+
+/// How the project runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    Vm3,
+    Jit,
+    /// VM3 with a source map, ready for [`UdfHost::listen`].
+    Debugging,
+}
+
+/// One worksheet function.
+#[derive(Clone)]
+pub struct WorksheetFunction {
+    pub module: String,
+    pub procedure: String,
+    /// The name formulas call it by: the procedure's, or `Module.Procedure` when another
+    /// module has a public function of the same name.
+    pub name: String,
+    parameters: Vec<Parameter>,
+    bound: BoundProcedure,
+}
+
+impl std::fmt::Debug for WorksheetFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorksheetFunction")
+            .field("name", &self.name)
+            .field("module", &self.module)
+            .field("procedure", &self.procedure)
+            .field("parameters", &self.argument_names())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorksheetFunction {
+    /// The parameter names Excel's Function Arguments dialog shows.
+    pub fn argument_names(&self) -> Vec<String> {
+        self.parameters.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// The Variants the procedure gets for these worksheet arguments, or `None` when VBA's
+    /// call would fail before the procedure runs (`#VALUE!`).
+    fn arguments(&self, args: &[Variant]) -> Option<Vec<Variant>> {
+        let missing = |value: &Variant| value.as_scode() == Some(DISP_E_PARAMNOTFOUND);
+        let mut values = Vec::with_capacity(self.parameters.len());
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            if parameter.param_array {
+                let mut rest: Vec<Variant> = args.get(index..).unwrap_or_default().to_vec();
+                while rest.last().is_some_and(missing) {
+                    rest.pop();
+                }
+                values.push(Variant::from_safearray(SafeArray::from_variants(rest)));
+                return Some(values);
+            }
+            let value = match args.get(index) {
+                Some(value) if !missing(value) => convert(value.clone(), &parameter.ty)?,
+                _ if !parameter.optional => return None,
+                _ => default_value(parameter)?,
+            };
+            values.push(value);
+        }
+        // An argument past the last parameter.
+        if args
+            .iter()
+            .skip(self.parameters.len())
+            .any(|value| !missing(value))
+        {
+            return None;
+        }
+        Some(values)
+    }
+}
+
+/// `value` as a parameter of type `ty` takes it, as an assignment converts it.
+fn convert(value: Variant, ty: &CalcTy) -> Option<Variant> {
+    let target = match ty {
+        CalcTy::Variant => return Some(value),
+        CalcTy::Object(_) => return (value.vtype() == VarType::Object).then_some(value),
+        CalcTy::Bool => VarType::Boolean,
+        CalcTy::Byte => VarType::Byte,
+        CalcTy::Integer => VarType::Integer,
+        CalcTy::Long => VarType::Long,
+        CalcTy::LongLong => VarType::LongLong,
+        CalcTy::Single => VarType::Single,
+        CalcTy::Double => VarType::Double,
+        CalcTy::Currency => VarType::Currency,
+        CalcTy::Date => VarType::Date,
+        CalcTy::Decimal => VarType::Decimal,
+        CalcTy::Str | CalcTy::FixedStr(_) => VarType::String,
+        _ => return None,
+    };
+    coerce_to(&value, target).ok()
+}
+
+/// An omitted optional argument: its declared default, else Missing for a Variant and the
+/// type's zero value for any other type.
+fn default_value(parameter: &Parameter) -> Option<Variant> {
+    let value = match &parameter.default {
+        None if parameter.ty == CalcTy::Variant => Variant::from_scode(DISP_E_PARAMNOTFOUND),
+        None => Variant::empty(),
+        Some(constant) => match constant {
+            CoreConst::Empty => Variant::empty(),
+            CoreConst::Null => Variant::null(),
+            CoreConst::Nothing => return None,
+            CoreConst::Bool(value) => Variant::from_bool(*value),
+            CoreConst::I16(value) => Variant::from_i16(*value),
+            CoreConst::I32(value) => Variant::from_i32(*value),
+            CoreConst::I64(value) => Variant::from_i64(*value),
+            CoreConst::F64(bits) => Variant::from_f64(f64::from_bits(*bits)),
+            CoreConst::F32(bits) => Variant::from_f32(f32::from_bits(*bits)),
+            CoreConst::Currency(value) => Variant::from_currency_scaled_i64(*value),
+            CoreConst::Date(bits) => Variant::from_date_f64(f64::from_bits(*bits)),
+            CoreConst::Str(text) => Variant::from_string(text.as_str()),
+            CoreConst::NullStr => Variant::from_string(""),
+            CoreConst::Missing => Variant::from_scode(DISP_E_PARAMNOTFOUND),
+        },
+    };
+    if value.as_scode() == Some(DISP_E_PARAMNOTFOUND) {
+        return (parameter.ty == CalcTy::Variant).then_some(value);
+    }
+    convert(value, &parameter.ty)
+}
+
+/// Why a call gave no value.
+#[derive(Debug)]
+pub enum CallError {
+    /// No such function, or arguments VBA's call refuses.
+    Arguments,
+    /// The session refused or the run failed (`Error::Reentry` while the project is stopped
+    /// in the debugger, `Error::Ended` after the VBE's Reset, a run-time error).
+    Session(Error),
+}
+
+/// Options for [`UdfHost::listen`].
+#[derive(Default)]
+pub struct DebugOptions {
+    /// What the IDE shows as the debuggee: the project file.
+    pub program: String,
+    /// The file each module was read from, by module name.
+    pub paths: Vec<(String, String)>,
+    /// Wakes the owner thread from a transport thread (posts to its message loop), which then
+    /// calls [`UdfHost::idle`].
+    pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Keeps the owner thread's windows alive while VBA is stopped.
+    pub pump: Option<(Box<dyn FnMut()>, Duration)>,
+}
+
+/// The project's worksheet functions in one session on Excel's calculation thread.
+pub struct UdfHost {
+    session: Rc<OwnedSession>,
+    functions: Vec<WorksheetFunction>,
+    debugger: RefCell<Option<SessionDebugger>>,
+}
+
+impl std::fmt::Debug for UdfHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UdfHost")
+            .field("functions", &self.functions)
+            .field("debugging", &self.debugging())
+            .finish_non_exhaustive()
+    }
+}
+
+impl UdfHost {
+    /// Compile `manifest` (one project; its references are type libraries) and prepare its
+    /// session. `host` supplies the application objects (Excel's `Application` as
+    /// `Excel.Global`).
+    pub fn load(
+        manifest: &sym::SymbolProjectManifest,
+        typelibs: Arc<dyn TypeLibResolver>,
+        host: Option<Arc<dyn HostServices>>,
+        run: Run,
+    ) -> Result<Self, String> {
+        if !manifest.reference_projects.is_empty() {
+            return Err("a project that references other VBA projects is not hosted here".into());
+        }
+        let mode = portability::Mode::Native;
+        let module = match run {
+            Run::Debugging => Module::load_project_for_debugging(manifest, typelibs, mode),
+            Run::Vm3 | Run::Jit => {
+                Module::load_project_with_portability(manifest, &*typelibs, mode)
+            }
+        }
+        .map_err(|error| error.to_string())?;
+        let module = match host {
+            Some(host) => module.with_host(host),
+            None => module,
+        };
+        let backend = if run == Run::Jit {
+            Backend::Jit
+        } else {
+            Backend::Interpreter
+        };
+        let session = module
+            .into_session(backend)
+            .map_err(|error| error.to_string())?;
+        let public: Vec<_> = session
+            .procedures()
+            .filter(|p| {
+                p.kind == ProcedureKind::Function
+                    && p.visibility == Visibility::Public
+                    && !p.option_private_module
+            })
+            .cloned()
+            .collect();
+        let mut functions = Vec::with_capacity(public.len());
+        for procedure in &public {
+            let shared = public
+                .iter()
+                .filter(|other| other.name.eq_ignore_ascii_case(&procedure.name))
+                .count()
+                > 1;
+            let bound = session
+                .bind(&procedure.module, &procedure.name, ProcedureKind::Function)
+                .map_err(|error| error.to_string())?;
+            functions.push(WorksheetFunction {
+                module: procedure.module.clone(),
+                procedure: procedure.name.clone(),
+                name: if shared {
+                    format!("{}.{}", procedure.module, procedure.name)
+                } else {
+                    procedure.name.clone()
+                },
+                parameters: procedure.parameters.clone(),
+                bound,
+            });
+        }
+        Ok(Self {
+            session: Rc::new(session),
+            functions,
+            debugger: RefCell::new(None),
+        })
+    }
+
+    /// Load the project file at `path` (`.basproj`, `.vbp`): see [`Self::load`]. Also gives
+    /// the file each module was read from, for the debugger, when the module compiled from
+    /// that file's text as it is.
+    pub fn load_file(
+        path: &Path,
+        typelibs: Arc<dyn TypeLibResolver>,
+        host: Option<Arc<dyn HostServices>>,
+        run: Run,
+    ) -> Result<(Self, Vec<(String, String)>), String> {
+        let mut closure =
+            calcvba_project::load_project_closure_files(path).map_err(|error| error.to_string())?;
+        let project = closure.pop().ok_or("the project file holds no project")?;
+        if !closure.is_empty() {
+            return Err("a project that references other VBA projects is not hosted here".into());
+        }
+        let paths = project
+            .module_files
+            .iter()
+            .filter(|file| {
+                project.manifest.modules.iter().any(|module| {
+                    module.module_name.eq_ignore_ascii_case(&file.module_name)
+                        && module.source == file.text
+                })
+            })
+            .map(|file| {
+                (
+                    file.module_name.clone(),
+                    file.path.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let host = Self::load(&project.manifest, typelibs, host, run)?;
+        Ok((host, paths))
+    }
+
+    /// The worksheet functions, in registration order.
+    pub fn functions(&self) -> &[WorksheetFunction] {
+        &self.functions
+    }
+
+    /// Call worksheet function `index` with the arguments Excel passed: the value for the
+    /// cell, `#VALUE!` when the call fails.
+    pub fn call(&self, index: usize, args: &[XlValue]) -> XlValue {
+        let args: Vec<Variant> = args.iter().map(XlValue::to_variant).collect();
+        match self.invoke(index, &args) {
+            Ok(value) => XlValue::from_result(&value),
+            Err(_) => XlValue::Err(XLERR_VALUE),
+        }
+    }
+
+    /// Call worksheet function `index` with the Variants VBA's worksheet call passes.
+    pub fn invoke(&self, index: usize, args: &[Variant]) -> Result<Variant, CallError> {
+        let function = self.functions.get(index).ok_or(CallError::Arguments)?;
+        let args = function.arguments(args).ok_or(CallError::Arguments)?;
+        // Excel's recalculation sets no step limit.
+        self.session
+            .call_bound(&function.bound, &args, u64::MAX)
+            .map_err(CallError::Session)
+    }
+
+    /// Turn the debugger on: listen for an IDE (`calcvba-cli dap` attaches to this process by
+    /// its id) with the agent in the session. Needs [`Run::Debugging`].
+    pub fn listen(&self, options: DebugOptions) -> io::Result<()> {
+        let mut debugger = self
+            .debugger
+            .try_borrow_mut()
+            .map_err(|_| io::Error::other("the debugger is busy"))?;
+        if debugger.is_some() {
+            return Ok(());
+        }
+        *debugger = Some(SessionDebugger::listen(
+            Rc::clone(&self.session),
+            Options {
+                host: HOST.into(),
+                program: options.program,
+                paths: options.paths,
+                wake: options.wake,
+                pump: options.pump,
+                on_edit: None,
+            },
+        )?);
+        Ok(())
+    }
+
+    /// Whether the debugger is on.
+    pub fn debugging(&self) -> bool {
+        self.debugger.try_borrow().is_ok_and(|d| d.is_some())
+    }
+
+    /// The rendezvous file an IDE reads to attach, while the debugger is on.
+    pub fn rendezvous(&self) -> Option<std::path::PathBuf> {
+        let debugger = self.debugger.try_borrow().ok()?;
+        debugger.as_ref().map(|d| d.rendezvous().to_path_buf())
+    }
+
+    /// The owner thread's idle handler, when the wake-up arrives: the agent answers what the
+    /// IDE sent while no VBA runs. `false` while a call runs or is stopped (the agent answers
+    /// there) or when the debugger is off.
+    pub fn idle(&self) -> bool {
+        self.debugger
+            .try_borrow()
+            .is_ok_and(|debugger| debugger.as_ref().is_some_and(SessionDebugger::idle))
+    }
+
+    /// Turn the debugger off (an attached IDE sees its connection close). Refused while a
+    /// call is stopped.
+    pub fn stop_debugging(&self) -> io::Result<()> {
+        let mut debugger = self
+            .debugger
+            .try_borrow_mut()
+            .map_err(|_| io::Error::other("the debugger is busy"))?;
+        if debugger.as_ref().is_some_and(|d| !d.idle()) {
+            return Err(io::Error::other(
+                "VBA is running or stopped in the debugger",
+            ));
+        }
+        drop(debugger.take());
+        Ok(())
+    }
+}

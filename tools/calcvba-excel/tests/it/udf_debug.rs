@@ -1,0 +1,197 @@
+//! A recalculation that calls a worksheet function stops at a breakpoint under the debugger,
+//! inside the XLL call, as the VBE stops a VBA worksheet function (dba1 D1): the cell gets no
+//! value while stopped, F5 gives the new value, Reset gives `#VALUE!`. The test thread plays
+//! Excel's calculation thread: it idles in its message loop until the IDE is set up, then
+//! calls the function as the recalculation does; the pump plays Excel repainting while
+//! stopped, which calls the function again (a conditional format) and gets `#VALUE!` with no
+//! VBA run.
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use calcvba_debug_wire::rendezvous_path;
+use calcvba_excel::udf::{DebugOptions, Run, UdfHost};
+use calcvba_excel::xloper::{XLERR_VALUE, XlValue};
+use serde_json::{Value, json};
+
+use crate::ide::Ide;
+use crate::udf_calls::{UDFS, host};
+
+/// A process has one rendezvous file: one debugger at a time.
+static ONE_DEBUGGER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `Twice = x * 2`.
+const LINE: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtStop {
+    Continue,
+    Reset,
+}
+
+#[derive(Debug)]
+struct Seen {
+    hello_host: Value,
+    reason: Value,
+    frame: Value,
+    locals: Vec<(String, String)>,
+    watch: Value,
+}
+
+fn ide(at_stop: AtStop, ready: Sender<()>) -> Seen {
+    let mut ide = Ide::start();
+    ide.request("initialize", json!({"adapterID": "calcvba"}));
+    ide.request("attach", json!({"processId": std::process::id()}));
+    ide.event("initialized");
+    let sources = ide.request("loadedSources", json!({}));
+    let set = ide.request(
+        "setBreakpoints",
+        json!({"source": {"sourceReference": 1}, "breakpoints": [{"line": LINE}]}),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    ide.request("configurationDone", json!({}));
+    ready.send(()).unwrap();
+    let stopped = ide.event("stopped");
+    let stack = ide.request("stackTrace", json!({"threadId": 1}));
+    let frame = stack["stackFrames"][0].clone();
+    let scopes = ide.request("scopes", json!({"frameId": frame["id"]}));
+    let locals = scopes["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scope| scope["name"] == "Locals")
+        .expect("a Locals scope")["variablesReference"]
+        .clone();
+    let variables = ide.request("variables", json!({"variablesReference": locals}));
+    let locals = variables["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["name"].as_str().unwrap().to_string(),
+                v["value"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let watch = ide.request(
+        "evaluate",
+        json!({"expression": "x + 1", "frameId": frame["id"], "context": "watch"}),
+    )["result"]
+        .clone();
+    // Leave the calculation thread waiting long enough to run its pump.
+    std::thread::sleep(Duration::from_millis(50));
+    match at_stop {
+        AtStop::Continue => ide.request("continue", json!({"threadId": 1})),
+        AtStop::Reset => ide.request("terminate", json!({})),
+    };
+    ide.request("disconnect", json!({}));
+    Seen {
+        hello_host: sources["sources"][0]["origin"].clone(),
+        reason: stopped["reason"].clone(),
+        frame,
+        locals,
+        watch,
+    }
+}
+
+/// Excel's message loop between calls: the agent answers when woken, until `done`.
+fn idle_until(host: &UdfHost, woken: &Receiver<()>, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "the adapter did not get there");
+        if woken.recv_timeout(Duration::from_millis(20)).is_ok() {
+            assert!(host.idle(), "no VBA runs between recalculations");
+        }
+    }
+}
+
+/// Recalculate `=Twice(A1)` with A1 = 5 under the debugger; the IDE does `at_stop` at the
+/// breakpoint. Returns the cell's value, what the IDE saw and what the repaint's call gave.
+fn recalculate(at_stop: AtStop) -> (XlValue, Seen, Vec<XlValue>) {
+    let _one = ONE_DEBUGGER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Rc::new(host(&[("Udfs", UDFS)], Run::Debugging));
+    let twice = host
+        .functions()
+        .iter()
+        .position(|f| f.name == "Twice")
+        .unwrap();
+    let (wake, woken) = mpsc::channel();
+    let repaints = Rc::new(RefCell::new(Vec::new()));
+    let pump = {
+        // The host owns the agent, which owns the pump: the pump holds the host weakly.
+        let host: Weak<UdfHost> = Rc::downgrade(&host);
+        let repaints = Rc::clone(&repaints);
+        move || {
+            if repaints.borrow().is_empty()
+                && let Some(host) = host.upgrade()
+            {
+                let value = host.call(twice, &[XlValue::Num(1.0)]);
+                repaints.borrow_mut().push(value);
+            }
+        }
+    };
+    host.listen(DebugOptions {
+        program: "Book1.xlsx".into(),
+        paths: Vec::new(),
+        wake: Some(Arc::new(move || {
+            let _ = wake.send(());
+        })),
+        pump: Some((Box::new(pump), Duration::from_millis(2))),
+    })
+    .unwrap();
+    assert!(host.debugging());
+    assert_eq!(
+        host.rendezvous().as_deref(),
+        Some(rendezvous_path(std::process::id()).as_path())
+    );
+    let (ready, configured) = mpsc::channel();
+    let ide = std::thread::spawn(move || ide(at_stop, ready));
+    idle_until(&host, &woken, || configured.try_recv().is_ok());
+    // The recalculation's call: it stops at the breakpoint until the IDE continues.
+    let value = host.call(twice, &[XlValue::Num(5.0)]);
+    idle_until(&host, &woken, || ide.is_finished());
+    let seen = ide.join().unwrap();
+    host.stop_debugging().unwrap();
+    assert!(!host.debugging());
+    assert!(!rendezvous_path(std::process::id()).exists());
+    // Without the debugger the function runs through.
+    assert_eq!(host.call(twice, &[XlValue::Num(2.0)]), XlValue::Num(4.0));
+    let repaints = repaints.take();
+    (value, seen, repaints)
+}
+
+#[test]
+fn a_recalculation_stops_in_a_worksheet_function_and_continue_gives_the_cell_its_value() {
+    let (value, seen, repaints) = recalculate(AtStop::Continue);
+    assert_eq!(value, XlValue::Num(10.0));
+    assert_eq!(seen.hello_host, "VBAProject", "{seen:?}");
+    assert_eq!(seen.reason, "breakpoint", "{seen:?}");
+    assert_eq!(seen.frame["name"], "VBAProject.Udfs.Twice", "{seen:?}");
+    assert_eq!(seen.frame["line"], LINE, "{seen:?}");
+    let local = |name: &str| {
+        seen.locals
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    // The VBE's Locals at this stop (dba1 D1 a): x = 5, Twice = 0.
+    assert_eq!(local("x").as_deref(), Some("5"), "{seen:?}");
+    assert_eq!(local("Twice").as_deref(), Some("0"), "{seen:?}");
+    assert_eq!(seen.watch, "6", "{seen:?}");
+    // Excel repainted while stopped; its call into the stopped project ran no VBA.
+    assert_eq!(repaints, [XlValue::Err(XLERR_VALUE)]);
+}
+
+#[test]
+fn the_vbes_reset_at_a_stop_in_a_worksheet_function_gives_value_error() {
+    let (value, seen, _) = recalculate(AtStop::Reset);
+    assert_eq!(seen.reason, "breakpoint", "{seen:?}");
+    // dba1 D1 d: B1 = #VALUE! after Run > Reset.
+    assert_eq!(value, XlValue::Err(XLERR_VALUE));
+}
